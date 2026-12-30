@@ -255,6 +255,107 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SessionDisconnectFollowsBindingIdentity(bool failCallback)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probe = new DispatchProbe
+        {
+            OnDisconnect = async () =>
+            {
+                entered.TrySetResult();
+                await release.Task;
+                if (failCallback)
+                    throw new InvalidOperationException("disconnect callback");
+            },
+        };
+        var (runtime, first, state) = await CreateSessionSendFixtureAsync(
+            probe,
+            userSpotMode: ZLinkUserSpotExecutionMode.PerActor
+        );
+        try
+        {
+            Assert.True(
+                runtime.TryGetSessionActorBinding(first.ActorId, first.BindingToken, out var entry)
+            );
+            void Install(ZLinkSessionActor actor, ulong generation) =>
+                runtime.BindActorSession(
+                    actor.ActorId,
+                    entry.SessionOwnerNodeRid,
+                    actor.SessionRid,
+                    actor.BindingToken,
+                    generation,
+                    entry.ObjectGeneration,
+                    entry.AuthorityOwnerGeneration,
+                    entry.MeshName,
+                    entry.TargetNodeGeneration,
+                    entry.OwnerLeaseGeneration,
+                    entry.SessionOwnerNodeGeneration,
+                    0,
+                    entry.SessionOwnerId,
+                    entry.SessionOwnerLeaseGeneration
+                );
+            Install(first, entry.BindingGeneration);
+            var pending = first.NotifyDisconnectedAsync().AsTask();
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var context = new ZLinkSessionContext(
+                runtime,
+                new ZLinkManagedStream(
+                    new RelayStreamSocket(),
+                    RoutingId.From("second-session"),
+                    runtime.Registration.Codecs
+                ),
+                new RelaySessionHandlerRegistry(),
+                static () => ValueTask.CompletedTask,
+                static _ => ValueTask.CompletedTask
+            );
+            var second = new ZLinkSessionActor(
+                context,
+                first.ActorId,
+                context.RoutingId!.Value,
+                "second-binding"
+            );
+            Install(second, 2);
+            runtime.BindSessionActor(
+                first.ActorId,
+                context,
+                second.BindingToken,
+                second,
+                2,
+                entry.Route,
+                entry.SessionOwnerNodeGeneration,
+                entry.SessionOwnerNodeRid,
+                entry.SessionOwnerId,
+                entry.SessionOwnerLeaseGeneration
+            );
+            release.TrySetResult();
+            async Task Observe(Task notification)
+            {
+                if (failCallback)
+                    await Assert.ThrowsAnyAsync<Exception>(() => notification);
+                else
+                    await notification;
+            }
+            await Observe(pending);
+            Assert.True(state.TryGetBoundSession(out var current));
+            Assert.Equal(second.BindingToken, current.BindingToken);
+            await Observe(second.NotifyDisconnectedAsync().AsTask());
+            Assert.False(state.TryGetBoundSession(out _));
+            Assert.False(
+                runtime.TryGetSessionActorBinding(second.ActorId, second.BindingToken, out _)
+            );
+            Assert.Equal(["disconnect", "disconnect"], probe.Events);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
     [Fact]
     public async Task SessionSendAdmission_ClosedMailboxRejectsSendWithLiveBinding()
     {
@@ -642,7 +743,7 @@ public sealed partial class EntrySpotActorDispatchTests
         )
         {
             probe.Events.Enqueue("disconnect");
-            return ValueTask.CompletedTask;
+            return probe.OnDisconnect?.Invoke() ?? ValueTask.CompletedTask;
         }
     }
 

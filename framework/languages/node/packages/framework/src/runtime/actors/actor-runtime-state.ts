@@ -216,7 +216,8 @@ export class ZLinkActorRuntimeState {
     private readonly projectBoundSession?: (
       actor: ZLinkBackendActorRef,
       meshName: string | undefined
-    ) => ZLinkRemoteBoundSessionTarget | null | undefined
+    ) => ZLinkRemoteBoundSessionTarget | null | undefined,
+    private readonly sessionBindingNode?: (meshName?: string) => ZLinkBackendMeshNode | undefined
   ) {
     if (isStructuralGuardEnabled()) {
       guardBoundSessionTargetWrites(this);
@@ -599,6 +600,32 @@ export class ZLinkActorRuntimeState {
     // The service registry accepted this identity in the Actor owner turn.
     this.boundSessionValue = boundSessionIdentity(target);
     return true;
+  }
+
+  /** Disconnect compares the registry identity even when no push route is available. */
+  captureDisconnect(
+    identity: import('./session-disconnected-wire').SessionDisconnectedIdentity
+  ): (() => void) | false {
+    const actor = this.nativeActorRefValue;
+    const node = actor === undefined ? undefined : this.sessionBindingNode?.(this.meshName);
+    const binding = actor === undefined ? undefined : node?.actorSessionBinding?.(actor);
+    const current =
+      binding === undefined
+        ? node?.actorSessionBinding === undefined
+          ? this.boundSession
+          : undefined
+        : { ...binding, sessionNodeRid: binding.sessionOwnerNodeRid };
+    if (
+      current !== undefined &&
+      (!routingIdsEqual(current.sessionNodeRid, identity.sessionOwnerNodeRid) ||
+        current.sessionOwnerNodeGeneration !== identity.sessionOwnerNodeGeneration ||
+        current.bindingGeneration !== identity.bindingGeneration)
+    )
+      return false;
+    return () => {
+      if (binding !== undefined) node?.retireActorSessionBinding?.(binding);
+      if (current !== undefined) this.retireBoundSessionBinding(current);
+    };
   }
 
   /** @internal Removes only the exact authority-confirmed Session incarnation. */

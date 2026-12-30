@@ -368,7 +368,8 @@ stream_session_registry_t::bindings (const stream_connection_t &connection) cons
 {
     return _lane.run_sync ([this, &connection] {
         const auto current = _connections.find (connection.connection_id);
-        if (current == _connections.end () || current->second.connection != connection) {
+        if (current == _connections.end () || current->second.closing
+            || current->second.connection != connection) {
             return std::vector<stream_binding_t>{};
         }
         std::vector<stream_binding_t> result;
@@ -420,7 +421,8 @@ stateful_error_t stream_session_registry_t::begin_bind (const stream_connection_
         return stateful_error_t::invalid;
     return _lane.run_sync ([this, &connection, &actor_id, object_generation, binding_generation] {
         const auto current = _connections.find (connection.connection_id);
-        if (current == _connections.end () || current->second.connection != connection)
+        if (current == _connections.end () || current->second.closing
+            || current->second.connection != connection)
             return stateful_error_t::conflict;
         const auto key = std::make_pair (actor_id, binding_generation);
         const auto inserted =
@@ -471,7 +473,8 @@ stream_session_registry_t::bind_verified (const stream_connection_t &connection,
               return std::make_pair (std::pair{stateful_error_t::moving, stream_binding_t{}},
                                      std::move (displaced));
           const auto current = _connections.find (connection.connection_id);
-          if (current == _connections.end () || current->second.connection != connection) {
+          if (current == _connections.end () || current->second.closing
+              || current->second.connection != connection) {
               return std::make_pair (std::pair{stateful_error_t::conflict, stream_binding_t{}},
                                      std::move (displaced));
           }
@@ -630,7 +633,8 @@ stateful_error_t stream_session_registry_t::restore (const stream_binding_t &bin
             return stateful_error_t::moving;
         }
         const auto current = _connections.find (binding.connection.connection_id);
-        if (current == _connections.end () || current->second.connection != binding.connection) {
+        if (current == _connections.end () || current->second.closing
+            || current->second.connection != binding.connection) {
             return stateful_error_t::conflict;
         }
 
@@ -667,7 +671,8 @@ stream_session_registry_t::admit_inbound (const stream_binding_t &binding)
           if (_all_sealed)
               return {stateful_error_t::moving, std::nullopt};
           const auto current = _connections.find (binding.connection.connection_id);
-          if (current == _connections.end () || current->second.connection != binding.connection
+          if (current == _connections.end () || current->second.closing
+              || current->second.connection != binding.connection
               || !current->second.bindings.contains (binding.actor.key)
               || current->second.bindings.at (binding.actor.key).binding != binding) {
               return {stateful_error_t::conflict, std::nullopt};
@@ -1035,21 +1040,21 @@ bool stream_session_registry_t::close_remote_route_seal (const stream_barrier_t 
           if (connection_found == _connections.end ()
               || connection_found->second.connection != connection)
               return {false, {}, {}};
-          auto close_connection = std::move (connection_found->second.close_connection);
+          // Fence new work now. Ordinary close owns the sole disconnect snapshot.
+          auto &state = connection_found->second;
+          state.closing = true;
+          auto close_connection = std::move (state.close_connection);
           std::vector<stream_held_relay_t> discarded;
-          for (auto &[actor_id, binding] : connection_found->second.bindings) {
+          for (auto &[actor_id, binding] : state.bindings) {
               retire_ingress_unlocked (*binding.ingress_drain, retired);
-              _actor_bindings.erase (actor_id);
+              if (binding.barrier_token)
+                  _barriers.erase (*binding.barrier_token);
+              const auto indexed = _actor_bindings.find (actor_id);
+              if (indexed != _actor_bindings.end () && indexed->second.connection == connection)
+                  _actor_bindings.erase (indexed);
               for (auto &settle : take_held_relays_unlocked (binding))
                   discarded.push_back (std::move (settle));
           }
-          for (auto current = _barriers.begin (); current != _barriers.end ();) {
-              if (connection_found->second.bindings.contains (current->second.key))
-                  current = _barriers.erase (current);
-              else
-                  ++current;
-          }
-          _connections.erase (connection_found);
           notify_changed ();
           return {true, std::move (discarded), std::move (close_connection)};
       });
@@ -1470,7 +1475,8 @@ bool stream_session_registry_t::is_current (const stream_binding_t &binding) con
 {
     return _lane.run_sync ([this, &binding] {
         const auto current = _connections.find (binding.connection.connection_id);
-        return current != _connections.end () && current->second.connection == binding.connection
+        return current != _connections.end () && !current->second.closing
+               && current->second.connection == binding.connection
                && current->second.bindings.contains (binding.actor.key)
                && current->second.bindings.at (binding.actor.key).binding == binding;
     });

@@ -40,6 +40,19 @@ struct raw_stateful_dispatch_test_access_t
         return lock.owns_lock ();
     }
 
+    // A synthetic mailbox claim has no transport token. Attach its caller at
+    // the same completion boundary as a relocated request.
+    static void set_reply_sink (
+      raw_stateful_dispatch_t &dispatch,
+      const stateful_delivery_t &delivery,
+      std::function<bool (const std::optional<protocol::application_payload_t> &)> reply)
+    {
+        std::lock_guard lock (dispatch._mutex);
+        dispatch._pending
+          .at (raw_stateful_dispatch_t::delivery_key (delivery.owner, delivery.turn.sequence))
+          .relocated_terminal = std::move (reply);
+    }
+
     static bool intercept_actor_reply (raw_stateful_dispatch_t &dispatch,
                                        std::string_view actor,
                                        std::function<bool ()> accept)

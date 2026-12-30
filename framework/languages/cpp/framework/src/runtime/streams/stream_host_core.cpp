@@ -871,7 +871,7 @@ stream_host_service_t::listener_t::create_core_session (const zlink::routing_id_
               return bind_actor_session (transport_connection, rid, actor, replacement,
                                          binding_generation, std::move (publish));
           });
-        configure_disconnect (actors, *created->transport_connection, rid);
+        configure_disconnect (actors, *created->transport_connection);
     }
     // The first job in the session lane gates Connected and every packet behind it.
     auto connected = _runtime.dispatch_infrastructure_async (
@@ -1010,8 +1010,6 @@ void stream_host_service_t::listener_t::begin_core_session_close (
         if (dispatch_disconnected)
             _runtime.mark_disconnected (current->stream, stop_reason);
 
-        const auto session_rid = current->stream.routing_id ().value_or (
-          zlink::routing_id_t::from (current->stream.session_id ()));
         auto after_retirement = [this, retirement_id, current, dispatch_disconnected,
                                  disconnect_reason, stop_reason] {
             auto finalize = [this, retirement_id, current, stop_reason] (const result_t<void> &) {
@@ -1040,9 +1038,8 @@ void stream_host_service_t::listener_t::begin_core_session_close (
             }
         };
         if (current->transport_connection)
-            retire_actor_session_bindings_async (*current->transport_connection, session_rid,
-                                                 *current->actors, stop_reason,
-                                                 std::move (after_retirement));
+            retire_actor_session_bindings_async (*current->transport_connection, *current->actors,
+                                                 stop_reason, std::move (after_retirement));
         else
             after_retirement ();
         {
