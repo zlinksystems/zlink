@@ -5,7 +5,8 @@ const test = require('node:test');
 
 const {
   ZLinkSpotCreateState,
-  ZLinkSpotActorRequest
+  ZLinkSpotActorRequest,
+  ZLinkSpotRequest
 } = require('../../packages/framework/dist');
 const internal = require('../../packages/framework/dist/internal');
 const {
@@ -391,6 +392,233 @@ test('Location runtime §5.1: same-ID User Spot recreates while discarded member
     assert.equal(roomInstances, 2);
   } finally {
     releaseHandler.resolve();
+  }
+});
+
+test('Location runtime §5.1: same-ID User Spot recreates while discarded Spot message handler blocks', async (t) => {
+  const { lifecycle, loseLeaseAndReclaim } = await startLocationRuntime(
+    t,
+    'owner-spot-message-order'
+  );
+  const handlerEntered = deferred();
+  const releaseHandler = deferred();
+  let handlerExited = false;
+  let roomInstances = 0;
+
+  class SpotPingHandler {
+    async handle(spot) {
+      if (spot.instance === 1) {
+        handlerEntered.resolve();
+        try {
+          await releaseHandler.promise;
+        } finally {
+          handlerExited = true;
+        }
+      }
+      return { instance: spot.instance };
+    }
+  }
+  class Room {
+    constructor(context) {
+      this.context = context;
+      this.instance = ++roomInstances;
+    }
+    configure() {
+      ZLinkSpotRequest('SpotPing')(
+        SpotPingHandler.prototype,
+        'handle',
+        Object.getOwnPropertyDescriptor(SpotPingHandler.prototype, 'handle')
+      );
+      this.context.handlers.addPacket(SpotPingHandler, 'SpotPing');
+    }
+    async onActorJoin() {
+      return { accepted: true };
+    }
+    async onJoinedActor() {}
+    async onLeaveActor() {}
+  }
+
+  const detachedTaskRunner = {
+    runDetached(_name, task) {
+      void Promise.resolve().then(task);
+    }
+  };
+  const spots = new internal.DefaultZLinkSpotManager({
+    spotFactories: [Room],
+    locationLifecycle: lifecycle,
+    nodeRid: 'node',
+    nodeRidProvider: () => 'node',
+    nodeGenerationProvider: () => 1n,
+    createNativeSpot: (_mesh, spotId) => ({
+      routingId: spotId,
+      lifecycleGeneration: BigInt(Math.max(1, roomInstances)),
+      async dispose() {}
+    }),
+    createTopicMessage: () => ({}),
+    detachedTaskRunner
+  });
+
+  try {
+    const firstSpot = await spots.getOrCreateWithAuthority('mesh', Room, 'spot-1', undefined, {
+      stableType: 'Room',
+      objectGeneration: 1n,
+      authorityOwnerGeneration: 1n
+    });
+    assert.equal(firstSpot.state, ZLinkSpotCreateState.Created);
+
+    const blockedRequest = spots.dispatchRoutedSpotRequest('spot-1', 'SpotPing', {}, {
+      channelName: 'local'
+    });
+    let entered = false;
+    handlerEntered.promise.then(() => {
+      entered = true;
+    });
+    blockedRequest.catch((err) => {
+      if (!entered) handlerEntered.reject(err);
+    });
+    await handlerEntered.promise;
+
+    await loseLeaseAndReclaim();
+
+    const secondSpot = await spots.getOrCreateWithAuthority('mesh', Room, 'spot-1', undefined, {
+      stableType: 'Room',
+      objectGeneration: 2n,
+      authorityOwnerGeneration: 2n
+    });
+    assert.equal(secondSpot.state, ZLinkSpotCreateState.Created);
+    assert.equal(roomInstances, 2);
+    assert.equal(handlerExited, false);
+
+    const replyDuring = await spots.dispatchRoutedSpotRequest('spot-1', 'SpotPing', {}, {
+      channelName: 'local'
+    });
+    assert.equal(replyDuring.instance, 2);
+
+    releaseHandler.resolve();
+    await Promise.allSettled([blockedRequest]);
+    assert.equal(handlerExited, true);
+
+    const replyAfter = await spots.dispatchRoutedSpotRequest('spot-1', 'SpotPing', {}, {
+      channelName: 'local'
+    });
+    assert.equal(replyAfter.instance, 2);
+  } finally {
+    releaseHandler.resolve();
+    await spots.closeAll?.();
+  }
+});
+
+test('Location runtime §5.1: same-ID User Spot recreates while discarded Spot timer handler blocks', async (t) => {
+  const { lifecycle, loseLeaseAndReclaim } = await startLocationRuntime(
+    t,
+    'owner-spot-timer-order'
+  );
+  const timerEntered = deferred();
+  const releaseTimer = deferred();
+  let timerExited = false;
+  let roomInstances = 0;
+
+  class SpotTickHandler {
+    async handle(spot) {
+      if (spot.instance === 1) {
+        timerEntered.resolve();
+        try {
+          await releaseTimer.promise;
+        } finally {
+          timerExited = true;
+        }
+      }
+    }
+  }
+  class SpotPingHandler {
+    async handle(spot) {
+      return { instance: spot.instance };
+    }
+  }
+  const createdTimers = [];
+  class Room {
+    constructor(context) {
+      this.context = context;
+      this.instance = ++roomInstances;
+    }
+    configure() {
+      ZLinkSpotRequest('SpotPing')(
+        SpotPingHandler.prototype,
+        'handle',
+        Object.getOwnPropertyDescriptor(SpotPingHandler.prototype, 'handle')
+      );
+      this.context.handlers.addPacket(SpotPingHandler, 'SpotPing');
+    }
+    async onCreate() {
+      createdTimers.push(await this.context.addTimer('spot-tick', 10, SpotTickHandler));
+      return { accepted: true };
+    }
+    async onActorJoin() {
+      return { accepted: true };
+    }
+    async onJoinedActor() {}
+    async onLeaveActor() {}
+  }
+
+  const detachedTaskRunner = {
+    runDetached(_name, task) {
+      void Promise.resolve().then(task);
+    }
+  };
+  const spots = new internal.DefaultZLinkSpotManager({
+    spotFactories: [Room],
+    locationLifecycle: lifecycle,
+    nodeRid: 'node',
+    nodeRidProvider: () => 'node',
+    nodeGenerationProvider: () => 1n,
+    createNativeSpot: (_mesh, spotId) => ({
+      routingId: spotId,
+      lifecycleGeneration: BigInt(Math.max(1, roomInstances)),
+      async dispose() {}
+    }),
+    createTopicMessage: () => ({}),
+    detachedTaskRunner
+  });
+
+  try {
+    const firstSpot = await spots.getOrCreateWithAuthority('mesh', Room, 'spot-1', undefined, {
+      stableType: 'Room',
+      objectGeneration: 1n,
+      authorityOwnerGeneration: 1n
+    });
+    assert.equal(firstSpot.state, ZLinkSpotCreateState.Created);
+
+    await timerEntered.promise;
+    await loseLeaseAndReclaim();
+
+    const secondSpot = await spots.getOrCreateWithAuthority('mesh', Room, 'spot-1', undefined, {
+      stableType: 'Room',
+      objectGeneration: 2n,
+      authorityOwnerGeneration: 2n
+    });
+    assert.equal(secondSpot.state, ZLinkSpotCreateState.Created);
+    assert.equal(roomInstances, 2);
+    assert.equal(timerExited, false);
+
+    const replyDuring = await spots.dispatchRoutedSpotRequest('spot-1', 'SpotPing', {}, {
+      channelName: 'local'
+    });
+    assert.equal(replyDuring.instance, 2);
+
+    releaseTimer.resolve();
+    const deadline = Date.now() + 5_000;
+    while (!timerExited && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(timerExited, true);
+
+    const replyAfter = await spots.dispatchRoutedSpotRequest('spot-1', 'SpotPing', {}, {
+      channelName: 'local'
+    });
+    assert.equal(replyAfter.instance, 2);
+  } finally {
+    releaseTimer.resolve();
+    await Promise.allSettled(createdTimers.map((timer) => timer.dispose()));
   }
 });
 

@@ -207,8 +207,17 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
         timers.freeze();
     }
 
+    private CompletionStage<Void> pendingTimerClose;
+
+    private synchronized CompletionStage<Void> startTimerClosingAsync() {
+        if (pendingTimerClose == null) {
+            pendingTimerClose = timers.closeAsync();
+        }
+        return pendingTimerClose;
+    }
+
     CompletionStage<Void> closeTimersAsync() {
-        return timers.closeAsync();
+        return startTimerClosingAsync();
     }
 
     void closeHandlerInstances() {
@@ -217,6 +226,40 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
 
     void closeBackendSpot() {
         backendSpot.close();
+    }
+
+    CompletionStage<Void> detachResourcesAsync() {
+        if (execution != null) execution.close();
+        Throwable backendFailure = null;
+        try {
+            closeBackendSpot();
+        } catch (Throwable failure) {
+            backendFailure = failure;
+        } finally {
+            // Start timer shutdown without waiting for active timer handlers (§5.1).
+            startTimerClosingAsync();
+        }
+        return backendFailure == null
+                ? CompletableFuture.completedFuture(null)
+                : CompletableFuture.failedFuture(backendFailure);
+    }
+
+    CompletionStage<Void> finishDetachedCloseAsync() {
+        return startTimerClosingAsync()
+                .handle(
+                        (ignored, timerFailure) -> {
+                            Throwable firstFailure = timerFailure;
+                            try {
+                                closeHandlerInstances();
+                            } catch (Throwable handlerFailure) {
+                                if (firstFailure == null) firstFailure = handlerFailure;
+                                else firstFailure.addSuppressed(handlerFailure);
+                            }
+                            return firstFailure == null
+                                    ? CompletableFuture.<Void>completedFuture(null)
+                                    : CompletableFuture.<Void>failedFuture(firstFailure);
+                        })
+                .thenCompose(stage -> stage);
     }
 
     CompletionStage<Void> closeResourcesAsync() {

@@ -6695,30 +6695,41 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     return context.ownerQueue()
                             .discardApplications()
                             .thenCompose(
-                                    ignored -> {
-                                        ZLinkInstanceSpotActivation activation =
-                                                instanceSpotActivations.get(context.spotId());
-                                        CompletionStage<Void> closed =
-                                                (activation != null && activation.context == context
-                                                                ? discardInstanceSpotActivation(
-                                                                        activation)
-                                                                : context.closeResourcesAsync())
-                                                        .whenComplete(
-                                                                (done, failure) ->
-                                                                        markDetached.accept(
-                                                                                failure));
-                                        // The resources close at once. The object has ended only
-                                        // when the handler that already runs has ended as well.
-                                        return ZLinkHandlerStages.completeAll(
-                                                List.of(
-                                                        () -> closed,
-                                                        () ->
-                                                                context.ownerQueue()
-                                                                        .awaitQuiescence(
-                                                                                ZLinkSerialExecutionQueue
-                                                                                        .Quiescence
-                                                                                        .APPLICATION)));
-                                    });
+                                    ignored ->
+                                            ZLinkHandlerStages.completeAll(
+                                                    List.of(
+                                                            () -> {
+                                                                ZLinkInstanceSpotActivation
+                                                                        activation =
+                                                                                instanceSpotActivations
+                                                                                        .get(
+                                                                                                context
+                                                                                                        .spotId());
+                                                                return (activation != null
+                                                                                        && activation
+                                                                                                        .context
+                                                                                                == context
+                                                                                ? detachInstanceSpotActivation(
+                                                                                        activation)
+                                                                                : context
+                                                                                        .detachResourcesAsync())
+                                                                        .whenComplete(
+                                                                                (done, failure) ->
+                                                                                        markDetached
+                                                                                                .accept(
+                                                                                                        failure));
+                                                            },
+                                                            () ->
+                                                                    ZLinkHandlerStages.completeAll(
+                                                                            List.of(
+                                                                                    () ->
+                                                                                            context.ownerQueue()
+                                                                                                    .awaitQuiescence(
+                                                                                                            ZLinkSerialExecutionQueue
+                                                                                                                    .Quiescence
+                                                                                                                    .APPLICATION),
+                                                                                    context
+                                                                                            ::finishDetachedCloseAsync)))));
                 });
     }
 
@@ -7873,6 +7884,25 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         if (routeNode != null) {
             routeNode.forgetInstanceIntent(activation.authorityRouteFence());
         }
+    }
+
+    CompletionStage<Void> detachInstanceSpotActivation(ZLinkInstanceSpotActivation activation) {
+        if (instanceSpotActivations.remove(activation.context.spotId(), activation)) {
+            recordInstanceCount(activation, -1);
+            signalCountChanged();
+        }
+        activation.discardCloseCoordinator();
+        return activation
+                .context
+                .detachResourcesAsync()
+                .whenComplete(
+                        (ignored, failure) -> {
+                            ZLinkInternalMeshNode routeNode =
+                                    routeMeshNodesByName.get(activation.context.meshName());
+                            if (routeNode != null && activation.hasExpectedNodeGeneration()) {
+                                routeNode.forgetInstanceIntent(activation.authorityRouteFence());
+                            }
+                        });
     }
 
     CompletionStage<Void> discardInstanceSpotActivation(ZLinkInstanceSpotActivation activation) {

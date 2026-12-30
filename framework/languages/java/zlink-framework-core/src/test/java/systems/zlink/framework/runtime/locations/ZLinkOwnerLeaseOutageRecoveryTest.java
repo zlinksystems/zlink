@@ -1024,6 +1024,117 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     }
 
     /**
+     * Location runtime §5.1: recreating a User Spot with the same ID succeeds even while the
+     * discarded Spot's own message handler callback is still blocked.
+     */
+    @Test
+    void sameIdUserSpotRecreatesWhileSpotMessageHandlerBlocks() throws Exception {
+        String roomId = RetainedHost.ROOM;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            f.create(roomId);
+            var oldRoom = f.authorityOf(roomId);
+
+            var handling = f.holdNext(f.state.handling);
+            var running = f.start(roomId, CompletableFuture.completedFuture(null));
+            try {
+                get(handling.started());
+                var ended = f.locations.currentOwnerToken();
+                f.endLease();
+                var withCleanup = f.locations.renewOwnerLeaseOnce().toCompletableFuture();
+                RetainedHost.awaitCondition(
+                        "no lease was taken after the lost one",
+                        () ->
+                                f.locations.isOwnerAdmissionOpen()
+                                        && !f.locations.currentOwnerToken().equals(ended));
+                RetainedHost.awaitCondition(
+                        "local discard did not detach while Spot message handler was blocked",
+                        () -> f.locations.localGenerationCount() == 0);
+                assertFalse(withCleanup.isDone());
+
+                if (get(f.provider.read(RetainedHost.key(roomId), () -> false))
+                        instanceof ZLinkAuthoritySnapshot snapshot) {
+                    assertTrue(
+                            get(
+                                    f.provider.cleanupDiscarded(
+                                            RetainedHost.key(roomId),
+                                            snapshot,
+                                            f.locations.currentOwnerToken(),
+                                            () -> false)),
+                            () -> f.describe(roomId));
+                }
+                get(f.roomTarget(Long.MAX_VALUE));
+                assertTrue(f.authorityOf(roomId).objectGeneration() > oldRoom.objectGeneration());
+                assertEquals(
+                        1, get(f.start(roomId, CompletableFuture.completedFuture(null))).handled());
+                assertFalse(withCleanup.isDone());
+
+                handling.release().complete(null);
+                get(running.handle((reply, failure) -> null));
+                assertTrue(get(withCleanup), f.locations::lastError);
+                assertEquals(
+                        2, get(f.start(roomId, CompletableFuture.completedFuture(null))).handled());
+            } finally {
+                handling.release().complete(null);
+            }
+        }
+    }
+
+    /**
+     * Location runtime §5.1: recreating a User Spot with the same ID succeeds even while the
+     * discarded Spot's own timer handler callback is still blocked.
+     */
+    @Test
+    void sameIdUserSpotRecreatesWhileSpotTimerHandlerBlocks() throws Exception {
+        String roomId = RetainedHost.ROOM;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            f.state.enableRoomTimer = true;
+            var timerHandling = f.holdNext(f.state.timerHandling);
+            try {
+                f.create(roomId);
+                var oldRoom = f.authorityOf(roomId);
+                get(timerHandling.started());
+
+                var ended = f.locations.currentOwnerToken();
+                f.endLease();
+                var withCleanup = f.locations.renewOwnerLeaseOnce().toCompletableFuture();
+                RetainedHost.awaitCondition(
+                        "no lease was taken after the lost one",
+                        () ->
+                                f.locations.isOwnerAdmissionOpen()
+                                        && !f.locations.currentOwnerToken().equals(ended));
+                RetainedHost.awaitCondition(
+                        "local discard did not detach while Spot timer handler was blocked",
+                        () -> f.locations.localGenerationCount() == 0);
+                assertFalse(withCleanup.isDone());
+
+                if (get(f.provider.read(RetainedHost.key(roomId), () -> false))
+                        instanceof ZLinkAuthoritySnapshot snapshot) {
+                    assertTrue(
+                            get(
+                                    f.provider.cleanupDiscarded(
+                                            RetainedHost.key(roomId),
+                                            snapshot,
+                                            f.locations.currentOwnerToken(),
+                                            () -> false)),
+                            () -> f.describe(roomId));
+                }
+                get(f.roomTarget(Long.MAX_VALUE));
+                assertTrue(f.authorityOf(roomId).objectGeneration() > oldRoom.objectGeneration());
+                assertEquals(
+                        1, get(f.start(roomId, CompletableFuture.completedFuture(null))).handled());
+                assertFalse(withCleanup.isDone());
+
+                timerHandling.release().complete(null);
+                assertTrue(get(withCleanup), f.locations::lastError);
+                assertEquals(
+                        2, get(f.start(roomId, CompletableFuture.completedFuture(null))).handled());
+            } finally {
+                timerHandling.release().complete(null);
+            }
+        }
+    }
+
+    /**
      * A Join already in flight on a User Spot's lane that commits after the initial member discard
      * pass must still be discarded by the post-drain discardLocalMembers pass.
      */
@@ -2347,6 +2458,9 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 new java.util.concurrent.atomic.AtomicReference<>();
         final java.util.concurrent.atomic.AtomicReference<HeldAnswer> handling =
                 new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<HeldAnswer> timerHandling =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        volatile boolean enableRoomTimer;
         final java.util.concurrent.atomic.AtomicReference<HeldAnswer> joining =
                 new java.util.concurrent.atomic.AtomicReference<>();
         final AtomicInteger roomFactories = new AtomicInteger();
@@ -2509,6 +2623,15 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
         @Override
         public CompletionStage<Void> onInitialize() {
+            if (state.enableRoomTimer) {
+                return context.addTimer(
+                                "room-tick",
+                                Duration.ofMillis(10),
+                                RetainedRoomTick.class,
+                                new ZLinkTimerOptions(
+                                        ZLinkTimerOverrunPolicy.SKIP_LATE_TICKS, 1, false))
+                        .thenCompose(ignored -> state.initialize());
+            }
             return state.initialize();
         }
 
@@ -2533,6 +2656,12 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         public CompletionStage<Void> onClosing(ZLinkSpotClosingContext closing) {
             state.closingStarted.complete(null);
             return state.closing == null ? CompletableFuture.completedFuture(null) : state.closing;
+        }
+    }
+
+    public static final class RetainedRoomTick {
+        public CompletionStage<Void> handle(RetainedRoom spot, ZLinkTimerTick tick) {
+            return RetainedState.step(spot.state.timerHandling);
         }
     }
 

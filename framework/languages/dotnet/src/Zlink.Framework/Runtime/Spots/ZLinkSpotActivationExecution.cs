@@ -133,7 +133,20 @@ internal abstract partial class ZLinkSpotActivation
     // its lifecycle item; finalization runs it when no Close did. A release that
     // failed is not complete: finalization retries it and skips the ones
     // already released (spec §7 step 3).
-    internal async Task<AggregateException?> ReleaseLocalResourcesAsync()
+    internal Task<AggregateException?> ReleaseLocalResourcesAsync() =>
+        ReleaseLocalResourcesSerializedAsync(AllLocalResourcesMask);
+
+    internal async ValueTask DetachNativeSpotForDiscardAsync()
+    {
+        if (
+            await ReleaseLocalResourcesSerializedAsync(1 << (int)LocalResourceKind.NativeSpot)
+                .ConfigureAwait(false) is
+            { } failure
+        )
+            throw failure;
+    }
+
+    private async Task<AggregateException?> ReleaseLocalResourcesSerializedAsync(int targetMask)
     {
         var release = await _lane
             .RunAsync(() =>
@@ -141,7 +154,7 @@ internal abstract partial class ZLinkSpotActivation
                 using (ExecutionContext.SuppressFlow())
                     return _localResourceRelease = _localResourceRelease
                         .ContinueWith(
-                            _ => ReleaseRemainingLocalResourcesAsync(),
+                            _ => ReleaseRemainingLocalResourcesAsync(targetMask),
                             CancellationToken.None,
                             TaskContinuationOptions.None,
                             TaskScheduler.Default
@@ -152,45 +165,14 @@ internal abstract partial class ZLinkSpotActivation
         return await release.ConfigureAwait(false);
     }
 
-    internal async ValueTask DetachNativeSpotForDiscardAsync()
+    private enum LocalResourceKind
     {
-        const int nativeSpotBit = 1 << 3;
-        var release = await _lane
-            .RunAsync(() =>
-            {
-                using (ExecutionContext.SuppressFlow())
-                    return _localResourceRelease = _localResourceRelease
-                        .ContinueWith(
-                            async _ =>
-                            {
-                                if (
-                                    (Volatile.Read(ref _releasedLocalResources) & nativeSpotBit)
-                                    != 0
-                                )
-                                    return null;
-                                try
-                                {
-                                    await NativeSpot.DisposeAsync().ConfigureAwait(false);
-                                    Volatile.Write(
-                                        ref _releasedLocalResources,
-                                        _releasedLocalResources | nativeSpotBit
-                                    );
-                                    return null;
-                                }
-                                catch (Exception exception)
-                                {
-                                    return new AggregateException(exception);
-                                }
-                            },
-                            CancellationToken.None,
-                            TaskContinuationOptions.None,
-                            TaskScheduler.Default
-                        )
-                        .Unwrap();
-            })
-            .ConfigureAwait(false);
-        if (await release.ConfigureAwait(false) is { } failure)
-            throw failure;
+        FollowRoutesAndSubscriptions = 0,
+        Timers = 1,
+        Outbound = 2,
+        NativeSpot = 3,
+        HandlerInstances = 4,
+        Scope = 5,
     }
 
     // Releases not yet completed; runs serialized by _localResourceRelease.
@@ -199,33 +181,40 @@ internal abstract partial class ZLinkSpotActivation
         - BitOperations.PopCount((uint)Volatile.Read(ref _releasedLocalResources));
 
     private const int LocalResourceCount = 6;
+    private const int AllLocalResourcesMask = (1 << LocalResourceCount) - 1;
 
-    private async Task<AggregateException?> ReleaseRemainingLocalResourcesAsync()
+    private async Task<AggregateException?> ReleaseRemainingLocalResourcesAsync(int targetMask)
     {
-        Func<ValueTask>[] releases =
+        (LocalResourceKind Kind, Func<ValueTask> Release)[] releases =
         [
-            async () =>
-            {
-                await DisposePendingMessageFollowRoutesAsync().ConfigureAwait(false);
-                await _dispatcher
-                    .DiscardSubscriptionsAsync(CancellationToken.None)
-                    .ConfigureAwait(false);
-            },
-            _timers.DisposeAsync,
-            _outbound.DisposeAsync,
-            NativeSpot.DisposeAsync,
-            _handlerInstances.DisposeAsync,
-            _scope.DisposeAsync,
+            (
+                LocalResourceKind.FollowRoutesAndSubscriptions,
+                async () =>
+                {
+                    await DisposePendingMessageFollowRoutesAsync().ConfigureAwait(false);
+                    await _dispatcher
+                        .DiscardSubscriptionsAsync(CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+            ),
+            (LocalResourceKind.Timers, _timers.DisposeAsync),
+            (LocalResourceKind.Outbound, _outbound.DisposeAsync),
+            (LocalResourceKind.NativeSpot, NativeSpot.DisposeAsync),
+            (LocalResourceKind.HandlerInstances, _handlerInstances.DisposeAsync),
+            (LocalResourceKind.Scope, _scope.DisposeAsync),
         ];
         List<Exception>? failures = null;
-        for (var index = 0; index < LocalResourceCount; index++)
+        for (var index = 0; index < releases.Length; index++)
         {
-            var released = 1 << index;
+            var (kind, release) = releases[index];
+            var released = 1 << (int)kind;
+            if ((targetMask & released) == 0)
+                continue;
             if ((Volatile.Read(ref _releasedLocalResources) & released) != 0)
                 continue;
             try
             {
-                await releases[index]().ConfigureAwait(false);
+                await release().ConfigureAwait(false);
                 Volatile.Write(ref _releasedLocalResources, _releasedLocalResources | released);
             }
             catch (Exception exception)

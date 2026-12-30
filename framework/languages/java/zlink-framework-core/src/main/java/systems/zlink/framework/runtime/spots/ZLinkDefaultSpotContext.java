@@ -743,6 +743,15 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         handlerInstances.close();
     }
 
+    private CompletionStage<Void> pendingTimerClose;
+
+    private synchronized CompletionStage<Void> startTimerClosingAsync() {
+        if (pendingTimerClose == null) {
+            pendingTimerClose = closeTimerRegistrationsAsync();
+        }
+        return pendingTimerClose;
+    }
+
     CompletionStage<Void> detachResourcesAsync() {
         if (execution != null) execution.close();
         Throwable backendFailure = null;
@@ -750,21 +759,30 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
             backendSpot.close();
         } catch (Throwable failure) {
             backendFailure = failure;
+        } finally {
+            // Start timer shutdown without waiting for active timer handlers (§5.1).
+            startTimerClosingAsync();
         }
-        Throwable firstFailure = backendFailure;
-        return SpotActivationBase.finishCleanup(firstFailure, closeTimerRegistrationsAsync());
+        return backendFailure == null
+                ? CompletableFuture.completedFuture(null)
+                : CompletableFuture.failedFuture(backendFailure);
     }
 
     CompletionStage<Void> closeSerialsAsync() {
-        Throwable handlerFailure = null;
-        try {
-            closeHandlerInstances();
-        } catch (Throwable failure) {
-            handlerFailure = failure;
-        }
-        Throwable firstFailure = handlerFailure;
-        return SpotActivationBase.finishCleanup(
-                        firstFailure, serials.discardActivationPreparation())
+        return startTimerClosingAsync()
+                .handle(
+                        (ignored, timerFailure) -> {
+                            Throwable firstFailure = timerFailure;
+                            try {
+                                closeHandlerInstances();
+                            } catch (Throwable handlerFailure) {
+                                if (firstFailure == null) firstFailure = handlerFailure;
+                                else firstFailure.addSuppressed(handlerFailure);
+                            }
+                            return SpotActivationBase.finishCleanup(
+                                    firstFailure, serials.discardActivationPreparation());
+                        })
+                .thenCompose(stage -> stage)
                 .handle(
                         (ignored, failure) ->
                                 SpotActivationBase.finishCleanup(failure, serials.closeAsync()))
@@ -772,10 +790,24 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     }
 
     CompletionStage<Void> closeResourcesAsync() {
-        return detachResourcesAsync()
+        if (execution != null) execution.close();
+        return startTimerClosingAsync()
+                .whenComplete(
+                        (ignored, failure) -> {
+                            try {
+                                closeHandlerInstances();
+                            } finally {
+                                backendSpot.close();
+                            }
+                        })
                 .handle(
                         (ignored, failure) ->
-                                SpotActivationBase.finishCleanup(failure, closeSerialsAsync()))
+                                SpotActivationBase.finishCleanup(
+                                        failure, serials.discardActivationPreparation()))
+                .thenCompose(stage -> stage)
+                .handle(
+                        (ignored, failure) ->
+                                SpotActivationBase.finishCleanup(failure, serials.closeAsync()))
                 .thenCompose(stage -> stage);
     }
 
