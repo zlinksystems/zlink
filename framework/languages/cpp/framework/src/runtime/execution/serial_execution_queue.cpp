@@ -3885,16 +3885,35 @@ bool serial_execution_queue_t::resume_suspended_owned (
     std::unique_lock lock (_mutex, std::defer_lock);
     if (!owns_shared_gate ())
         lock.lock ();
+    // A released segment already owes its FIFO position to completion. The
+    // scheduler posts a fresh resume turn when we decline that position.
+    if (turn->released ())
+        return false;
+    const auto append = [&] (async_work_t &slot) {
+        // A retained lifecycle turn can itself be running shutdown. Only
+        // post_resume reports rejection of a new turn to the waiting task.
+        if (!slot) {
+            slot = [next = std::move (work)] (auto) { next (); };
+            return;
+        }
+        slot = [this, earlier = std::move (slot), next = std::move (work)] (auto) {
+            try {
+                earlier ({});
+            }
+            catch (...) {
+                report_deferred_error ("lifecycle resume", std::current_exception ());
+            }
+            next ();
+        };
+    };
     if (_suspended_lifecycle && _suspended_lifecycle->turn == turn) {
-        _suspended_lifecycle->work = [work = std::move (work)] (auto) mutable { work (); };
+        append (_suspended_lifecycle->work);
         (void) schedule_drain_locked ({});
         return true;
     }
     if (_active_lane == serial_work_lane_t::lifecycle && current_turn_locked ()
-        && current_turn_locked ()->turn == turn && !turn->released ()) {
-        current_turn_locked ()->ready_continuation = [work = std::move (work)] (auto) mutable {
-            work ();
-        };
+        && current_turn_locked ()->turn == turn) {
+        append (current_turn_locked ()->ready_continuation);
         return true;
     }
     return false;
@@ -3910,11 +3929,31 @@ void serial_execution_queue_t::complete_turn (
         std::unique_lock lock (_mutex, std::defer_lock);
         if (!owns_shared_gate ())
             lock.lock ();
+        // Work accepted before release still belongs to this segment. Run
+        // it outside the queue lock before retiring the segment.
+        const auto finish_after = [&] (async_work_t &pending) {
+            if (pending)
+                completion = [this, turn, work = std::move (pending),
+                              finish = std::move (completion)] {
+                    try {
+                        detail::serial_turn_scope_t scope (turn);
+                        work ({});
+                    }
+                    catch (...) {
+                        report_deferred_error ("lifecycle resume", std::current_exception ());
+                    }
+                    if (finish)
+                        finish ();
+                };
+        };
         if (_suspended_lifecycle && _suspended_lifecycle->turn == turn) {
+            finish_after (_suspended_lifecycle->work);
             _suspended_lifecycle->suspended_completion = std::move (completion);
             (void) schedule_drain_locked ({});
             return;
         }
+        if (auto *active = current_turn_locked (); active && active->turn == turn)
+            finish_after (active->ready_continuation);
     }
     if (_spot_gate) {
         try {
