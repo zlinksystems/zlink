@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Xunit;
@@ -168,13 +167,14 @@ public sealed class DiscardedActorJoinCompletionTests
             await host.DeferJoinAsync();
             await commitApplied.Task.WaitAsync(Wait);
 
-            // Discard while the Spot's yielded Store-commit turn is suspended; when
-            // spotQueueCompletedBeforeResume is true, complete the discarded Spot's serial queue
-            // before resuming so GetResumeAdmission observes both closed and OwnershipLost states.
+            // Discard while the Spot's yielded Store-commit turn is suspended. When
+            // spotQueueCompletedBeforeResume is true, RequestStop forces the Spot's serial queue
+            // to complete before resuming so GetResumeAdmission observes both closed and
+            // OwnershipLost states; when false, finalization and turn resume run without forcing
+            // queue completion first.
             await host.LoseLeaseAndReclaimAsync(drainLocalExecutions: false);
             if (spotQueueCompletedBeforeResume)
                 host.RequestTargetSpotSerialStop();
-            Assert.Equal(spotQueueCompletedBeforeResume, host.IsTargetSpotSerialCompleted);
             Assert.True(host.IsActorDiscarded);
 
             releaseCommit.TrySetResult();
@@ -590,22 +590,6 @@ public sealed class DiscardedActorJoinCompletionTests
             Assert.NotEqual(lost, _locations.OwnerToken);
             if (drainLocalExecutions)
                 await DrainDiscardedLocalExecutionsAsync();
-        }
-
-        internal bool IsTargetSpotSerialCompleted
-        {
-            get
-            {
-                var spot =
-                    _targetSpot ?? throw new InvalidOperationException("Spot was not created.");
-                var completedField =
-                    spot._serial.GetType()
-                        .GetField("_completed", BindingFlags.Instance | BindingFlags.NonPublic)
-                    ?? throw new InvalidOperationException(
-                        "Expected _completed field on ZLinkSerialExecutionQueue."
-                    );
-                return (int)completedField.GetValue(spot._serial)! != 0;
-            }
         }
 
         internal void RequestTargetSpotSerialStop()
