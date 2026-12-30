@@ -3096,9 +3096,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const current = await (signal === undefined ? read : raceAbort(read, signal));
     signal?.throwIfAborted();
     const activeStage =
-      exemptRelocationId !== undefined
-        ? this.activeActorJoinFinalizations.get(actorId)
-        : undefined;
+      exemptRelocationId !== undefined ? this.activeActorJoinFinalizations.get(actorId) : undefined;
     const skipStage =
       exemptRelocationId !== undefined &&
       activeStage?.staging.envelope.aggregateId === exemptRelocationId
