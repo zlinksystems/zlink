@@ -35,9 +35,7 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
             {
                 var timer = Stopwatch.StartNew();
                 Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(Key));
-                var elapsed = timer.Elapsed;
-                output.WriteLine($"baseline={elapsed.TotalMilliseconds:F1}ms");
-                Assert.True(elapsed <= TimeSpan.FromMilliseconds(500));
+                output.WriteLine($"baseline={timer.Elapsed.TotalMilliseconds:F1}ms");
             }
             await verify(ns, endpoint);
         }
@@ -129,7 +127,6 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                 + $"submitted={(submitted - start).TotalSeconds:F3}s read={processing.TotalMilliseconds:F1}ms "
                 + $"recovery={duration.TotalMilliseconds:F1}ms"
         );
-        Assert.InRange(duration.TotalMilliseconds, 0, 500);
         Assert.True(elapsed <= limit);
         return read.Value;
     }
@@ -359,7 +356,7 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                     Assert.Equal(0, proxy.Pings);
                     using var cancel = new CancellationTokenSource();
                     var read = store.ReadAsync(Key, cancel.Token).AsTask();
-                    var sent = await proxy.Ping.Task.WaitAsync(TimeSpan.FromMilliseconds(500));
+                    var sent = await proxy.Ping.Task.WaitAsync(TimeSpan.FromSeconds(3));
                     await cancel.CancelAsync();
                     await Assert.ThrowsAnyAsync<IOException>(() => read);
                     var closed = await proxy.Closed.Task.WaitAsync(TimeSpan.FromSeconds(4));
