@@ -22,8 +22,6 @@ internal sealed class ZLinkRouteMeshRuntimeService
         IAsyncDisposable,
         IDisposable
 {
-    private static readonly TimeSpan DescriptorPollInterval = TimeSpan.FromMilliseconds(100);
-
     // The public RouteMesh stream projects topology changes, not per-message
     // operations. RawMeshMonitor is FIFO, so subscribing to data-plane events
     // can otherwise leave a peer transition behind unrelated message traffic.
@@ -657,7 +655,12 @@ internal sealed class ZLinkRouteMeshRuntimeService
 
                         if (_owner._locationQuery is not null && descriptorDue is null)
                         {
-                            descriptorDue = Task.Delay(DescriptorPollInterval, cancellationToken);
+                            var registration = _owner._runtime.Registration;
+                            descriptorDue = Task.Delay(
+                                registration.Locations.Options.PollingInterval,
+                                registration.TimeProvider,
+                                cancellationToken
+                            );
                             await PublishDescriptorChangesAsync(sourceRid, cancellationToken)
                                 .ConfigureAwait(false);
                         }

@@ -7,6 +7,7 @@ using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Handlers;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
@@ -2531,6 +2532,97 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
         );
     }
 
+    [Fact]
+    public async Task LocationPollingInterval()
+    {
+        var clock = new ControllableTimeProvider();
+        var interval = TimeSpan.FromMilliseconds(700);
+        await using var fixture = await RuntimeFixture.StartAsync(
+            ZLinkMeshNodeObjectRole.Server,
+            pollingInterval: interval,
+            clock: clock
+        );
+        var query = new ControlledDescriptorQuery();
+        await using var monitoring = fixture.CreateMonitoring(query);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var armed = clock.WaitForNextTimerAsync(interval);
+        _ = monitoring.GetStatus(RuntimeFixture.MeshName);
+        await query.FirstQueryStarted.Task.WaitAsync(timeout.Token);
+        Assert.True(armed.IsCompleted);
+        query.InitialPage.SetResult(new([], null));
+        clock.Advance(interval - TimeSpan.FromMilliseconds(1));
+        _ = monitoring.GetStatus(RuntimeFixture.MeshName);
+        Assert.False(query.NextQueryStarted.Task.IsCompleted);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await query.NextQueryStarted.Task.WaitAsync(timeout.Token);
+    }
+
+    [Fact]
+    public async Task LocationPollingIntervalSharedObservation()
+    {
+        await using var fixture = await RuntimeFixture.StartAsync(
+            ZLinkMeshNodeObjectRole.Server,
+            pollingInterval: TimeSpan.FromSeconds(30)
+        );
+        var local = Assert.Single(
+            (await fixture.Store.ListMeshNodesAsync(RuntimeFixture.MeshName, default)).Items
+        );
+        var stale = local with
+        {
+            Rid = RoutingId.From("stale"),
+            LeaseGeneration = local.LeaseGeneration + 1,
+        };
+        var peer = local with { Rid = RoutingId.From("peer") };
+        var store = new MonitoringStore([stale, peer, local]);
+        var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.FromMilliseconds(700) };
+        var tracker = new ZLinkOwnerLeaseTracker(fixture.Store, options);
+        var resolvers = new ZLinkStoreLocationResolvers(store, tracker, options: options);
+        var query = new ZLinkLocationRuntimeQueryService(
+            options,
+            store,
+            [RuntimeFixture.MeshName],
+            tracker,
+            new ZLinkLocationRuntime(options, fixture.Store)
+        );
+        var status = new ZLinkLocationRuntimeQueryService.MeshStatusQuery(
+            query,
+            fixture.AutoConnect,
+            resolvers
+        );
+        var initial = await status.ListMeshNodeDescriptorsAsync(RuntimeFixture.MeshName);
+        Assert.Empty(initial.Items);
+        Assert.Equal(0, store.Reads);
+        var clock = new ControllableTimeProvider();
+        for (var tick = 0; tick <= 14; ++tick)
+        {
+            if (clock.GetElapsedTime(0).Ticks % options.PollingInterval.Ticks == 0)
+                await resolvers.ListLiveMeshNodesAsync(RuntimeFixture.MeshName);
+            var observed = await status.ListMeshNodeDescriptorsAsync(RuntimeFixture.MeshName);
+            Assert.Equal(new[] { peer, local }, observed.Items);
+            Assert.Equal(1 + tick / 7, store.Reads);
+            clock.Advance(TimeSpan.FromMilliseconds(100));
+        }
+        var standalone = await status.ListMeshNodeDescriptorsAsync("standalone");
+        Assert.Equal(new[] { peer, local }, standalone.Items);
+        Assert.Equal(4, store.Reads);
+    }
+
+    private sealed class MonitoringStore(ZLinkMeshNodeDescriptor[] rows)
+        : ZLinkLocationStoreTestDouble
+    {
+        internal int Reads { get; private set; }
+
+        public override ValueTask<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> ListMeshNodesAsync(
+            string meshName,
+            ZLinkPageRequest page,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Reads++;
+            return ValueTask.FromResult(new ZLinkLocationPage<ZLinkMeshNodeDescriptor>(rows, null));
+        }
+    }
+
     private sealed class ControlledDescriptorQuery : IZLinkLocationDescriptorQuery
     {
         internal TaskCompletionSource FirstQueryStarted { get; } =
@@ -2649,6 +2741,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             int channelWeight = 100,
             RoutingId? routingId = null,
             TimeSpan? pollingInterval = null,
+            TimeProvider? clock = null,
             Action<IZLinkMeshObjectServerBuilder>? configureObjects = null,
             IZLinkLocationStore? locationStore = null,
             Action<IServiceCollection>? configureServices = null,
@@ -2660,6 +2753,8 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             configureServices?.Invoke(services);
             services.AddZLinkFramework(options =>
             {
+                if (clock is not null)
+                    options.UseTestTimeProvider(clock);
                 if (locationStore is null)
                     options.UseTestLocationStore();
                 else

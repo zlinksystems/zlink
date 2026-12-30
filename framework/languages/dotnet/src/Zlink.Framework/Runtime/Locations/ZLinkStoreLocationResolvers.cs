@@ -228,6 +228,20 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         return live;
     }
 
+    // RouteMesh status uses every live row, before placement or peer selection.
+    internal async ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ObservedMeshNodesAsync(
+        string meshName,
+        CancellationToken cancellationToken
+    ) =>
+        await _lane
+            .RunAsync(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return _meshObservations.GetValueOrDefault(meshName)?.Nodes
+                    ?? Array.Empty<ZLinkMeshNodeDescriptor>();
+            })
+            .ConfigureAwait(false);
+
     internal async ValueTask<ZLinkMeshNodeDescriptor?> SelectPlacementAsync(
         string meshName,
         ZLinkPlacementObjectKind kind,
