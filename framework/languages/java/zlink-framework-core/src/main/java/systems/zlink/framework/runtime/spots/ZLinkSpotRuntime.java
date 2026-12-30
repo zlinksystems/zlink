@@ -5440,11 +5440,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             String source,
             boolean joining,
             Supplier<UUID> joiningRelocationId,
-            CompletableFuture<Void> committed) {
-        UUID activeRelocationId() {
-            return joiningRelocationId == null ? null : joiningRelocationId.get();
-        }
-    }
+            CompletableFuture<Void> committed) {}
 
     @SuppressWarnings({"rawtypes", "unchecked"})
     private CompletionStage<ZLinkSpotActorJoinResult> joinLocalActor(
@@ -5550,7 +5546,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                             deadlineNanos,
                                                             leave == null
                                                                     ? null
-                                                                    : leave.activeRelocationId());
+                                                                    : leave.joiningRelocationId());
                                         }
                                         return ZLinkSerialExecutionQueue.yieldCurrent(commit)
                                                 .thenCompose(

@@ -234,7 +234,7 @@ final class ZLinkActorLocationCoordinator {
             String entrySpotId,
             long entrySpotGeneration,
             systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation cancellation,
-            java.util.UUID exemptRelocationId) {
+            java.util.function.Supplier<java.util.UUID> exemptRelocationId) {
         if (lifecycle == null) {
             return CompletableFuture.completedFuture(null);
         }

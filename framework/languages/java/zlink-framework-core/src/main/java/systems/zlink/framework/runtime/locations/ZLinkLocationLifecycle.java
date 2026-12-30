@@ -280,7 +280,7 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
             String entrySpotId,
             long entrySpotGeneration,
             ZLinkStoreCancellation cancellation,
-            java.util.UUID exemptRelocationId) {
+            java.util.function.Supplier<java.util.UUID> exemptRelocationId) {
         ActorRef actorRef = actors.get(actorId);
         String actorKey = ZLinkAuthorityKeyCodec.actor(actorId);
         return CompletableFuture.completedFuture(null)
@@ -302,7 +302,7 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
                                     actorType,
                                     actorId,
                                     nodeRid,
-                                    exemptRelocationId);
+                                    exemptRelocationId == null ? null : exemptRelocationId.get());
                             return commitActorMembership(
                                     actorKey,
                                     snapshot,

@@ -2570,7 +2570,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             String entrySpotId,
             long entrySpotGeneration,
             long deadlineNanos,
-            java.util.UUID exemptRelocationId) {
+            java.util.function.Supplier<java.util.UUID> exemptRelocationId) {
         DefaultActorContext context = requireContext(actor);
         String actorType = actorRegistry.actorType(actor.context().actorId());
         CompletionStage<Void> ownership =

@@ -225,7 +225,7 @@ export class ZLinkActorLocationClaims {
     spotKind: ZLinkSpotKind.Entry | ZLinkSpotKind.User,
     ownerNodeGeneration: bigint,
     signal?: AbortSignal,
-    exemptRelocationId?: string
+    exemptRelocationId?: () => string | undefined
   ): Promise<void> {
     const actorId = actorRef.actorId;
     const store = this.authorityStore;
@@ -252,7 +252,7 @@ export class ZLinkActorLocationClaims {
     if (
       current.relocation !== undefined &&
       hasReachedAuthorityRelocationPhase(current.relocation, 'committed') &&
-      current.relocation.relocationId !== exemptRelocationId
+      current.relocation.relocationId !== exemptRelocationId?.()
     ) {
       throw new ZLinkFrameworkException(
         ZLinkFrameworkErrorKind.Unavailable,

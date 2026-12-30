@@ -223,16 +223,21 @@ export class ZLinkLocalNativeActorJoin {
     leave?: ZLinkActorLeave
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     const meshName = runtimeActorMeshName(actor, state, target.routerChannelId);
-    const activeExemptRelocationId = () =>
-      leave?.insideJoin?.()
-        ? this.options.actorJoinRelocation?.activeJoinedActorRelocationId?.(actor.context.actorId)
+    const activeExemptRelocationId =
+      leave?.insideJoin !== undefined
+        ? () =>
+            leave.insideJoin!()
+              ? this.options.actorJoinRelocation?.activeJoinedActorRelocationId?.(
+                  actor.context.actorId
+                )
+              : undefined
         : undefined;
     // The previous relocation's target flow may still write this Actor's authority row and
     // location (Relocation Flow §9); commit only after it ends, as a cross-node Join does.
     await this.options.actorJoinRelocation?.awaitPreviousActorRelocation?.(
       actor.context.actorId,
       signal,
-      activeExemptRelocationId()
+      activeExemptRelocationId?.()
     );
     // The preceding relocation may have changed the source.
     leave?.ensureSource();
@@ -268,7 +273,7 @@ export class ZLinkLocalNativeActorJoin {
         target.spotKind === ZLinkSpotKind.Entry ? ZLinkSpotKind.Entry : ZLinkSpotKind.User,
         node.status().lifecycleGeneration,
         signal,
-        activeExemptRelocationId()
+        activeExemptRelocationId
       );
       const committedActor = node.restoreActorAuthority!(
         actor.context.actorId,
