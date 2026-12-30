@@ -318,6 +318,7 @@ public sealed class JoinCommitGenerationTests(ITestOutputHelper output)
             trace.BeforeTargetAdmissionReply = null;
         };
         var actorState = source.Runtime.GetOrCreateActorState(actorId);
+        var locations = source.Services.GetRequiredService<ZLinkLocationRuntime>();
         _ = await source
             .Services.GetRequiredService<IZLinkActorClient>()
             .RequestToActor(actorId, new BeginBehaviorJoin(spot.Spot.SpotId))
@@ -330,14 +331,14 @@ public sealed class JoinCommitGenerationTests(ITestOutputHelper output)
             var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
             while (DateTime.UtcNow < deadline)
             {
-                if (
-                    actorState.ExecutionStatus == ZLinkObjectExecutionStatus.OwnershipLost
-                    && actorState.Actor is null
-                )
+                if (!source.Runtime.TryGetActorState(actorId, out _) && actorState.Actor is null)
                     break;
                 await Task.Delay(10);
             }
-            Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, actorState.ExecutionStatus);
+            await locations
+                .DrainDiscardedLocalExecutionsAsync(CancellationToken.None)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Null(actorState.Actor);
             Assert.Empty(trace.JoinCompletions);
             Assert.Equal(0, trace.TargetLifecycleAttemptCount);

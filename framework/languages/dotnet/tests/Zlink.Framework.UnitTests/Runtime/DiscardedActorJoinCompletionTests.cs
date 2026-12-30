@@ -45,11 +45,14 @@ public sealed class DiscardedActorJoinCompletionTests
         JoinOutcome outcome
     )
     {
-        // Keep the target Spot on a separate host for Rejected and Failed so losing the Actor
-        // host's owner lease does not cancel the target Spot's OnActorJoinAsync turn before it
-        // produces Rejected or InternalFailure.
+        // Keep the target Spot on a separate host for Rejected, Failed, and Canceled so losing
+        // the Actor host's owner lease does not race with canceling the target Spot's
+        // OnActorJoinAsync turn before it produces its outcome.
         await using var host = await DiscardedJoinHost.StartAsync(
-            remoteSpot: outcome is JoinOutcome.Rejected or JoinOutcome.Failed
+            remoteSpot: outcome
+                is JoinOutcome.Rejected
+                    or JoinOutcome.Failed
+                    or JoinOutcome.Canceled
         );
         await host.CreateSpotAsync();
 
@@ -116,8 +119,12 @@ public sealed class DiscardedActorJoinCompletionTests
         }
     }
 
-    [Fact]
-    public async Task Discard_after_store_commit_before_turn_resume_omits_callback_and_releases_barrier()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Discard_after_store_commit_before_turn_resume_omits_callback_and_releases_barrier(
+        bool spotQueueCompletedBeforeResume
+    )
     {
         await using var host = await DiscardedJoinHost.StartAsync();
         await host.CreateSpotAsync();
@@ -144,10 +151,12 @@ public sealed class DiscardedActorJoinCompletionTests
             await host.DeferJoinAsync();
             await commitApplied.Task.WaitAsync(Wait);
 
-            // Discard while the Spot's yielded Store-commit turn is suspended; resuming that turn
-            // fails with OwnershipLost before OnJoinedActorAsync can start, and the deferred Join
-            // omits OnJoinCompletedAsync and releases its barrier.
+            // Discard while the Spot's yielded Store-commit turn is suspended; when
+            // spotQueueCompletedBeforeResume is true, complete the discarded Spot's serial queue
+            // before resuming so GetResumeAdmission observes both closed and OwnershipLost states.
             await host.LoseLeaseAndReclaimAsync(drainLocalExecutions: false);
+            if (spotQueueCompletedBeforeResume)
+                host.RequestTargetSpotSerialStop();
             Assert.True(host.IsActorDiscarded);
 
             releaseCommit.TrySetResult();
@@ -325,6 +334,7 @@ public sealed class DiscardedActorJoinCompletionTests
         private readonly ZLinkLocationRuntime _locations;
         private readonly ActivityListener _flowListener;
         private ActorRef _actorRef;
+        private ZLinkSpotActivation? _targetSpot;
         private Task? _stopTask;
 
         private DiscardedJoinHost(
@@ -481,6 +491,10 @@ public sealed class DiscardedActorJoinCompletionTests
                 .InMesh(Mesh)
                 .Async();
             Assert.Equal(ZLinkSpotCreateState.Created, created.State);
+            _targetSpot = targetApp
+                .Services.GetRequiredService<ZLinkFrameworkRuntime>()
+                .GetSpotNodeRuntime(Mesh)
+                .Spots.Single(spot => spot.SpotId == SpotId);
         }
 
         internal async Task DeferJoinAsync() =>
@@ -535,6 +549,12 @@ public sealed class DiscardedActorJoinCompletionTests
             Assert.NotEqual(lost, _locations.OwnerToken);
             if (drainLocalExecutions)
                 await DrainDiscardedLocalExecutionsAsync();
+        }
+
+        internal void RequestTargetSpotSerialStop()
+        {
+            var spot = _targetSpot ?? throw new InvalidOperationException("Spot was not created.");
+            spot._serial.RequestStop();
         }
 
         internal Task DrainDiscardedLocalExecutionsAsync() =>

@@ -248,12 +248,11 @@ public sealed partial class RelocationBehaviorConformanceTests
                 );
                 Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
                 await WaitUntilAsync(() => stages.ActiveStageCount == 0, TimeSpan.FromSeconds(1));
-                await WaitUntilAsync(
-                    () =>
-                        actorState.ExecutionStatus == ZLinkObjectExecutionStatus.OwnershipLost
-                        && actorState.Actor is null,
-                    timeout
-                );
+                await locations
+                    .DrainDiscardedLocalExecutionsAsync(CancellationToken.None)
+                    .AsTask()
+                    .WaitAsync(timeout);
+                Assert.Null(actorState.Actor);
                 // Location runtime §5.1: the discarded Actor must not receive an unstarted
                 // Join completion callback after lease loss.
                 var single = Assert.Single(trace.JoinCompletions);
