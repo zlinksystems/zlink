@@ -1306,7 +1306,7 @@ test(
       .requestToSpot(room1, new LeaveActor(actorA))
       .timeout(5_000)
       .submit();
-    assert.ok(
+    await until(() =>
       leaveCalls.some((c) => c.host === 'source' && c.spot === 'room' && c.actorId === actorA)
     );
 

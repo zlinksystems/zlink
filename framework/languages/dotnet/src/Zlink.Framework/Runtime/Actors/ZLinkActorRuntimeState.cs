@@ -482,6 +482,9 @@ internal sealed class ZLinkActorRuntimeState(
     public ZLinkActorSerialExecutor.BarrierReservation ReserveDeferredJoinBarrierAfterTarget() =>
         _dispatchMailbox.ReserveBarrier();
 
+    internal ZLinkActorSerialExecutor.BarrierReservation ReserveEntryJoinedBarrier() =>
+        _dispatchMailbox.ReserveBarrier();
+
     internal ZLinkActorSerialExecutor.BarrierReservation ReserveHandoffRestoreBarrier() =>
         _dispatchMailbox.ReserveBarrier();
 

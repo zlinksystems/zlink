@@ -19,7 +19,7 @@ const {
   ZLinkSpotActorMembership
 } = require('../../packages/framework/dist/runtime/spots/spot-actor-membership');
 const {
-  ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME
+  ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY
 } = require('../../packages/framework/dist/internal');
 const streamProtocol = require('../../packages/framework/dist/runtime/streams/protocol');
 const channelProtocol = require('../../packages/framework/dist/runtime/channels/channel-envelope');
@@ -350,7 +350,24 @@ test('Mesh actor ingress routes the concrete Entry Spot RID to Entry Spot actor 
   assert.equal(dispatched, true);
 });
 
-test('spot actor leave rejoins the actor original remote Entry Spot', async () => {
+test('Actor membership §4.1 Entry admission', async () => {
+  const activation = { serial: new framework.ZLinkSpotSerialTurnExecutor() };
+  const membership = new ZLinkSpotActorMembership({
+    resolveActivation: () => activation,
+    entryNodeRid: 'node-a'
+  });
+  const actor = {
+    context: {
+      actorId: 'player-1',
+      spotId: 'room',
+      async [ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY]() { return false; }
+    }
+  };
+  await assert.rejects(membership.leaveActor('room', actor),
+    (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable);
+});
+
+test('an Actor created on another node returns to the current node Entry Spot', async () => {
   const events = [];
   const localNodeRid = zlink.RoutingId.from('play-node-a');
   const remoteEntryNodeRid = zlink.RoutingId.from('play-node-b');
@@ -363,9 +380,8 @@ test('spot actor leave rejoins the actor original remote Entry Spot', async () =
         actorId: 'player-2',
         generation: 1n
       },
-      async [ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME](nodeRid, request) {
+      async [ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY](nodeRid, request) {
         events.push(['join-entry', String(nodeRid), request]);
-        // The remote two-phase source transfer owns the user Spot leave.
         await activation.spot.onLeaveActor(actor);
         activation.commitActorDeparture(actor.context.actorId);
         events.push(['submitted']);
@@ -382,17 +398,13 @@ test('spot actor leave rejoins the actor original remote Entry Spot', async () =
   };
   const membership = new ZLinkSpotActorMembership({
     resolveActivation: () => activation,
-    entryNodeRidProvider: () => localNodeRid,
-    actorTransferRuntime: {
-      clearRoutedActor: (left) => events.push(['clear', left.actorId]),
-      actorEntryNodeRid: () => remoteEntryNodeRid
-    }
+    entryNodeRidProvider: () => localNodeRid
   });
 
   await membership.leaveActor('bingo-room', actor);
 
   assert.deepEqual(events.map((entry) => entry.slice(0, 2)), [
-    ['join-entry', 'play-node-b'],
+    ['join-entry', 'play-node-a'],
     ['leave', 'player-2'],
     ['commit', 'player-2'],
     ['submitted']
@@ -409,7 +421,7 @@ test('spot actor leave completes inside the current owner turn without nested ad
     actorId: 'player-1',
     context: {
       actorId: 'player-1',
-      async [ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME](nodeRid) {
+      async [ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY](nodeRid) {
         events.push(`join-entry:${String(nodeRid)}`);
         events.push('entry-commit', 'entry-joined');
         void membership.notifyActorLeftAfterTransfer('tictactoe-room', actor).then(sourceNotified);
@@ -433,15 +445,7 @@ test('spot actor leave completes inside the current owner turn without nested ad
   };
   const membership = new ZLinkSpotActorMembership({
     resolveActivation: () => activation,
-    entryNodeRid: localNodeRid,
-    actorTransferRuntime: {
-      actorEntryNodeRid() {
-        return localNodeRid;
-      },
-      clearRoutedActor(leftActor) {
-        events.push(`clear:${leftActor.actorId}`);
-      }
-    }
+    entryNodeRid: localNodeRid
   });
 
   await serial.execute(async () => {
@@ -474,7 +478,7 @@ test('spot actor leave yields its current turn while the Entry rejoin is pending
     actorId: 'player-1',
     context: {
       actorId: 'player-1',
-      async [ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME](nodeRid) {
+      async [ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY](nodeRid) {
         events.push(`join-entry:${String(nodeRid)}`);
         return await new Promise(( resolve ) => {
           completeJoin = () => {
@@ -503,15 +507,7 @@ test('spot actor leave yields its current turn while the Entry rejoin is pending
   };
   const membership = new ZLinkSpotActorMembership({
     resolveActivation: () => activation,
-    entryNodeRid: localNodeRid,
-    actorTransferRuntime: {
-      actorEntryNodeRid() {
-        return localNodeRid;
-      },
-      clearRoutedActor(leftActor) {
-        events.push(`clear:${leftActor.actorId}`);
-      }
-    }
+    entryNodeRid: localNodeRid
   });
 
   const leaving = activation.serial.execute(async () => {

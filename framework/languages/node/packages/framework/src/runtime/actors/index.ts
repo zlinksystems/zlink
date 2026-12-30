@@ -54,7 +54,7 @@ import { ZLinkTransferredActorRollbackCoordinator } from './transferred-actor-ro
 const ACTOR_CREATION_RETRY_INTERVAL_MS = 5;
 
 export { DefaultZLinkActorClient, type ZLinkActorClientOptions } from './actor-client';
-export { DefaultZLinkActorContext, ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME } from './actor-context';
+export { DefaultZLinkActorContext, ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY } from './actor-context';
 export { ZLinkActorSerialExecutor } from './actor-mailbox';
 export {
   DEFAULT_MESSAGE_FOLLOW_DURATION_MS,

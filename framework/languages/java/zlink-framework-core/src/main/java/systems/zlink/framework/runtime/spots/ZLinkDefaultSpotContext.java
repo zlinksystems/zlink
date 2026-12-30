@@ -466,6 +466,8 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     final ZLinkSpotTimerRegistry timers;
     private final ZLinkHandlerInstanceOwner handlerInstances;
     final ZLinkSpotSerialExecutor serials;
+    private volatile ZLinkActor joiningActor;
+
     private final AtomicReference<CompletableFuture<Boolean>> closeRegistration =
             new AtomicReference<>();
     private java.util.function.BooleanSupplier closeCommitted = () -> false;
@@ -663,10 +665,17 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return handlerCatalog;
     }
 
+    CompletionStage<Void> runJoined(ZLinkActor actor, Supplier<CompletionStage<Void>> callback) {
+        joiningActor = actor;
+        return ZLinkHandlerStages.fromStageSupplier(callback)
+                .whenComplete((ignored, failure) -> joiningActor = null);
+    }
+
     @Override
     public CompletionStage<Void> leaveActor(ZLinkActor actor) {
         rejectAfterRelocationReady("leaveActor");
-        return host.leaveActor(actor);
+        return host.leaveActor(
+                actor, spotId(), actor == joiningActor && serials.spotQueue.isCurrent());
     }
 
     @Override
