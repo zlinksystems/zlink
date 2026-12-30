@@ -48,6 +48,7 @@ test('a timed out create removes the Redis ID published after the first inspecti
   const id = 'a'.repeat(64);
   const scope = vm.createContext({
     process: { pid: 1 }, runnerOptions: {}, redisPortRange: {}, redisContainer: undefined,
+    assertRunning() {},
     reserveLeasedPort: async () => 28000, releasePortLease() {}, sleep: async () => {},
     platformCommand: (executable, args) => ({ executable, args }),
     spawnSync(executable, args) {
@@ -60,7 +61,7 @@ test('a timed out create removes the Redis ID published after the first inspecti
   vm.runInContext(
     declaration('const containerSetupSeconds', 'const processExitPollIntervalMs') +
       declaration('async function startRedis(', 'async function waitRedisReady(') +
-      declaration('function removeRedisAttempt(', 'function parseRunnerOptions(') +
+      declaration('function isMissingContainerError(', 'function parseRunnerOptions(') +
       declaration('function command(', 'function platformCommand('),
     scope
   );

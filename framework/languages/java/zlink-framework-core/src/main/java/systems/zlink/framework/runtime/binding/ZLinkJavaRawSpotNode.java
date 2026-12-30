@@ -2169,7 +2169,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         return spotAuthorities.get(new SpotAuthorityKey(targetNodeRid, spotId, objectGeneration));
     }
 
-    private long spotAuthorityOwnerGeneration(
+    long spotAuthorityOwnerGeneration(
             RoutingId targetNodeRid, String spotId, long objectGeneration) {
         AuthorityFence fence = spotAuthority(targetNodeRid, spotId, objectGeneration);
         return fence == null ? 0L : fence.authorityOwnerGeneration();

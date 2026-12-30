@@ -670,12 +670,27 @@ export class ZLinkUserSpotCreationCoordinator {
     let invokingApplication = false;
     const encodeReply = this.options.encodeRemoteReply;
     let cleanupPromise: Promise<void> | undefined;
+    const runDiscard = async (): Promise<void> => {
+      if (discard === undefined) return;
+      const timeoutMs = this.options.cleanupTimeoutMs;
+      if (timeoutMs === undefined || timeoutMs <= 0) {
+        await discard().catch(() => undefined);
+        return;
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(new Error('discard timed out')), timeoutMs);
+      try {
+        await awaitWithAbort(discard(controller.signal), controller.signal).catch(() => undefined);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
     const cleanupOnce = (candidate?: ZLinkLocalSpotCreateResult): Promise<void> => {
       const targetLocal = candidate ?? local;
       if (targetLocal === undefined && discard === undefined) return Promise.resolve();
       cleanupPromise ??= (async () => {
         await abortPublicationSafely(targetLocal?.publication);
-        await discard?.().catch(() => undefined);
+        await runDiscard();
       })();
       return cleanupPromise;
     };

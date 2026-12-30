@@ -362,7 +362,14 @@ export async function reserveTargetCreation(
     let result: ZLinkObjectReserveResult | undefined;
     let failure: unknown;
     try {
-      result = await ctx.store.reserve(attemptRequest, ctx.signal, ctx.deadlineUnixMs);
+      // Do not pass the caller cancellation signal into store.reserve: if the
+      // caller cancels after the Store already committed the reservation, the
+      // reserve call must still return 'reserved' so abortAndFail releases it.
+      result = await ctx.store.reserve(
+        attemptRequest,
+        new AbortController().signal,
+        ctx.deadlineUnixMs
+      );
       attemptState.write?.answered();
     } catch (error) {
       if (attemptState.cleanupBegan) {

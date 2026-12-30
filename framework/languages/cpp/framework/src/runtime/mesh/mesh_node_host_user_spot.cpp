@@ -42,10 +42,12 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
                                             std::chrono::milliseconds timeout)
 {
     const auto cancellation = detail::current_wait_owner ();
-    if (const auto admission = mesh_node_host_service_detail::creation_admission_failure (
-          _status_access ? _status_access->runtime_state () : framework_runtime_state_t::stopped))
-        co_return result_t<spot_create_result_t>::failure (
-          *admission, "User Spot creation is unavailable in the current host state");
+    if (_status_access) {
+        if (const auto admission = mesh_node_host_service_detail::creation_admission_failure (
+              _status_access->runtime_state ()))
+            co_return result_t<spot_create_result_t>::failure (
+              *admission, "User Spot creation is unavailable in the current host state");
+    }
     const auto deadline = std::chrono::steady_clock::now () + timeout;
     const auto operation_deadline = std::chrono::system_clock::now () + timeout;
     if (!_location_store)

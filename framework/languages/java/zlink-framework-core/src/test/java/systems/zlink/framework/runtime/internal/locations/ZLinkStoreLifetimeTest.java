@@ -8,8 +8,11 @@ import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 
 class ZLinkStoreLifetimeTest {
+    private final RuntimeException failure = new RuntimeException("expired");
     private final ZLinkStoreLifetime store = new ZLinkStoreLifetime(new Object());
 
     @Test

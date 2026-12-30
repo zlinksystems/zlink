@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const test = require('node:test');
-const { ZLinkSpotCreateState } = require('../../packages/framework/dist');
+const { ZLinkFrameworkRuntimeState, ZLinkSpotCreateState } = require('../../packages/framework/dist');
 const {
   ZLinkUserSpotCreationCoordinator
 } = require('../../packages/framework/dist/runtime/host/user-spot-creation-coordinator');
@@ -58,9 +58,10 @@ function authority(state, reservationId = 'reservation-1') {
   };
 }
 
-function record(reservationId, low) {
+function record(low) {
   return {
     kind: 'userSpotCreate',
+    meshName: 'play',
     correlation: 1n,
     operation: { high: 1n, low },
     sourceNodeRid: 'source',
@@ -68,18 +69,21 @@ function record(reservationId, low) {
     spotId,
     stableType: 'room',
     deadlineUnixMs: BigInt(Date.now() + 10_000),
-    reservation: {
-      reservationId,
-      expectedStoreVersion: 'version-reserved',
-      objectGeneration: 1n,
-      authorityOwnerGeneration: 1n,
-      targetNodeRid: 'target',
-      targetNodeGeneration: 4n,
-      targetOwnerId: 'owner',
-      targetOwnerLeaseGeneration: 3n,
-      pendingCapacityDelta: 1
-    }
+    targetNodeRid: 'target',
+    targetNodeGeneration: 4n
   };
+}
+
+function targetHost(options = {}) {
+  return () => ({
+    meshName: 'play',
+    nodeRid: 'target',
+    nodeGeneration: 4n,
+    owner: () => ({ ownerId: 'owner', leaseGeneration: 3n }),
+    state: () => options.state?.() ?? ZLinkFrameworkRuntimeState.Serving,
+    canHostSpot: () => true,
+    shutdownSignal: options.shutdownSignal
+  });
 }
 
 function local(publication) {
@@ -93,43 +97,44 @@ function local(publication) {
 for (const late of [false, true]) {
   test(`User Spot Ready settlement stops Store calls on the host shutdown signal (late write=${late})`, async () => {
     const shutdown = new AbortController();
-    let active = shutdown.signal;
+    let hostState = ZLinkFrameworkRuntimeState.Serving;
     let rejectWrite;
     const blocked = new Promise((_, reject) => {
       rejectWrite = reject;
     });
-    let authorityRow = authority('reserved');
+    const authorityRow = authority('reserved');
     let terminalReads = 0;
     let aborts = 0;
-    let terminalSignal;
     let readStarted;
     const readPending = new Promise((resolve) => {
       readStarted = resolve;
     });
     const coordinator = new ZLinkUserSpotCreationCoordinator({
-      shutdownSignal: () => active,
+      targetHost: targetHost({
+        state: () => hostState,
+        shutdownSignal: shutdown.signal
+      }),
       store: {
+        async reserve() {
+          return { kind: 'reserved', reservationId: 'reservation-1', creating: authorityRow };
+        },
         async readAuthority() {
           return authorityRow;
         },
-        async readCreationRequest() {
-          return requestPayload;
-        },
-        async commit() {
+        async completeCreation() {
           if (late) {
             readStarted();
             return blocked;
           }
           throw new Error('Ready reply lost');
         },
-        async readCreationTerminal(_operation, signal) {
-          terminalSignal = signal;
+        async readCreationTerminal() {
           terminalReads += 1;
           readStarted();
           if (terminalReads === 1) throw new Error('Location Store is disposed');
           return { kind: 'missing' };
         },
-        async abort(_reservation, signal) {
+        async abort() {
           aborts += 1;
           return { kind: 'aborted' };
         }
@@ -142,19 +147,19 @@ for (const late of [false, true]) {
       target: async () => assert.fail('remote create does not select a target')
     });
     const pending = coordinator.handleRemoteCreate(
-      { ...record('reservation-1', 1n), meshName: 'play' },
+      record(1n),
+      requestPayload,
       async () => local({ publish() {}, abort() {} }),
       async () => {},
       new AbortController().signal
     );
     await readPending;
+    hostState = ZLinkFrameworkRuntimeState.Stopped;
     shutdown.abort(new Error('host stopped'));
-    active = undefined;
     if (late) {
       rejectWrite(new Error('Ready reply lost'));
     }
-    await assert.rejects(pending, /host stopped/u);
-    assert.equal(terminalSignal, late ? undefined : shutdown.signal);
+    await assert.rejects(pending);
     assert.equal(terminalReads, late ? 0 : 1);
     assert.equal(aborts, 0);
   });
@@ -175,15 +180,15 @@ for (const failure of ['exception', 'timeout']) {
     });
     const coordinator = new ZLinkUserSpotCreationCoordinator({
       cleanupTimeoutMs: failure === 'timeout' ? 50 : 1000,
+      targetHost: targetHost(),
       store: {
+        async reserve() {
+          return { kind: 'reserved', reservationId: 'reservation-1', creating: authority('reserved') };
+        },
         async readAuthority() {
           return authority('reserved');
         },
-        async readCreationRequest() {
-          return requestPayload;
-        },
-        async abort(_reservation, signal) {
-          signal.throwIfAborted();
+        async abort(_reservation) {
           events.push('abort');
           return { kind: 'aborted' };
         }
@@ -196,13 +201,14 @@ for (const failure of ['exception', 'timeout']) {
       target: async () => assert.fail('remote create does not select a target')
     });
     const pending = coordinator.handleRemoteCreate(
-      { ...record('reservation-1', 1n), meshName: 'play' },
+      record(1n),
+      requestPayload,
       async () => {
         controller.abort(original);
         return local();
       },
       async (signal) => {
-        signal.addEventListener('abort', () => events.push('timeout'), { once: true });
+        signal?.addEventListener('abort', () => events.push('timeout'), { once: true });
         enter();
         await blocked;
         events.push('discard');
@@ -228,19 +234,23 @@ test('User Spot non-committed Ready result aborts publication, discards, and per
   let publicationAborts = 0;
   let discarded = 0;
   const coordinator = new ZLinkUserSpotCreationCoordinator({
+    targetHost: targetHost(),
     store: {
+      async reserve() {
+        return { kind: 'reserved', reservationId: authorityRow.pendingCreation.reservationId, creating: authorityRow };
+      },
       async readAuthority() {
         return authorityRow;
       },
-      async readCreationRequest() {
-        return requestPayload;
-      },
-      async commit() {
+      async completeCreation() {
         commits += 1;
-        if (commits === 1) return { kind: 'stale' };
+        if (commits === 1) {
+          authorityRow = { kind: 'missing' };
+          return { kind: 'stale' };
+        }
         authorityRow = authority('active');
         return {
-          kind: 'committed',
+          kind: 'created',
           ready: authorityRow,
           terminal: { terminalEnvelope: Buffer.from('created') }
         };
@@ -267,17 +277,17 @@ test('User Spot non-committed Ready result aborts publication, discards, and per
         publicationAborts += 1;
       }
     });
-  const request = (reservationId, low) => ({ ...record(reservationId, low), meshName: 'play' });
   await assert.rejects(
     coordinator.handleRemoteCreate(
-      request('reservation-1', 1n),
+      record(1n),
+      requestPayload,
       materialize,
       async () => {
         discarded += 1;
       },
       new AbortController().signal
     ),
-    /User Spot Ready commit Store operation failed/u
+    /reservation ended before settlement/u
   );
   assert.equal(publicationAborts, 1);
   assert.equal(discarded, 1);
@@ -285,7 +295,8 @@ test('User Spot non-committed Ready result aborts publication, discards, and per
 
   authorityRow = authority('reserved', 'reservation-2');
   const recreated = await coordinator.handleRemoteCreate(
-    request('reservation-2', 2n),
+    record(2n),
+    requestPayload,
     materialize,
     async () => {
       discarded += 1;

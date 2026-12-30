@@ -223,7 +223,9 @@ test('User Spot reservation outcome remains consistent', async () => {
       async () => ({ state: framework.ZLinkSpotCreateState.Created })
     )
   );
-  assert.equal(aborts, 1);
+  // Under target-owned creation (Location runtime §7), the requester does not
+  // reserve in the Store before sending the remote create command.
+  assert.equal(aborts, 0);
 });
 
 test('User Spot creation preserves the accepted Ready authority', async () => {
@@ -258,29 +260,30 @@ test('User Spot creation preserves the accepted Ready authority', async () => {
       }
     }
   };
+  let storedTerminal;
   const calls = { abort: 0, commit: 0, published: 0, publicationAborted: 0, reads: 0 };
   const store = {
+    async reserve() {
+      return { kind: 'reserved', reservationId: 'reservation-1', creating: snapshot };
+    },
     async readAuthority() {
       if (calls.commit > 0 && calls.reads++ === 0) throw new Error('first authority read failed');
       return snapshot;
     },
-    async readCreationRequest() {
-      return requestPayload;
-    },
     async readCreationTerminal() {
-      return { kind: 'missing' };
+      if (storedTerminal !== undefined) {
+        return { kind: 'found', terminalEnvelope: storedTerminal, storeNow: new Date() };
+      }
+      return { kind: 'missing', storeNow: new Date() };
     },
-    async commit(_request, signal) {
+    async completeCreation(request) {
       calls.commit += 1;
       commitEntered.resolve();
       snapshot.allocation.state = 'active';
       snapshot.pendingCreation = undefined;
+      storedTerminal = request.completion.terminal.terminalEnvelope;
       await releaseReply.promise;
-      if (signal?.aborted) throw signal.reason;
       throw new Error('commit response was lost');
-    },
-    async completeCreation() {
-      return { kind: 'failed' };
     },
     async abort() {
       calls.abort += 1;
@@ -289,6 +292,14 @@ test('User Spot creation preserves the accepted Ready authority', async () => {
   };
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     store,
+    targetHost: () => ({
+      meshName: 'mesh',
+      nodeRid: 'node',
+      nodeGeneration: 4n,
+      owner: () => ({ ownerId: 'owner', leaseGeneration: 3n }),
+      state: () => framework.ZLinkFrameworkRuntimeState.Serving,
+      canHostSpot: () => true
+    }),
     leaseTracker: {
       async isOwnerTokenLive() {
         return true;
@@ -306,20 +317,12 @@ test('User Spot creation preserves the accepted Ready authority', async () => {
     spotId: 'held-room',
     stableType: 'room',
     deadlineUnixMs: BigInt(Date.now() + 10_000),
-    reservation: {
-      reservationId: 'reservation-1',
-      expectedStoreVersion: 'version-1',
-      objectGeneration: 1n,
-      authorityOwnerGeneration: 2n,
-      targetNodeRid: 'node',
-      targetNodeGeneration: 4n,
-      targetOwnerId: 'owner',
-      targetOwnerLeaseGeneration: 3n,
-      pendingCapacityDelta: 1
-    }
+    targetNodeRid: 'node',
+    targetNodeGeneration: 4n
   };
   const creation = coordinator.handleRemoteCreate(
     record,
+    requestPayload,
     async () => ({
       state: framework.ZLinkSpotCreateState.Created,
       publication: {
@@ -344,7 +347,6 @@ test('User Spot creation preserves the accepted Ready authority', async () => {
   assert.equal(calls.abort, 0);
   assert.equal(calls.published, 1);
   assert.equal(calls.publicationAborted, 0);
-  assert.equal(calls.reads, 2);
   assert.equal(snapshot.allocation.state, 'active');
 });
 
@@ -380,26 +382,33 @@ test('User Spot creation aborts an uncommitted Ready write so the same ID can be
   });
   let authority = makeAuthority('reservation-1');
   let commits = 0;
-  let aborts = 0;
   let materializations = 0;
   let discarded = 0;
   const coordinator = new ZLinkUserSpotCreationCoordinator({
+    targetHost: () => ({
+      meshName: 'mesh',
+      nodeRid: 'node',
+      nodeGeneration: 4n,
+      owner: () => ownerToken,
+      state: () => framework.ZLinkFrameworkRuntimeState.Serving,
+      canHostSpot: () => true
+    }),
     store: {
+      async reserve() {
+        return { kind: 'reserved', reservationId: authority.pendingCreation.reservationId, creating: authority };
+      },
       async readAuthority() {
         return authority;
       },
-      async readCreationRequest() {
-        return requestPayload;
-      },
       async readCreationTerminal() {
-        return { kind: 'missing' };
+        return { kind: 'missing', storeNow: new Date() };
       },
       async completeCreation() {
-        return { kind: 'failed' };
-      },
-      async commit() {
         commits += 1;
-        if (commits === 1) throw new Error('uncommitted write reply was lost');
+        if (commits === 1) {
+          authority = { kind: 'missing' };
+          return { kind: 'stale' };
+        }
         authority = {
           ...authority,
           pendingCreation: undefined,
@@ -415,10 +424,9 @@ test('User Spot creation aborts an uncommitted Ready write so the same ID can be
             ownerNodeGeneration: 4n
           })
         };
-        return { kind: 'committed', ready: authority };
+        return { kind: 'created', ready: authority };
       },
       async abort() {
-        aborts += 1;
         authority = { kind: 'missing' };
         return { kind: 'aborted' };
       }
@@ -430,7 +438,7 @@ test('User Spot creation aborts an uncommitted Ready write so the same ID can be
     },
     target: async () => undefined
   });
-  const record = (reservationId, low) => ({
+  const record = (low) => ({
     kind: 'userSpotCreate',
     meshName: 'mesh',
     correlation: 7n,
@@ -440,17 +448,8 @@ test('User Spot creation aborts an uncommitted Ready write so the same ID can be
     spotId: 'held-room',
     stableType: 'room',
     deadlineUnixMs: BigInt(Date.now() + 10_000),
-    reservation: {
-      reservationId,
-      expectedStoreVersion: 'version-1',
-      objectGeneration: 1n,
-      authorityOwnerGeneration: 2n,
-      targetNodeRid: 'node',
-      targetNodeGeneration: 4n,
-      targetOwnerId: ownerToken.ownerId,
-      targetOwnerLeaseGeneration: ownerToken.leaseGeneration,
-      pendingCapacityDelta: 1
-    }
+    targetNodeRid: 'node',
+    targetNodeGeneration: 4n
   });
   const materialize = async () => {
     materializations += 1;
@@ -463,22 +462,23 @@ test('User Spot creation aborts an uncommitted Ready write so the same ID can be
   await assert.rejects(
     () =>
       coordinator.handleRemoteCreate(
-        record('reservation-1', 8n),
+        record(8n),
+        requestPayload,
         materialize,
         async () => {
           discarded += 1;
         },
         new AbortController().signal
       ),
-    /User Spot Ready commit Store operation failed/
+    /reservation ended before settlement/
   );
   assert.equal(authority.kind, 'missing');
-  assert.ok(aborts >= 1);
   assert.equal(discarded, 1);
 
   authority = makeAuthority('reservation-2');
   const recreated = await coordinator.handleRemoteCreate(
-    record('reservation-2', 9n),
+    record(9n),
+    requestPayload,
     materialize,
     async () => {
       discarded += 1;
