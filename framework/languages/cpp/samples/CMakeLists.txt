@@ -20,3 +20,22 @@ foreach(_sample Bingo DeliveryDispatch GameQuest ShoppingMall SupportChat TicTac
   set(CMAKE_FOLDER "samples/${_sample}")
   add_subdirectory(${_sample})
 endforeach()
+enable_testing()
+    # Keep the process boundary even when the default test build links the framework statically.
+    add_library(zlink_process_executor_fixture SHARED ../tests/support/process_executor.cpp)
+    target_link_libraries(zlink_process_executor_fixture PRIVATE zlink::framework)
+    target_include_directories(zlink_process_executor_fixture PRIVATE ../framework/src)
+    add_executable(test_cpp_framework_process_executor
+      ../tests/Zlink.Framework.UnitTests/test_cpp_framework_process_executor.cpp)
+    target_compile_features(test_cpp_framework_process_executor PRIVATE cxx_std_20)
+    target_link_libraries(test_cpp_framework_process_executor PRIVATE zlink_process_executor_fixture)
+    foreach(_executor call observation multicast)
+      foreach(_mode host standalone)
+        add_test(
+          NAME test_cpp_framework_process_executor_${_executor}_${_mode}
+          COMMAND test_cpp_framework_process_executor ${_executor} ${_mode}
+          )
+        set_tests_properties(test_cpp_framework_process_executor_${_executor}_${_mode} PROPERTIES TIMEOUT 15)
+      endforeach()
+    endforeach()
+add_custom_command(TARGET zlink_process_executor_fixture POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:zlink_process_executor_fixture> $<TARGET_FILE_DIR:zlink_process_executor_fixture> COMMAND_EXPAND_LISTS)
