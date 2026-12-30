@@ -280,7 +280,11 @@ class target_authority_t final : public m6c_test::memory_authority_store_t
     {
         EXPECT_EQ (version, std::to_string (fence.target_attempt_generation));
         discarded.store (fence.target_attempt_generation);
-        ++submissions;
+        const auto count = ++submissions;
+        if (fail_submissions && count <= 2)
+            throw fw::framework_exception_t (count == 1 ? fw::framework_error_kind_t::unavailable
+                                                        : fw::framework_error_kind_t::data_lost,
+                                             "Actor authority update failed");
         if (response)
             co_return co_await response->task ();
         co_return sf::relocation_authority_t::source_preserved;
@@ -297,6 +301,7 @@ class target_authority_t final : public m6c_test::memory_authority_store_t
     std::atomic<std::uint64_t> rejected{0};
     std::atomic<std::uint64_t> discarded{0};
     std::atomic<int> submissions{0};
+    bool fail_submissions = false;
     std::shared_ptr<fw::task_completion_source_t<sf::relocation_authority_t>> response;
 };
 
@@ -873,6 +878,24 @@ TEST_F (RelocationPublishReceive, ActorHandoverSectionNine)
     ASSERT_TRUE (pump_until ([&] { return authority->submissions.load () != 0; }));
     EXPECT_EQ (authority->discarded.load (), 2u);
     EXPECT_EQ (authority->submissions.load (), 1);
+}
+
+TEST_F (RelocationPublishReceive, ActorTargetSectionTen)
+{
+    target->set_delay_owner (delays);
+    ASSERT_TRUE (restore (member_object (), {}));
+    authority->fail_submissions = true;
+    auto closing = target->seal_relocation_targets ();
+    ASSERT_TRUE (pump_until ([&] { return closing.await_ready (); }));
+    EXPECT_TRUE (closing.result ());
+    EXPECT_EQ (authority->submissions.load (), 2);
+    try {
+        failures->rethrow_if_failed ();
+        FAIL () << "Target diagnostic was not recorded";
+    }
+    catch (const fw::framework_exception_t &error) {
+        EXPECT_EQ (error.kind (), fw::framework_error_kind_t::data_lost);
+    }
 }
 
 TEST_F (RelocationPublishReceive, TargetHostSectionFourteen)

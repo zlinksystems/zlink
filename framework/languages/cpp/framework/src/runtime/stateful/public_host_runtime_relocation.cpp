@@ -875,8 +875,9 @@ task_t<void> public_host_runtime_t::settle_actor_discard (
             if (live && !*live)
                 co_return;
         }
-        catch (...) {
-            // An uncertain write is read back at the same prepared version.
+        catch (const framework_exception_t &error) {
+            if (!detail::is_transient_error (error.kind ()))
+                throw;
         }
         if (stop.stop_requested () || !_delay_owner)
             co_return;
