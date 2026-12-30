@@ -16,8 +16,14 @@ const {
   ZLinkActorTransferRuntime
 } = require('../../packages/framework/dist/runtime/host/actor-transfer-runtime');
 const {
-  notifySourcePreservedActorJoinFailure
+  ZLinkHostServiceRelocationRuntime
 } = require('../../packages/framework/dist/runtime/host/service-relocation-host-runtime');
+const {
+  ServiceRelocationObjectCaptureOwner
+} = require('../../packages/framework/dist/runtime/host/service-relocation-object-capture');
+const {
+  encodeAuthorityKey
+} = require('../../packages/framework/dist/runtime/locations/authority-keys');
 
 function deferred() {
   let resolve;
@@ -327,55 +333,149 @@ for (const status of ['accepted', 'failed']) {
   });
 }
 
-test('Location runtime §5.1: source-preserved Join failure omits onJoinCompleted after discard and releases claim', async (t) => {
+async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery }) {
   const h = await createDiscardedJoinHarness(t);
   const diagnostics = [];
   let claimReleased = 0;
+  let sourceAborted = 0;
+  const key = encodeAuthorityKey('actor', 'actor-1').value;
+  const primary = {
+    kind: 'snapshot',
+    storeVersion: { value: 'source-version' },
+    objectGeneration: 1n,
+    authorityOwnerGeneration: 1n,
+    ownerId: 'source-owner',
+    ownerLeaseGeneration: 1n,
+    payload: Buffer.alloc(0),
+    allocation: {
+      state: 'active',
+      objectKind: 'actor',
+      stableType: 'actor',
+      descriptor: { meshName: 'mesh', rid: 'target' },
+      descriptorLifecycleGeneration: 2n
+    }
+  };
+  const target = {
+    rid: 'target',
+    lifecycleGeneration: 2n,
+    ownerId: 'target-owner',
+    leaseGeneration: 2n,
+    applicationVersion: 1n
+  };
+  const captured = await new ServiceRelocationObjectCaptureOwner().captureStandaloneActor(
+    '00000000-0000-0000-0000-000000000001',
+    1n,
+    {
+      authorityKey: key,
+      objectKind: 'actor',
+      stableType: 'actor',
+      objectGeneration: 1n,
+      authorityOwnerGeneration: 1n,
+      seal: async () => ({
+        boundSessionState: Buffer.alloc(0),
+        queuedMessages: [],
+        timers: []
+      }),
+      captureApplicationState: async () => Buffer.alloc(0),
+      commitSeal: async () => {},
+      abortSeal: async () => {
+        sourceAborted += 1;
+      },
+      discardSeal: async () => {}
+    },
+    {
+      actorKey: key,
+      spotKey: encodeAuthorityKey('user_spot', 'entry').value,
+      spotObjectGeneration: 1n,
+      membershipEpoch: 1n
+    }
+  );
+  const runtime = new ZLinkHostServiceRelocationRuntime({
+    diagnostic: (level, message, details) => diagnostics.push({ level, message, details }),
+    meshNode: () => ({
+      status: () => ({ routingId: 'source', lifecycleGeneration: 1n })
+    }),
+    locationStore: () => ({
+      async readAuthority() {
+        return primary;
+      },
+      async readOwnerLease(ownerId) {
+        return {
+          kind: 'found',
+          token: { ownerId, leaseGeneration: primary.ownerLeaseGeneration },
+          storeNow: new Date(0),
+          leaseExpiresAt: new Date(60_000)
+        };
+      },
+      async compareExchangeAuthority() {
+        return {
+          kind: 'applied',
+          storeVersion: { value: 'preserved-version' },
+          storeNow: new Date(0)
+        };
+      }
+    })
+  });
   const profile = {
     actor: h.actor,
     state: h.state,
-    operationId: { high: 9n, low: 1n },
+    operationId: { high: 9n, low: discardBeforeRecovery ? 1n : 2n },
+    relayAccepted: true,
     releaseClaim: () => {
       claimReleased += 1;
     }
   };
+  runtime.sourceActorJoinProfiles.set(captured.envelope.aggregateId, profile);
+  const prepareEntered = deferred();
+  const releasePrepare = deferred();
+  runtime.submitControlFrame = async () => {
+    prepareEntered.resolve();
+    await releasePrepare.promise;
+    throw new Error('Relocation aborted.');
+  };
+  runtime.settleSourceAuthority = async () => 'source';
+  runtime.releaseSourceAuthority = async (_envelope, _primary, onRelease) => {
+    await onRelease();
+    return true;
+  };
 
-  await h.loseLeaseAndReclaim();
-  await notifySourcePreservedActorJoinFailure(
-    profile,
-    { error: new Error('Relocation aborted.') },
-    (level, message, details) => diagnostics.push({ level, message, details })
-  );
+  const run = runtime.runCoordinator('mesh', target, primary, captured);
+  await prepareEntered.promise;
+  if (discardBeforeRecovery) {
+    await h.loseLeaseAndReclaim();
+  }
+  releasePrepare.resolve();
+  await assert.rejects(run, /Relocation aborted\./);
+
+  return { h, profile, diagnostics, claimReleased, sourceAborted };
+}
+
+test('Location runtime §5.1: source-preserved Join failure omits onJoinCompleted after discard and releases claim', async (t) => {
+  const { h, profile, diagnostics, claimReleased, sourceAborted } =
+    await runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery: true });
 
   assert.equal(profile.sourcePreservedNotified, true);
   assert.equal(h.completions.length, 0);
-  assert.equal(diagnostics.length, 0);
+  assert.equal(
+    diagnostics.filter((d) => d.message.includes('source_join_preserved_after_failure')).length,
+    0
+  );
   assert.equal(claimReleased, 1);
+  assert.equal(sourceAborted, 1);
 });
 
 test('Location runtime §5.1: source-preserved Join failure before discard invokes onJoinCompleted once and releases claim', async (t) => {
-  const h = await createDiscardedJoinHarness(t);
-  const diagnostics = [];
-  let claimReleased = 0;
-  const profile = {
-    actor: h.actor,
-    state: h.state,
-    operationId: { high: 9n, low: 2n },
-    releaseClaim: () => {
-      claimReleased += 1;
-    }
-  };
-
-  await notifySourcePreservedActorJoinFailure(
-    profile,
-    { error: new Error('Relocation aborted.') },
-    (level, message, details) => diagnostics.push({ level, message, details })
-  );
+  const { h, profile, diagnostics, claimReleased, sourceAborted } =
+    await runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery: false });
 
   assert.equal(profile.sourcePreservedNotified, true);
   assert.equal(h.completions.length, 1);
   assert.equal(h.completions[0].status, 'failed');
   assert.equal(h.completions[0].kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
-  assert.equal(diagnostics.length, 1);
+  assert.equal(
+    diagnostics.filter((d) => d.message.includes('source_join_preserved_after_failure')).length,
+    1
+  );
   assert.equal(claimReleased, 1);
+  assert.equal(sourceAborted, 1);
 });

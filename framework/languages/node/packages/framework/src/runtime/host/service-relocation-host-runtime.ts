@@ -10155,7 +10155,7 @@ function relocationReplyIdentity(
   };
 }
 
-export async function notifySourcePreservedActorJoinFailure(
+async function notifySourcePreservedActorJoinFailure(
   actorJoinProfile: Pick<
     SourceActorJoinProfile,
     'actor' | 'state' | 'operationId' | 'releaseClaim' | 'sourcePreservedNotified'
