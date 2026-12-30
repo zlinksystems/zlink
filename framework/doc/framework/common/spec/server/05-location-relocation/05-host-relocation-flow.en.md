@@ -439,7 +439,9 @@ acceptance was closed for a shutdown, the call ends with `ShuttingDown`.
 - When a creation request from another node is received after acceptance was closed, this host counts as a target that is not
   `Serving` and answers according to the table in [Location runtime §7](01-location-runtime.en.md#7-creating-an-actor-or-user-spot).
   If the operation already has a final result, the rule to answer with that result still applies.
-- A message that causes an Instance Spot to be created is outside this rule. This host is left out of that placement.
+- A message that causes an Instance Spot to be created is outside this rule. This host is left out of that placement. A message
+  that arrives after admission closed is answered under the table in
+  [Location runtime §7.1](01-location-runtime.en.md#instance-first-request-refusal).
 
 Host relocation runs the following batch order. A batch means units with the same
 dependency; it isn't a fixed-size chunk based on a numeric unit count.
