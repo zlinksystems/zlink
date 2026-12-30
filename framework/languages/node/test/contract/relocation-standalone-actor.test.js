@@ -613,12 +613,23 @@ async function standaloneActorFixture({
     digest: captured.relocation.sourceInventorySha256,
     expectedDigest: sourceDigest(original.storeVersion.value),
     expectedOperationId,
-    captureAccesses
+    captureAccesses,
+    captureNext: (nextId) =>
+      sender.relocateStandaloneActor(
+        meshName,
+        state,
+        target,
+        target.applicationVersion,
+        undefined,
+        undefined,
+        nextId
+      )
   };
 }
 
 test('standalone Actor target follows Location runtime §10', async () => {
-  const { repository, key, prepareAttempt, readAuthority } = await standaloneActorFixture();
+  const { repository, sender, original, captureNext, prepareAttempt, readAuthority } =
+    await standaloneActorFixture();
   const attempt = await prepareAttempt();
   const prepared = await readAuthority();
   const exchange = repository.compareExchangeAuthority.bind(repository);
@@ -637,14 +648,16 @@ test('standalone Actor target follows Location runtime §10', async () => {
   assert.deepEqual(current.relocation.target, prepared.relocation.target);
   assert.equal(current.ownerId, prepared.ownerId);
 
-  const next = await exchange(key, current.storeVersion, {
-    kind: 'put',
-    generationTransition: 'preserve',
-    payload: current.payload,
-    relocation: { ...prepared.relocation, relocationId: '76477152-65a1-421a-b551-c3a53cb599df' }
-  });
-  assert.equal(next.kind, 'stored');
+  const nextId = '76477152-65a1-421a-b551-c3a53cb599df';
+  assert.equal(
+    await sender.releaseSourceAuthority(attempt.envelope, original, async () => {
+      await captureNext(nextId);
+    }),
+    true
+  );
   const later = await readAuthority();
+  assert.equal(later.relocation.relocationId, nextId);
+  assert.equal(later.relocation.phase, 'captured');
   await attempt.discard();
   assert.equal((await readAuthority()).storeVersion.value, later.storeVersion.value);
 });

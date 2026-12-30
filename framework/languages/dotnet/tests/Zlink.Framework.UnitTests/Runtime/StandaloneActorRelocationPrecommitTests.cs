@@ -59,39 +59,105 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         Assert.Equal(prepared.Relocation!.Target, current.Relocation.Target);
         Assert.Equal(prepared.OwnerId, current.OwnerId);
 
-        var next = Assert
-            .IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
-                await inner.CompareExchangeAuthorityAsync(
-                    source.Key,
-                    current.StoreVersion,
-                    new ZLinkAuthorityMutation.Put(
-                        current.Payload,
-                        ZLinkAuthorityGenerationTransition.Preserve,
-                        null,
-                        null
-                    )
-                    {
-                        Relocation = prepared.Relocation with { RelocationId = Guid.NewGuid() },
-                    }
-                )
+        Assert.True(
+            ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
+                current.Payload.Span,
+                out var authority
             )
-            .Snapshot;
-        Assert.Null(
-            await coordinator.AbortTargetAsync(
+        );
+        Assert.False(
+            ZLinkStandaloneActorRelocationPrecommitCoordinator.CanBeginPreparing(
                 prepared,
-                source.Envelope,
-                source.Prepare,
-                static () => true,
-                TimeSpan.Zero,
-                CancellationToken.None
+                authority
             )
         );
-        Assert.Equal(
-            next.StoreVersion,
-            Assert
-                .IsType<ZLinkAuthorityReadResult.Found>(await inner.ReadAuthorityAsync(source.Key))
-                .Snapshot.StoreVersion
+        Assert.False(
+            ZLinkStandaloneActorRelocationPrecommitCoordinator.CanBeginPreparing(
+                current with
+                {
+                    OwnerId = "another-owner",
+                },
+                authority
+            )
         );
+        Assert.False(
+            ZLinkStandaloneActorRelocationPrecommitCoordinator.CanBeginPreparing(
+                current with
+                {
+                    OwnerLeaseGeneration = current.OwnerLeaseGeneration + 1,
+                },
+                authority
+            )
+        );
+        var nextId = Guid.NewGuid();
+        var next = await coordinator.BeginPreparingAsync(
+            current,
+            authority,
+            nextId,
+            applicationVersion: 1,
+            CancellationToken.None
+        );
+        Assert.Equal(nextId, next.Relocation!.RelocationId);
+        Assert.Equal(Pb.RelocationPhase.Preparing, next.Relocation.Phase);
+        await CheckPreviousAttemptAsync(next);
+        var (captured, envelope, prepare) = await CapturePreparingSourceAsync(
+            coordinator,
+            current,
+            next,
+            authority,
+            source.Target,
+            nextId
+        );
+        var ready = await coordinator.PrepareTargetAsync(
+            captured,
+            envelope,
+            prepare,
+            CancellationToken.None
+        );
+        Assert.Equal(Pb.RelocationPhase.Prepared, ready.Relocation!.Phase);
+        await CheckPreviousAttemptAsync(ready);
+
+        async Task CheckPreviousAttemptAsync(ZLinkAuthoritySnapshot expected)
+        {
+            Assert.Null(
+                await coordinator.TryPreserveSourceAsync(
+                    source.Key,
+                    prepared,
+                    source.RelocationId,
+                    CancellationToken.None
+                )
+            );
+            await coordinator.AbortPreparingAsync(
+                source.Key,
+                source.RelocationId,
+                CancellationToken.None
+            );
+            await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(async () =>
+                await coordinator.AbortSourceAsync(
+                    source.Key,
+                    source.RelocationId,
+                    CancellationToken.None
+                )
+            );
+            Assert.Null(
+                await coordinator.AbortTargetAsync(
+                    prepared,
+                    source.Envelope,
+                    source.Prepare,
+                    static () => true,
+                    TimeSpan.Zero,
+                    CancellationToken.None
+                )
+            );
+            Assert.Equal(
+                expected.StoreVersion,
+                Assert
+                    .IsType<ZLinkAuthorityReadResult.Found>(
+                        await inner.ReadAuthorityAsync(source.Key)
+                    )
+                    .Snapshot.StoreVersion
+            );
+        }
     }
 
     [Fact]
@@ -1630,6 +1696,39 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
             CancellationToken.None
         );
         var target = foreign.Target;
+        var (captured, envelope, prepare) = await CapturePreparingSourceAsync(
+            coordinator,
+            foreign.Steady,
+            preparing,
+            sourceAuthority,
+            target,
+            relocationId
+        );
+        return new CapturedSource(
+            key,
+            relocationId,
+            foreign.Steady,
+            captured,
+            envelope,
+            prepare,
+            target,
+            foreign.TargetAuthority
+        );
+    }
+
+    private static async Task<(
+        ZLinkAuthoritySnapshot,
+        ZLinkRelocationEnvelope,
+        ZLinkServiceWireCodec.RelocationPrepareRecord
+    )> CapturePreparingSourceAsync(
+        ZLinkStandaloneActorRelocationPrecommitCoordinator coordinator,
+        ZLinkAuthoritySnapshot steady,
+        ZLinkAuthoritySnapshot preparing,
+        ZLinkActorAuthorityPayload sourceAuthority,
+        ZLinkMeshNodeDescriptor target,
+        Guid relocationId
+    )
+    {
         var envelope = ZLinkCanonicalActorRelocationWriter.CreateInitial(
             ZLinkStandaloneActorRelocationRuntime.CreateImmutableRoot(
                 preparing,
@@ -1644,7 +1743,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         );
         var captured = await coordinator.CaptureAsync(preparing, envelope, CancellationToken.None);
         var prepare = ZLinkStandaloneActorRelocationRuntime.CreatePrepare(
-            foreign.Steady,
+            steady,
             sourceAuthority,
             target,
             envelope,
@@ -1652,16 +1751,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
             applicationVersion: 1,
             DateTimeOffset.UtcNow.AddMinutes(1)
         );
-        return new CapturedSource(
-            key,
-            relocationId,
-            foreign.Steady,
-            captured,
-            envelope,
-            prepare,
-            target,
-            foreign.TargetAuthority
-        );
+        return (captured, envelope, prepare);
     }
 
     [Theory]

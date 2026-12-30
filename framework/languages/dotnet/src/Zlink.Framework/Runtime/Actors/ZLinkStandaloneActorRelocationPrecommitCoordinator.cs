@@ -22,6 +22,21 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
     internal static bool IsDirectTransferReference(string reference, uint checksumCrc32c) =>
         checksumCrc32c == 0 && StringComparer.Ordinal.Equals(reference, DirectTransferReference);
 
+    // Location runtime §10: Preserve fences the previous target. Replace its terminal
+    // record only with the same source's version-checked Preparing write.
+    internal static bool CanBeginPreparing(
+        ZLinkAuthoritySnapshot source,
+        ZLinkActorAuthorityPayload authority
+    ) =>
+        source.Relocation is null
+        || (
+            source.Relocation is { Phase: Pb.RelocationPhase.Aborted, Source: var fence }
+            && fence.OwnerId == source.OwnerId
+            && fence.OwnerLeaseGeneration == (ulong)source.OwnerLeaseGeneration
+            && fence.NodeRid == authority.NodeRid.ToHex()
+            && fence.NodeGeneration == authority.NodeGeneration
+        );
+
     internal ValueTask<ZLinkAuthoritySnapshot> BeginPreparingAsync(
         ZLinkAuthoritySnapshot source,
         ZLinkActorAuthorityPayload sourceAuthority,
@@ -33,7 +48,10 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(sourceAuthority);
-        if (source.Relocation is not null)
+        if (
+            source.Relocation?.RelocationId == relocationId
+            || !CanBeginPreparing(source, sourceAuthority)
+        )
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 ActiveHandoffPublicationMessage,

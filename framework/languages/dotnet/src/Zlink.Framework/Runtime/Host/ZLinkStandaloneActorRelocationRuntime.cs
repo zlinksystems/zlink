@@ -150,7 +150,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 $"Actor '{actorState.ActorId}' authority changed before maintenance relocation."
             );
 
-        if (found.Snapshot.Relocation is not null)
+        if (
+            !ZLinkStandaloneActorRelocationPrecommitCoordinator.CanBeginPreparing(
+                found.Snapshot,
+                sourceAuthority
+            )
+        )
             throw new ZLinkActorRelocationFailureException(
                 ZLinkFrameworkRelocationReason.OperationInProgress,
                 ZLinkRelocationCommitKnowledge.NotCommitted,

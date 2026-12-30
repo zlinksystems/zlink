@@ -559,6 +559,32 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 () -> assertEquals(1, endpoint.aborted.get(), "target staging must be discarded"),
                 () -> assertEquals(0, endpoint.published.get(), "target dispatch must stay closed"),
                 () -> assertEquals(!loseLease, authority.relocation().aborted()));
+        if (!loseLease) {
+            var nextId = UUID.randomUUID();
+            var coordinator = new ZLinkAggregateRelocationCoordinator(locations, ignored -> true);
+            ZLinkSealedActorInventoryFixture.seal(
+                    coordinator,
+                    nextId,
+                    fixture.authorityKey(),
+                    authority,
+                    authority.payload(),
+                    OPEN);
+            coordinator
+                    .clearStandaloneSourceProgress(
+                            new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                                    fixture.authorityKey(),
+                                    authority.objectGeneration(),
+                                    authority.authorityOwnerGeneration()),
+                            fixture.relocationId(),
+                            authority.ownerId(),
+                            authority.ownerLeaseGeneration(),
+                            OPEN)
+                    .toCompletableFuture()
+                    .join();
+            var next = readActorAuthority(fixture).relocation();
+            assertEquals(nextId, next.relocationId());
+            assertEquals("preparing", next.phase());
+        }
     }
 
     @Test

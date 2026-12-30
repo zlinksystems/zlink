@@ -3179,8 +3179,21 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             false
           );
         }
+        const previous = current.relocation;
+        const replaceAborted =
+          phase === 'preparing' &&
+          isStandaloneActorRelocation(current.allocation.objectKind, units.length) &&
+          previous?.phase === 'aborted' &&
+          previous.relocationId !== relocationId &&
+          previous.source.ownerId === current.ownerId &&
+          previous.source.ownerLeaseGeneration === current.ownerLeaseGeneration &&
+          previous.source.nodeRid === nodeRid &&
+          previous.source.nodeGeneration === node.lifecycleGeneration;
         if (
-          (current.relocation !== undefined && current.relocation.relocationId !== relocationId) ||
+          (previous !== undefined &&
+            !replaceAborted &&
+            (previous.relocationId !== relocationId ||
+              (previous.phase === 'aborted' && phase !== 'aborted'))) ||
           this.codec.read(current.payload) !== undefined
         ) {
           throw new Error(
