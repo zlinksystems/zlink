@@ -5,6 +5,7 @@
 #include "runtime/mesh/mesh_node_host_actor_creation_internal.hpp"
 
 #include "runtime/execution/task_result.hpp"
+#include "runtime/host/app_internal.hpp"
 #include "runtime/host/runtime_failure_collector.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -40,6 +41,10 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                                         std::chrono::milliseconds timeout,
                                         creation_operation_identity_t operation)
 {
+    if (const auto admission = mesh_node_host_service_detail::creation_admission_failure (
+          _status_access ? _status_access->runtime_state () : framework_runtime_state_t::stopped))
+        co_return result_t<actor_create_result_t>::failure (
+          *admission, "Actor creation is unavailable in the current host state");
     if (!_location_store || actor_id.value ().empty () || stable_type.empty ())
         co_return result_t<actor_create_result_t>::failure (
           framework_error_kind_t::not_configured,
@@ -84,6 +89,9 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         if (current.allocation.stable_type != stable_type)
             return result_t<actor_create_result_t>::failure (framework_error_kind_t::type_mismatch,
                                                              "Actor stable type does not match");
+        if (payload.state == actor_authority_state_t::closing && exclusive)
+            return result_t<actor_create_result_t>::failure (framework_error_kind_t::already_exists,
+                                                             "Actor already exists");
         if (payload.state != actor_authority_state_t::ready)
             return std::nullopt;
         if (exclusive)

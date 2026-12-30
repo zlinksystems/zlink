@@ -13,7 +13,14 @@ public sealed partial class RelocationBehaviorConformanceTests
     [InlineData(ActorTargetStopWait.FenceRead)]
     [InlineData(ActorTargetStopWait.PrepareReadBack)]
     [InlineData(ActorTargetStopWait.PrepareRollback)]
-    public async Task Actor_target_force_stop_observes_cancelled_io(ActorTargetStopWait wait)
+    public Task Actor_target_force_stop_observes_cancelled_io(ActorTargetStopWait wait) =>
+        ActorTargetStopAsync(wait, false);
+
+    [Fact]
+    public Task Actor_target_stop_retires_a_failed_abort_after_the_attempt_is_sealed() =>
+        ActorTargetStopAsync(ActorTargetStopWait.FenceRead, true);
+
+    private static async Task ActorTargetStopAsync(ActorTargetStopWait wait, bool failAfterSeal)
     {
         using var flowListener = Environment.GetEnvironmentVariable(
             RelocationBehaviorHost.FlowPathEnvironmentVariable
@@ -83,6 +90,9 @@ public sealed partial class RelocationBehaviorConformanceTests
             )
             .AsTask();
 
+        var releaseDestroy = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         try
         {
             var entered =
@@ -93,11 +103,21 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Equal(1, admission.Active);
             Assert.Single(attempts.SnapshotPendingAttemptNames());
 
-            var terminated = await target
+            var slot = Assert.Single(attempts._targetAttempts).Value;
+            if (failAfterSeal)
+                probe.BeforeRollbackDestroy = releaseDestroy.Task;
+            var shutdown = target
                 .Services.GetRequiredService<IZLinkFrameworkRuntime>()
                 .ShutdownAsync(TimeSpan.FromMilliseconds(100))
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(5));
+                .AsTask();
+            if (failAfterSeal)
+            {
+                await probe.TargetRollbackDestroyStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await slot.Quiesced.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.False(shutdown.IsCompleted);
+                releaseDestroy.TrySetException(new OperationCanceledException("sealed rollback"));
+            }
+            var terminated = await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
 
             Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, terminated.Outcome);
             Assert.Equal(0, repository.ActiveCallbacks);
@@ -113,6 +133,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         }
         finally
         {
+            releaseDestroy.TrySetResult();
             repository.Release.TrySetResult();
             probe.ReleaseTargetRollbackDestroy.TrySetResult();
             await source.Runtime.ForceStopAsync(CancellationToken.None);

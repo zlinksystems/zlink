@@ -117,6 +117,7 @@ export class ZLinkActorRuntimeOptionsFactory {
     | 'messageSerializers'
     | 'nativeActorNode'
     | 'nativeActorNodeProvider'
+    | 'sessionBindingNode'
     | 'projectBoundSession'
     | 'nativeActorCompletionTableProvider'
     | 'actorCreatedNodeRidProvider'
@@ -143,14 +144,15 @@ export class ZLinkActorRuntimeOptionsFactory {
         readonly projection: ZLinkRemoteBoundSessionTarget;
       }
     >();
+    const sessionBindingNode = (meshName?: string) =>
+      meshName === undefined
+        ? this.options.primaryMeshNodeOrUndefined()
+        : this.options.meshNode(meshName);
     const projectBoundSession = (
       actor: ZLinkBackendActorRef,
       meshName: string | undefined
     ): ZLinkRemoteBoundSessionTarget | null | undefined | typeof unresolvedSessionRoute => {
-      const node =
-        meshName === undefined
-          ? this.options.primaryMeshNodeOrUndefined()
-          : this.options.meshNode(meshName);
+      const node = sessionBindingNode(meshName);
       // An absent port identifies a backend without the native Session registry.
       if (node?.actorSessionBinding === undefined) return undefined;
       const binding = node.actorSessionBinding(actor);
@@ -246,6 +248,7 @@ export class ZLinkActorRuntimeOptionsFactory {
       metrics: this.options.metrics,
       admission: this.options.admission,
       nativeActorNodeProvider: this.options.primaryMeshNodeOrUndefined,
+      sessionBindingNode,
       projectBoundSession: (actor, meshName) => {
         const projection = projectBoundSession(actor, meshName);
         return projection === unresolvedSessionRoute ? null : projection;

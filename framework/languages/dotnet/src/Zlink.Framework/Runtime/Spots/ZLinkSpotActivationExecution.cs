@@ -306,7 +306,7 @@ internal abstract partial class ZLinkSpotActivation
     {
         EnsureContextOperationAllowed();
         ArgumentNullException.ThrowIfNull(work);
-        return new ZLinkWorkerCall<TResult>(_runtime.WorkerPool, work);
+        return new ZLinkWorkerCall<TResult>(_runtime.WorkerPool, work, _workers);
     }
 
     public IZLinkWorkerCall<TResult> RunIoWorker<TResult>(
@@ -315,7 +315,7 @@ internal abstract partial class ZLinkSpotActivation
     {
         EnsureContextOperationAllowed();
         ArgumentNullException.ThrowIfNull(work);
-        return new ZLinkIoWorkerCall<TResult>(_runtime.WorkerPool.ShutdownToken, work);
+        return new ZLinkIoWorkerCall<TResult>(_runtime.WorkerPool, work, _workers);
     }
 
     internal async Task<ZLinkSpotRelocationSeal?> WaitForRelocationReadyTurnAsync(
@@ -1613,14 +1613,20 @@ internal abstract partial class ZLinkSpotActivation
 
     internal long LastApplicationWorkCompletedAt => _serial.LastApplicationWorkCompletedAt;
 
-    private ValueTask RunClosingAsync(
+    private async ValueTask RunClosingAsync(
         ZLinkSpotCloseReason reason,
         ZLinkSpotClosingDeadline deadline
-    ) =>
-        deadline.RunAsync(
-            RuntimeTimeProvider,
-            signal => InvokeClosingAsync(reason, deadline.WallTime, signal)
-        );
+    )
+    {
+        if (reason == ZLinkSpotCloseReason.HostShutdown)
+            await _workers.DrainAsync().ConfigureAwait(false);
+        await deadline
+            .RunAsync(
+                RuntimeTimeProvider,
+                signal => InvokeClosingAsync(reason, deadline.WallTime, signal)
+            )
+            .ConfigureAwait(false);
+    }
 
     protected abstract ValueTask InvokeClosingAsync(
         ZLinkSpotCloseReason reason,
@@ -2078,17 +2084,15 @@ internal abstract partial class ZLinkSpotActivation
     )
     {
         var acceptedOperation = operationAdmission.CaptureOperation();
-        return _serial.TryRunDetached(
-            "user-spot-actor-frames",
-            async ct =>
-            {
-                using (operationAdmission.Lease)
-                using (ZLinkFrameworkRuntime.EnterAcceptedOperation(acceptedOperation))
-                    await _dispatcher
-                        .DispatchActorFramesAsync(frames, _serial, ct)
-                        .ConfigureAwait(false);
-            }
-        );
+        Func<CancellationToken, ValueTask> dispatch = async ct =>
+        {
+            using (operationAdmission.Lease)
+            using (ZLinkFrameworkRuntime.EnterAcceptedOperation(acceptedOperation))
+                await _dispatcher
+                    .DispatchActorFramesAsync(frames, _serial, ct)
+                    .ConfigureAwait(false);
+        };
+        return _serial.TryRunActorIngress(_runtime, dispatch);
     }
 
     private async ValueTask DispatchSubscriptionsAsync(CancellationToken cancellationToken)

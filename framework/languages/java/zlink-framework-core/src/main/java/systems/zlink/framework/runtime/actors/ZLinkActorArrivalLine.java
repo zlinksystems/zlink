@@ -32,6 +32,11 @@ final class ZLinkActorArrivalLine {
         return waiting == null;
     }
 
+    // Dispatch may return before publication, and only the head invokes the resolver.
+    synchronized boolean hasFollower() {
+        return waiting != null && waiting.size() > 1;
+    }
+
     CompletionStage<Void> add(
             Supplier<CompletionStage<ZLinkActorDispatchTarget.QueuedTurn>> lookup,
             Function<ZLinkActorDispatchTarget.QueuedTurn, CompletionStage<Void>> enqueue) {

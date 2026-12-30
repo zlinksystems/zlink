@@ -2759,6 +2759,16 @@ result_t<void> stream_runtime_t::dispatch_actor_binding_replaced_async (
       std::move (completion));
 }
 
+std::string stream_runtime_t::running_application (stream_t &stream) const
+{
+    std::shared_ptr<runtime::session_serial_executor_t> executor;
+    {
+        std::lock_guard lock (stream._state->dispatch_mutex);
+        executor = stream._state->session_serial_executor;
+    }
+    return executor ? executor->running_application ("host stream=" + stream.session_id ()) : "";
+}
+
 void stream_runtime_t::drain_async_dispatch (stream_t &stream) const
 {
     stream_session_dispatcher_t (*stream._state).drain_async ();

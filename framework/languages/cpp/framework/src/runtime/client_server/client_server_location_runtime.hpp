@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
+#include "runtime/dispatch/running_calls.hpp"
 
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/diagnostics/runtime_observation.hpp"
@@ -72,6 +73,13 @@ class client_server_location_runtime_t final : public client_server_runtime_t
 
     void start ();
     void seal_application_dispatch () noexcept;
+    void expire_application () noexcept { _expired.store (true); }
+    std::string running_application ()
+    {
+        std::lock_guard lock (_server_progress_mutex);
+        return _running.collect ("ClientServer");
+    }
+    bool wait_for_handlers_until (std::chrono::steady_clock::time_point deadline) noexcept;
     bool
     wait_for_accepted_callbacks_until (std::chrono::steady_clock::time_point deadline) noexcept;
     void request_stop () noexcept;
@@ -122,7 +130,7 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     task_t<void> request_transport_turn (std::function<void ()> work);
     void run_transport_turns (offload_executor_t::role_t &role);
     std::vector<std::shared_ptr<raw_client_server_server_t>> live_servers ();
-    bool wait_for_handlers_until (std::chrono::steady_clock::time_point deadline) noexcept;
+
     task_t<bool> publish_servers_task (location_write_intent_t intent);
     void change_receive_interest (raw_client_server_server_t &server, bool enabled);
     task_t<void> pump ();
@@ -134,7 +142,8 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     boost::asio::awaitable<result_t<void>>
     drain_server_owner (std::shared_ptr<raw_client_server_server_t> server, std::string owner);
     task_t<void> dispatch_server_record (std::shared_ptr<raw_client_server_server_t> server,
-                                         mesh::service_mailbox_record_t record);
+                                         mesh::service_mailbox_record_t record,
+                                         running_calls_t::name_t *name);
     void stop_servers (std::chrono::steady_clock::time_point deadline);
     void stop_clients ();
 
@@ -197,6 +206,8 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     std::shared_ptr<eventing::runtime_wake_timer_t> _wake_timer =
       std::make_shared<eventing::runtime_wake_timer_t> ();
     std::shared_ptr<manual_endpoint_queue_t> _manual_updates;
+    std::atomic_bool _expired{false};
+    running_calls_t _running;
     std::atomic_bool _stopping{false};
     std::stop_source _stop;
     std::stop_token stop_token ();

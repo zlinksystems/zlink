@@ -206,6 +206,8 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     task_t<std::shared_ptr<stateful::relocation_seal_binding_t>> hold_relocation_restore ();
     task_t<bool>
     release_relocation_seal (std::shared_ptr<stateful::relocation_seal_binding_t> binding);
+    task_t<bool>
+    commit_relocation_source (std::shared_ptr<stateful::relocation_seal_binding_t> binding);
     bool try_post (std::string name, std::function<void ()> work);
     bool try_post (std::string name, std::function<void ()> work, serial_work_options_t options);
     bool try_post_async (std::string name, async_work_t work);
@@ -253,6 +255,7 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     void post_async (std::string name, async_work_t work, serial_work_options_t options);
     void run (std::string name, std::function<void ()> work);
     void drain ();
+    std::string running_application (std::string owner);
     // The owner has sealed and drained this queue. Its final callback still
     // owns a turn, even when no new work can be submitted to the executor.
     task_t<void> run_drained_lifecycle (std::function<task_t<void> ()> callback);
@@ -435,6 +438,8 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     std::shared_ptr<const void> first_pending_message_or_close_owned ();
     std::vector<std::shared_ptr<const void>> pending_messages_owned () const;
     void cancel_waits_owned () noexcept;
+    bool can_detach_unstarted (const work_item_t &item) const noexcept;
+    std::optional<work_item_t> take_relocated_application ();
     void cancel_pending_owned () noexcept;
     void hold_lifecycle_owned (std::shared_ptr<serial_turn_chain_t> chain);
     void release_lifecycle_hold_owned (const serial_turn_chain_t *chain);
@@ -546,6 +551,10 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     // Ready callbacks independently retain the entry they were issued for.
     std::vector<std::shared_ptr<execution_policy_t>> _execution_policies;
     std::atomic<execution_policy_t *> _execution_policy{nullptr};
+    // The gate links each root turn until its handler returns. Shutdown
+    // can sample these links even if a synchronous handler holds the gate.
+    std::atomic<serial_turn_handle_impl_t *> _running{nullptr};
+    std::atomic_bool _sampling{false};
     mutable std::mutex _mutex;
     std::condition_variable _empty;
     lane_state_t _application;
@@ -561,6 +570,9 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     // and raises it only inside the producer boundary.
     std::atomic<std::uint64_t> _application_tail{0};
     std::shared_ptr<stateful::relocation_seal_binding_t> _relocation_seal;
+    // A committed source keeps its seal for native ingress. Producers of new
+    // application turns (including SpotWide mailboxes) observe the same terminal.
+    std::atomic_bool _relocated{false};
     std::size_t _application_barriers = 0;
     // P changes tail; the shared-gate consumer changes cursor. The cursor
     // node is retained while the producer tail can still point to it.

@@ -7,6 +7,31 @@ param(
 $ErrorActionPreference = 'Stop'
 $RunDirectory = Join-Path $PSScriptRoot '.run'
 
+function Invoke-RedisSetup([string[]]$Arguments) {
+    # Synced by scripts/verify-framework-runner-isolation.py for standalone samples.
+    $ContainerSetupSeconds = 60
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo.FileName = 'docker'
+    $process.StartInfo.UseShellExecute = $false
+    $process.StartInfo.RedirectStandardOutput = $true
+    # These arguments are generated locally and contain no spaces.
+    $process.StartInfo.Arguments = $Arguments -join ' '
+    try {
+        [void]$process.Start()
+        $output = $process.StandardOutput.ReadToEndAsync()
+        if (-not $process.WaitForExit($ContainerSetupSeconds * 1000)) {
+            $process.Kill()
+            throw "Container $($Arguments[0]) did not finish within $ContainerSetupSeconds seconds (exit=124)"
+        }
+        if ($process.ExitCode -ne 0) {
+            throw "Container $($Arguments[0]) failed (exit=$($process.ExitCode))"
+        }
+        return $output.GetAwaiter().GetResult().Trim()
+    } finally {
+        $process.Dispose()
+    }
+}
+
 function Find-FreePort([int]$Start, [int]$End) {
     for ($port = $Start; $port -le $End; $port++) {
         $listener = $null
@@ -59,11 +84,12 @@ try {
             $httpPort = Find-FreePort 23300 23999
             $redisName = "zlink-redis-dotnet-engine-lobby-$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
 
-            $container = (docker create --name $redisName --tmpfs /data `
-                -p "127.0.0.1:${redisPort}:6379" redis:7.2-alpine).Trim()
-            $container | Out-File (Join-Path $RunDirectory 'redis.container') -NoNewline
+            $container = $null
             try {
-                docker start $container | Out-Null
+                $container = Invoke-RedisSetup @('create', '--name', $redisName, '--tmpfs', '/data',
+                    '-p', "127.0.0.1:${redisPort}:6379", 'redis:7.2-alpine')
+                $container | Out-File (Join-Path $RunDirectory 'redis.container') -NoNewline
+                Invoke-RedisSetup @('start', $container) | Out-Null
                 $published = (docker inspect -f '{{(index (index .NetworkSettings.Ports "6379/tcp") 0).HostPort}}' $container).Trim()
                 if ($published -ne $redisPort.ToString()) {
                     throw "Redis published port mismatch: expected $redisPort, got $published"
@@ -110,6 +136,10 @@ try {
                 if (-not $ready) { throw "Engine Lobby did not become ready; see .run/server.err.log" }
                 Write-Output 'engine-lobby-server=ready'
             } catch {
+                if (-not $container) {
+                    $id = docker inspect --type container -f '{{.Id}}' $redisName 2>$null
+                    if ($id -match '^[0-9a-f]{12,64}$') { docker rm -fv $id | Out-Null }
+                }
                 Stop-Run
                 throw
             }

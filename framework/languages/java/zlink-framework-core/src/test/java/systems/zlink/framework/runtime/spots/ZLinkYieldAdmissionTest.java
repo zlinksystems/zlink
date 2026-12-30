@@ -17,11 +17,13 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess;
 import systems.zlink.framework.execution.ZLinkWorkerPool;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
+import systems.zlink.framework.spots.ZLinkWorkerCancellation;
 
 import java.time.Duration;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -52,6 +54,7 @@ final class ZLinkYieldAdmissionTest {
         var queue = new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
         new ZLinkSerialExecutionQueue.SharedSpotGate(queue);
         var remote = new CompletableFuture<Integer>();
+        var cancellation = new AtomicReference<ZLinkWorkerCancellation>();
         var siblingStarted = new CompletableFuture<Void>();
         var releaseSibling = new CompletableFuture<Void>();
         var terminals = new AtomicInteger();
@@ -64,7 +67,12 @@ final class ZLinkYieldAdmissionTest {
                                 try (var scope =
                                         ZLinkSuspendInvocationContext.enterApplicationExecution(
                                                 application())) {
-                                    new DefaultZLinkIoWorkerCall<>(pool, signal -> remote)
+                                    new DefaultZLinkIoWorkerCall<>(
+                                                    pool,
+                                                    signal -> {
+                                                        cancellation.set(signal);
+                                                        return remote;
+                                                    })
                                             .yield()
                                             .whenComplete(
                                                     (value, error) -> {
@@ -92,8 +100,21 @@ final class ZLinkYieldAdmissionTest {
             if (outcome == YieldTerminal.EXHAUSTED) {
                 ZLinkSerialExecutionQueueTestAccess.exhaustSequence(queue);
             }
-            if (outcome == YieldTerminal.CANCELLED) pool.close();
-            else assertTrue(remote.complete(7));
+            if (outcome == YieldTerminal.CANCELLED) {
+                var closing = CompletableFuture.runAsync(pool::close);
+                try {
+                    long start = System.nanoTime();
+                    while (!cancellation.get().isCancellationRequested()) {
+                        if (System.nanoTime() - start >= TimeUnit.SECONDS.toNanos(5))
+                            throw new AssertionError("worker cancellation was not requested");
+                        Thread.onSpinWait();
+                    }
+                    assertFalse(closing.isDone());
+                } finally {
+                    remote.complete(7);
+                }
+                closing.get(5, TimeUnit.SECONDS);
+            } else assertTrue(remote.complete(7));
             executor.drain();
             var earlyFailure = terminal.handle((value, error) -> error).getNow(null);
             assertEquals(

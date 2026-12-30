@@ -117,8 +117,9 @@ ZLINK_CPP_SAMPLE_REDIS_PORT_MIN=20000
 ZLINK_CPP_SAMPLE_REDIS_PORT_MAX=20099
 ZLINK_CPP_SAMPLE_APP_PORT_MIN=20100
 ZLINK_CPP_SAMPLE_APP_PORT_MAX=21999
-# Runner setting, not an environment interface (sample-e2e-configuration-policy §5): every
-# Docker commands for a sample Redis container wait at most this many seconds.
+# Synced by scripts/verify-framework-runner-isolation.py for standalone samples.
+readonly ZLINK_CONTAINER_SETUP_SECONDS=60
+# Keep cleanup and readiness independent of provisioning.
 readonly ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS=10
 declare -n zlink_cpp_sample_redis_port_min=ZLINK_CPP_SAMPLE_REDIS_PORT_MIN
 declare -n zlink_cpp_sample_redis_port_max=ZLINK_CPP_SAMPLE_REDIS_PORT_MAX
@@ -285,7 +286,7 @@ zlink_redis_wait_ready() {
 zlink_redis_start_scoped() {
   local scope="$1"
   local image="${2:-redis:7-alpine}"
-  local docker_timeout_seconds="${zlink_runner_redis_docker_timeout_seconds}"
+  local -n docker_timeout_seconds=ZLINK_CONTAINER_SETUP_SECONDS
   local run_id="${3:-$$}"
   local range_size=$((zlink_cpp_sample_redis_port_max - zlink_cpp_sample_redis_port_min + 1))
   local start_offset=$(((BASHPID + RANDOM) % range_size))
@@ -306,6 +307,12 @@ zlink_redis_start_scoped() {
     fi
     container_id="$(printf '%s\n' "${create_output}" \
       | grep -E -m 1 '^[0-9a-f]{12,64}$' || true)"
+    if [[ "$create_status" == 124 || "$create_status" == 137 ]]; then
+      printf 'Container create did not finish within %s seconds (exit=%s)\n' \
+        "$docker_timeout_seconds" "$create_status" >&2
+      zlink_redis_remove_attempt "$container_id" "$name"
+      return "$create_status"
+    fi
     if [[ "${create_status}" != "0" || -z "${container_id}" ]]; then
       zlink_redis_remove_attempt "${container_id}" "${name}"
       if zlink_redis_is_bind_conflict "${create_output}"; then
@@ -321,6 +328,12 @@ zlink_redis_start_scoped() {
       start_status=0
     else
       start_status=$?
+    fi
+    if [[ "$start_status" == 124 || "$start_status" == 137 ]]; then
+      printf 'Container start did not finish within %s seconds (exit=%s)\n' \
+        "$docker_timeout_seconds" "$start_status" >&2
+      zlink_redis_remove_attempt "$container_id" "$name"
+      return "$start_status"
     fi
     if [[ "${start_status}" != "0" ]]; then
       failure_details="${start_output}"

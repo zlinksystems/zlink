@@ -10,6 +10,13 @@ namespace Zlink.Framework.Runtime.Execution;
 /// </summary>
 internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
 {
+    private readonly ZLinkIoWorkerShard[] _io = Enumerable
+        .Range(0, Math.Min(Environment.ProcessorCount, 16))
+        .Select(static _ => new ZLinkIoWorkerShard())
+        .ToArray();
+
+    internal ZLinkIoWorkerShard IoShard => _io[Thread.GetCurrentProcessorId() % _io.Length];
+
     private readonly TimeSpan _idleTimeout;
     private readonly IZLinkRuntimeFailureReporter _errorSink;
     private readonly int _minThreads;
@@ -17,7 +24,7 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
     private readonly Queue<WorkerItem> _queue = new();
     private readonly CancellationTokenSource _shutdownSource = new();
     internal readonly object _sync = new();
-    private readonly HashSet<Thread> _threads = [];
+    private readonly Dictionary<Thread, WorkerSlot> _threads = [];
     internal TaskCompletionSource _directCapacityChanged = NewCapacitySignal();
     private int _directCapacityWaiters;
     private bool _disposed;
@@ -41,13 +48,14 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
         if (idleTimeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(idleTimeout));
 
+        ShutdownToken = _shutdownSource.Token;
         _minThreads = minThreads;
         MaxThreads = maxThreads;
         _idleTimeout = idleTimeout;
         _errorSink = errorSink;
     }
 
-    public CancellationToken ShutdownToken => _shutdownSource.Token;
+    public CancellationToken ShutdownToken { get; }
 
     public int MaxThreads { get; }
 
@@ -86,7 +94,7 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
         var cancel = false;
         lock (_sync)
         {
-            if (_threads.Contains(Thread.CurrentThread))
+            if (_threads.ContainsKey(Thread.CurrentThread))
                 throw new InvalidOperationException("A worker cannot dispose its own pool.");
             if (_disposeTask is not null)
                 return new ValueTask(_disposeTask);
@@ -104,7 +112,7 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
             _disposeTask = completion.Task;
-            threads = _threads.ToArray();
+            threads = _threads.Keys.ToArray();
         }
 
         var stopFailures = new ZLinkFailureCollector();
@@ -251,12 +259,61 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
 
     private void StartWorkerThread()
     {
-        var thread = new Thread(WorkerLoop) { IsBackground = true, Name = "zlink-worker" };
-        _threads.Add(thread);
+        var slot = new WorkerSlot();
+        var thread = new Thread(() => WorkerLoop(slot))
+        {
+            IsBackground = true,
+            Name = "zlink-worker",
+        };
+        _threads.Add(thread, slot);
         thread.Start();
     }
 
-    private void WorkerLoop()
+    private sealed class WorkerSlot
+    {
+        internal volatile WorkerItem? Current;
+        internal long StartedAt;
+    }
+
+    private TaskCompletionSource? _idle;
+
+    // No Spot can submit more work once all closing callbacks have returned.
+    internal Task DrainAsync()
+    {
+        Task cpu;
+        lock (_sync)
+        {
+            _idle ??= NewCapacitySignal();
+            SignalIdle();
+            cpu = _idle.Task;
+        }
+        return Task.WhenAll(_io.Select(static shard => shard.Close()).Append(cpu));
+    }
+
+    private void SignalIdle()
+    {
+        if (
+            _idle is not null
+            && _queue.Count == 0
+            && _directQueue.Count == 0
+            && _threads.Values.All(static slot => slot.Current is null)
+        )
+            _idle.TrySetResult();
+    }
+
+    internal void CollectRunning(List<string> items)
+    {
+        foreach (var shard in _io)
+            shard.CollectRunning(items);
+        lock (_sync)
+            foreach (var slot in _threads.Values)
+                if (slot.Current is { } item)
+                    items.Add(
+                        $"{((item.Run.Target as IZLinkWorkerOperation)?.Owner is { } owner ? "spot=" + owner.SpotId : "host")} worker {(item.Run.Target as IZLinkWorkerOperation)?.Name ?? item.Run.Method.Name} {Stopwatch.GetElapsedTime(slot.StartedAt).TotalMilliseconds:F0}ms"
+                    );
+    }
+
+    private void WorkerLoop(WorkerSlot slot)
     {
         try
         {
@@ -265,6 +322,7 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
                 WorkerItem item;
                 lock (_sync)
                 {
+                    SignalIdle();
                     while (_directQueue.Count == 0 && _queue.Count == 0)
                     {
                         if (_disposed)
@@ -284,6 +342,8 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
                     }
 
                     item = _directQueue.Count > 0 ? _directQueue.Dequeue() : _queue.Dequeue();
+                    slot.StartedAt = Stopwatch.GetTimestamp();
+                    slot.Current = item;
                 }
 
                 try
@@ -293,6 +353,10 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
                 catch (Exception failure)
                 {
                     _errorSink.ReportRuntimeTaskException(nameof(WorkerLoop), failure);
+                }
+                finally
+                {
+                    slot.Current = null;
                 }
             }
         }
@@ -334,7 +398,13 @@ internal sealed class ZLinkWorkerPool : IDisposable, IAsyncDisposable
         var failures = new ZLinkFailureCollector(cancellationFailure);
         await failures
             .CaptureAsync(() =>
-                new ValueTask(Task.WhenAll(threads.Select(static thread => Task.Run(thread.Join))))
+                new ValueTask(
+                    Task.WhenAll(
+                        threads
+                            .Select(static thread => Task.Run(thread.Join))
+                            .Concat(_io.Select(static shard => shard.Close()))
+                    )
+                )
             )
             .ConfigureAwait(false);
         failures.Capture(_shutdownSource.Dispose);

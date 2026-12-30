@@ -41,7 +41,7 @@ using detail::is_blank;
 using detail::report_actor_dispatch_stage_trace;
 using detail::report_actor_dispatch_stage_trace_lazy;
 using detail::report_spot_dispatch_error;
-using detail::resolve_target_spot_generation;
+using detail::resolve_target_spot_version;
 
 } // namespace
 
@@ -1283,6 +1283,17 @@ spot_serial_executor_t::actor_executor_on_lane (const std::string &actor_id)
     if (auto executor = find_actor_executor (actor_id))
         return executor;
     return _worker_executor ? replace_actor_queue_on_lane (actor_id, {}) : nullptr;
+}
+
+void spot_serial_executor_t::collect_callback_queues (
+  const std::string &owner, std::vector<std::pair<std::string, queue_ptr_t>> &queues) const
+{
+    assert_on_lane ();
+    const std::shared_lock lock (_actor_executors_mutex);
+    for (const auto &[id, executor] : _actor_executors)
+        queues.emplace_back (owner + " actor=" + id, executor->queue ());
+    for (const auto &[name, queue] : _timer_queues)
+        queues.emplace_back (owner + " timer=" + name, queue);
 }
 
 std::vector<spot_serial_executor_t::queue_ptr_t> spot_serial_executor_t::actor_queues () const

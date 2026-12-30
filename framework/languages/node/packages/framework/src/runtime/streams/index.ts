@@ -1,3 +1,4 @@
+import type { RunningApplication } from '../host/shutdown-observation';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import type { ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import {
@@ -511,7 +512,7 @@ export class ZLinkStreamRuntimeManager {
     const nodes = [...this.nodes.values()];
     try {
       for (const node of nodes.reverse()) {
-        await node.runtime?.dispose(node.meshName === undefined ? shutdownSignal : undefined);
+        await node.runtime?.dispose(shutdownSignal);
         for (const service of node.nativeSessionServices) {
           service.shutdown(DEFAULT_STREAM_SERVICE_SHUTDOWN_TIMEOUT_MS);
           service.close();
@@ -533,6 +534,10 @@ export class ZLinkStreamRuntimeManager {
   /** Attaches an already-built node without native listeners, for runtime tests. */
   attachNodeForTesting(nodeName: string, node: ZLinkStartedStreamNode): void {
     this.nodes.set(nodeName, node);
+  }
+
+  collectRunning(items: RunningApplication[]): void {
+    for (const node of this.nodes.values()) node.runtime?.collectRunning(items);
   }
 
   shutdownSnapshot() {
@@ -557,7 +562,9 @@ export class ZLinkStreamRuntimeManager {
     for (const node of nodes) {
       limitStreamLinger(node.socket, listenerLingerDeadline);
     }
-    await Promise.all(nodes.map((node) => node.runtime?.drainCloseSessions()));
+    await Promise.all(
+      nodes.map((node) => node.runtime?.drainCloseSessions(listenerLingerDeadline?.signal))
+    );
   }
 
   async notifyUnscopedServerDrain(

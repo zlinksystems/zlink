@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 
-# Runner setting, not an environment interface (sample-e2e-configuration-policy §5): every
-# docker create/start/rm of a sample Redis container waits at most this many seconds.
+# Synced by scripts/verify-framework-runner-isolation.py for standalone samples.
+readonly ZLINK_CONTAINER_SETUP_SECONDS=60
+# Keep cleanup and readiness independent of provisioning.
 readonly ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS=10
 
 # A role that has to be SIGKILLed to stop is a sample failure, not a teardown
@@ -241,7 +242,7 @@ zlink_redis_wait_ready() {
 zlink_redis_start_scoped() {
   local scope="$1"
   local image="${2:-redis:7.2-alpine}"
-  local docker_timeout_seconds="${ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS}"
+  local docker_timeout_seconds="${ZLINK_CONTAINER_SETUP_SECONDS}"
   local redis_min_port=22000
   local redis_max_port=22099
   local redis_pool_size=$((redis_max_port - redis_min_port + 1))
@@ -273,7 +274,13 @@ zlink_redis_start_scoped() {
     # grep -E, not awk: stock Ubuntu's /usr/bin/awk is mawk, which has no interval
     # expressions ({12,64}) and always fails to match here, so this always came back
     # empty on plain Ubuntu (WSL ships gawk, which does support them, and masked it).
-    container_id="$(printf '%s\n' "${create_output}" | grep -E '^[0-9a-f]{12,64}$' | head -n1)"
+    container_id="$(printf '%s\n' "${create_output}" | grep -E '^[0-9a-f]{12,64}$' | head -n1 || true)"
+    if [[ "$create_status" == 124 || "$create_status" == 137 ]]; then
+      printf 'Container create did not finish within %s seconds (exit=%s)\n' \
+        "$docker_timeout_seconds" "$create_status" >&2
+      zlink_redis_remove_attempt "$container_id" "$name"
+      return "$create_status"
+    fi
     if [[ "${create_status}" != "0" || -z "${container_id}" ]]; then
       zlink_redis_remove_attempt "${container_id}" "${name}"
       if zlink_redis_is_bind_conflict "${create_output}"; then
@@ -290,6 +297,12 @@ zlink_redis_start_scoped() {
       start_status=0
     else
       start_status=$?
+    fi
+    if [[ "$start_status" == 124 || "$start_status" == 137 ]]; then
+      printf 'Container start did not finish within %s seconds (exit=%s)\n' \
+        "$docker_timeout_seconds" "$start_status" >&2
+      zlink_redis_remove_attempt "$container_id" "$name"
+      return "$start_status"
     fi
     if [[ "${start_status}" != "0" ]]; then
       failure_details="${start_output}"

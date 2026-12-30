@@ -252,6 +252,10 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
         return bindActor(sessionRid, actor, actorSlot, udpGeneration);
     }
 
+    /** Releases only the Session owner's slot. The Actor turn owns its own binding. */
+    CompletionStage<Void> releaseDisconnectedActor(
+            RoutingId sessionRid, String actorId, long generation, Duration timeout);
+
     ZLinkBackendActorUnbindOperation unbindActor(RoutingId sessionRid, String actorId);
 
     default ZLinkBackendActorUnbindOperation unbindActor(

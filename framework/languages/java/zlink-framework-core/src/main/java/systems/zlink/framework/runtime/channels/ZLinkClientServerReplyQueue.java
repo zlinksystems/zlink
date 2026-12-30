@@ -318,7 +318,9 @@ final class ZLinkClientServerReplyQueue {
             WaitingReply reply = null;
             synchronized (this) {
                 boolean ending = isStopped();
-                if (ending || submitting || hasReplies()) {
+                // A running handler still owns one immediate submit. Once the deadline
+                // expires a refusal cannot leave a reply queued for the peer.
+                if (submitting || hasReplies()) {
                     reply =
                             new WaitingReply(
                                     client, requestArrival, received, message, request, failure);
@@ -776,7 +778,7 @@ final class ZLinkClientServerReplyQueue {
         }
     }
 
-    /** Records the shutdown deadline so no new submit starts after it passed. */
+    /** Records when to stop waiting for send space. */
     void stopBy(long deadlineNanos) {
         synchronized (lock) {
             recordStopDeadline(deadlineNanos);
@@ -805,8 +807,8 @@ final class ZLinkClientServerReplyQueue {
     }
 
     /**
-     * Refuses every later submit and drops the listed replies. A thread that submits now applies
-     * its result first and then drops the rest of its connection.
+     * Drops queued replies and disables waiting for later submissions. A thread that submits now
+     * applies its result first and then drops the rest of its connection.
      */
     void abandon() {
         List<Connection> listed;

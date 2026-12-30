@@ -56,7 +56,7 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
     private static Observations observations;
 
     @Test
-    void unsettledRemoteJoinNotifiesTheSourceActorOnceAtTheStopDeadline() throws Exception {
+    void unsettledRemoteJoinReportsOneDiagnosticWithoutNotifyingTheSourceActor() throws Exception {
         var evidence = new Observations();
         observations = evidence;
         var locations = new ZLinkInMemoryLocationStore();
@@ -194,12 +194,24 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
                                         "unsettled source must not receive Join completion (membership"
                                                 + " §4 & §11)"),
                         () -> {
+                            assertEquals(
+                                    1,
+                                    evidence.targetCount.get(),
+                                    "one accepted target completion");
                             assertEquals(1, records.size(), "stop deadline Join diagnostics");
                             String record = records.getFirst();
                             assertTrue(record.contains("error_type=UNAVAILABLE"), record);
                             assertTrue(record.contains("source_rid=" + SOURCE), record);
                             assertTrue(
-                                    record.contains("corr=") && record.contains("/attempt/"),
+                                    record.contains("corr=")
+                                            && record.contains("/attempt/")
+                                            && record.contains(
+                                                    "/join/"
+                                                            + Long.toUnsignedString(
+                                                                    accepted.operationId().high())
+                                                            + ":"
+                                                            + Long.toUnsignedString(
+                                                                    accepted.operationId().low())),
                                     record);
                             assertTrue(
                                     record.contains(
@@ -306,6 +318,8 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
 
     private static final class Observations {
         volatile Player sourceActor;
+        final java.util.concurrent.atomic.AtomicInteger targetCount =
+                new java.util.concurrent.atomic.AtomicInteger();
         final CompletableFuture<ZLinkActorJoinCompletion> target = new CompletableFuture<>();
         final List<SourceCompletion> source = new CopyOnWriteArrayList<>();
         final AtomicBoolean backlogRan = new AtomicBoolean();
@@ -429,6 +443,7 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
                                 System.nanoTime(),
                                 backlog != null && backlog.isCompletedExceptionally()));
             } else {
+                observations.targetCount.incrementAndGet();
                 observations.target.complete(completion);
             }
             return CompletableFuture.completedFuture(null);

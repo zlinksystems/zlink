@@ -65,6 +65,8 @@ struct app_state_access_t
 {
     mutable std::shared_mutex mutex;
     app_state_t *state = nullptr;
+
+    framework_runtime_state_t runtime_state () const noexcept;
 };
 
 class app_state_t
@@ -164,6 +166,7 @@ class app_state_t
         std::vector<std::shared_ptr<termination_waiter_t>> waiters;
         std::thread worker;
         std::stop_source cleanup_cancellation;
+        std::stop_source renewal_cancellation;
         std::shared_ptr<std::atomic_bool> store_calls_handed_off =
           std::make_shared<std::atomic_bool> (false);
 

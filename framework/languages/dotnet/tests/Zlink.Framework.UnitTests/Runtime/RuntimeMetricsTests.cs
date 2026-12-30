@@ -1167,9 +1167,11 @@ public sealed class RuntimeMetricsTests
 
         firstPeers = 4;
         hostState = "draining";
+        peerSamples.Clear();
+        hostSamples.Clear();
         listener.RecordObservableInstruments();
-        Assert.Equal(4, peerSamples[^1]);
-        Assert.Equal("draining", hostSamples[^1]);
+        Assert.Contains(4, peerSamples);
+        Assert.Contains("draining", hostSamples);
     }
 
     private static string? Tag(ReadOnlySpan<KeyValuePair<string, object?>> tags, string name)

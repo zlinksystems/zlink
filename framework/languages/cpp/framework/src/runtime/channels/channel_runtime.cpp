@@ -1355,7 +1355,7 @@ route_client_t::submit_spot_send_erased (const std::shared_ptr<detail::route_cli
                                          const std::string &router_channel_id,
                                          const zlink::routing_id_t &target_node_rid,
                                          const spot_id_t &target_spot_id,
-                                         std::uint64_t target_spot_generation,
+                                         detail::spot_route_version_t target_version,
                                          const std::string &packet_name,
                                          std::type_index message_type,
                                          payload_encoder_t encode_payload,
@@ -1410,7 +1410,7 @@ route_client_t::submit_spot_send_erased (const std::shared_ptr<detail::route_cli
     }
     try {
         if (mesh_sender) {
-            co_return co_await (*mesh_sender) (target_node_rid, spot_id, target_spot_generation,
+            co_return co_await (*mesh_sender) (target_node_rid, spot_id, target_version,
                                                std::move (parts));
         }
         detail::channel_runtime_manager_t manager (state->runtime);
@@ -1807,7 +1807,7 @@ void route_client_t::submit_spot_request_reply_message_erased (
   std::string router_channel_id,
   zlink::routing_id_t target_node_rid,
   spot_id_t target_spot_id,
-  std::uint64_t target_spot_generation,
+  detail::spot_route_version_t target_version,
   std::string packet_name,
   std::type_index request_type,
   payload_encoder_t encode_payload,
@@ -1974,8 +1974,8 @@ void route_client_t::submit_spot_request_reply_message_erased (
                 [decode = std::move (decode)] (const auto &terminal) {
                     return decode (terminal.value ());
                 })
-              .observe ((*mesh_requester) (target_rid, spot_id, target_spot_generation,
-                                           std::move (parts), remaining));
+              .observe ((*mesh_requester) (target_rid, spot_id, target_version, std::move (parts),
+                                           remaining));
         } else {
             detail::channel_runtime_manager_t manager (state->runtime);
             manager.get_route_channel (router_channel_id)
@@ -2047,7 +2047,7 @@ task_t<void> route_client_t::submit_spot_id_send_erased (
         } else {
             submitted = co_await submit_spot_send_erased (
               state, address->mesh_name, address->node_rid, spot_id_t (address->spot_id),
-              address->spot_generation, packet_name, message_type, std::move (encode_payload),
+              address->route_version (), packet_name, message_type, std::move (encode_payload),
               metadata);
         }
         runtime::invalidate_stale_spot_route (*resolver, target, submitted.error ());
@@ -2128,7 +2128,7 @@ task_t<void> route_client_t::submit_spot_id_request_reply_message_erased (
         }
         submit_spot_request_reply_message_erased (
           state, address->mesh_name, address->node_rid, spot_id_t (address->spot_id),
-          address->spot_generation, std::move (packet_name), request_type,
+          address->route_version (), std::move (packet_name), request_type,
           std::move (encode_payload), deadline, std::move (metadata), receiver);
     }
     catch (...) {

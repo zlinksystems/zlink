@@ -1364,6 +1364,7 @@ public final class ZLinkChannelRuntime
      * a send or a request holds the teardown stages that would close its socket.
      */
     public void releaseClientServerWaits() {
+        dispatchRegistry.expire();
         sockets.releaseClientServerClientWaits();
         sockets.abandonClientServerReplies();
     }
@@ -1555,6 +1556,10 @@ public final class ZLinkChannelRuntime
 
     public void closeSpotRouteBridges() {
         sockets.closeSpotRouteBridges();
+    }
+
+    public void collectRunning(java.util.List<String> items) {
+        dispatchRegistry.collectRunning(items);
     }
 
     public void beginClose() {

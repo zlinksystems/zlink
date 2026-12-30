@@ -10,6 +10,7 @@ const outsideRuntime = AsyncLocalStorage.snapshot();
 export class StoreHandoffError extends ZLinkAbortError {}
 
 interface PendingProviderCall {
+  readonly renewal: boolean;
   detach(reason: unknown): void;
 }
 
@@ -20,6 +21,18 @@ interface CloseObserver {
 }
 
 export class StoreProviderLifetime {
+  private static readonly renewals = new WeakSet<AbortSignal>();
+  private renewalStopped = false;
+
+  static markRenewal(signal: AbortSignal): void {
+    this.renewals.add(signal);
+  }
+
+  stopRenewals(): void {
+    this.renewalStopped = true;
+    if (this.deadline !== undefined) this.expire(new StoreHandoffError());
+  }
+
   private readonly pending = new Set<PendingProviderCall>();
   private readonly disposal = new RuntimeDisposal();
   private deadline?: { readonly handedOff: boolean };
@@ -36,16 +49,22 @@ export class StoreProviderLifetime {
     args: Args,
     signal?: AbortSignal
   ): Promise<Result> {
-    if (this.deadline !== undefined) return Promise.reject(new StoreHandoffError());
+    const renewal = signal !== undefined && StoreProviderLifetime.renewals.has(signal);
+    if ((this.deadline !== undefined && !renewal) || (this.renewalStopped && renewal))
+      return Promise.reject(new StoreHandoffError());
     if (signal?.aborted === true) return Promise.reject(createAbortError());
-    const call = new ProviderCall<Result>(this.provider, this, args);
+    const call = new ProviderCall<Result>(this.provider, this, args, renewal);
     this.pending.add(call);
     return call.start(method, args, signal);
   }
 
   expire(reason: unknown): void {
-    this.deadline = { handedOff: this.pending.size !== 0 };
-    for (const call of this.pending) call.detach(reason);
+    this.deadline ??= { handedOff: false };
+    for (const call of this.pending) {
+      if (call.renewal && !this.renewalStopped) continue;
+      this.deadline = { handedOff: true };
+      call.detach(reason);
+    }
     const close = this.closeRequest;
     if (close !== undefined && this.handedOff) {
       const observer = close.observer;
@@ -93,7 +112,8 @@ class ProviderCall<T> {
   constructor(
     private readonly provider: Store,
     private readonly lifetime: StoreProviderLifetime,
-    private readonly inputs: unknown[]
+    private readonly inputs: unknown[],
+    readonly renewal: boolean
   ) {}
 
   start<Args extends unknown[]>(

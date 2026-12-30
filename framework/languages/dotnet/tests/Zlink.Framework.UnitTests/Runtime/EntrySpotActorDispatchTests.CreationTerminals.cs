@@ -262,12 +262,10 @@ public sealed partial class EntrySpotActorDispatchTests
                     try
                     {
                         await probe.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                        var deadline = DateTimeOffset.FromUnixTimeMilliseconds(
-                            (long)operation.DeadlineUnixMs
-                        );
-                        var remaining = deadline - DateTimeOffset.UtcNow;
-                        if (remaining > TimeSpan.Zero)
-                            await Task.Delay(remaining + TimeSpan.FromMilliseconds(1));
+                        var deadline = checked((long)operation.DeadlineUnixMs);
+                        long now;
+                        while ((now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) < deadline)
+                            await Task.Delay(TimeSpan.FromMilliseconds(deadline - now));
                         released.TrySetResult();
                         await gate!.AbortApplied.Task.WaitAsync(TimeSpan.FromSeconds(5));
                         Assert.Equal(1, Assert.Single(node.CreatedSpots).DisposeCount);

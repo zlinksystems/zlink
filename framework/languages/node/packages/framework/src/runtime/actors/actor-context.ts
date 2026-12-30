@@ -116,6 +116,10 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
     return this.state.boundSession;
   }
 
+  captureDisconnect(identity: import('./session-disconnected-wire').SessionDisconnectedIdentity) {
+    return this.state.captureDisconnect(identity);
+  }
+
   get objectGeneration(): bigint {
     return this.state.currentActorRef().generation;
   }
@@ -594,7 +598,8 @@ async function completeRelayedJoin(
       return;
     }
     if (error instanceof ServiceRelocationAuthorityUnsettledAtStopError) {
-      await notifyJoinFailure(actor, operationId, error, coordinator, releaseClaim);
+      // Membership §4 and §11: the target may already have accepted this operation.
+      traceJoinError(actor, error, coordinator, ZLinkDispatchErrorAction.Drop, operationId);
     } else {
       traceJoinError(actor, error, coordinator, ZLinkDispatchErrorAction.Drop);
       throw error;
@@ -637,7 +642,8 @@ function traceJoinError(
   actor: ZLinkActor,
   error: unknown,
   coordinator: ZLinkActorJoinCoordinator | undefined,
-  errorAction: ZLinkDispatchErrorAction
+  errorAction: ZLinkDispatchErrorAction,
+  operationId?: { readonly high: bigint; readonly low: bigint }
 ): void {
   //  The completion carries only an error kind, so trace the cause on the
   //  message flow under the same flow id as the Join that produced it.
@@ -651,6 +657,7 @@ function traceJoinError(
     actorId: actor.context.actorId,
     errorReason: ZLinkDispatchErrorReason.HandlerException,
     errorAction,
+    correlationId: operationId === undefined ? undefined : `${operationId.high}:${operationId.low}`,
     errorType: errorDetails?.errorType,
     errorMessage: errorDetails?.errorMessage
   });

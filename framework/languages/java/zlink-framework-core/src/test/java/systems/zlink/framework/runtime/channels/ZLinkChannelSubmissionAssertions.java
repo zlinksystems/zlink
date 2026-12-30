@@ -10,7 +10,7 @@ import java.util.function.Supplier;
 final class ZLinkChannelSubmissionAssertions {
     private ZLinkChannelSubmissionAssertions() {}
 
-    // 01-execution/01-submit-and-completion.ko.md:50: submit reports terminal failure
+    // 01-execution/01-submit-and-completion.ko.md:48: submit reports terminal failure
     // asynchronously.
     static <T extends Throwable> T assertSubmitFailure(
             Class<T> type, Supplier<? extends CompletionStage<?>> submit) {

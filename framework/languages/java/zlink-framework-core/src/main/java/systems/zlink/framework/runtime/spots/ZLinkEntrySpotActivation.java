@@ -471,22 +471,27 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
                 () ->
                         context.enqueueLifecycle(
                                 () ->
-                                        host.runWithOutbound(
-                                                context.dispatchOutbound(),
+                                        context.workers.beforeClosing(
                                                 () ->
-                                                        ZLinkHandlerStages.fromStageSupplier(
+                                                        host.runWithOutbound(
+                                                                context.dispatchOutbound(),
                                                                 () ->
-                                                                        entrySpot.onClosing(
-                                                                                new systems.zlink
-                                                                                        .framework
-                                                                                        .spots
-                                                                                        .ZLinkSpotClosingContext(
-                                                                                        systems
-                                                                                                .zlink
-                                                                                                .framework
-                                                                                                .spots
-                                                                                                .ZLinkSpotCloseReason
-                                                                                                .HOST_SHUTDOWN,
-                                                                                        deadline))))));
+                                                                        ZLinkHandlerStages
+                                                                                .fromStageSupplier(
+                                                                                        () ->
+                                                                                                entrySpot
+                                                                                                        .onClosing(
+                                                                                                                new systems
+                                                                                                                        .zlink
+                                                                                                                        .framework
+                                                                                                                        .spots
+                                                                                                                        .ZLinkSpotClosingContext(
+                                                                                                                        systems
+                                                                                                                                .zlink
+                                                                                                                                .framework
+                                                                                                                                .spots
+                                                                                                                                .ZLinkSpotCloseReason
+                                                                                                                                .HOST_SHUTDOWN,
+                                                                                                                        deadline)))))));
     }
 }

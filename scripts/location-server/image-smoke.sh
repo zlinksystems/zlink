@@ -10,7 +10,7 @@ container=
 volume=
 cleanup() {
   if [[ -n $container ]]; then
-    docker rm -f "$container" >/dev/null
+    docker rm -f "$container" >/dev/null || true
   fi
   if [[ -n $volume ]]; then docker volume rm "$volume" >/dev/null; fi
 }
@@ -22,7 +22,8 @@ volume=$(docker volume create)
 
 start() {
   local state
-  container=$(docker run -d -p 127.0.0.1::2379 -v "$volume:/data" "$tag")
+  container="zlink-location-smoke-$$-$RANDOM"
+  "$root/scripts/run-test-container.sh" -d --name "$container" -p 127.0.0.1::2379 -v "$volume:/data" "$tag" >/dev/null
   for ((attempt=0; attempt<300; attempt++)); do
     state=$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$container")
     if [[ $state == 'running healthy' ]]; then

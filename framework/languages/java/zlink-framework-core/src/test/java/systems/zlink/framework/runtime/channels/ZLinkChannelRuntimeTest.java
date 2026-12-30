@@ -1622,7 +1622,7 @@ final class ZLinkChannelRuntimeTest {
     }
 
     @ParameterizedTest
-    // 01-execution/01-submit-and-completion.ko.md:193: the NOT_ADMITTED case maps to Rejected.
+    // 01-execution/01-submit-and-completion.ko.md:222: the NOT_ADMITTED case maps to Rejected.
     @CsvSource({"NOT_CONNECTED, UNAVAILABLE", "NOT_ADMITTED, REJECTED"})
     void instanceSpotSendPreservesTypedAdmissionFailureWithoutColdActivation(
             SubmitResult submitResult, ZLinkFrameworkErrorKind expectedKind) {

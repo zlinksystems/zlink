@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+#include "runtime/fanout/publish_test_probe.hpp"
+#endif
 #include "runtime/channels/channel_runtime.hpp"
 #include <runtime/locations/location_repository.hpp>
 #include "runtime/channels/channel_runtime_manager.hpp"
@@ -161,6 +164,35 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         return client_server_drained && fanout_drained;
     }
 
+    void cancel_execution_waits () noexcept override
+    {
+        if (_client_server && _client_server_started)
+            _client_server->expire_application ();
+        if (_fanout)
+            _fanout->expire_application ();
+    }
+    std::string running_application () override
+    {
+        std::string record;
+        if (_client_server && _client_server_started)
+            record += _client_server->running_application ();
+        if (_fanout)
+            record += _fanout->running_application ();
+        return record;
+    }
+
+    void wait_for_application_return () noexcept override
+    {
+        set_shutdown_deadline (std::chrono::steady_clock::now ());
+        if (_client_server && _client_server_started)
+            while (!_client_server->wait_for_handlers_until (std::chrono::steady_clock::now ()
+                                                             + std::chrono::seconds (30))) {
+            }
+        if (_fanout)
+            _fanout->wait_for_accepted_callbacks_until (
+              std::chrono::steady_clock::time_point::max ());
+    }
+
     bool publish_descriptor_state (framework_runtime_state_t state) noexcept override
     {
         bool published = true;
@@ -302,8 +334,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             // independent runtime producers and manual publishers can stop now.
             if (_client_server)
                 _runtime_failures->capture ([&] { _client_server->stop (deadline); });
-            if (_fanout)
-                _runtime_failures->capture ([&] { _fanout->stop (deadline); });
+            stop_fanout (deadline);
             _runtime_failures->capture (
               [&] { detail::channel_runtime_t::from (_bus).close_manual_channel_publishers (); });
             return;
@@ -403,6 +434,32 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             _runtime->wake_owner_lease_observers ();
     }
 
+    void stop_fanout (std::chrono::steady_clock::time_point deadline) noexcept
+    {
+        // Host relocation §14. The application has returned. Interrupt external
+        // no-drop sends after receive loops close and before a publisher takes
+        // the same mutex as its blocked send. The app owns this Core context.
+        auto interrupt = [this] {
+            if (!_forced_shutdown.load (std::memory_order_acquire) || _publishers_interrupted
+                || !std::ranges::any_of (_channels, [] (const auto &channel) {
+                       return channel.publisher.enabled && channel.publisher.no_drop;
+                   }))
+                return;
+            if (auto context = detail::channel_runtime_t::from (_bus).core_context ()) {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+                if (detail::before_publisher_context_shutdown)
+                    detail::before_publisher_context_shutdown ();
+#endif
+                context->shutdown ();
+                _publishers_interrupted = true;
+            }
+        };
+        if (!_fanout)
+            _runtime_failures->capture (interrupt);
+        else if (_runtime_failures->capture ([&] { _fanout->stop (deadline, interrupt); }))
+            _fanout.reset ();
+    }
+
     void finish_stop (std::chrono::steady_clock::time_point deadline) noexcept
     {
         if (_client_server
@@ -410,8 +467,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             _client_server_started = false;
             _client_server.reset ();
         }
-        if (_fanout && _runtime_failures->capture ([&] { _fanout->stop (deadline); }))
-            _fanout.reset ();
+        stop_fanout (deadline);
         disconnect_active_targets ();
         std::erase_if (_loops, [] (const auto &loop) { return loop.active.empty (); });
         _runtime_failures->capture (
@@ -1155,6 +1211,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
     mutable std::mutex _shutdown_deadline_mutex;
     std::optional<std::chrono::steady_clock::time_point> _shutdown_deadline;
     std::atomic_bool _forced_shutdown{false};
+    bool _publishers_interrupted = false;
     std::stop_source _stop_requested;
     std::shared_ptr<task_completion_source_t<void>> _loop_finished;
     task_completion_source_t<bool> _startup_publication;

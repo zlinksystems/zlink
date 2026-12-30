@@ -107,7 +107,7 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
             await runtime.AdmitOperationAsync(boundExecution: true).ConfigureAwait(false)
         ).Enter();
         _submission.Claim();
-        var cancellationToken = runtime.ShutdownToken;
+        var cancellationToken = runtime.OutboundStopToken;
         using var flowScope = ZLinkFlowContext.EnterCurrentOrCreate(
             ZLinkFlowOrigin.Application,
             runtime.Flow.CaptureEnabled

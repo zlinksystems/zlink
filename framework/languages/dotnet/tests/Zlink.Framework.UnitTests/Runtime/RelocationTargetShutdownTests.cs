@@ -480,11 +480,15 @@ public sealed partial class RelocationBehaviorConformanceTests
                 Assert.False(shutdown.IsCompleted);
                 if (expire)
                 {
+                    await WaitUntilAsync(() =>
+                        target.Runtime.ForceStopToken.IsCancellationRequested
+                    );
+                    Assert.False(shutdown.IsCompleted);
+                    Assert.DoesNotContain("initialized", trace.Events);
+                    releaseInitialize.TrySetResult();
                     var forced = await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
                     Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, forced.Outcome);
                     Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, forced.Reason);
-                    Assert.DoesNotContain("initialized", trace.Events);
-                    releaseInitialize.TrySetResult();
                     await trace.WaitAsync("initialized");
                     await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                         stage.RelocatedInitialization!.WaitAsync(TimeSpan.FromSeconds(5))

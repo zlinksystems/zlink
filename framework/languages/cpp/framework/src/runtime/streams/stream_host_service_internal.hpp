@@ -176,6 +176,9 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     wait_for_accepted_callbacks_until (std::chrono::steady_clock::time_point deadline) noexcept;
 
     void begin_drain_sessions ();
+    void wait_for_application_return ();
+    std::vector<stream_t> callback_streams ();
+    std::string running_application ();
 
     void notify_sessions_closing (stream_close_reason_t reason, std::string_view diagnostic);
 
@@ -381,8 +384,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
       detail::stream_runtime_t::actor_binding_replaced_dispatch_t dispatch_replacement);
 
     void configure_disconnect (session_actor_manager_t &actors,
-                               runtime::stateful::stream_connection_t connection,
-                               zlink::routing_id_t session_rid);
+                               runtime::stateful::stream_connection_t connection);
 
     request_task_t<void>
     bind_actor_session (runtime::stateful::stream_connection_t transport_connection,
@@ -393,12 +395,10 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
                         std::function<void ()> publish_client_binding);
 
     task_t<void> retire_actor_session_bindings (runtime::stateful::stream_connection_t connection,
-                                                zlink::routing_id_t session_rid,
                                                 session_actor_manager_t &actors,
                                                 detail::bound_session_stop_reason_t reason);
 
     void retire_actor_session_bindings_async (runtime::stateful::stream_connection_t connection,
-                                              zlink::routing_id_t session_rid,
                                               session_actor_manager_t &actors,
                                               detail::bound_session_stop_reason_t reason,
                                               std::function<void ()> completed);
@@ -554,6 +554,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     {
         std::shared_ptr<const void> owner;
         stream_t stream;
+        std::function<void ()> after_callbacks{};
     };
     std::map<std::string, retiring_session_t> _retiring_sessions;
     std::condition_variable _core_sessions_changed;

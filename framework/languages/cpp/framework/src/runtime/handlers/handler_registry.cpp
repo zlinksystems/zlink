@@ -612,6 +612,8 @@ handler_registry_t::invoke_on_handler_executor (std::string channel_name,
     if (entry == nullptr)
         return task_t<zlink::message_t> (result_t<zlink::message_t>::failure (
           framework_error_kind_t::not_found, "handler is not registered"));
+    if (auto *name = std::exchange (inbound.registration_name, nullptr))
+        name->store (&entry->descriptor.packet_name, std::memory_order_release);
     detail::resolve_inbound_context_in_place (inbound, entry->descriptor, channel_name,
                                               packet_name);
     if (!_state->filters->empty ()) {

@@ -24,7 +24,10 @@ registry가 닫힌 스트림 참조를 유지해 "송신 ok, 수신 무" 블랙�
   실행해 옛 스트림만 close한다. 교체 완료 콜백은 동기 대기 없이 asio steady
   timer(100ms)로 close를 예약한다 — 세션 serial lane을 잡은 채 잠들면 무관한
   세션의 진행을 막는다(계약 게이트 CPP-SESS-004).
-- **Disconnect는 owner 바인딩을 tombstone 처리한다**(38 교환). 전송은 sink에
+- **Disconnect를 처리한 Actor turn이 바인딩을 지운다.** 콜백이 실패하거나 취소돼도
+  본문의 세대와 소유자가 일치할 때만 지운다. Session owner는 통지 뒤에 별도
+  tombstone(38)을 보내지 않는다. 통지가 유실되면 다음 bind나 Actor 폐기 때 정리한다.
+  전송은 sink에
   캡처된 값이 아니라 send 시점의 current route를 사용한다.
 
 ## 2. 세션 ingress·relay·push의 소유권

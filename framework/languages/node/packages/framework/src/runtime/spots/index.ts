@@ -356,7 +356,7 @@ export class DefaultZLinkSpotManager {
 
   private readonly factories: ReadonlySet<Type<ZLinkSpot>>;
   readonly activations: ZLinkSpotActivationRegistry;
-  private readonly workerRuntime: ZLinkWorkerRuntime;
+  readonly workerRuntime: ZLinkWorkerRuntime;
   private readonly locationClaim: ZLinkSpotLocationClaim;
   private readonly routedSpotPackets: ZLinkRoutedSpotPacketDispatch;
   private readonly actorMembership: ZLinkSpotActorMembership;
@@ -1332,38 +1332,34 @@ export class DefaultZLinkSpotManager {
 
   async drainForShutdown(
     meshName: string,
-    signal?: AbortSignal,
+    _signal?: AbortSignal,
     deadline?: SpotClosingDeadline
   ): Promise<void> {
-    // The host bounds observation of the whole Close, including lifecycle admission.
-    // The owned operation keeps the gate and scopes until its running turns settle.
-    const results = await awaitWithAbort(
-      Promise.allSettled([
-        ...this.activations
-          .activeActivations()
-          .filter((activation) => activation.meshName === meshName)
-          .map((activation) =>
-            activation.isRelocated
-              ? this.closeRelocationSource(activation, deadline)
-              : this.closeWithReason(
-                  meshName,
-                  activation.spotId,
-                  undefined,
-                  ZLinkSpotCloseReason.HostShutdown,
-                  deadline
-                )
-          ),
-        // A confirmed discard already left the active list; its disposal still uses the backend.
-        // The detached task reports its failure, so the drain only waits for it.
-        ...[...(this.discardDisposals.get(meshName) ?? [])].map((disposal) =>
-          disposal.then(
-            () => undefined,
-            () => undefined
-          )
+    // A deadline requests cancellation. The lifecycle turn still owns the scope.
+    const results = await Promise.allSettled([
+      ...this.activations
+        .activeActivations()
+        .filter((activation) => activation.meshName === meshName)
+        .map((activation) =>
+          activation.isRelocated
+            ? this.closeRelocationSource(activation, deadline)
+            : this.closeWithReason(
+                meshName,
+                activation.spotId,
+                undefined,
+                ZLinkSpotCloseReason.HostShutdown,
+                deadline
+              )
+        ),
+      // A confirmed discard already left the active list; its disposal still uses the backend.
+      // The detached task reports its failure, so the drain only waits for it.
+      ...[...(this.discardDisposals.get(meshName) ?? [])].map((disposal) =>
+        disposal.then(
+          () => undefined,
+          () => undefined
         )
-      ]),
-      signal
-    );
+      )
+    ]);
     const errors = results
       .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
       .map((result) => result.reason);
@@ -2168,8 +2164,12 @@ export class DefaultZLinkSpotManager {
     try {
       const dispatch = () =>
         runWithFlow(inboundFlow, async () => {
-          if (relocationAdmission === undefined)
+          if (relocationAdmission === undefined) {
             await this.ensureInstanceApplicationActivation(meshName, spotId);
+            // Keep this check and entry to the serial executor in the same synchronous turn.
+            const mailbox = record.statefulMailboxRecord;
+            if (mailbox?.sourcePreparationOwner?.followSelectedSpot(mailbox) === true) return;
+          }
           if (record.kind === ReceiveKind.SpotSend) {
             await this.routedSpotPackets.sendEncoded(spotId, packetName, decodePayload, context);
             return;
@@ -3660,6 +3660,18 @@ export class DefaultZLinkSpotManager {
   ): Promise<unknown> {
     const activation = this.activations.resolve(meshName, spotId);
     if (activation === undefined) {
+      // A prepared member delivery can outlive its source Spot.
+      const forwarded = this.options.actorHandoffRuntime?.capture(
+        origin,
+        actorId,
+        parts,
+        returnResponse,
+        undefined,
+        fallbackActorRef,
+        undefined,
+        messageFollowOrigin
+      );
+      if (forwarded !== undefined) return forwarded;
       throw new ZLinkConfigurationException(
         `Spot '${String(spotId)}' is not active in mesh '${meshName}'.`
       );

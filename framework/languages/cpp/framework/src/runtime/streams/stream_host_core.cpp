@@ -7,6 +7,9 @@
 #include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/dispatch/receive_batch_budget.hpp"
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+#include "runtime/host/app_test_access.hpp"
+#endif
 #include "runtime/shutdown_linger.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/streams/stream_startup_test_probe.hpp"
@@ -871,7 +874,7 @@ stream_host_service_t::listener_t::create_core_session (const zlink::routing_id_
               return bind_actor_session (transport_connection, rid, actor, replacement,
                                          binding_generation, std::move (publish));
           });
-        configure_disconnect (actors, *created->transport_connection, rid);
+        configure_disconnect (actors, *created->transport_connection);
     }
     // The first job in the session lane gates Connected and every packet behind it.
     auto connected = _runtime.dispatch_infrastructure_async (
@@ -961,12 +964,26 @@ void stream_host_service_t::listener_t::finalize_core_session (
     if (current->finalized)
         return;
     current->finalized = true;
-    auto scope = std::move (current->scope);
     lock.unlock ();
-    // Same as the Asio connection state: the actor manager detaches before its scope closes.
-    detail::session_actor_manager_access_t::disconnect (*current->actors, reason);
-    scope.close ();
-    forget_retiring_session (retirement_id, current.get ());
+    auto finalize = [this, current, retirement_id, reason] {
+        auto scope = std::move (current->scope);
+        detail::session_actor_manager_access_t::disconnect (*current->actors, reason);
+        scope.close ();
+        forget_retiring_session (retirement_id, current.get ());
+    };
+    // A discarded final turn can complete before the suspended callback
+    // resumes. Only the retirement drain may release its scope in that case.
+    if (_shutdown_cancellation.stop_requested ()) {
+        std::lock_guard guard (_core_sessions_mutex);
+        auto found = _retiring_sessions.find (retirement_id);
+        if (found != _retiring_sessions.end () && found->second.owner.get () == current.get ()) {
+            found->second.after_callbacks = std::move (finalize);
+            ++_core_sessions_revision;
+            _core_sessions_changed.notify_all ();
+            return;
+        }
+    }
+    finalize ();
 }
 
 void stream_host_service_t::listener_t::begin_core_session_close (
@@ -1010,12 +1027,14 @@ void stream_host_service_t::listener_t::begin_core_session_close (
         if (dispatch_disconnected)
             _runtime.mark_disconnected (current->stream, stop_reason);
 
-        const auto session_rid = current->stream.routing_id ().value_or (
-          zlink::routing_id_t::from (current->stream.session_id ()));
         auto after_retirement = [this, retirement_id, current, dispatch_disconnected,
                                  disconnect_reason, stop_reason] {
             auto finalize = [this, retirement_id, current, stop_reason] (const result_t<void> &) {
                 finalize_core_session (retirement_id, current, stop_reason);
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+                if (auto *probe = detail::app_test_access_t::stream_retirement.exchange (nullptr))
+                    probe->set_value ();
+#endif
             };
             if (dispatch_disconnected) {
                 auto disconnected = [this, current, finalize] (const result_t<void> &) {
@@ -1040,9 +1059,8 @@ void stream_host_service_t::listener_t::begin_core_session_close (
             }
         };
         if (current->transport_connection)
-            retire_actor_session_bindings_async (*current->transport_connection, session_rid,
-                                                 *current->actors, stop_reason,
-                                                 std::move (after_retirement));
+            retire_actor_session_bindings_async (*current->transport_connection, *current->actors,
+                                                 stop_reason, std::move (after_retirement));
         else
             after_retirement ();
         {

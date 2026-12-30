@@ -165,7 +165,13 @@ internal sealed class ZLinkSpotNodeCatalog(
     )
     {
         var activations = await SnapshotActivationsAsync().ConfigureAwait(false);
-        foreach (var activation in activations)
+        if (hostShutdown)
+            await Task.WhenAll(activations.Select(CloseOneAsync)).ConfigureAwait(false);
+        else
+            foreach (var activation in activations)
+                await CloseOneAsync(activation).ConfigureAwait(false);
+
+        async Task CloseOneAsync(ZLinkSpotActivation activation)
         {
             //  Close의 반환값을 버리면 "닫으라고 했는데 안 닫혔다"를 구분할 수 없다.
             //  Spec 28 §178은 Shutdown이 "이미 수락한 work와 resource를 정리한다"고
@@ -507,12 +513,6 @@ internal sealed class ZLinkSpotNodeCatalog(
         return location is null || target is null
             ? null
             : new ZLinkSpotRetireScheduler(location, target, runtime, node);
-    }
-
-    internal async ValueTask RequestStopAsync()
-    {
-        foreach (var activation in await SnapshotActivationsAsync().ConfigureAwait(false))
-            activation.RequestStop();
     }
 
     internal async ValueTask CancelActiveOperationsAsync()

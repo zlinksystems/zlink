@@ -124,6 +124,7 @@ is defined by
   itself fails it ends with `InternalFailure`.
 - Work that finishes late, after a timeout or cancellation, does not produce a second
   terminal result.
+- The timeout of a worker call is measured from when the work is submitted. It includes the time spent waiting for its turn to run.
 
 ## 4. One-Way Submit — The Admission Boundary
 

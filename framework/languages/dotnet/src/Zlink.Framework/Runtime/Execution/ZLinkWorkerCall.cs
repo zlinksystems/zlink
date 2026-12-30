@@ -2,6 +2,47 @@ using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Execution;
 
+// One activation owns this barrier. A caller timeout cannot release its worker.
+internal sealed class ZLinkSpotWorkers(string spotId)
+{
+    private int _running;
+    private TaskCompletionSource? _drained;
+
+    internal string SpotId => spotId;
+
+    internal void Start()
+    {
+        lock (this)
+        {
+            _running++;
+        }
+    }
+
+    internal void Finish()
+    {
+        lock (this)
+            if (--_running == 0)
+                _drained?.TrySetResult();
+    }
+
+    internal Task DrainAsync()
+    {
+        lock (this)
+        {
+            if (_running == 0)
+                return Task.CompletedTask;
+            _drained ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return _drained.Task;
+        }
+    }
+}
+
+internal interface IZLinkWorkerOperation
+{
+    string Name { get; }
+    ZLinkSpotWorkers? Owner { get; }
+}
+
 /// <summary>
 ///     Fluent CPU worker call. The work delegate runs on a pool thread. The
 ///     <c>Async()</c> keeps the current framework turn, while <c>Yield()</c>
@@ -10,7 +51,8 @@ namespace Zlink.Framework.Runtime.Execution;
 /// </summary>
 internal sealed class ZLinkWorkerCall<TResult>(
     ZLinkWorkerPool pool,
-    Func<CancellationToken, TResult> work
+    Func<CancellationToken, TResult> work,
+    ZLinkSpotWorkers? owner = null
 ) : IZLinkWorkerCall<TResult>
 {
     private readonly ZLinkSerialTurn? _turn = ZLinkSerialTurn.Current;
@@ -65,7 +107,7 @@ internal sealed class ZLinkWorkerCall<TResult>(
         CancellationToken callerToken
     )
     {
-        var execution = new Execution(work, complete, fail, cancel, _timeout);
+        var execution = new Execution(work, complete, fail, cancel, _timeout, owner);
         execution.Start(pool, callerToken);
     }
 
@@ -82,23 +124,41 @@ internal sealed class ZLinkWorkerCall<TResult>(
         Action<TResult> complete,
         Action<Exception> fail,
         Action<CancellationToken> cancel,
-        TimeSpan? timeout
-    )
+        TimeSpan? timeout,
+        ZLinkSpotWorkers? workers
+    ) : IZLinkWorkerOperation
     {
+        public string Name => work.Method.Name;
+        public ZLinkSpotWorkers? Owner => workers;
+
         private readonly ZLinkStateLane _lane = new();
         private readonly Action<CancellationToken> _cancel = cancel;
         private readonly Action<TResult> _complete = complete;
         private readonly Action<Exception> _fail = fail;
         private CancellationToken _callerToken;
         private CancellationTokenRegistration _stopRegistration;
-        private int _settled;
+        private const int Queued = 0;
+        private const int Running = 1;
+        private const int Settled = 2;
+        private int _state;
         private CancellationTokenRegistration _timeoutRegistration;
         private CancellationTokenSource? _timeoutSource;
         private CancellationTokenSource? _workTokenSource;
 
         public void Start(ZLinkWorkerPool pool, CancellationToken callerToken)
         {
-            Bind(pool, callerToken);
+            workers?.Start();
+            try
+            {
+                Bind(pool, callerToken);
+            }
+            catch
+            {
+                if (Interlocked.Exchange(ref _state, Settled) == Queued)
+                    workers?.Finish();
+                Cleanup();
+                throw;
+            }
             if (!TrySubmit(pool, out var submitResult))
             {
                 Cleanup();
@@ -146,7 +206,7 @@ internal sealed class ZLinkWorkerCall<TResult>(
             var result = AwaitStateLane(
                 _lane.RunAsync(() =>
                 {
-                    if (Volatile.Read(ref _settled) != 0)
+                    if (Volatile.Read(ref _state) != Queued)
                         return (Submitted: false, Result: default(ZLinkWorkerSubmitResult));
 
                     return (
@@ -177,7 +237,17 @@ internal sealed class ZLinkWorkerCall<TResult>(
                         _workTokenSource!.Token,
                         _timeoutSource.Token
                     );
-                var result = work(linked?.Token ?? _workTokenSource!.Token);
+                if (Interlocked.CompareExchange(ref _state, Running, Queued) != Queued)
+                    return;
+                TResult result;
+                try
+                {
+                    result = work(linked?.Token ?? _workTokenSource!.Token);
+                }
+                finally
+                {
+                    workers?.Finish();
+                }
                 TrySettle(static (self, state) => self._complete((TResult)state!), this, result);
             }
             catch (OperationCanceledException) when (_workTokenSource!.IsCancellationRequested)
@@ -243,10 +313,13 @@ internal sealed class ZLinkWorkerCall<TResult>(
             object? state = null
         )
         {
-            if (Interlocked.Exchange(ref _settled, 1) != 0)
+            var previous = Interlocked.Exchange(ref _state, Settled);
+            if (previous == Settled)
                 // Late completion after timeout/cancellation: drop the result.
                 return;
 
+            if (previous == Queued)
+                workers?.Finish();
             settle(self, state);
         }
 

@@ -66,6 +66,8 @@ export class ZLinkChannelDispatchServices {
   >();
   private messageFlowModeCellValue?: ZLinkMessageFlowModeCell;
   private diagnosticsContextValue?: ZLinkDiagnosticsContext;
+  private readonly filterStop = new AbortController();
+  private readonly filterSignals = new WeakMap<AbortSignal, AbortSignal>();
   private handlerFiltersValue?: readonly ZLinkHandlerFilter[];
   private outboundDispatchErrorsValue?: ZLinkDispatchErrorReporter;
   private readonly metricsValue: ZLinkRuntimeMetrics;
@@ -113,7 +115,12 @@ export class ZLinkChannelDispatchServices {
     this.handlerFiltersValue =
       this.registration.filterTypes.length === 0
         ? []
-        : [{ invoke: (context, next, signal) => this.invokeHandlerFilters(context, next, signal) }];
+        : [
+            {
+              invoke: (context, next, signal) =>
+                this.invokeHandlerFilters(context, next, this.filterSignal(signal))
+            }
+          ];
     return this.handlerFiltersValue;
   }
 
@@ -219,6 +226,22 @@ export class ZLinkChannelDispatchServices {
       });
     }
     return Promise.resolve(result).finally(() => cleanup.call(handler));
+  }
+
+  cancelHandlers(): void {
+    this.filterStop.abort();
+  }
+
+  // The receive task and its reply path outlive the application deadline.
+  // Share one combined signal across all filters using the same task signal.
+  private filterSignal(source?: AbortSignal): AbortSignal {
+    if (source === undefined) return this.filterStop.signal;
+    let signal = this.filterSignals.get(source);
+    if (signal === undefined) {
+      signal = AbortSignal.any([source, this.filterStop.signal]);
+      this.filterSignals.set(source, signal);
+    }
+    return signal;
   }
 
   private async invokeHandlerFilters(

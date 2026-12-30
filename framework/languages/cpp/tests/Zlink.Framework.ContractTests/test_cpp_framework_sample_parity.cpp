@@ -269,7 +269,7 @@ void check_bingo_observer_join (std::optional<zlink::framework::framework_error_
     runtime::messaging::envelope_codec_t wire;
     transport.bind_spot_mesh_transport (
       sample_names_t::room_spot_mesh, {},
-      [&] (const zlink::routing_id_t &, const std::string &spot, std::uint64_t,
+      [&] (const zlink::routing_id_t &, const std::string &spot, auto,
            runtime::messaging::message_parts_t parts, std::chrono::milliseconds)
         -> request_task_t<result_t<runtime::messaging::message_parts_t>> {
           EXPECT_EQ (spot, "room");

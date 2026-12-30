@@ -248,6 +248,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                 return;
             }
 
+            received.StartHandler(header.MessageName);
             using var flow = ZLinkFlowContext.Enter(
                 header.FlowId,
                 header.FlowOrigin,

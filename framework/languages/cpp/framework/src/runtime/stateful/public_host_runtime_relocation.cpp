@@ -1506,7 +1506,7 @@ public_host_runtime_t::cut_relocation_source (
                 if (restored && resume) {
                     (void) co_await self->dispatch_stateful_owner (owner, resume, gate, binding);
                 } else if (!restored) {
-                    (void) co_await gate->release_relocation_seal (binding);
+                    (void) co_await gate->commit_relocation_source (binding);
                 }
             }
         };
