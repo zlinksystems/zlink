@@ -77,15 +77,20 @@ function Get-Text([string]$Path) {
 }
 
 
+$plain = (Get-ChildItem -Path "$PSScriptRoot/build" -Recurse -Filter plain.exe | Select-Object -First 1).FullName
+foreach ($app in @($binary, $plain)) {
 $counts = @{ok=0; status=0; late=0; missing=0}
-foreach ($i in 1..500) {
-    [void](Start-Role "client" $binary @("multicast", "standalone"))
+foreach ($i in 1..1200) {
+    [void](Start-Role "client" $app @("multicast", "standalone"))
     $rc = Wait-RoleExit "client" 15000
     $path = $RoleStdout["client"]
     if ($rc -ne 0) { $counts.status++; continue }
     if (((Get-Text $path) -split '\r?\n') -contains "complete") { $counts.ok++; continue }
+    Write-Host "event $app $path code=$rc data=$([Convert]::ToHexString([IO.File]::ReadAllBytes($path))) err=$([IO.File]::ReadAllText($path.Replace('.stdout.', '.stderr.')))"
     Start-Sleep -Milliseconds 250
     if (((Get-Text $path) -split '\r?\n') -contains "complete") { $counts.late++ } else { $counts.missing++ }
 }
 Write-Host ($counts | ConvertTo-Json -Compress)
-if ($counts.ok -ne 500) { throw "process" }
+}
+Get-ChildItem -Path "$LogDir/*.stdout.log" | Group-Object Length | Format-Table Count,Name
+Get-ChildItem -Path "$LogDir/*.stderr.log" | Group-Object Length | Format-Table Count,Name
