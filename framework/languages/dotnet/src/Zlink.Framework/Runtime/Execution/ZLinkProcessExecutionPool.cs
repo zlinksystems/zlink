@@ -19,6 +19,8 @@ internal sealed class ZLinkProcessExecutionPool
     [ThreadStatic]
     private static ApplicationTurn? _currentTurn;
 
+    internal static ApplicationSource? CurrentApplicationSource => _currentTurn?.Source;
+
     internal static void NameHandler(string name)
     {
         if (_currentTurn is { Source: not null } turn)

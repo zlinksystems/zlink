@@ -26,9 +26,9 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     private ZLinkSerialWorkItem? _readyItem;
     private readonly Func<CancellationToken, ValueTask> _notifyShared;
 
-    // Only a reservation marker. PublishDrain schedules the source so the turn keeps its original pool.
-    private static readonly Func<CancellationToken, ValueTask> StandaloneReservation = static _ =>
-        ValueTask.CompletedTask;
+    // A dispatch worker can run the reservation directly. PublishDrain instead
+    // schedules that same turn on the queue's execution source.
+    private readonly Func<CancellationToken, ValueTask> _standaloneReservation;
     private readonly Action<ZLinkSerialWorkItem> _importSharedApplication;
     private readonly Action<ZLinkSerialWorkItem> _importSharedLifecycle;
     private readonly IZLinkRuntimeFailureReporter _errorSink;
@@ -203,6 +203,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         _drainGate = _sharedOwner is null ? new SemaphoreSlim(1, 1) : null;
         _readyItem = sharedOwner is null ? null : new ZLinkSerialWorkItem(this);
         _notifyShared = NotifySharedAsync;
+        _standaloneReservation = RunReservedDrain;
         _importSharedApplication = ImportSharedApplication;
         _importSharedLifecycle = ImportSharedLifecycle;
         _applicationStartAllowed = applicationStartAllowed;
@@ -1502,14 +1503,21 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         )
             return null;
         Volatile.Write(ref _drainScheduled, 1);
-        return StandaloneReservation;
+        return _standaloneReservation;
+    }
+
+    private ValueTask RunReservedDrain(CancellationToken token)
+    {
+        var source =
+            ZLinkProcessExecutionPool.CurrentApplicationSource ?? Volatile.Read(ref _drainSource);
+        return DrainAsync(token, source);
     }
 
     internal void PublishDrain(Func<CancellationToken, ValueTask>? drain)
     {
         if (drain is null)
             return;
-        if (ReferenceEquals(drain, StandaloneReservation))
+        if (ReferenceEquals(drain, _standaloneReservation))
             ScheduleSharedDrain();
         else
             _ = drain(CancellationToken.None);
@@ -1836,7 +1844,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
 
     private async ValueTask DrainAsync(
         CancellationToken cancellationToken,
-        ZLinkProcessExecutionPool.ApplicationSource source
+        ZLinkProcessExecutionPool.ApplicationSource? source
     )
     {
         _ = cancellationToken;
@@ -1867,7 +1875,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                         _reportHandlerException,
                         GetExecutionToken(item),
                         turn,
-                        source.PoolFailure
+                        source?.PoolFailure
                     )
                     .ConfigureAwait(false);
                 if (result == ZLinkSerialWorkItemResult.Paused)
