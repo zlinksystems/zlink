@@ -22,6 +22,9 @@ const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const {
+  encodeActorAuthorityPayload
+} = require('../../packages/framework/dist/runtime/actors/actor-authority-payload-codec');
+const {
   messageFlowDelivery
 } = require('../../packages/framework/dist/runtime/diagnostics/message-flow-delivery');
 
@@ -352,7 +355,19 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
     authorityOwnerGeneration: 1n,
     ownerId: 'source-owner',
     ownerLeaseGeneration: 1n,
-    payload: Buffer.alloc(0),
+    payload: encodeActorAuthorityPayload({
+      state: 'ready',
+      stableType: 'JoinActor',
+      actorId: 'actor-1',
+      currentSpotId: 'entry',
+      currentSpotGeneration: 1n,
+      currentSpotKind: ZLinkSpotKind.Entry,
+      ownerId: 'source-owner',
+      ownerLeaseGeneration: 1n,
+      meshName: 'mesh',
+      nodeRid: 'node-a',
+      nodeGeneration: 1n
+    }),
     allocation: {
       state: 'active',
       objectKind: 'actor',
