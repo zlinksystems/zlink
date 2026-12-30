@@ -391,7 +391,6 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
     }
   );
   const runtime = new ZLinkHostServiceRelocationRuntime({
-    diagnostic: (level, message, details) => diagnostics.push({ level, message, details }),
     meshNode: () => ({
       status: () => ({ routingId: 'source', lifecycleGeneration: 1n })
     }),
@@ -416,6 +415,7 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
       }
     })
   });
+  runtime.diagnostic = (level, message, details) => diagnostics.push({ level, message, details });
   const profile = {
     actor: h.actor,
     state: h.state,
