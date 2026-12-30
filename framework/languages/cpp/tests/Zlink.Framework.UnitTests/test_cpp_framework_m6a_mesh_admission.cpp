@@ -863,8 +863,14 @@ void verify_route_replacement_requires_accepted_hello ()
     auto inline_failure = std::make_shared<task_completion_source_t<submit_t>> ();
     assert (inline_failure->complete (result_t<submit_t>::success (submit_t::not_connected)));
     hold_hello (target, inline_failure);
-    while (target.observe_routes () == 0 && std::chrono::steady_clock::now () < deadline)
+    std::size_t first_changes = 0;
+    while ((first_changes == 0 || first.routes_snapshot ().empty ())
+           && std::chrono::steady_clock::now () < deadline) {
         (void) first_port->poll (0ms);
+        if (first_changes == 0)
+            first_changes = target.observe_routes ();
+    }
+    assert (first_changes != 0);
     assert (!first.routes_snapshot ().empty ());
     first_port->close ();
 
@@ -886,7 +892,12 @@ void verify_route_replacement_requires_accepted_hello ()
               return std::make_shared<task_t<submit_t>> (gate->task ());
           return {};
       });
-    assert (target.observe_routes () != 0);
+    // The old route can end before the replacement is visible on the target.
+    std::size_t replacement_changes = 0;
+    while ((replacement_changes == 0 || *attempts == 0)
+           && std::chrono::steady_clock::now () < deadline)
+        replacement_changes = target.observe_routes ();
+    assert (replacement_changes != 0);
     assert (*attempts == 1);
 
     const auto remote = descriptor ("admit-hello-source");
