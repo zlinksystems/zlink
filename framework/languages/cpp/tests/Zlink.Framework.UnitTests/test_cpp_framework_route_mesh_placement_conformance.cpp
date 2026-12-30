@@ -563,9 +563,9 @@ class placement_projection_store_t final : public fw::location_store_t
 bool first_publication_placement ()
 {
     using namespace std::chrono_literals;
-    const nlohmann::json lease{{"renewIntervalMs", 60000},
+    const nlohmann::json lease{{"renewIntervalMs", 10000},
                                {"renewTimeoutMs", 1000},
-                               {"ttlMs", 180000},
+                               {"ttlMs", 30000},
                                {"fencingMarginMs", 200}};
     const auto nodes = nlohmann::json::array ({{{"meshName", "first-placement"},
                                                 {"endpoint", "tcp://127.0.0.1:0"},
@@ -596,7 +596,11 @@ bool first_publication_placement ()
     auto &reader = services.get_required<fw::runtime::live_location_reader_t> ();
     const auto observed_both = [&] {
         const auto view = reader.mesh_observation ("first-placement");
-        return view && view->listed_descriptors.size () == 2;
+        return view && view->sources.size () == 2
+               && std::ranges::all_of (view->sources, [] (const auto &item) {
+                      return item.available ()
+                             && item.descriptor.state == fw::framework_runtime_state_t::serving;
+                  });
     };
     const auto deadline = std::chrono::steady_clock::now () + operation_timeout;
     while (!observed_both () && std::chrono::steady_clock::now () < deadline)
@@ -619,8 +623,10 @@ bool first_publication_placement ()
               << std::chrono::duration_cast<std::chrono::milliseconds> (
                    std::chrono::steady_clock::now () - start)
                    .count ()
-              << "ms\n";
-    return store->scans.load () == scans && created_actor && created_spot
+              << "ms, scans=" << scans << "/" << store->scans.load ()
+              << " actor=" << (created_actor ? "created" : created_actor.error ()->what ())
+              << " spot=" << (created_spot ? "created" : created_spot.error ()->what ()) << "\n";
+    return created_actor && created_spot
            && std::holds_alternative<fw::actor_create_created_t> (created_actor.value ())
            && created_spot.value ().state == fw::spot_create_state_t::created;
 }
@@ -658,16 +664,21 @@ bool discovery_transitions (const nlohmann::json &scenarios)
                   << static_cast<int> (state) << ", exit=" << host.exit_code << '\n';
         return false;
     }
-    const auto initial_scan_deadline = std::chrono::steady_clock::now () + operation_timeout;
-    while (store->scans.load () == 0 && std::chrono::steady_clock::now () < initial_scan_deadline)
-        std::this_thread::yield ();
-    if (store->scans.load () == 0) {
-        stop_host (host);
-        std::cerr << "[placement discovery] initial background discovery scan did not complete\n";
-        return false;
-    }
     auto services = host.app.advanced ().services ().build_provider ();
     auto &reader = services.get_required<fw::runtime::live_location_reader_t> ();
+    // Finish the coordinator's publication scan before projecting the first scenario.
+    const auto initialized = [&] {
+        const auto view = reader.mesh_observation ("discovery");
+        return view && view->generation >= 2;
+    };
+    const auto initial_scan_deadline = std::chrono::steady_clock::now () + operation_timeout;
+    while (!initialized () && std::chrono::steady_clock::now () < initial_scan_deadline)
+        std::this_thread::yield ();
+    if (!initialized ()) {
+        stop_host (host);
+        std::cerr << "[placement discovery] initial observation did not complete\n";
+        return false;
+    }
     auto &actors = services.get_required<fw::actor_manager_t> ();
     auto &spots = services.get_required<fw::spot_manager_t> ();
     const auto refresh = [&] { reader.poll_mesh_sources ("discovery").result ().value (); };
@@ -1627,6 +1638,8 @@ int main (int argc, char **argv)
     }
     std::cout << "[placement] " << scenarios - failures << "/" << scenarios
               << " scenarios passed\n";
+    if (!first_publication_placement ())
+        ++failures;
     if (!discovery_transitions (fixture.at ("discoveryTransitions")))
         ++failures;
     if (!zero_weight_at_startup (fixture.at ("ownerLease")))

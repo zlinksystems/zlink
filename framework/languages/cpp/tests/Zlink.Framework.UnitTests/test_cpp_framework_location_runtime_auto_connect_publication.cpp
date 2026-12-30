@@ -328,6 +328,8 @@ void check_auto_connect_stop_cancels_pending_read (bool hold_capacity, bool expi
     auto failures = std::make_shared<runtime_failure_collector_t> ();
     std::atomic<unsigned> publications = 0;
     std::atomic<unsigned> connections = 0;
+    std::promise<void> connected;
+    auto reconciled = connected.get_future ();
     std::promise<void> published;
     auto publication_entered = published.get_future ();
     std::atomic<bool> tick_failed = false;
@@ -342,7 +344,12 @@ void check_auto_connect_stop_cancels_pending_read (bool hold_capacity, bool expi
           co_return true;
       });
     location_auto_connect_test_access_t::add_test_loop (
-      service, [&] (std::string) { ++connections; }, [] {}, hold_capacity);
+      service,
+      [&] (std::string) {
+          if (++connections == 1)
+              connected.set_value ();
+      },
+      [] {}, hold_capacity);
     auto entered = store->entered.get_future ();
     service.start (provider).result ().value ();
     const auto read_started = entered.wait_for (options.owner_lease_renew_timeout);
@@ -354,6 +361,9 @@ void check_auto_connect_stop_cancels_pending_read (bool hold_capacity, bool expi
         runtime->peer_reconcile_requester () ({});
         EXPECT_EQ (std::future_status::ready,
                    second_read.wait_for (options.owner_lease_renew_timeout));
+        if (hold_capacity)
+            EXPECT_EQ (std::future_status::ready,
+                       reconciled.wait_for (options.owner_lease_renew_timeout));
     }
     const auto before_stop = std::chrono::steady_clock::now ();
     auto stopped = std::async (std::launch::async, [&] { service.stop (); });
@@ -364,9 +374,11 @@ void check_auto_connect_stop_cancels_pending_read (bool hold_capacity, bool expi
     EXPECT_EQ (std::future_status::ready, read_started);
     EXPECT_EQ (std::future_status::ready, stop_status);
     const auto rounds = expire_first ? 2u : 1u;
-    EXPECT_EQ (rounds, store->reads.load ());
+    // Recovery refreshes the successful discovery scan once, without another capacity write.
+    const auto scans = rounds + (hold_capacity && expire_first ? 1u : 0u);
+    EXPECT_EQ (scans, store->reads.load ());
     EXPECT_EQ (hold_capacity ? rounds : 0u, store->refreshes.load ());
-    EXPECT_EQ (hold_capacity ? rounds : 0u, store->lease_reads.load ());
+    EXPECT_EQ (hold_capacity ? scans : 0u, store->lease_reads.load ());
     EXPECT_EQ (expire_first ? 1u : 0u, publications.load ());
     EXPECT_EQ (hold_capacity && expire_first ? 1u : 0u, connections.load ());
     EXPECT_FALSE (reader->cached_request_source (

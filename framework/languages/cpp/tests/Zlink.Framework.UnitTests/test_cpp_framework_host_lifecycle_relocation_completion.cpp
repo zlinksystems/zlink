@@ -171,8 +171,9 @@ void configure_relocation_app (
         options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
         if (isolate_callback) {
             // Keep renewals enabled while the accepted callback owns the shutdown wait.
-            options.configure_locations ().owner_lease_renew_interval = std::chrono::minutes (1);
-            options.configure_locations ().owner_lease_ttl = std::chrono::minutes (3);
+            options.configure_locations ().owner_lease_renew_interval = std::chrono::seconds (10);
+            options.configure_locations ().owner_lease_renew_timeout = std::chrono::seconds (1);
+            options.configure_locations ().owner_lease_ttl = std::chrono::seconds (30);
             options.configure_locations ().polling_interval = std::chrono::minutes (1);
         }
         auto mesh = options.add_route_mesh (host_relocation_mesh_name);
