@@ -1944,30 +1944,39 @@ task_t<bool> serial_execution_queue_t::commit_relocation_source (
             std::lock_guard producer (_mutex);
             if (_relocation_seal != binding)
                 return false;
-            // Retain the native seal for Message Follow. Stop local producers
-            // before settling turns that arrived between the cut and commit.
-            _relocated.store (true, std::memory_order_release);
             if (_lane_policy.allows_turn_yield ()) {
+                members.reserve (_execution_children.size ());
                 for (const auto &child : _execution_children)
                     if (auto member = child.lock ())
                         members.push_back (std::move (member));
             }
-            if (!owns_shared_gate ())
+            // Retain the native seal for Message Follow. Stop local producers
+            // before settling turns that arrived between the cut and commit.
+            _relocated.store (true, std::memory_order_release);
+            if (!owns_shared_gate ()) {
+                retired.reserve (_application.queue.size ());
                 detach_unstarted_locked (_application, retired);
+            }
         }
         if (owns_shared_gate ()) {
             import_publications ();
-            detach_unstarted_locked (_application, retired);
-        }
-        for (const auto &member : members) {
-            // A member producer may already have passed admission.
-            publication_node_t *cut;
-            {
-                std::lock_guard producer (member->_mutex);
-                cut = member->_publication_tail;
+            for (const auto &member : members) {
+                // A member producer may already have passed admission.
+                publication_node_t *cut;
+                {
+                    std::lock_guard producer (member->_mutex);
+                    cut = member->_publication_tail;
+                }
+                member->import_publications_until (cut);
             }
-            member->import_publications_until (cut);
-            member->detach_unstarted_locked (member->_application, retired);
+            // No vector growth may interrupt a move out of any of these FIFOs.
+            auto count = _application.queue.size ();
+            for (const auto &member : members)
+                count += member->_application.queue.size ();
+            retired.reserve (count);
+            detach_unstarted_locked (_application, retired);
+            for (const auto &member : members)
+                member->detach_unstarted_locked (member->_application, retired);
         }
         // Only local work remains here. The producer cut took the saved
         // records and the ingress hold owns subsequent messages.
