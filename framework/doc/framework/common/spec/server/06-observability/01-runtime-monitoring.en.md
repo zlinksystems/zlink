@@ -256,6 +256,22 @@ A `not_required` peer is still left in the status's peer list. This lets an
 operator distinguish a normal connection omission from a connection
 failure. This state alone doesn't cause a RouteMesh to become `degraded`.
 
+**An automatic RouteMesh's peer list contains the peers whose admission is complete and the peers that have a descriptor.**
+[MeshNode §7.1](../03-spot-actor/03-mesh-node.en.md#71-peer-connection) defines when a peer has no descriptor; an expired owner lease
+is one such case.
+
+- When a host stops without a shutdown procedure, its descriptor still exists until its owner lease expires. The peer stays in the
+  list until then, and its state while disconnected follows the table above.
+- A peer with neither a descriptor nor an admitted connection leaves the list when the first successful Store read that confirms the
+  missing descriptor is applied. Removal doesn't wait for the row to be deleted from the Store. A removed peer no longer counts
+  toward the topology's `degraded` decision.
+- A peer without a descriptor whose admitted connection remains stays in the list until that connection ends.
+- While the Store can't be read, the result of the last successful read is kept. A peer isn't removed by counting elapsed time on
+  the local clock.
+
+Status queries don't read the Store separately. They share the result that automatic discovery confirms every `PollingInterval`.
+This rule doesn't apply to peers connected manually without automatic discovery.
+
 **When the host of a RouteMesh peer that needs a connection has announced `relocating`, `relocated`, or `draining`, the state of that peer
 is `draining` regardless of its connection.** This is a normal state in which it accepts no new work. It is not part of the ready peer
 count, and this state alone neither makes the RouteMesh `degraded` nor makes `IsReady` `false`. The state of a peer that announced nothing
@@ -610,6 +626,11 @@ or contract test.
   target state as one complete status.
 - Placement weight `0`, capacity exhaustion, and recovery match public
   status.
+- In an automatic RouteMesh, when the host of a peer that needs a connection stops without a shutdown procedure, the peer is in the
+  list and RouteMesh is `degraded` until the owner lease expires. Once the first successful Store read after expiry is applied, the
+  peer leaves the list even if its descriptor row is still in the Store, and RouteMesh is `ready` if nothing else prevents it. If an
+  admitted connection to the expired peer remains, the peer stays in the list until that connection ends. The list doesn't change
+  while Store reads fail.
 - Automatic fanout's 15-second record timeout only turns that publisher
   unavailable.
 
