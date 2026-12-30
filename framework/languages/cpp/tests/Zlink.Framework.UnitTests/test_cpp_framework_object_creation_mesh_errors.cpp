@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/host/app_internal.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
@@ -85,9 +86,14 @@ make_service (const std::vector<mesh_spec_t> &meshes, bool with_store)
     static std::vector<std::unique_ptr<serializer_registry_t>> serializer_owners;
     serializer_owners.push_back (std::make_unique<serializer_registry_t> ());
     auto &serializers = *serializer_owners.back ();
+    static std::vector<std::unique_ptr<detail::app_state_t>> app_state_owners;
+    app_state_owners.push_back (std::make_unique<detail::app_state_t> ());
+    auto &app_state = *app_state_owners.back ();
+    app_state.runtime_state.store (framework_runtime_state_t::serving, std::memory_order_release);
     auto service = std::make_unique<runtime::mesh_node_host_service_t> (
       std::make_shared<runtime::runtime_failure_collector_t> (), std::move (registrations),
-      serializers);
+      serializers, dispatch_options_t{}, std::shared_ptr<runtime::listener_status_registry_t>{},
+      std::shared_ptr<runtime::application_job_queue_t>{}, app_state.status_access);
     object_creation_mesh_error_test_access_t::configure_store (*service, with_store);
     return service;
 }

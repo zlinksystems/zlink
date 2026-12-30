@@ -43,12 +43,10 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                                         creation_operation_identity_t operation)
 {
     const auto cancellation = detail::current_wait_owner ();
-    if (_status_access) {
-        if (const auto admission = mesh_node_host_service_detail::creation_admission_failure (
-              _status_access->runtime_state ()))
-            co_return result_t<actor_create_result_t>::failure (
-              *admission, "Actor creation is unavailable in the current host state");
-    }
+    if (const auto admission = mesh_node_host_service_detail::creation_admission_failure (
+          _status_access ? _status_access->runtime_state () : framework_runtime_state_t::stopped))
+        co_return result_t<actor_create_result_t>::failure (
+          *admission, "Actor creation is unavailable in the current host state");
     if (!_location_store)
         co_return result_t<actor_create_result_t>::failure (
           framework_error_kind_t::not_configured, "Actor creation requires a Location Store");

@@ -35,7 +35,12 @@ internal sealed partial class ZLinkFrameworkRuntime
         var route = _actorJoinPrewarm.ParkOrDeliver(
             actorRef.ActorId,
             actorRef.Generation,
-            captureFrame: () => ZLinkActorHandoffFrames.Capture(frame, arrivalIndex: 0),
+            captureFrame: () =>
+            {
+                var captured = ZLinkActorHandoffFrames.Capture(frame, arrivalIndex: 0);
+                captured.TakeAcceptedSessionCompletion(frame);
+                return captured;
+            },
             onFailed: () =>
                 RunDetached(
                     "actor-join-prewarm-fail-parked",

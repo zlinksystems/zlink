@@ -668,11 +668,13 @@ internal sealed class ZLinkActorHandoffState(
             else
                 _frames.Add(captured);
             _arrivalIndex++;
+            captured.TakeAcceptedSessionCompletion(frame);
             if (!capturesSourceIngress && _canonicalMaintenanceDrain?.Admit is { } admit)
                 _ = admit(captured);
         }
         catch
         {
+            captured.AcceptedSessionCompletion?.CompleteIfInHandoff();
             if (capturesSourceIngress && !capturesSourceHold)
                 _sourceIngressAdmission.Release(encodedBytes);
             if (capturesSourceHold)

@@ -52,9 +52,16 @@ internal sealed record ZLinkActorHandoffFrame(
 {
     internal Func<ValueTask<bool>>? Withdraw { get; set; }
     internal Func<IReadOnlyList<Message>, SubmitResult>? BoundTerminal { get; init; }
-    internal ZLinkAcceptedSessionFrameCompletion? AcceptedSessionCompletion { get; init; }
+    internal ZLinkAcceptedSessionFrameCompletion? AcceptedSessionCompletion { get; private set; }
     internal Task<bool>? TargetAdmission { get; init; }
     public long CanonicalEncodedLength { get; set; } = CanonicalEncodedLength;
+
+    internal void TakeAcceptedSessionCompletion(ZLinkSpotActorFrame frame)
+    {
+        var completion = frame.DetachAcceptedSessionCompletion();
+        completion?.MarkCaptured();
+        AcceptedSessionCompletion = completion;
+    }
 }
 
 internal sealed record ZLinkActorAcceptedRecord(
@@ -87,9 +94,6 @@ internal static class ZLinkActorHandoffFrames
                     ? frame.RouteContext.ReplyRequestId
                     : frame.RouteContext.OperationId.Low;
 
-        var acceptedSessionCompletion = frame.DetachAcceptedSessionCompletion();
-        acceptedSessionCompletion?.MarkCaptured();
-
         return new ZLinkActorHandoffFrame(
             frame.Origin,
             frame.ReplyActor.NodeRid.ToBytes().ToArray(),
@@ -118,7 +122,6 @@ internal static class ZLinkActorHandoffFrames
                 frame.RouteContext.IsBoundSessionRoute && relocationReplyRouteId != 0
                     ? frame.DirectReply
                     : null,
-            AcceptedSessionCompletion = acceptedSessionCompletion,
         };
     }
 

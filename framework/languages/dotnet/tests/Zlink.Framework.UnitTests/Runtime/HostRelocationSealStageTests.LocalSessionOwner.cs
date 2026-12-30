@@ -1162,6 +1162,135 @@ public sealed partial class HostRelocationSealStageTests
             await ((Task)moving).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
+
+    [Fact]
+    public void SessionActorBinding_5_local_owner_capture_full_completes_accepted_frame()
+    {
+        var completed = 0;
+        var handoff = new ZLinkActorHandoffState(
+            "actor-capture-full",
+            TimeProvider.System,
+            sourceIngressAdmission: new Zlink.Framework.Runtime.ZLinkBoundedIngressAdmission(
+                recordCapacity: 1,
+                byteCapacity: 1
+            )
+        );
+        handoff.BeginCapture();
+
+        using (var frame = CreateAcceptedLocalSessionFrame("actor-capture-full", () => completed++))
+        {
+            var result = handoff.TryCapture(frame);
+            Assert.Equal(ZLinkActorHandoffCaptureResult.Full, result);
+        }
+
+        Assert.Equal(1, completed);
+    }
+
+    [Fact]
+    public void SessionActorBinding_5_local_owner_capture_admit_failure_completes_accepted_frame()
+    {
+        var completed = 0;
+        var handoff = new ZLinkActorHandoffState("actor-capture-admit-fail", TimeProvider.System);
+        handoff.BeginCanonicalMaintenanceImport("handoff-admit-fail", []);
+        handoff.MarkAuthorityCommitted("handoff-admit-fail", 1, 1);
+        _ = handoff.PrepareImportedReplay([]);
+        _ = handoff.AdmitDurablePrefix(
+            "handoff-admit-fail",
+            static _ => throw new InvalidOperationException("simulated admit failure")
+        );
+
+        using (
+            var frame = CreateAcceptedLocalSessionFrame(
+                "actor-capture-admit-fail",
+                () => completed++
+            )
+        )
+        {
+            Assert.Throws<InvalidOperationException>(() => handoff.TryCapture(frame));
+        }
+
+        Assert.Equal(1, completed);
+    }
+
+    [Fact]
+    public void SessionActorBinding_5_local_owner_prewarm_fail_parked_completes_accepted_frame()
+    {
+        var completed = 0;
+        var failed = 0;
+        var registry = new ZLinkActorJoinPrewarmRegistry();
+        registry.Register("handoff-prewarm-fail", "actor-prewarm-fail", 1, static _ => { });
+
+        using (var frame = CreateAcceptedLocalSessionFrame("actor-prewarm-fail", () => completed++))
+        {
+            var route = registry.ParkOrDeliver(
+                "actor-prewarm-fail",
+                1,
+                captureFrame: () =>
+                {
+                    var captured = ZLinkActorHandoffFrames.Capture(frame, arrivalIndex: 0);
+                    captured.TakeAcceptedSessionCompletion(frame);
+                    return captured;
+                },
+                onFailed: () => failed++
+            );
+            Assert.Equal(ZLinkActorJoinPrewarmRegistry.IngressRoute.Parked, route);
+        }
+
+        Assert.Equal(0, completed);
+        registry.Release("handoff-prewarm-fail");
+        Assert.Equal(1, failed);
+        Assert.Equal(1, completed);
+    }
+
+    private static ZLinkSpotActorFrame CreateAcceptedLocalSessionFrame(
+        string actorId,
+        Action onComplete
+    )
+    {
+        var nodeRid = RoutingId.From("source"u8.ToArray());
+        var sessionRid = RoutingId.From("session-1"u8.ToArray());
+        var actorRef = new ZLinkBackendActorRef(nodeRid, actorId, 1);
+        var routeContext = new ZLinkBackendActorRouteContext(
+            OperationId: new(1, 1),
+            MessageFollowHopCount: 0,
+            TargetNodeGeneration: 1,
+            AuthorityOwnerGeneration: 1,
+            OwnerLeaseGeneration: 1,
+            ReplyRequestId: 1,
+            ReplyFlags: 1u,
+            ReplyCapability: null,
+            IsBoundSessionRoute: true,
+            BoundSession: null
+        );
+        var metadata = ZLinkActorBoundSessionHandoffMetadata.Encode(
+            new ZLinkActorBoundSessionHandoffFence(actorId, 1, sessionRid, "binding-1", 1, 1)
+        );
+        var header = new ZlinkStreamHeader(
+            ZlinkStreamMessageKind.Request,
+            ZlinkStreamCodec.Json,
+            ZlinkStreamHeaderFlags.None,
+            new ZlinkStreamRequestSeq(1),
+            nameof(BoundSessionOrderedWork),
+            ZlinkStreamMetadata.Empty
+        );
+        var requestSource = new ZLinkServiceWireCodec.RequestSourceFence("owner-1", 1, nodeRid, 1);
+        return new ZLinkSpotActorFrame(
+            ZLinkApplicationJobOrigin.Local,
+            actorRef,
+            actorRef,
+            nodeRid,
+            sessionRid,
+            1,
+            1U,
+            routeContext,
+            header,
+            new Message((ReadOnlySpan<byte>)new byte[16]),
+            sourceNodeGeneration: 1,
+            requestSource: requestSource,
+            applicationMetadata: metadata,
+            acceptedSessionCompletion: new ZLinkAcceptedSessionFrameCompletion(onComplete)
+        );
+    }
 }
 
 internal sealed record BoundSessionOrderedWork(string Marker);
