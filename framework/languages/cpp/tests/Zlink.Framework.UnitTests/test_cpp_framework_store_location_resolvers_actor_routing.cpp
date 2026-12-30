@@ -150,8 +150,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ResolvesActorAddress)
                                   .node_lifecycle_generation = 1,
                                   .owner = owner}}});
     store_location_resolvers_t resolvers (
-      store, {}, std::make_shared<zlink::framework::runtime::actor_location_observer_t> (),
-      "mesh-b");
+      store, {}, std::make_shared<zlink::framework::runtime::actor_location_observer_t> ());
 
     const auto address = resolvers.resolve_actor_address ("actor-b").result ().value ();
     ASSERT_TRUE (address.has_value ());

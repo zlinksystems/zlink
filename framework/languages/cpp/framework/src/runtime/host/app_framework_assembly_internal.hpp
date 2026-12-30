@@ -18,15 +18,13 @@ class store_actor_directory_t final : public actor_directory_t
 {
   public:
     store_actor_directory_t (runtime::live_location_reader_t &store,
-                             std::shared_ptr<runtime::actor_location_observer_t> actor_locations,
-                             std::shared_ptr<std::string> actor_mesh_name);
+                             std::shared_ptr<runtime::actor_location_observer_t> actor_locations);
 
     task_t<std::optional<actor_ref_t>> find (std::string actor_id) override;
 
   private:
     runtime::live_location_reader_t &_store;
     std::shared_ptr<runtime::actor_location_observer_t> _actor_locations;
-    std::shared_ptr<std::string> _actor_mesh_name;
 };
 
 void validate_object_store_configuration (

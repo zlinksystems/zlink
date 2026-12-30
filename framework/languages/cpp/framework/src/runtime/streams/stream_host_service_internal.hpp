@@ -76,24 +76,25 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     friend struct stream_host_service_test_access_t;
 
   public:
-    listener_t (detail::stream_runtime_t runtime,
-                std::shared_ptr<const stream_snapshot_t> stream,
-                bool fallback,
-                std::shared_ptr<detail::connect_token_verification_t> connect_token_verification,
-                std::optional<std::string> advertise_host,
-                detail::stream_session_factory_t session_factory,
-                service_provider_t &services,
-                stream_host_service_t &host,
-                std::shared_ptr<std::atomic_bool> drain_flag,
-                std::stop_token shutdown_cancellation,
-                std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring,
-                std::shared_ptr<runtime_failure_collector_t> runtime_failures,
-                std::shared_ptr<detail::mesh_node_runtime_t> mesh_node,
-                std::shared_ptr<zlink::context_t> core_context,
-                std::shared_ptr<application_job_queue_t> application_jobs,
-                stream_host_ingress_t &ingress,
-                std::chrono::milliseconds session_replacement_callback_timeout,
-                asio::io_context &liveness_io);
+    listener_t (
+      detail::stream_runtime_t runtime,
+      std::shared_ptr<const stream_snapshot_t> stream,
+      bool fallback,
+      std::shared_ptr<detail::connect_token_verification_t> connect_token_verification,
+      std::optional<std::string> advertise_host,
+      detail::stream_session_factory_t session_factory,
+      service_provider_t &services,
+      stream_host_service_t &host,
+      std::shared_ptr<std::atomic_bool> drain_flag,
+      std::stop_token shutdown_cancellation,
+      std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring,
+      std::shared_ptr<runtime_failure_collector_t> runtime_failures,
+      std::map<std::string, std::shared_ptr<detail::mesh_node_runtime_t>, std::less<>> mesh_nodes,
+      std::shared_ptr<zlink::context_t> core_context,
+      std::shared_ptr<application_job_queue_t> application_jobs,
+      stream_host_ingress_t &ingress,
+      std::chrono::milliseconds session_replacement_callback_timeout,
+      asio::io_context &liveness_io);
 
     using session_liveness_t = runtime::session_liveness_t;
 
@@ -114,12 +115,28 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
         }
     };
 
+    struct session_mesh_bindings_t
+    {
+        struct entry_t
+        {
+            std::shared_ptr<detail::mesh_node_runtime_t> mesh_node;
+            runtime::stateful::stream_connection_t connection;
+        };
+
+        std::mutex mutex;
+        bool closing = false;
+        std::atomic_bool physical_close_requested{false};
+        std::map<std::string, entry_t, std::less<>> by_mesh;
+        std::map<std::pair<std::string, std::uint64_t>, entry_t> by_binding;
+    };
+
     struct replacement_session_state_t
     {
         struct actor_binding_t
         {
             std::uint64_t object_generation = 0;
             std::uint64_t binding_generation = 0;
+            std::weak_ptr<detail::mesh_node_runtime_t> mesh_node;
         };
 
         std::mutex gate;
@@ -373,9 +390,10 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     void close_core_resources (std::optional<std::chrono::steady_clock::time_point> deadline);
 
   private:
-    bool begin_actor_binding_replacement (
-      const std::shared_ptr<replacement_session_state_t> &state,
-      const runtime::protocol::bound_session_replaced_t &replacement);
+    bool
+    begin_actor_binding_replacement (const std::shared_ptr<replacement_session_state_t> &state,
+                                     const runtime::protocol::bound_session_replaced_t &replacement,
+                                     std::string_view receiving_mesh_name);
 
     std::shared_ptr<replacement_session_state_t> register_replacement_session (
       const zlink::routing_id_t &session_rid,
@@ -383,22 +401,30 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
       std::function<void ()> close_connection,
       detail::stream_runtime_t::actor_binding_replaced_dispatch_t dispatch_replacement);
 
+    std::shared_ptr<detail::mesh_node_runtime_t>
+    find_mesh_node (std::string_view mesh_name) const noexcept;
+
+    std::optional<runtime::stateful::stream_connection_t>
+    get_or_open_mesh_connection (const std::shared_ptr<session_mesh_bindings_t> &bindings,
+                                 const std::shared_ptr<detail::mesh_node_runtime_t> &mesh_node,
+                                 const zlink::routing_id_t &session_rid);
+
     void configure_disconnect (session_actor_manager_t &actors,
-                               runtime::stateful::stream_connection_t connection);
+                               std::shared_ptr<session_mesh_bindings_t> bindings);
 
     request_task_t<void>
-    bind_actor_session (runtime::stateful::stream_connection_t transport_connection,
+    bind_actor_session (std::shared_ptr<session_mesh_bindings_t> bindings,
                         zlink::routing_id_t session_rid,
                         actor_ref_t actor,
                         std::shared_ptr<replacement_session_state_t> replacement,
                         std::uint64_t binding_generation,
                         std::function<void ()> publish_client_binding);
 
-    task_t<void> retire_actor_session_bindings (runtime::stateful::stream_connection_t connection,
+    task_t<void> retire_actor_session_bindings (std::shared_ptr<session_mesh_bindings_t> bindings,
                                                 session_actor_manager_t &actors,
                                                 detail::bound_session_stop_reason_t reason);
 
-    void retire_actor_session_bindings_async (runtime::stateful::stream_connection_t connection,
+    void retire_actor_session_bindings_async (std::shared_ptr<session_mesh_bindings_t> bindings,
                                               session_actor_manager_t &actors,
                                               detail::bound_session_stop_reason_t reason,
                                               std::function<void ()> completed);
@@ -511,7 +537,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     std::stop_token _shutdown_cancellation;
     std::shared_ptr<framework::detail::monitoring_runtime_state_t> _monitoring;
     std::shared_ptr<runtime_failure_collector_t> _runtime_failures;
-    std::shared_ptr<detail::mesh_node_runtime_t> _mesh_node;
+    std::map<std::string, std::shared_ptr<detail::mesh_node_runtime_t>, std::less<>> _mesh_nodes;
     std::shared_ptr<zlink::context_t> _core_context;
     std::shared_ptr<application_job_queue_t> _application_jobs;
     stream_host_ingress_t &_ingress;

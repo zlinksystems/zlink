@@ -854,27 +854,35 @@ result_t<actor_bound_session_transition_t> actor_gateway_runtime_t::replace_sess
                                         codec, before_publish);
 }
 
-result_t<void>
-actor_gateway_runtime_t::record_bound_session_route (const actor_ref_t &actor_ref,
-                                                     zlink::routing_id_t node_rid,
-                                                     std::optional<zlink::routing_id_t> session_rid,
-                                                     std::uint64_t node_generation,
-                                                     std::uint64_t authority_owner_generation,
-                                                     std::uint64_t owner_lease_generation,
-                                                     std::uint64_t binding_generation,
-                                                     std::uint64_t binding_token,
-                                                     std::uint64_t session_sequence,
-                                                     bool session_sequence_baseline_unknown,
-                                                     std::string session_owner_id,
-                                                     std::uint64_t session_owner_lease_generation)
+result_t<void> actor_gateway_runtime_t::record_bound_session_route (
+  const actor_ref_t &actor_ref,
+  zlink::routing_id_t node_rid,
+  std::optional<zlink::routing_id_t> session_rid,
+  std::uint64_t node_generation,
+  std::uint64_t authority_owner_generation,
+  std::uint64_t owner_lease_generation,
+  std::uint64_t binding_generation,
+  std::uint64_t binding_token,
+  std::uint64_t session_sequence,
+  bool session_sequence_baseline_unknown,
+  std::string session_owner_id,
+  std::uint64_t session_owner_lease_generation,
+  std::weak_ptr<runtime::stateful::stream_session_registry_t> session_registry)
 {
-    auto transition = record_bound_session_route_transition (
-      actor_ref,
-      actor_bound_session_route_t{
-        std::move (node_rid), std::move (session_rid), actor_ref.object_generation (),
-        node_generation, authority_owner_generation, owner_lease_generation, binding_generation,
-        binding_token, session_sequence, session_sequence_baseline_unknown,
-        std::move (session_owner_id), session_owner_lease_generation});
+    actor_bound_session_route_t route{std::move (node_rid),
+                                      std::move (session_rid),
+                                      actor_ref.object_generation (),
+                                      node_generation,
+                                      authority_owner_generation,
+                                      owner_lease_generation,
+                                      binding_generation,
+                                      binding_token,
+                                      session_sequence,
+                                      session_sequence_baseline_unknown,
+                                      std::move (session_owner_id),
+                                      session_owner_lease_generation};
+    route.session_registry = std::move (session_registry);
+    auto transition = record_bound_session_route_transition (actor_ref, std::move (route));
     if (!transition) {
         return result_t<void>::failure (detail::failure_kind (transition),
                                         transition.error ()
@@ -1151,7 +1159,9 @@ bool actor_gateway_runtime_t::commit_session_relocation_route (
 
 bool actor_gateway_runtime_t::prepare_session_relocation_target_route (
   const runtime::protocol::session_relocation_route_t &route,
-  std::uint64_t target_owner_lease_generation)
+  std::uint64_t target_owner_lease_generation,
+  std::string mesh_name,
+  std::weak_ptr<mesh_node_runtime_t> mesh_node)
 {
     if (route.route.action != runtime::protocol::session_relocation_route_action_t::commit
         || route.sender_role != runtime::protocol::pb::RELOCATION_ROLE_TARGET
@@ -1203,11 +1213,21 @@ bool actor_gateway_runtime_t::prepare_session_relocation_target_route (
           route.actor.actor_id, route.actor.object_generation);
         return static_cast<bool> (record_bound_session_route_on_lane (
           _state, target_actor,
-          actor_bound_session_route_t{
-            session_owner, session_rid, route.actor.object_generation,
-            route.session_owner_node_generation, route.route.target_authority_owner_generation,
-            target_owner_lease_generation, route.binding_generation, 0, 0, true,
-            route.session_owner_id, route.session_owner_lease_generation},
+          actor_bound_session_route_t{session_owner,
+                                      session_rid,
+                                      route.actor.object_generation,
+                                      route.session_owner_node_generation,
+                                      route.route.target_authority_owner_generation,
+                                      target_owner_lease_generation,
+                                      route.binding_generation,
+                                      0,
+                                      0,
+                                      true,
+                                      route.session_owner_id,
+                                      route.session_owner_lease_generation,
+                                      std::move (mesh_name),
+                                      std::move (mesh_node),
+                                      {}},
           {}, cancelled));
     });
     actor_gateway_state_t::finish_bound_session_sends (cancelled);
@@ -1459,7 +1479,8 @@ void actor_gateway_runtime_t::unregister_bound_session_replacement_handler (
 }
 
 bool actor_gateway_runtime_t::dispatch_bound_session_replaced (
-  const runtime::protocol::bound_session_replaced_t &replacement) const
+  const runtime::protocol::bound_session_replaced_t &replacement,
+  std::string_view receiving_mesh_name) const
 {
     std::vector<std::shared_ptr<bound_session_replacement_handler_t>> handlers;
     const auto found_handlers = _state->sync ([&] {
@@ -1474,7 +1495,7 @@ bool actor_gateway_runtime_t::dispatch_bound_session_replaced (
         return false;
     handlers = found_handlers;
     for (const auto &handler : handlers) {
-        if ((*handler) (replacement))
+        if ((*handler) (replacement, receiving_mesh_name))
             return true;
     }
     return false;

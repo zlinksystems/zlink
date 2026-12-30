@@ -22,7 +22,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <concepts>
 #include <functional>
+#include <type_traits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -81,12 +83,49 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
       std::vector<stream_snapshot_t> streams,
       std::map<std::string, detail::stream_session_factory_t> session_factories,
       std::chrono::milliseconds session_replacement_callback_timeout,
-      std::shared_ptr<detail::mesh_node_runtime_t> mesh_node = nullptr,
+      std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> mesh_nodes = {},
       std::map<std::string, std::optional<std::string>> advertise_hosts = {},
       std::shared_ptr<listener_status_registry_t> listener_statuses = {},
       std::shared_ptr<application_job_queue_t> application_jobs = {},
       std::shared_ptr<host_capacity_runtime_t> host_capacity = {},
       std::shared_ptr<zlink::context_t> core_context = {});
+    template <typename MeshNodePtr>
+        requires (std::same_as<std::remove_cvref_t<MeshNodePtr>,
+                               std::shared_ptr<detail::mesh_node_runtime_t>>
+                  || std::same_as<std::remove_cvref_t<MeshNodePtr>, std::nullptr_t>)
+    stream_host_service_t (
+      std::shared_ptr<runtime_failure_collector_t> failures,
+      detail::stream_runtime_t runtime,
+      std::vector<stream_snapshot_t> streams,
+      std::map<std::string, detail::stream_session_factory_t> session_factories,
+      std::chrono::milliseconds session_replacement_callback_timeout,
+      MeshNodePtr &&mesh_node,
+      std::map<std::string, std::optional<std::string>> advertise_hosts = {},
+      std::shared_ptr<listener_status_registry_t> listener_statuses = {},
+      std::shared_ptr<application_job_queue_t> application_jobs = {},
+      std::shared_ptr<host_capacity_runtime_t> host_capacity = {},
+      std::shared_ptr<zlink::context_t> core_context = {}) :
+        stream_host_service_t (
+          std::move (failures),
+          std::move (runtime),
+          std::move (streams),
+          std::move (session_factories),
+          session_replacement_callback_timeout,
+          [&] {
+              std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> nodes;
+              std::shared_ptr<detail::mesh_node_runtime_t> node (
+                std::forward<MeshNodePtr> (mesh_node));
+              if (node)
+                  nodes.push_back (std::move (node));
+              return nodes;
+          }(),
+          std::move (advertise_hosts),
+          std::move (listener_statuses),
+          std::move (application_jobs),
+          std::move (host_capacity),
+          std::move (core_context))
+    {
+    }
     ~stream_host_service_t () override;
 
     task_t<void> start (service_provider_t &services) override;
@@ -176,7 +215,7 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
     std::chrono::milliseconds _session_replacement_callback_timeout;
     std::map<std::string, std::optional<std::string>> _advertise_hosts;
     std::shared_ptr<listener_status_registry_t> _listener_statuses;
-    std::shared_ptr<detail::mesh_node_runtime_t> _mesh_node;
+    std::map<std::string, std::shared_ptr<detail::mesh_node_runtime_t>, std::less<>> _mesh_nodes;
     // The Core context of the STREAM socket: the mesh node's when present, else this one.
     std::shared_ptr<zlink::context_t> _core_context;
     std::shared_ptr<application_job_queue_t> _application_jobs;

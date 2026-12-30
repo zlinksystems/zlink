@@ -380,7 +380,7 @@ int bound_session_push_keeps_original_native_writer (bool reliable)
     session_actor_manager_access_t::attach (manager, stream);
     auto registry = std::make_shared<stateful::stream_session_registry_t> (
       [] (const std::string &) { return std::optional<stateful::object_ref_t>{}; });
-    session_actor_manager_access_t::bind_disconnect (manager, {}, {}, registry);
+    session_actor_manager_access_t::bind_disconnect (manager, {}, {});
 
     const auto ref = test_actor_ref ("actor-owner", "player", "admitted-rebind", 7);
     const auto owner = zlink::routing_id_t::from ("session-owner");
@@ -405,8 +405,8 @@ int bound_session_push_keeps_original_native_writer (bool reliable)
             return false;
         gateway.bind_session_stream (actor.key, stream, stream_codec_t::json, stream.session_id (),
                                      generation, ref, 1);
-        return static_cast<bool> (
-          gateway.record_bound_session_route (ref, owner, rid, 11, 13, 17, generation));
+        return static_cast<bool> (gateway.record_bound_session_route (
+          ref, owner, rid, 11, 13, 17, generation, 0, 0, false, {}, 0, registry));
     };
     auto current = zlink::routing_id_t::from ("original-session");
     if (!publish (current, 19))

@@ -188,7 +188,7 @@ int descriptor_unavailable_replacement_records_drop ()
           {mesh->status ().routing_id ().to_bytes (), mesh->status ().lifecycle_generation (),
            "owner", 19, connected.get ().to_bytes (), 23}};
         if (provider.get_required<detail::actor_gateway_runtime_t> ()
-              .dispatch_bound_session_replaced (notice))
+              .dispatch_bound_session_replaced (notice, mesh->mesh_name ()))
             result = 2;
         test::acknowledge_delivery ();
         if (*drops != 1)

@@ -83,7 +83,6 @@ void app_state_t::framework_assembly_t::bind_spot_runtime (
     const auto location_runtime = mesh.location_runtime;
     auto &channel_runtime = mesh.channel_runtime;
     auto &mesh_node_registrations = mesh.mesh_node_registrations;
-    const auto &application_mesh_name = mesh.application_mesh_name;
     {
         auto provider = _state->services.build_provider ();
         const auto spot_resolver = location_runtime
@@ -92,8 +91,6 @@ void app_state_t::framework_assembly_t::bind_spot_runtime (
                                      : nullptr;
         if (location_runtime) {
             channel_runtime.bind_spot_address_resolver (spot_resolver);
-            provider.get_required<runtime::store_location_resolvers_t> ().set_actor_mesh_name (
-              application_mesh_name);
         }
         auto route_client = provider.get_required<route_client_t> ();
         for (const auto &registration : mesh_node_registrations) {

@@ -86,9 +86,7 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     if (roundtrip) {
         streams.attach_unreliable_receive (stream, {});
         detail::session_actor_manager_access_t::attach (session_actors, stream);
-        detail::session_actor_manager_access_t::bind_disconnect (
-          session_actors, {}, {},
-          std::shared_ptr<stateful::stream_session_registry_t> (target, &target->sessions ()));
+        detail::session_actor_manager_access_t::bind_disconnect (session_actors, {}, {});
         const auto gateway_state = session_gateway.weak_state ();
         streams.attach_transport_writer (stream,
                                          [&, gateway_state] (const detail::stream_header_t &header,
@@ -102,7 +100,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
                                              stream.session_id (), 5, actor_ref, 11);
         assert (session_gateway.record_bound_session_route (
           actor_ref, zlink::routing_id_t::from ("session-owner"),
-          zlink::routing_id_t::from ("session"), 1, 3, 4, 5));
+          zlink::routing_id_t::from ("session"), 1, 3, 4, 5, 0, 0, false, {}, 0,
+          std::shared_ptr<stateful::stream_session_registry_t> (target, &target->sessions ())));
     }
     const auto attach_refusing_writer = [&] (bool remote) {
         streams.attach_transport_writer (

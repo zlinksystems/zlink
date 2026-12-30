@@ -486,8 +486,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadyCacheMissReadsOwnerLeaseOnce)
     location_options_t options;
     options.route_cache_max_age = std::chrono::seconds (1);
     store_location_resolvers_t resolvers (
-      store, options, std::make_shared<zlink::framework::runtime::actor_location_observer_t> (),
-      "mesh-a");
+      store, options, std::make_shared<zlink::framework::runtime::actor_location_observer_t> ());
 
     store.owner_read_count = 0;
     ASSERT_TRUE (resolvers.resolve_spot_address ({}, "spot-once").result ().value ());
@@ -505,7 +504,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadyCacheMissReadsOwnerLeaseOnce)
     no_cache_options.route_cache_max_age = std::chrono::milliseconds::zero ();
     store_location_resolvers_t uncached (
       store, no_cache_options,
-      std::make_shared<zlink::framework::runtime::actor_location_observer_t> (), "mesh-a");
+      std::make_shared<zlink::framework::runtime::actor_location_observer_t> ());
     store.owner_read_count = 0;
     ASSERT_TRUE (uncached.resolve_spot_address ({}, "spot-once").result ().value ());
     ASSERT_TRUE (uncached.resolve_spot_address ({}, "spot-once").result ().value ());
@@ -759,8 +758,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers, InvalidatedInFlightReadyReadCannotRe
             store.set_authority (key.value, authority);
             location_options_t options;
             options.route_cache_max_age = std::chrono::seconds (cache_seconds);
-            store_location_resolvers_t resolvers (
-              store, options, std::make_shared<actor_location_observer_t> (), "mesh-cache");
+            store_location_resolvers_t resolvers (store, options,
+                                                  std::make_shared<actor_location_observer_t> ());
             auto resolve = [&] {
                 return actor ? resolvers.resolve_actor_address (id).result ()
                              : resolvers.resolve_spot_address ({}, id).result ();

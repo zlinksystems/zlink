@@ -430,14 +430,28 @@ void stream_host_service_t::listener_t::finish_creation_failures ()
 
 bool stream_host_service_t::listener_t::begin_actor_binding_replacement (
   const std::shared_ptr<replacement_session_state_t> &state,
-  const runtime::protocol::bound_session_replaced_t &replacement)
+  const runtime::protocol::bound_session_replaced_t &replacement,
+  std::string_view receiving_mesh_name)
 {
     std::unique_lock admission_lock (state->gate);
     if (!state->accepting_replacements || state->closing.load (std::memory_order_acquire)) {
         return false;
     }
-    const auto local = _mesh_node->native_node ().status ();
-    const auto owner = _mesh_node->session_route_owner ();
+    const auto found_binding = state->actor_bindings.find (replacement.actor_authority.actor_id);
+    if (found_binding == state->actor_bindings.end ()) {
+        trace_stream_host ("actor-binding-replacement-rejected", _stream, std::nullopt,
+                           "reason=binding-fence-mismatch", &_runtime.dispatch_options_ref ());
+        return false;
+    }
+    const auto mesh_node = found_binding->second.mesh_node.lock ();
+    if (!mesh_node
+        || (!receiving_mesh_name.empty () && mesh_node->mesh_name () != receiving_mesh_name)) {
+        trace_stream_host ("actor-binding-replacement-rejected", _stream, std::nullopt,
+                           "reason=mesh-mismatch", &_runtime.dispatch_options_ref ());
+        return false;
+    }
+    const auto local = mesh_node->native_node ().status ();
+    const auto owner = mesh_node->session_route_owner ();
     const auto &retired = replacement.retired_session;
     if (!owner) {
         detail::trace_session_binding_control_drop (
@@ -554,9 +568,10 @@ stream_host_service_t::listener_t::register_replacement_session (
       actor_gateway, _runtime_failures);
     auto registered = actor_gateway.register_bound_session_replacement_handler (
       session_rid, [this, weak = std::weak_ptr<replacement_session_state_t> (state)] (
-                     const runtime::protocol::bound_session_replaced_t &replacement) {
+                     const runtime::protocol::bound_session_replaced_t &replacement,
+                     std::string_view receiving_mesh_name) {
           if (const auto current = weak.lock ())
-              return begin_actor_binding_replacement (current, replacement);
+              return begin_actor_binding_replacement (current, replacement, receiving_mesh_name);
           return false;
       });
     {
@@ -566,47 +581,99 @@ stream_host_service_t::listener_t::register_replacement_session (
     return state;
 }
 
-void stream_host_service_t::listener_t::configure_disconnect (
-  session_actor_manager_t &actors, runtime::stateful::stream_connection_t connection)
+std::shared_ptr<detail::mesh_node_runtime_t>
+stream_host_service_t::listener_t::find_mesh_node (std::string_view mesh_name) const noexcept
 {
-    const auto mesh = _mesh_node;
-    auto &owner = mesh->native_node ();
+    const auto found = _mesh_nodes.find (mesh_name);
+    return found != _mesh_nodes.end () ? found->second : nullptr;
+}
+
+std::optional<runtime::stateful::stream_connection_t>
+stream_host_service_t::listener_t::get_or_open_mesh_connection (
+  const std::shared_ptr<session_mesh_bindings_t> &bindings,
+  const std::shared_ptr<detail::mesh_node_runtime_t> &mesh_node,
+  const zlink::routing_id_t &session_rid)
+{
+    const std::lock_guard lock (bindings->mutex);
+    if (bindings->closing)
+        return std::nullopt;
+    const auto mesh_name = mesh_node->mesh_name ();
+    if (const auto found = bindings->by_mesh.find (mesh_name); found != bindings->by_mesh.end ())
+        return found->second.connection;
+    const auto key = runtime::stateful::stream_session_registry_t::connection_key (session_rid);
+    auto connection = mesh_node->native_node ().sessions ().open (
+      key,
+      [this, session_rid, bindings] {
+          if (!bindings->physical_close_requested.exchange (true, std::memory_order_acq_rel))
+              request_core_peer_disconnect (session_rid, "transport_error");
+      },
+      mesh_node->routing_id (), mesh_node->native_node ().status ().lifecycle_generation (),
+      [this, session_rid, bindings] () -> task_t<void> {
+          if (!bindings->physical_close_requested.exchange (true, std::memory_order_acq_rel))
+              _core_socket->disconnect_rid (session_rid);
+          co_return;
+      });
+    bindings->by_mesh.emplace (mesh_name, session_mesh_bindings_t::entry_t{mesh_node, connection});
+    return connection;
+}
+
+void stream_host_service_t::listener_t::configure_disconnect (
+  session_actor_manager_t &actors, std::shared_ptr<session_mesh_bindings_t> bindings)
+{
     detail::session_actor_manager_access_t::bind_disconnect (
       actors,
-      [mesh, connection] (const actor_ref_t &actor, std::uint64_t token) {
-          auto binding = mesh->native_node ().sessions ().current_binding (
+      [bindings] (const actor_ref_t &actor,
+                  std::uint64_t token) -> std::optional<runtime::stateful::stream_binding_t> {
+          std::optional<session_mesh_bindings_t::entry_t> entry;
+          {
+              const std::lock_guard lock (bindings->mutex);
+              const auto found =
+                bindings->by_binding.find ({std::string (actor.actor_id ().value ()), token});
+              if (found != bindings->by_binding.end ())
+                  entry = found->second;
+          }
+          if (!entry || !entry->mesh_node)
+              return std::nullopt;
+          auto binding = entry->mesh_node->native_node ().sessions ().current_binding (
             std::string (actor.actor_id ().value ()));
-          if (!binding || binding->connection != connection || binding->binding_generation != token)
+          if (!binding || binding->connection != entry->connection
+              || binding->binding_generation != token)
               binding.reset ();
           return binding;
       },
-      [mesh] (runtime::stateful::stream_binding_t binding) -> task_t<void> {
-          (void) mesh->native_node ().sessions ().unbind (binding);
+      [bindings] (runtime::stateful::stream_binding_t binding) -> task_t<void> {
+          std::shared_ptr<detail::mesh_node_runtime_t> mesh_node;
+          {
+              const std::lock_guard lock (bindings->mutex);
+              const auto found =
+                bindings->by_binding.find ({binding.actor.key, binding.binding_generation});
+              if (found != bindings->by_binding.end ()) {
+                  mesh_node = found->second.mesh_node;
+                  bindings->by_binding.erase (found);
+              } else if (const auto by_mesh = bindings->by_mesh.find (binding.actor.mesh_name);
+                         by_mesh != bindings->by_mesh.end ()) {
+                  mesh_node = by_mesh->second.mesh_node;
+              }
+          }
+          if (mesh_node)
+              (void) mesh_node->native_node ().sessions ().unbind (binding);
           co_return;
-      },
-      std::shared_ptr<runtime::stateful::stream_session_registry_t> (owner.shared_from_this (),
-                                                                     &owner.sessions ()));
+      });
 }
 
 request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
-  runtime::stateful::stream_connection_t transport_connection,
+  std::shared_ptr<session_mesh_bindings_t> bindings,
   zlink::routing_id_t session_rid,
   actor_ref_t actor,
   std::shared_ptr<replacement_session_state_t> replacement,
   std::uint64_t binding_generation,
   std::function<void ()> publish_client_binding)
 {
-    const auto _mesh_node = this->_mesh_node;
     auto *const services = _services;
     const auto binding_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
-    if (!_mesh_node) {
+    if (_mesh_nodes.empty ()) {
         throw framework_exception_t (framework_error_kind_t::not_configured,
                                      "STREAM Actor dispatch MeshNode is not started");
-    }
-    const auto local_node = co_await _mesh_node->routing_id_async ();
-    if (!local_node) {
-        throw framework_exception_t (framework_error_kind_t::not_configured,
-                                     "STREAM Actor dispatch MeshNode has no routing id");
     }
     auto actor_route = co_await services->get_required<actor_address_resolver_t> ()
                          .resolve_actor_session_binding_address (actor);
@@ -614,14 +681,30 @@ request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
         throw framework_exception_t (framework_error_kind_t::unavailable,
                                      "Actor session binding route is unavailable");
     }
+    // Session-Actor binding §3 & §4: select the MeshNode for this binding by MeshName.
+    const auto mesh_node = find_mesh_node (actor_route->mesh_name);
+    if (!mesh_node) {
+        throw framework_exception_t (framework_error_kind_t::not_configured,
+                                     "Actor MeshNode is not configured on this host");
+    }
+    const auto local_node = co_await mesh_node->routing_id_async ();
+    if (!local_node) {
+        throw framework_exception_t (framework_error_kind_t::unavailable,
+                                     "STREAM Actor dispatch MeshNode is not ready");
+    }
+    const auto opened_connection = get_or_open_mesh_connection (bindings, mesh_node, session_rid);
+    if (!opened_connection) {
+        throw framework_exception_t (framework_error_kind_t::unavailable,
+                                     "STREAM session is closing");
+    }
+    const auto transport_connection = *opened_connection;
     runtime::stateful::stream_binding_t binding;
     runtime::stateful::stateful_error_t error;
     if (local_node->to_hex () == actor_route->node_rid.to_hex ()) {
         const auto native_actor = runtime::host::public_host_runtime_t::remote_actor_ref (
           actor_route->node_rid, std::string (actor.actor_id ().value ()),
           actor.object_generation ());
-        const auto resolved =
-          co_await _mesh_node->native_node ().resolve_actor_async (native_actor);
+        const auto resolved = co_await mesh_node->native_node ().resolve_actor_async (native_actor);
         if (!resolved) {
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Framework STREAM Actor is not ready for session binding");
@@ -653,15 +736,19 @@ request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
     if (replacement) {
         decltype (replacement->actor_bindings) prepared;
         prepared.emplace (std::string (actor.actor_id ().value ()),
-                          replacement_session_state_t::actor_binding_t{actor.object_generation (),
-                                                                       binding_generation});
+                          replacement_session_state_t::actor_binding_t{
+                            actor.object_generation (), binding_generation, mesh_node});
         prepared_replacement = prepared.extract (prepared.begin ());
     }
+    auto &native_owner = mesh_node->native_node ();
+    const auto mesh_session_registry =
+      std::shared_ptr<runtime::stateful::stream_session_registry_t> (
+        native_owner.shared_from_this (), &native_owner.sessions ());
     const auto publish_session_route = [&] {
-        const auto local_status = _mesh_node->native_node ().status ();
+        const auto local_status = mesh_node->native_node ().status ();
         // Session-Actor binding §4: this host is the Session owner; its
         // identity is its own descriptor value. Without one there is no binding.
-        const auto local_owner = _mesh_node->session_route_owner ();
+        const auto local_owner = mesh_node->session_route_owner ();
         if (!local_owner || local_owner->lease_generation <= 0)
             return result_t<void>::failure (framework_error_kind_t::unavailable,
                                             "Session owner has no live descriptor");
@@ -673,7 +760,8 @@ request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
             local_status.lifecycle_generation (), binding.actor.authority_owner_generation,
             static_cast<std::uint64_t> (actor_route->owner.lease_generation),
             binding.binding_generation, 0, 0, false, local_owner->owner_id,
-            static_cast<std::uint64_t> (local_owner->lease_generation)},
+            static_cast<std::uint64_t> (local_owner->lease_generation), actor_route->mesh_name,
+            mesh_node, mesh_session_registry},
           [&] {
               if (publish_client_binding)
                   publish_client_binding ();
@@ -686,6 +774,14 @@ request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
                       previous->second = prepared_replacement.mapped ();
                   else
                       replacement->actor_bindings.insert (std::move (prepared_replacement));
+              }
+              {
+                  const std::lock_guard lock (bindings->mutex);
+                  if (!bindings->closing) {
+                      bindings->by_binding.insert_or_assign (
+                        {std::string (actor.actor_id ().value ()), binding.binding_generation},
+                        session_mesh_bindings_t::entry_t{mesh_node, transport_connection});
+                  }
               }
           });
         if (!transition) {
@@ -708,7 +804,7 @@ request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
     };
     auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
       binding_deadline - std::chrono::steady_clock::now ());
-    auto &sessions = _mesh_node->native_node ().sessions ();
+    auto &sessions = mesh_node->native_node ().sessions ();
     const auto reserved_actor_key = binding.actor.key;
     const auto reserved_generation = binding_generation;
     const auto reserved =
@@ -725,7 +821,7 @@ request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
                                                 "Actor session binding deadline elapsed");
         } else {
             const auto accepted_binding =
-              co_await detail::request_submission (_mesh_node->bind_application_actor_session (
+              co_await detail::request_submission (mesh_node->bind_application_actor_session (
                 actor, session_rid, binding.binding_generation, *actor_route, remaining));
             binding.binding_generation = accepted_binding.binding_generation;
             binding.actor.authority_owner_generation = accepted_binding.authority_owner_generation;
@@ -764,12 +860,12 @@ request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
         // No Session turn can notify this binding (§7). Compensate only the
         // accepted generation, preserving the original publication failure.
         if (local_node->to_hex () == actor_route->node_rid.to_hex ()) {
-            const auto local = _mesh_node->native_node ().status ();
+            const auto local = mesh_node->native_node ().status ();
             (void) services->get_required<detail::actor_gateway_runtime_t> ()
               .retire_bound_session_route (actor, *local_node, local.lifecycle_generation (),
                                            session_rid, unpublished->binding_generation);
         } else {
-            (void) co_await runtime::await_result (_mesh_node->retire_application_actor_session (
+            (void) co_await runtime::await_result (mesh_node->retire_application_actor_session (
               *unpublished, session_rid, session_binding_retirement_timeout));
         }
     }
@@ -779,25 +875,46 @@ request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
 /* Coroutine: parameters are taken by value because the detached async
  * wrapper's frame unwinds before the first resume. */
 task_t<void> stream_host_service_t::listener_t::retire_actor_session_bindings (
-  runtime::stateful::stream_connection_t connection,
+  std::shared_ptr<session_mesh_bindings_t> bindings,
   session_actor_manager_t &actors,
   detail::bound_session_stop_reason_t reason)
 {
-    const auto mesh = _mesh_node;
-    if (!mesh)
+    if (!bindings)
         co_return;
-    co_await detail::session_actor_manager_access_t::disconnect_async (
-      actors, reason, [&] { return mesh->native_node ().sessions ().close (connection).bindings; });
+    std::vector<session_mesh_bindings_t::entry_t> opened;
+    {
+        const std::lock_guard lock (bindings->mutex);
+        bindings->closing = true;
+        opened.reserve (bindings->by_mesh.size ());
+        for (auto &[mesh_name, entry] : bindings->by_mesh) {
+            (void) mesh_name;
+            opened.push_back (std::move (entry));
+        }
+        bindings->by_mesh.clear ();
+        bindings->by_binding.clear ();
+    }
+    co_await detail::session_actor_manager_access_t::disconnect_async (actors, reason, [&] {
+        std::vector<runtime::stateful::stream_binding_t> closed_bindings;
+        for (const auto &entry : opened) {
+            if (!entry.mesh_node)
+                continue;
+            auto closed = entry.mesh_node->native_node ().sessions ().close (entry.connection);
+            closed_bindings.insert (closed_bindings.end (),
+                                    std::make_move_iterator (closed.bindings.begin ()),
+                                    std::make_move_iterator (closed.bindings.end ()));
+        }
+        return closed_bindings;
+    });
 }
 
 void stream_host_service_t::listener_t::retire_actor_session_bindings_async (
-  runtime::stateful::stream_connection_t connection,
+  std::shared_ptr<session_mesh_bindings_t> bindings,
   session_actor_manager_t &actors,
   detail::bound_session_stop_reason_t reason,
   std::function<void ()> completed)
 {
-    auto pending =
-      std::make_shared<task_t<void>> (retire_actor_session_bindings (connection, actors, reason));
+    auto pending = std::make_shared<task_t<void>> (
+      retire_actor_session_bindings (std::move (bindings), actors, reason));
     detail::observe_task_completion (
       *pending, [pending, completed = std::move (completed)] (const result_t<void> &) mutable {
           if (completed)

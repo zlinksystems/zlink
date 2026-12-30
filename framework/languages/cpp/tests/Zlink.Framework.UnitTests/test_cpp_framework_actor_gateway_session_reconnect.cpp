@@ -525,26 +525,26 @@ int same_rid_registration_retains_retired_close_handler ()
     std::atomic_int retired_calls{0};
     std::atomic_int current_calls{0};
     auto retired = gateway.register_bound_session_replacement_handler (
-      session_rid, [&retired_calls] (const auto &) {
+      session_rid, [&retired_calls] (const auto &, std::string_view) {
           ++retired_calls;
           return true;
       });
     auto current = gateway.register_bound_session_replacement_handler (
-      session_rid, [&current_calls] (const auto &) {
+      session_rid, [&current_calls] (const auto &, std::string_view) {
           ++current_calls;
           return true;
       });
     zlink::framework::runtime::protocol::bound_session_replaced_t replacement;
     replacement.retired_session.session_routing_id = session_rid.to_bytes ();
-    if (!gateway.dispatch_bound_session_replaced (replacement) || retired_calls.load () != 1
+    if (!gateway.dispatch_bound_session_replaced (replacement, "") || retired_calls.load () != 1
         || current_calls.load () != 0)
         return 1;
     gateway.unregister_bound_session_replacement_handler (session_rid, retired);
-    if (!gateway.dispatch_bound_session_replaced (replacement) || retired_calls.load () != 1
+    if (!gateway.dispatch_bound_session_replaced (replacement, "") || retired_calls.load () != 1
         || current_calls.load () != 1)
         return 2;
     gateway.unregister_bound_session_replacement_handler (session_rid, current);
-    return !gateway.dispatch_bound_session_replaced (replacement) ? 0 : 3;
+    return !gateway.dispatch_bound_session_replaced (replacement, "") ? 0 : 3;
 }
 
 int binding_context_uses_gateway_state_lane ()

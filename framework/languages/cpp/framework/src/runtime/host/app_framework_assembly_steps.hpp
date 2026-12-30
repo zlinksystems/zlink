@@ -67,8 +67,7 @@ class app_state_t::framework_assembly_t
     void bind_channel_core_context ();
     void register_framework_runtime ();
     void register_location_services (
-      const std::shared_ptr<runtime::actor_location_observer_t> &actor_location_observer,
-      const std::shared_ptr<std::string> &actor_mesh_name);
+      const std::shared_ptr<runtime::actor_location_observer_t> &actor_location_observer);
     void bind_mesh_registrations (registrations_t &mesh_node_registrations,
                                   const std::shared_ptr<zlink::context_t> &shared_core_context);
     void bind_manual_service_topology (registrations_t &mesh_node_registrations,

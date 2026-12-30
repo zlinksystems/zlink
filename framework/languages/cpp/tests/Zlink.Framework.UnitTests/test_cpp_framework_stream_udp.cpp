@@ -176,7 +176,7 @@ class reliable_session_t final : public session_t
             using namespace zlink::framework::runtime::stateful;
             _registry = std::make_shared<stream_session_registry_t> (
               [] (const std::string &) { return std::optional<object_ref_t>{}; });
-            session_actor_manager_access_t::bind_disconnect (stream.actors (), {}, {}, _registry);
+            session_actor_manager_access_t::bind_disconnect (stream.actors (), {}, {});
         }
 #endif
         co_await stream.actors ().bind (actor).async ();
@@ -194,7 +194,7 @@ class reliable_session_t final : public session_t
             require (error == stateful_error_t::none, "register bound STREAM for push");
             require (static_cast<bool> (_gateway.record_bound_session_route (
                        actor, zlink::routing_id_t::from ("node"), rid, 1, 1, 1,
-                       binding.binding_generation)),
+                       binding.binding_generation, 0, 0, false, {}, 0, _registry)),
                      "publish bound STREAM route");
             using zlink::framework::runtime::stream_host_service_test_access_t;
             const auto arm_probe = [&] {

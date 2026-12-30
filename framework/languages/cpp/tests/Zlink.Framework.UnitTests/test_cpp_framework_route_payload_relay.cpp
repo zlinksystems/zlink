@@ -634,14 +634,14 @@ TEST (RoutePayloadOwnership, NativeBoundSessionSnapshotCannotEnqueueAfterUnbind)
     const object_ref_t ref{object_kind_t::actor, "native-fifo-actor", 1, 1, "mesh", "actor-node"};
     auto registry = std::make_shared<stream_session_registry_t> (
       [ref] (const std::string &) { return std::make_optional (ref); });
-    detail::session_actor_manager_access_t::bind_disconnect (manager, {}, {}, registry);
+    detail::session_actor_manager_access_t::bind_disconnect (manager, {}, {});
     ASSERT_TRUE (manager.bind (actor).async ().result ());
     const auto connection = registry->open ("native-fifo");
     const auto [error, binding] = registry->bind_remote (connection, ref, 1, 1);
     ASSERT_EQ (error, stateful_error_t::none);
     ASSERT_TRUE (gateway.record_bound_session_route (
       actor, zlink::routing_id_t::from ("actor-node"), zlink::routing_id_t::from ("native-fifo"), 1,
-      1, 1, binding.binding_generation));
+      1, 1, binding.binding_generation, 0, 0, false, {}, 0, registry));
     auto session = gateway.actor_context (actor).bound_session ();
     auto reliable = session.send (42);
     auto unreliable = session.send (43);
