@@ -23,7 +23,7 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/service-relocation-object-owner');
 const {
   encodeAuthorityKey
-} = require('../../packages/framework/dist/runtime/locations/authority-keys');
+} = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 
 function deferred() {
   let resolve;
