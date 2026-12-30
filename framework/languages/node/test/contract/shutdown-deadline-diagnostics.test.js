@@ -4,7 +4,7 @@ const {
 } = require('./helpers/diagnostic-submissions.cjs');
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { setImmediate, setTimeout } = require('node:timers/promises');
+const { setTimeout } = require('node:timers/promises');
 const { Injectable, Module, Scope } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
@@ -51,20 +51,12 @@ function captureDeadlineDiagnostics(t, enabled = true) {
   });
 
   const records = [];
-  const meshDrained = deferred();
   observeDiagnosticSubmissions((record) => {
     const [prefix, marker, detail] = debugArguments(record);
     if (prefix !== '[zlink.runtime.relocation]') return;
     if (marker === 'shutdown_deadline_exceeded') records.push(detail);
-    if (
-      marker === 'shutdown_step' &&
-      detail.stage === 'host.cleanup_resources' &&
-      detail.outcome === 'completed'
-    ) {
-      meshDrained.resolve();
-    }
   }, t.mock);
-  return { records, meshDrained: meshDrained.promise };
+  return { records };
 }
 
 async function createApp(builder, providers = []) {
@@ -182,14 +174,9 @@ for (const scoped of [false, true]) {
       try {
         await client.connect();
         await connected.promise;
-        const { records, meshDrained } = captureDeadlineDiagnostics(t);
+        const { records } = captureDeadlineDiagnostics(t);
         const shutdown = runtime.shutdown({ deadlineMs });
         await disconnected.entered;
-        if (!scoped) {
-          await meshDrained;
-          // The coordinator returns after the resource-cleanup diagnostic.
-          await setImmediate();
-        }
         await setTimeout(deadlineMs);
         disconnected.release();
         await assertDeadline(
@@ -197,7 +184,7 @@ for (const scoped of [false, true]) {
           records,
           scoped
             ? [[meshDrain], meshShutdown, ['session_barrier.notify', meshName]]
-            : [[streamDrain]]
+            : [[meshDrain], [streamDrain]]
         );
       } finally {
         disconnected.release();

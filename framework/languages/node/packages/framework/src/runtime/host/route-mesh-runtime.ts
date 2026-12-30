@@ -86,6 +86,8 @@ export interface ZLinkRouteMeshRuntimeCoordinatorOptions {
   ) => Promise<void | ZLinkMeshDrainOutcome>;
   /** Waits for the results of the requests this host already sent. */
   readonly awaitSentRequests?: (signal: AbortSignal) => Promise<void>;
+  /** Drains STREAM sessions not scoped to a RouteMesh before mesh and owner teardown. */
+  readonly drainUnscopedStreams?: (signal: AbortSignal, deadline: Date) => Promise<void>;
   readonly shutdownResources?: (meshName: string, signal: AbortSignal) => Promise<void>;
   readonly cleanupHostResources: (signal: AbortSignal) => Promise<void>;
   readonly forceStopResources: (
@@ -734,11 +736,16 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
           )
         )
       );
-      // Host relocation flow §14 step 3: requests this host already sent finish before the
-      // resources that carry their replies close.
-      await traceShutdownStep('host.await_sent_requests', () =>
-        this.options.awaitSentRequests?.(signal)
-      );
+      // Host relocation flow §14 step 3: requests this host already sent and unscoped
+      // STREAM sessions finish before the resources that carry their replies close.
+      await Promise.all([
+        traceShutdownStep('host.await_sent_requests', () =>
+          this.options.awaitSentRequests?.(signal)
+        ),
+        traceShutdownStep('host.unscoped_stream_drain', () =>
+          this.options.drainUnscopedStreams?.(signal, deadlineAt)
+        )
+      ]);
       await Promise.all(
         entries.map(([meshName]) =>
           traceShutdownStep(
