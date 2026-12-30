@@ -355,11 +355,12 @@ export class ZLinkEntrySpotActivation {
     if (!this.initialized) return Promise.resolve();
     return (this.closing ??= (async () => {
       await this.spotSerialExecutor.waitForApplication();
-      while (true) {
+      let completed = false;
+      while (!completed) {
         while (this.serial.workers.hasRunning) {
           await this.serial.workers.drain();
         }
-        const completed = await this.spotSerialExecutor.executeLifecycle(async () => {
+        completed = await this.spotSerialExecutor.executeLifecycle(async () => {
           if (this.serial.workers.hasRunning) return false;
           const close = (closingDeadline: SpotClosingDeadline) =>
             invokeSpotClosing(
@@ -370,7 +371,6 @@ export class ZLinkEntrySpotActivation {
           await (deadline === undefined ? withLocalSpotClosingDeadline(close) : close(deadline));
           return true;
         });
-        if (completed) break;
       }
     })());
   }

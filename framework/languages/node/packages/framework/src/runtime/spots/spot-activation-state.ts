@@ -426,7 +426,7 @@ export class ZLinkSpotActivation {
       !this.closeRequested &&
       !this.serial.isExecuting &&
       !this.serial.hasPendingWork &&
-      !(this.serial.workers?.hasRunning ?? false) &&
+      !this.serial.workers.hasRunning &&
       !this.timers.hasActiveTimers &&
       nowMs - this.serial.lastActivityAt >= timeoutMs
     );
@@ -435,7 +435,7 @@ export class ZLinkSpotActivation {
   canIdleEvictOnLifecycle(nowMs: number, timeoutMs: number): boolean {
     return (
       !this.serial.hasPendingApplicationWork &&
-      !(this.serial.workers?.hasRunning ?? false) &&
+      !this.serial.workers.hasRunning &&
       !this.timers.hasActiveTimers &&
       nowMs - this.serial.lastActivityAt >= timeoutMs
     );

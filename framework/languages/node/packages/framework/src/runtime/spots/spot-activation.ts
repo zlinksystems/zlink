@@ -1193,11 +1193,12 @@ export class ZLinkSpotActivationLifecycle {
     // Wait outside postBarrierTurn so the Spot's serial turn/gate is not held
     // while workers finish. Re-check inside the turn in case a late submission
     // arrived between drain completion and entering the closing turn.
-    while (true) {
+    let completed = false;
+    while (!completed) {
       while (activation.serial.workers.hasRunning) {
         await activation.serial.workers.drain();
       }
-      const completed = await activation.serial.postBarrierTurn(async () => {
+      completed = await activation.serial.postBarrierTurn(async () => {
         if (activation.serial.workers.hasRunning) return false;
         const onClosing = activation.spot.onClosing?.bind(activation.spot);
         const hostShutdownDeadline =
@@ -1216,7 +1217,6 @@ export class ZLinkSpotActivationLifecycle {
         }
         return true;
       });
-      if (completed) break;
     }
   }
 
