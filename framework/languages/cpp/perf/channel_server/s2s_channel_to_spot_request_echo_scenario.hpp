@@ -5,7 +5,7 @@
 // SpotId (address lookup, transfer, reply). Roles: HTTP Client x1, Channel (Object Client, this file) x1, Spot (Object
 // Server, spot_server/) x1. One operation: `route_client_t.request_to_spot(spotId,dto).async<PerfEchoReply>()` until the typed
 // echo is validated. request, ordinary; payload 4096 bytes; `streamId mod spotCount` picks the Spot.
-// Store: run Docker Redis. Null: physical connections, worker, Actor, fanout; Spot mailbox and turn internals are not
+// Store: run Location server. Null: physical connections, worker, Actor, fanout; Spot mailbox and turn internals are not
 // observable through public status.
 
 #include <perf/server/spot_role.hpp>
@@ -75,8 +75,9 @@ class s2s_channel_to_spot_request_echo_scenario_t
                              .timeout (measurement.call_timeout ())
                              .async<echo_reply_t> ();
             auto admitted = pending.admitted ();
-            return request_iteration_t{std::move (admitted),
-                                       observe_reply (std::move (pending), std::move (request), started)};
+            return request_iteration_t{
+              std::move (admitted),
+              observe_reply (std::move (pending), std::move (request), started)};
         }
         catch (...) {
             measurement.complete_operation (started, std::current_exception ());
@@ -84,7 +85,8 @@ class s2s_channel_to_spot_request_echo_scenario_t
         }
     }
 
-    fw::task_t<void> observe_reply (fw::request_task_t<echo_reply_t> pending, echo_request_t request,
+    fw::task_t<void> observe_reply (fw::request_task_t<echo_reply_t> pending,
+                                    echo_request_t request,
                                     std::int64_t started)
     {
         std::exception_ptr error;

@@ -24,13 +24,7 @@
     "zlib",
     "openssl",
     "opentelemetry-cpp",
-    "protobuf",
-    {
-      "name": "redis-plus-plus",
-      "features": [
-        "async-std"
-      ]
-    }
+    "protobuf"
   ],
   "features": {
     "etcd": {
@@ -38,10 +32,6 @@
       "dependencies": [
         "grpc"
       ]
-    },
-    "postgresql": {
-      "description": "libpq for the PostgreSQL location and relocation store extension",
-      "dependencies": ["libpq"]
     },
     "bench": {
       "description": "gRPC for the with-grpc bench (framework/bench/grpc/cpp)",
@@ -51,10 +41,6 @@
     }
   },
   "overrides": [
-    {
-      "name": "libpq",
-      "version": "17.11"
-    },
     {
       "name": "abseil",
       "version": "20260107.1",
@@ -68,10 +54,6 @@
       "name": "protobuf",
       "version": "6.33.4",
       "port-version": 2
-    },
-    {
-      "name": "hiredis",
-      "version": "1.3.0"
     },
     {
       "name": "lz4",

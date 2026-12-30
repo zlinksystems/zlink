@@ -129,13 +129,13 @@ set(known_labels
   handler
   hosted
   http
+  live-etcd
   messaging
   module
   monitoring
   metrics
   registry
   reliability
-  redis
   runtime
   scope
   serializer

@@ -145,16 +145,6 @@ def select():
     return selected
 
 
-def postgresql_required():
-    if not os.environ.get("ZLINK_POSTGRESQL_CONNECTION_STRING", "").strip():
-        raise ValueError("ZLINK_POSTGRESQL_CONNECTION_STRING is required for PostgreSQL-backed tests")
-
-
-def redis_required():
-    if not os.environ.get("ZLINK_REDIS_TEST_ENDPOINT", "").strip():
-        raise ValueError("ZLINK_REDIS_TEST_ENDPOINT is required for Redis-backed tests")
-
-
 def release_prefix():
     return command("bash", "scripts/local-package/core/fetch-release.sh",
                    "--platform", "linux-x64", stdout=subprocess.PIPE, text=True).strip()
@@ -273,7 +263,6 @@ def core(temp):
 
 
 def cpp(temp):
-    redis_required()
     env = os.environ
     parallel = env.get("BUILD_PARALLEL") or "2"
     # The one place that picks the local compiler cache: an explicit sccache launcher
@@ -309,7 +298,6 @@ def cpp(temp):
 
 def java(temp, selected, results):
     if "java" in selected:
-        redis_required()
         with node_workspace(temp) as root:
             version = next(step["with"]["node-version"] for step in
                            workflow("framework-java")["jobs"]["framework-java"]["steps"]
@@ -345,8 +333,6 @@ def java_checks(job, selected, results):
 
 
 def dotnet(temp, selected, results):
-    if "dotnet" in selected:
-        redis_required()
     workflow_name = "framework-dotnet"
     pack = Job(ROOT, temp, workflow_name, "prepare-dotnet-binding")
     if not pack.run("Pack the public .NET binding contract"):
@@ -444,8 +430,6 @@ def node_path(version):
 
 
 def node(temp):
-    redis_required()
-    postgresql_required()
     ok = True
     cross_env = None
     definition = workflow("framework-node")["jobs"]["framework-node"]

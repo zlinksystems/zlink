@@ -453,16 +453,6 @@ jobs:
         continue-on-error: true
         run: python3 scripts/ci/framework-cpp-build-report.py tu-rss "${RUNNER_TEMP}/framework-cpp-tu-rss.tsv"
 
-      # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
-      - name: Start Redis for Redis-backed tests
-        if: ${{ !inputs.skip_tests }}
-        uses: ./.github/actions/test-redis
-
-      - name: Start PostgreSQL for PostgreSQL-backed tests
-        id: test-postgres
-        if: ${{ !inputs.skip_tests }}
-        uses: ./.github/actions/test-postgres
-
       - name: Setup .NET 8 SDK for the engine e2e tests and the etcd 4x4 run
         if: ${{ !inputs.skip_tests && (inputs.full || inputs.single_worker) }}
         uses: actions/setup-dotnet@v5
@@ -475,8 +465,6 @@ jobs:
         working-directory: framework/languages/cpp
         env:
           ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
-          ZLINK_REQUIRE_PG: "1"
-          ZLINK_POSTGRESQL_CONNECTION_STRING: ${{ env.ZLINK_CPP_POSTGRESQL_CONNECTION_STRING }}
           # The engine e2e and connector package tests run in releases and nightly stress (#5865).
           ZLINK_TEST_FULL: ${{ (inputs.full || inputs.single_worker) && '1' || '0' }}
           # Dispatch-only repeat of chosen tests; empty on every other trigger.
@@ -485,15 +473,11 @@ jobs:
           ZLINK_CPP_GTEST_FILTER: ${{ inputs.linux_gtest_filter }}
         run: bash ../../../scripts/ci/framework-cpp-test.sh
 
-      - name: Verify PostgreSQL failover
-        continue-on-error: ${{ inputs.warm_cache == true }}
-        # Runs after a failed test step too, like the test sets inside that step.
-        if: ${{ !cancelled() && !inputs.skip_tests && steps.framework-cpp-build.outcome == 'success' && steps.test-postgres.outcome == 'success' }}
-        working-directory: framework/languages/cpp
-        run: |
-          bash extensions/framework-locations-postgresql/tests/failover.sh \
-            "${ZLINK_TEST_POSTGRES_CONTAINER}" \
-            "${PWD}/build/linux-ninja-release/test_cpp_framework_locations_postgresql"
+      - name: Require live etcd contracts including authentication and TLS
+        if: ${{ !inputs.skip_tests && !inputs.linux_test_regex && !inputs.linux_gtest_filter }}
+        uses: ./.github/actions/test-etcd
+        with:
+          suite: cpp
 
       # Nightly only (#4082): the etcd Location Store 4x4 cross-language
       # conformance run reuses this job's etcd-enabled static build on the
@@ -590,16 +574,6 @@ jobs:
           path: ${{ runner.temp }}/etcd-4x4/logs
           if-no-files-found: ignore
 
-      - name: Collect diagnostics and stop Redis
-        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        uses: ./.github/actions/test-redis-cleanup
-        with:
-          job-status: ${{ job.status }}
-
-      - name: Stop PostgreSQL test container
-        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
-        shell: bash
-        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
 
   framework-cpp-windows:
     name: win-x64 / Framework C++ unit and contract tests
@@ -689,7 +663,7 @@ jobs:
         uses: ./.github/actions/main-cache
         with:
           path: ${{ env.VCPKG_INSTALLED_DIR }}
-          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json', 'vcpkg/ports/libpq/**') }}-v2-etcd
+          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json') }}-v2-etcd
           restore-keys: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-
           save: 'false'
 
@@ -717,7 +691,7 @@ jobs:
         uses: ./.github/actions/main-cache/save
         with:
           path: ${{ env.VCPKG_INSTALLED_DIR }}
-          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json', 'vcpkg/ports/libpq/**') }}-v2-etcd
+          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json') }}-v2-etcd
           cache-hit: ${{ steps.vcpkg-cache.outputs.cache-hit }}
 
       - name: Fetch the Core release package
@@ -909,9 +883,9 @@ jobs:
           if ('${{ inputs.windows_test_regex }}' -ne '') {
             $selections = @(, @('-R', '${{ inputs.windows_test_regex }}', '--repeat', "until-fail:${{ inputs.windows_test_repeat }}"))
           } elseif ('${{ inputs.full }}' -eq 'true') {
-            # Every other test, except those that need Redis, and the samples and the Godot and Axmol
+            # Every other test, except the samples and the Godot and Axmol
             # end-to-end tests, which start it with Docker.
-            $selections += , @('-LE', '^(unit|contract)$', '-E', '(_redis$|^sample_|^test_(godot|axmol)_stream_connector$)')
+            $selections += , @('-LE', '^(unit|contract)$', '-E', '(^sample_|^test_(godot|axmol)_stream_connector$)')
           }
           # Every set runs even when an earlier one fails, so one failure does not hide the rest.
           $failed = $false

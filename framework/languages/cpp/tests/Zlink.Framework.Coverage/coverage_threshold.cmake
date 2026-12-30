@@ -77,7 +77,7 @@ foreach(report IN LISTS gcov_reports)
   endforeach()
 
   if(NOT source_path MATCHES
-      "^${ZLINK_FRAMEWORK_CPP_SOURCE_DIR}/(framework/src|http-client/src|connector/core/src|connector/engines/unreal/Source|extensions/framework-locations-redis/include)/.*\\.(cpp|hpp)$")
+      "^${ZLINK_FRAMEWORK_CPP_SOURCE_DIR}/(framework/src|http-client/src|connector/core/src|connector/engines/unreal/Source|extensions/framework-locations-etcd/include)/.*\\.(cpp|hpp)$")
     continue()
   endif()
 

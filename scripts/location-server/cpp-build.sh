@@ -17,12 +17,11 @@ ZLINK_BINDING_BUILD_JOBS=2 bash scripts/ci/framework-cpp-build-binding.sh
 
 cd framework/languages/cpp
 cmake --preset linux-ninja-release \
-  '-DVCPKG_MANIFEST_FEATURES=etcd;postgresql' \
+  '-DVCPKG_MANIFEST_FEATURES=etcd' \
   -DVCPKG_TARGET_TRIPLET="$ZLINK_VCPKG_TRIPLET" \
   -DVCPKG_HOST_TRIPLET="$ZLINK_VCPKG_HOST_TRIPLET" \
   -DVCPKG_OVERLAY_TRIPLETS="$PWD/cmake/vcpkg-triplets" \
   -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON \
-  -DZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL=ON \
   -DZLINK_FRAMEWORK_CPP_TEST_PROBES=ON \
   -DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=OFF \
   -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/.github/workflows/framework-cpp-system-toolchain.cmake" \

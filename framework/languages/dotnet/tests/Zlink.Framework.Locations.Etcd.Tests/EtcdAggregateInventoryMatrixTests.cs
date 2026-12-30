@@ -177,15 +177,17 @@ public sealed class EtcdAggregateInventoryMatrixTests(EtcdRuntimeTestFixture fix
                 ZLinkAggregateInventory.ReadAsync(store, Prefix, fence, expected, default).AsTask()
             );
             // Order mutations replace the root digest and the page that violates the order.
-            var key = rejected.TryGetProperty("removeKeys", out var removed)
+            var missing = rejected.TryGetProperty("removeKeys", out var removed);
+            var key = missing
                 ? removed.EnumerateArray().Single()
                 : rejected
                     .GetProperty("replaceRecords")
                     .EnumerateArray()
                     .Select(record => record.GetProperty("key"))
                     .Single(key => key.GetString() != root.GetProperty("key").GetString());
+            var reason = missing ? "is missing." : "is missing or invalid.";
             Assert.Equal(
-                $"Aggregate inventory record '{ProviderKey(key)}' is missing or invalid.",
+                $"Aggregate inventory record '{ProviderKey(key)}' {reason}",
                 failure.Message
             );
             return;

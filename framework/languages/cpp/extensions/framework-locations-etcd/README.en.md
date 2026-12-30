@@ -1,6 +1,6 @@
 # framework-locations-etcd
 
-This package supplies the etcd Location Store for **Redis with etcd**. Install the Redis package for the separately registered Relocation Store. See [Store plugin setup](../../../../doc/framework/cpp/guide/server/25-location.en.md#store-setup) for installation and both registration calls.
+This package provides the etcd Location Store. See [Store plugin setup](../../../../doc/framework/cpp/guide/server/25-location.en.md#store-setup).
 
 ## etcd client
 
@@ -47,19 +47,10 @@ The following tests in `test_cpp_framework_locations_etcd` use the real gRPC tra
 - `MutualTlsCustomCaAndIdentityHostNameAndTrustValidation` and authentication refresh
   tests exercise acceptance and rejection against a fake gRPC server.
 
-`EtcdLive.KeysOnlyRevisionAndAuthenticatedMutualTls` uses an actual secured etcd server.
-Start a dedicated etcd v3.6.16 instance with `--client-cert-auth`, CA, server certificate
-and key; create root, grant its root role, and run `etcdctl auth enable`.
-Test certificates are in `tests/tls/`; the server certificate hostname is `localhost`.
-The test creates and removes two fixed keys in namespace `cpp-capability`, so use a
-separate test instance.
+From the repository root, run the live suite against isolated plain and secured etcd instances. The script generates temporary credentials and certificates and removes them after the tests.
 
 ```sh
-export ZLINK_CPP_SOURCE_ROOT=<repository>/framework/languages/cpp
-export ZLINK_ETCD_SECURE_ENDPOINT=https://localhost:2379
-export ZLINK_ETCD_ROOT_PASSWORD=your-test-root-password
-<build-dir>/test_cpp_framework_locations_etcd \
-  --gtest_filter=EtcdLive.KeysOnlyRevisionAndAuthenticatedMutualTls
+bash scripts/etcd/live-tests.sh cpp
 ```
 
 The test writes a nonempty payload, pins its revision, changes the value, then reads

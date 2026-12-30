@@ -295,7 +295,7 @@ TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAutho
                        expected_relocation);
         };
         {
-            SCOPED_TRACE ("before v11 conversion");
+            SCOPED_TRACE ("before Store initialization");
             expect_committed_relocation (*snapshot);
         }
         {
@@ -332,10 +332,10 @@ TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAutho
                 .value ()));
         }
         {
-            SCOPED_TRACE ("after v11 conversion");
+            SCOPED_TRACE ("after Store initialization");
             repository.ensure_store_format ({}).result ().value ();
-            const auto normalized = repository.read_authority (authority_key).result ().value ();
-            const auto *authority = std::get_if<authority_snapshot_t> (&normalized);
+            const auto reread = repository.read_authority (authority_key).result ().value ();
+            const auto *authority = std::get_if<authority_snapshot_t> (&reread);
             ASSERT_NE (authority, nullptr);
             expect_committed_relocation (*authority);
         }

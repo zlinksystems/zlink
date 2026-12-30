@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
-# §8.3 Redis inventory interoperability. Build the Redis C++ test target,
-# the .NET Redis test project (net8.0), and the Node packages before running.
+# §8.3 inventory interoperability against an isolated test etcd.
 set -euo pipefail
 
 if [[ $# != 2 ]]; then
-    echo "Usage: ZLINK_REDIS_TEST_ENDPOINT=host:port $0 <cpp-redis-test-binary> <log-directory>" >&2
+    echo "Usage: ZLINK_ETCD_TEST_ENDPOINT=http://host:port $0 <cpp-etcd-test-binary> <log-directory>" >&2
     exit 2
 fi
-: "${ZLINK_REDIS_TEST_ENDPOINT:?Set the endpoint of an isolated Redis instance}"
+: "${ZLINK_ETCD_TEST_ENDPOINT:?Set the endpoint of an isolated etcd instance}"
 cpp_test=$(realpath "$1")
 test -x "$cpp_test"
-command -v python3 redis-cli >/dev/null
+export ZLINK_ETCD_ENDPOINTS="$ZLINK_ETCD_TEST_ENDPOINT"
 mkdir -p "$2"
 logs=$(realpath "$2")
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
@@ -20,9 +19,9 @@ export MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0
 
 java_dir="$root/framework/languages/java"
 java_results="$java_dir/zlink-framework-core/build/test-results/integrationTest"
-dotnet_tests="$root/framework/languages/dotnet/tests/Zlink.Framework.Locations.Redis.Tests"
+dotnet_tests="$root/framework/languages/dotnet/tests/Zlink.Framework.Locations.Etcd.Tests"
 node_dir="$root/framework/languages/node"
-run_prefix="inventory-matrix:${sha:0:12}:$(date -u +%Y%m%dT%H%M%S%N):$$"
+run_prefix="inv-$(openssl rand -hex 6)"
 languages=(cpp dotnet java node)
 writer_tests=0
 mutation_tests=0
@@ -33,16 +32,32 @@ reader_rejected=0
 reader_skipped=0
 reader_failed=0
 
-cleanup() {
-    local status=$?
-    if ! redis-cli -e -u "redis://$ZLINK_REDIS_TEST_ENDPOINT" --scan --pattern "$run_prefix:*" |
-        xargs -r -d '\n' redis-cli -e -u "redis://$ZLINK_REDIS_TEST_ENDPOINT" UNLINK >/dev/null; then
-        echo "Redis cleanup failed for $run_prefix" >&2
-        status=1
-    fi
-    exit "$status"
+# Each vector uses a separate namespace. Seed the same fixed clock as the Node fixture.
+namespaces() {
+    python3 - "$run_prefix" "$@" <<'PYTHON'
+import base64, json, os, sys, urllib.request
+
+prefix = sys.argv[1].encode() + b":"
+endpoint = os.environ["ZLINK_ETCD_TEST_ENDPOINT"]
+def rpc(method, **fields):
+    data = json.dumps({k: base64.b64encode(v).decode() for k, v in fields.items()})
+    with urllib.request.urlopen(endpoint + "/v3/kv/" + method, data.encode(), timeout=10) as reply:
+        if "error" in json.load(reply):
+            raise RuntimeError("etcd namespace setup or cleanup failed")
+
+if sys.argv[2] == "clean":
+    rpc("deleterange", key=prefix, range_end=prefix[:-1] + b";")
+else:
+    with open(os.environ["ZLINK_INVENTORY_MATRIX_GOLDEN"]) as source:
+        golden = json.load(source)
+    for writer in sys.argv[2:]:
+        for case in golden["cases"] + golden["rejected"] + [golden["directJoin"]]:
+            ns = prefix + writer.encode() + b":" + case["name"].encode()
+            rpc("put", key=ns + b"\0c", value=(1700000000000).to_bytes(8, "big"))
+PYTHON
 }
-trap cleanup EXIT
+trap 'namespaces clean' EXIT
+namespaces "${languages[@]}"
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -67,29 +82,29 @@ run() {
         export ZLINK_INVENTORY_MATRIX_PREFIX="$run_prefix:$writer"
         case "$language" in
             cpp)
-                nice -n 10 "$cpp_test" --gtest_filter='redis/redis_aggregate_inventory_matrix_t.*' \
+                nice -n 10 "$cpp_test" --gtest_filter='etcd/etcd_aggregate_inventory_matrix_t.*' \
                     --gtest_output="xml:$report"
                 ;;
             dotnet)
-                nice -n 10 dotnet test "$dotnet_tests" --no-build -f net8.0 -m:2 \
-                    --filter 'FullyQualifiedName~RedisAggregateInventoryMatrixTests' \
+                nice -n 10 dotnet test "$dotnet_tests" --no-build -c Release -f net10.0 -m:2 \
+                    --filter 'FullyQualifiedName~EtcdAggregateInventoryMatrixTests.SharedInventory' \
                     --logger 'console;verbosity=normal' --results-directory "$logs" \
                     --logger "trx;LogFileName=$name.trx" -- RunConfiguration.TreatNoTestsAsError=true
                 ;;
             java)
                 cd "$java_dir" || exit "$?"
-                xml="$java_results/TEST-systems.zlink.framework.runtime.internal.locations.ZLinkRedisAggregateInventoryMatrixTest.xml"
+                xml="$java_results/TEST-systems.zlink.framework.runtime.internal.locations.ZLinkAggregateInventoryMatrixTest.xml"
                 rm -f -- "$xml" || exit "$?"
                 java_status=0
                 ZLINK_CI_TEST_PROGRESS=true nice -n 10 bash gradlew --no-daemon --max-workers=4 \
-                    :zlink-framework-core:integrationTest --tests '*ZLinkRedisAggregateInventoryMatrixTest' || java_status=$?
+                    :zlink-framework-core:integrationTest --rerun --tests '*ZLinkAggregateInventoryMatrixTest' || java_status=$?
                 if [[ -f "$xml" ]]; then cp "$xml" "$report" || exit "$?"; fi
                 exit "$java_status"
                 ;;
             node)
                 cd "$node_dir" || exit "$?"
                 node_status=0
-                nice -n 10 node --test-reporter=tap test/contract/relocation-aggregate-inventory-redis-matrix.test.js \
+                nice -n 10 node --test-reporter=tap test/contract/relocation-aggregate-inventory-matrix.test.js \
                     > "$report" || node_status=$?
                 cat "$report"
                 exit "$node_status"

@@ -6,7 +6,7 @@
 // (Object Server + local application driver, this file) x1; no Channel, Actor or worker. One operation: the local
 // `route_client_t.request_to_spot(spotId,dto).async<PerfEchoReply>()` until the typed echo is validated (codec and local
 // dispatch included, the HTTP trigger is not). no-await: the caller is an ordinary request and the handler replies with the
-// typed echo at once. Payload 1024 bytes. Setup: only this Object Server can place the Spots. Store: run Docker Redis
+// typed echo at once. Payload 1024 bytes. Setup: only this Object Server can place the Spots. Store: run Location server
 // (Spot addresses). Null: remote call, worker, Actor, fanout; mailbox depth and real turns have no public observation; the
 // driver histogram is not kept because this interval is already the primary latency.
 

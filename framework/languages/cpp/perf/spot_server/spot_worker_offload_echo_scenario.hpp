@@ -8,7 +8,7 @@
 // one `run_cpu_worker` call per request: Yield (default) hands the turn back while the worker runs, ordinary keeps it. The worker
 // callback is the self-contained xorshift32-v1 task of worker-task-millis (no sleep); it checks time and cancellation every 1024
 // iterations. Public worker options carry min/max threads and idle timeout; the call deadline is phase end plus drainTimeoutMs.
-// worker-offload; payload 1024 bytes. Store: run Docker Redis (Spot addresses). Null: worker queue depth and Spot internals have
+// worker-offload; payload 1024 bytes. Store: run Location server (Spot addresses). Null: worker queue depth and Spot internals have
 // no public observation; remote call, Actor, fanout do not apply.
 
 #include <perf/server/spot_role.hpp>

@@ -36,7 +36,7 @@ inline void from_json (const json &in, workload_t &v)
     v.socket_send_timeout_ms = in.at ("socketSendTimeoutMs").get<int> ();
 }
 
-// §20: the run-owned Docker Redis and this cell's namespace.
+// §20: the run-owned Location server and this cell's namespace.
 struct store_config_t
 {
     std::string provider, endpoint, container_id, image, image_digest, ns;

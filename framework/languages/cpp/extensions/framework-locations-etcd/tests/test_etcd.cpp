@@ -933,6 +933,37 @@ TEST (EtcdProvider, ConcurrentMissingConditionsHaveExactlyOneWinner)
     EXPECT_EQ (conflicts, 15);
 }
 
+TEST (EtcdProvider, PrefixScanIncludesExactAndUtf8SuffixesOnly)
+{
+    fake_etcd_t backend;
+    etcd_location_store_t store (backend.options ());
+    location_store_t &provider = store;
+    const std::vector<std::string> keys{
+      "a", "mesh:", "mesh:a", "mesh:\xc3\xa9", "mesh:\xf4\x8f\xbf\xbf", "mesh;", "z"};
+    store_write_request_t write;
+    for (const auto &key : keys)
+        write.mutations.emplace_back (store_put_t{{key}, bytes (key), std::nullopt});
+    ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+      provider.write (std::move (write)).result ().value ()));
+
+    const auto scan = [&] (std::string prefix) {
+        std::vector<std::string> found;
+        store_scan_request_t request{.prefix = std::move (prefix), .limit = 1};
+        do {
+            const auto result = provider.scan (request).result ().value ();
+            const auto &page = std::get<store_scan_page_t> (result);
+            for (const auto &item : page.items)
+                found.push_back (item.key.value);
+            request.cursor = page.next_cursor;
+        } while (request.cursor);
+        return found;
+    };
+    EXPECT_EQ (scan ("mesh:"), (std::vector<std::string>{keys[1], keys[2], keys[3], keys[4]}));
+    EXPECT_EQ (scan ("mesh:\xc3\xa9"), (std::vector<std::string>{keys[3]}));
+    EXPECT_TRUE (scan ("missing:").empty ());
+    EXPECT_EQ (scan (""), keys);
+}
+
 TEST (EtcdProvider, SnapshotPreservesValuesClockAndExpiresAfterCompaction)
 {
     fake_etcd_t backend;
@@ -1457,20 +1488,30 @@ TEST (EtcdTls, MutualTlsCustomCaAndIdentityHostNameAndTrustValidation)
 
 TEST (EtcdLive, KeysOnlyRevisionAndAuthenticatedMutualTls)
 {
-    const auto *endpoint = std::getenv ("ZLINK_ETCD_SECURE_ENDPOINT");
-    const auto *password = std::getenv ("ZLINK_ETCD_ROOT_PASSWORD");
+    const auto *endpoint = std::getenv ("ZLINK_ETCD_CLIENT_ENDPOINT");
+    const auto *password = std::getenv ("ZLINK_ETCD_CLIENT_PASSWORD");
     if (!endpoint || !password)
-        GTEST_SKIP () << "Set ZLINK_ETCD_SECURE_ENDPOINT and ZLINK_ETCD_ROOT_PASSWORD";
+        GTEST_SKIP () << "Set ZLINK_ETCD_CLIENT_ENDPOINT and ZLINK_ETCD_CLIENT_PASSWORD";
+    const auto read_pem = [] (const char *variable) {
+        const auto *path = std::getenv (variable);
+        if (!path)
+            throw std::runtime_error (variable);
+        std::ifstream input (path);
+        if (!input)
+            throw std::runtime_error (variable);
+        return std::string (std::istreambuf_iterator<char> (input), {});
+    };
     etcd_location_options_t options;
     options.endpoints = {endpoint};
     options.key_namespace = "cpp-capability";
     options.credentials = etcd_credentials_t{"root", password};
-    options.tls = etcd_tls_options_t{
-      pem ("ca.pem"), etcd_client_identity_t{pem ("client.pem"), pem ("client.key")}};
+    options.tls = etcd_tls_options_t{read_pem ("ZLINK_ETCD_CLIENT_CA"),
+                                     etcd_client_identity_t{read_pem ("ZLINK_ETCD_CLIENT_CERT"),
+                                                            read_pem ("ZLINK_ETCD_CLIENT_KEY")}};
     grpc::SslCredentialsOptions tls;
     tls.pem_root_certs = options.tls->trusted_ca_pem;
-    tls.pem_cert_chain = pem ("client.pem");
-    tls.pem_private_key = pem ("client.key");
+    tls.pem_cert_chain = options.tls->client_identity->certificate_pem;
+    tls.pem_private_key = options.tls->client_identity->key_pem;
     const std::string address = std::string (endpoint).substr (8);
     auto channel = grpc::CreateChannel (address, grpc::SslCredentials (tls));
     auto auth = Auth::NewStub (channel);

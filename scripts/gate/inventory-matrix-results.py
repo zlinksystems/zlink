@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the test report for one Redis inventory matrix invocation."""
+"""Validate the test report for one etcd inventory matrix invocation."""
 
 import json
 import re
@@ -21,7 +21,7 @@ def results(language, path):
                 raise ValueError("incomplete TAP plan or test numbering")
         for outcome, _, title in cases:
             title, _, directive = title.partition(" # ")
-            name = title.removeprefix("Redis inventory matrix: ")
+            name = title.removeprefix("etcd inventory matrix: ")
             if directive:
                 yield name, "skipped" if directive.upper().startswith(("SKIP", "TODO")) else "failed"
             else:

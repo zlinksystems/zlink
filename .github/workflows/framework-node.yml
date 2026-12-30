@@ -334,6 +334,10 @@ jobs:
           ZLINK_ETCD_TEST_ENDPOINT: ${{ env.ZLINK_ETCD_ENDPOINTS }}
         run: npm run verify:ci
 
+      - name: Require live etcd contracts including authentication and TLS
+        if: matrix.target.name == 'linux-x64' && matrix.node-version == 22
+        run: bash scripts/etcd/live-tests.sh node
+
       # The release gate reports a skipped suite as a pass, so run the connect token tests,
       # including the bundled-folder load and missing-addon error tests, again and fail on any skip.
       - name: Require the connect token tests to run without skips

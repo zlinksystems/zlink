@@ -20,7 +20,7 @@ framework prebuilt from GitHub Releases.
 
 Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows PowerShell 7. `cmd` is not supported.
 
-The same as the tutorial's, minus Docker (this project uses no Redis):
+The same as the tutorial's, minus Docker (this project uses no etcd):
 
 | Tool | Windows | Linux / WSL |
 |---|---|---|
@@ -180,5 +180,5 @@ README. Specific to this project:
 - `Server/main.cpp`'s `add_route_mesh(...).listen(...).set_object_role(none).set_routing_id(...)`
   block — every call is required for a channel-only node.
 - `Client/main.cpp`'s `peer_connections().connect(...)` and the HTTP handler shape. A real
-  service moves from manual connection to a location store (Redis); the tutorial's Location step
+  service moves from manual connection to a location store (etcd); the tutorial's Location step
   shows that.

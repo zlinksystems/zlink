@@ -19,7 +19,7 @@ exact interface를 직접 대조해 작성했다.
 | [Spot instance](04-spot-instance.ko.md) | 작성 완료 | 12-spot-messaging, 15-spot-actor, 16-spot-address-messaging, 17-stage-wrapper-on-spot |
 | [Actor relocation](05-actor-relocation.ko.md) | 작성 완료 | 14-actor-model, 15-spot-actor, 20-session-actor-dispatch, 30-host-relocation-flow |
 | [Stream session](06-stream-session.ko.md) | 작성 완료 | 19-stream-session, 20-session-actor-dispatch |
-| [Location authority](07-location-authority.ko.md) | 작성 완료 | 21-location-runtime, 22-location-store-redis, 23-relocation-store-redis, 30-host-relocation-flow |
+| [Location authority](07-location-authority.ko.md) | 작성 완료 | 01-location-runtime, 02-location-store, 07-location-store-etcd |
 | [Observability diagnostics](08-observability-diagnostics.ko.md) | 작성 완료 | 24-runtime-monitoring, 25-runtime-metrics, 26-message-flow-tracing, 27-flow-correlation, 29-transport-liveness |
 
 **C++ 고유 범위 결정.** C++ guide에는 dotnet 8개 category 밖의 HTTP Hosting(18~21장)이 있다. 이는

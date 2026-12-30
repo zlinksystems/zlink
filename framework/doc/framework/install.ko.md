@@ -33,7 +33,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
 
     | 선택 타깃 | 추가하는 경우 |
     |---|---|
-    | `zlink::framework_locations_redis` | Redis location store를 사용할 때 |
+    | `zlink::framework_locations_etcd` | etcd location store를 사용할 때 |
     | `zlink::framework_codec_messagepack` | MessagePack serializer를 사용할 때 |
     | `zlink::framework_codec_protobuf` | Stream Connector에서 Protobuf payload를 사용할 때. 서버 Framework에는 Protobuf가 내장되어 있다 |
     | `zlink::stream_connector_throwing` | 오류를 예외로 받을 때 |

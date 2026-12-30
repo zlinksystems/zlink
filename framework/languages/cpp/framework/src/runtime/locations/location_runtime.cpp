@@ -556,7 +556,7 @@ task_t<void> location_runtime_t::cleanup_committed_inventory (aggregate_fence_t 
 {
     // The repository drain keeps the runtime alive until the current Store operation settles.
     std::stop_source stop;
-    auto refresh = std::make_shared<const std::function<void ()>> ([this, target, stop] {
+    auto refresh = std::make_shared<const std::function<void ()>> ([this, target, stop] () mutable {
         const auto owner = current_owner_token_unchecked ();
         if (std::atomic_load (&_heartbeat_state)->stop.load (std::memory_order_acquire) || !owner
             || owner->owner_id != target.owner_id
@@ -609,7 +609,7 @@ task_t<void> location_runtime_t::cleanup_committed_inventory (aggregate_fence_t 
     };
     return discarded_cleanup_submission () (
       committed_inventory_t{this, std::move (fence), std::move (cancellation), std::move (report)},
-      task_t<void> (result_t<void>::success ()), {}, [stop] { stop.request_stop (); });
+      task_t<void> (result_t<void>::success ()), {}, [stop] () mutable { stop.request_stop (); });
 }
 
 std::optional<std::string> location_runtime_t::discarded_authority_t::failure () const

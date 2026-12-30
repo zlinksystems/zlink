@@ -4,6 +4,33 @@ Node.js 22의 표준 라이브러리만 사용한다. Provider와 Store 관리 p
 구현하지 않는다. 하니스는 단일 개발 머신의 기능·장애 시험용이며 운영 배치의 host 분리를
 검증하지 않는다.
 
+## 실제 etcd를 쓰는 Linux 시험
+
+저장소 루트에서 빌드한 언어의 이름을 지정한다. Docker, OpenSSL, Node.js 22와
+Python 3이 필요하다. C++은 etcd를 켠 `linux-ninja-release`, .NET은 Release net10.0 시험
+프로젝트와 Node admin, Java는 로컬 바인딩, Node는 빌드한 워크스페이스를 사용한다.
+
+```sh
+for language in cpp dotnet java node; do
+  bash scripts/etcd/live-tests.sh "$language" || exit 1
+done
+```
+
+일반 시험은 `test-etcd`의 Store 시계와 같은 준비 절차를 쓴다. CI가 이미 준
+`ZLINK_ETCD_ENDPOINTS`와 `ZLINK_ETCD_NAMESPACE`가 있으면 그 시험용 서버를 사용한다.
+인증 시험은 별도 서버에 임시 CA·인증서·비밀번호를 만든다. 보고서에 건너뛴 시험이
+있거나 필수 시험이 없으면 실패한다. `ZLINK_LIVE_RESULTS`로 언어별 결과를 보관할
+폴더를 지정할 수 있다.
+
+| 언어 | 실행 범위 |
+| --- | --- |
+| C++ | `EtcdLive`, `Etcd/LocationStoreCounters`, `Etcd/LocationContention` |
+| .NET | `EtcdIntegrationTests`, `EtcdConnectionRecoveryTests`, `AuthorityIsolationContracts.Etcd`, `EtcdCreationContentionContracts` |
+| Java | `ZLinkEtcdLiveTest`, `ZLinkEtcdClientLiveTest`, `ZLinkAuthorityIsolationProviderTest.etcd` |
+| Node | `etcd-fixture`를 쓰는 계약 시험과 실제 endpoint, admin, host clock, 인증 시험 |
+
+언어 간 적합성은 4×4 실행에서, 공유 inventory는 `scripts/gate/inventory-matrix.sh`에서 확인한다.
+
 ## Cluster 명령
 
 ```sh

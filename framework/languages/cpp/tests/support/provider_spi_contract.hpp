@@ -302,7 +302,6 @@ TEST_P (LocationSpiContract, MalformedScanCursor)
 TEST_P (LocationSnapshotClockContract, SnapshotClock)
 {
     const auto first = put ("p/a", "a", 30s);
-    // Redis uses real Store time, so retention allows for scheduling delays before the first page.
     const auto timed = put ("p/b", "b", 3s);
     std::optional<std::chrono::system_clock::time_point> snapshot_now;
     scan_contents_t actual;

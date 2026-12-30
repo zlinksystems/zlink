@@ -35,7 +35,7 @@ need them.
 
     | Optional target | When to add |
     |---|---|
-    | `zlink::framework_locations_redis` | Using a Redis location store |
+    | `zlink::framework_locations_etcd` | Using an etcd location store |
     | `zlink::framework_codec_messagepack` | Using the MessagePack serializer |
     | `zlink::framework_codec_protobuf` | Using Protobuf payloads with the Stream Connector. Server Framework includes Protobuf |
     | `zlink::stream_connector_throwing` | Receiving errors as exceptions |

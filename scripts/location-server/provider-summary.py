@@ -31,7 +31,7 @@ def cases(path):
                 yield name, "passed"
 
 
-def summarize(language, directory, status):
+def summarize(language, directory, status, live=False):
     counts = Counter()
     skipped = []
     # A mocked client test can pass even if the integration fixture skipped.
@@ -41,12 +41,37 @@ def summarize(language, directory, status):
         "java": ("ZLinkEtcdLiveTest.", "ZLinkAuthorityIsolationProviderTest.etcd"),
         "node": (
             "etcd spi.",
-            "1 MiB creation request authority record: etcd provider",
+            "1 MiB request: etcd provider",
             "etcd counter condition ",
             "through the etcd Location Store",
         ),
     }
     missing = set(required[language])
+    if live:
+        live_groups = {
+            "cpp": (
+                "EtcdLive.KeysOnly", "EtcdLive.Conditions",
+                "Etcd/LocationContention", "Etcd/LocationStoreCounters",
+            ),
+            "dotnet": (
+                "Authenticated_mutual_tls", "Real_cluster_supports",
+                "EtcdCreationContentionContracts.", "EtcdConnectionRecoveryTests.",
+            ),
+            "java": (
+                "authenticatedMutualTlsPreservesRevisionAndKeysOnlyOmitsValues",
+                "wrongPasswordIsStoreFailure", "untrustedCaIsStoreFailure",
+                "wrongHostnameIsStoreFailure", "missingClientIdentityIsStoreFailure",
+                "concurrent128AddWritesNearLimitAcceptExactLimit",
+                "realEtcdConditionsExpirationMaximumBatchAndSnapshotPage",
+            ),
+            "node": (
+                "etcd live mTLS", "three processes write about once a second",
+                "etcd.provider-clock-independent", "etcd.manager-wall-clock-jumps",
+                "rejects wrong password", "rejects missing credentials", "rejects wrong CA",
+                "rejects wrong hostname", "rejects missing client identity",
+            ),
+        }
+        missing.update(live_groups[language])
     for report in sorted(directory.glob("*.*")):
         if report.suffix not in (".trx", ".xml"):
             continue
@@ -76,8 +101,8 @@ def summarize(language, directory, status):
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
             output.write(summary + "\n")
-    return bool(status or counts["failed"] or not counts["passed"])
+    return bool(status or (live and skipped) or counts["failed"] or not counts["passed"])
 
 
 if __name__ == "__main__":
-    sys.exit(summarize(sys.argv[1], Path(sys.argv[2]), int(sys.argv[3] != "success")))
+    sys.exit(summarize(sys.argv[1], Path(sys.argv[2]), int(sys.argv[3] != "success"), "--live" in sys.argv[4:]))

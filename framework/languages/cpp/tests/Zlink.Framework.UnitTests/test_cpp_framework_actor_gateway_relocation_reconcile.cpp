@@ -613,14 +613,12 @@ int known_generation_source_leave_claims_transfer ()
     return passed;
 }
 
-static std::uint64_t owner_generation_after_v11_conversion ()
+static std::uint64_t owner_generation_with_floor ()
 {
     runtime::in_memory_location_store_t store;
     const auto seed =
       store
-        .write (
-          {{},
-           {store_put_t{{"zlink:v11:authority-owner-counter"}, {std::byte{'6'}}, std::nullopt}}})
+        .write ({{}, {store_put_t{{"zlink:v12:generation-floor"}, {std::byte{'6'}}, std::nullopt}}})
         .result ()
         .value ();
     if (!std::holds_alternative<store_write_applied_t> (seed))
@@ -848,7 +846,7 @@ int early_actor_left_waits_for_source_transfer_completion (bool no_follow,
         return finish (1);
 
     const auto committed_owner =
-      owner_generation_step == 2 ? owner_generation_after_v11_conversion () : previous_owner + 1;
+      owner_generation_step == 2 ? owner_generation_with_floor () : previous_owner + 1;
     if (committed_owner != previous_owner + owner_generation_step)
         return finish (19);
     auto authority = std::make_shared<fixed_reconcile_authority_store_t> ();

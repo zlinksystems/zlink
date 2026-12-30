@@ -5,8 +5,9 @@
 #include "../support/cpp_source_root.hpp"
 #include "../support/opaque_store_creation_fixture.hpp"
 
-#if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
-#include "../support/redis_location_options.hpp"
+#if defined(ZLINK_TEST_LOCATION_CONTENTION_ETCD)
+#include <zlink/locations/etcd.hpp>
+#include <cstdlib>
 #endif
 
 #include <gtest/gtest.h>
@@ -94,15 +95,20 @@ class LocationContention : public testing::TestWithParam<contention_case_t>
 
 TEST_P (LocationContention, DistinctActorsDoNotContend)
 {
-    const auto [redis, case_name] = GetParam ();
+    const auto [live, case_name] = GetParam ();
     std::unique_ptr<location_store_t> provider;
-    if (redis) {
-#if defined(ZLINK_FRAMEWORK_LOCATIONS_REDIS_HAS_ASYNC_CLIENT)
-        if (const auto options = zlink::framework::test::find_redis_options ())
-            provider = std::make_unique<zlink::framework::redis::redis_location_store_t> (*options);
+    if (live) {
+#if defined(ZLINK_TEST_LOCATION_CONTENTION_ETCD)
+        const auto *endpoint = std::getenv ("ZLINK_ETCD_TEST_ENDPOINT");
+        const auto *ns = std::getenv ("ZLINK_ETCD_NAMESPACE");
+        if (endpoint && ns) {
+            using namespace zlink::framework::etcd;
+            provider = std::make_unique<etcd_location_store_t> (
+              etcd_location_options_t{.endpoints = {endpoint}, .key_namespace = ns});
+        }
 #endif
         if (!provider)
-            GTEST_SKIP () << "Set ZLINK_REDIS_TEST_ENDPOINT with Redis support enabled";
+            GTEST_SKIP () << "Set ZLINK_ETCD_TEST_ENDPOINT and ZLINK_ETCD_NAMESPACE";
     } else {
         provider = std::make_unique<in_memory_location_store_t> ();
     }
@@ -120,7 +126,7 @@ TEST_P (LocationContention, DistinctActorsDoNotContend)
     const auto actor_prefix =
       contract.at ("actorIdPrefix").get<std::string> ()
       + std::to_string (std::chrono::steady_clock::now ().time_since_epoch ().count ()) + "-";
-    contention_store_t store (*provider, !redis);
+    contention_store_t store (*provider, !live);
     provider_location_repository_t repository (store);
     repository.ensure_store_format ({}).result ().value ();
     const auto lease = repository.claim_owner_lease (actor_prefix, 120s).result ().value ();
@@ -244,13 +250,15 @@ TEST_P (LocationContention, DistinctActorsDoNotContend)
         EXPECT_TRUE (std::holds_alternative<store_missing_t> (
           provider->read (generation_key ("actor", overflow.key.global_id)).result ().value ()));
     }
+    // Isolation cleanup in the shared Store waits for every active owner.
+    ASSERT_TRUE (repository.release_owner_lease (owner).result ());
 }
 
 INSTANTIATE_TEST_SUITE_P (InMemory,
                           LocationContention,
                           testing::Values (contention_case_t{false, "unlimited"},
                                            contention_case_t{false, "at-limit"}));
-INSTANTIATE_TEST_SUITE_P (Redis,
+INSTANTIATE_TEST_SUITE_P (Etcd,
                           LocationContention,
                           testing::Values (contention_case_t{true, "unlimited"},
                                            contention_case_t{true, "at-limit"}));

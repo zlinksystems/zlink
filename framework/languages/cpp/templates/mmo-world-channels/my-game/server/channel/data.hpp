@@ -8,7 +8,7 @@
 namespace MyGame
 {
 namespace fx = zlink::framework;
-// Application Redis data is separate from Framework Location and Relocation stores.
+// Application Redis data is separate from the Framework Location Store.
 // Each command runs on this object's own I/O thread and completes a Framework task, so
 // callers await it without blocking their thread. It never handles Framework frames.
 class PlayerData

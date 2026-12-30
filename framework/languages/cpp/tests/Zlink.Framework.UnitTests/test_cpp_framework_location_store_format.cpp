@@ -67,6 +67,7 @@ class startup_store_t final : public location_store_t
 
     task_t<store_scan_result_t> scan (store_scan_request_t request) override
     {
+        ++scan_calls;
         return store.scan (std::move (request));
     }
 
@@ -80,21 +81,12 @@ class startup_store_t final : public location_store_t
             if (auto intercepted = co_await on_write (request))
                 co_return std::move (*intercepted);
         }
-        if (on_capacity_write
-            && std::any_of (request.mutations.begin (), request.mutations.end (),
-                            [] (const auto &mutation) {
-                                const auto *row = std::get_if<store_delete_t> (&mutation);
-                                return row && row->key.value.starts_with ("zlink:v11:capacity:");
-                            })) {
-            auto hook = std::move (on_capacity_write);
-            co_return co_await hook (request);
-        }
         for (const auto &mutation : request.mutations) {
             if (const auto *put = std::get_if<store_put_t> (&mutation);
                 put && put->key.value.starts_with (std::string ("owner-lease") + '\0')) {
                 const auto marker = co_await store.read (format_key);
                 if (std::holds_alternative<store_missing_t> (marker))
-                    ++writes_before_conversion;
+                    ++writes_before_marker;
             }
         }
         const bool creates_store_id = puts (request, store_id_key);
@@ -157,13 +149,6 @@ class startup_store_t final : public location_store_t
         return std::nullopt;
     }
 
-    void seed_descriptor (const std::string &mesh, const std::string &rid)
-    {
-        seed (std::string ("mesh-node") + '\0' + mesh + '\0' + rid,
-              json_t{{"descriptor", {{"routingIdHex", rid}}}}.dump ());
-    }
-
-    std::function<task_t<store_write_result_t> (const store_write_request_t &)> on_capacity_write;
     std::function<task_t<void> (const store_write_request_t &)> before_write;
     bool lose_store_id_reply = false;
     std::function<task_t<std::optional<store_write_result_t>> (const store_write_request_t &)>
@@ -174,82 +159,27 @@ class startup_store_t final : public location_store_t
     std::barrier<> *first_marker_reads = nullptr;
     int startup_count = 0;
     std::atomic<unsigned> marker_reads{0};
+    std::atomic<unsigned> scan_calls{0};
     std::atomic<unsigned> write_calls{0};
-    std::atomic<unsigned> writes_before_conversion{0};
+    std::atomic<unsigned> writes_before_marker{0};
 };
 
-TEST (LocationStoreFormat, SharedV11ConversionCases)
+TEST (LocationStoreFormat, InitializesOnlyTheFormatAndStoreId)
 {
-    const auto contract = fixture ().at ("v11ConversionCases");
-    const auto mesh = contract.at ("mesh").get<std::string> ();
-    for (const auto &[name, settings] : contract.at ("cases").items ()) {
-        SCOPED_TRACE (name);
-        startup_store_t store;
-        for (const auto &rid : settings.at ("descriptorRoutingIdHexes"))
-            store.seed_descriptor (mesh, rid.get<std::string> ());
-        for (const auto &row : settings.at ("rows"))
-            store.seed (row.at ("key"), row.at ("value").get<std::string> ());
-
-        provider_location_repository_t repository (store);
-        location_runtime_t runtime (repository, {}, "conversion-owner");
-        const auto &expected = settings.at ("expected");
-        if (expected.at ("startup") == "configurationError") {
-            try {
-                runtime.start (zlink::routing_id_t::from ("startup"));
-                ADD_FAILURE () << "An invalid v11 namespace allowed startup";
-            }
-            catch (const framework_exception_t &error) {
-                EXPECT_EQ (error.kind (), framework_error_kind_t::protocol_error);
-            }
-            EXPECT_EQ (store.value (format_key), std::nullopt);
-            if (name == "pendingV11Aggregate")
-                EXPECT_EQ (store.value (floor_key), std::nullopt);
-            for (const auto &row : settings.at ("rows"))
-                EXPECT_EQ (store.value ({row.at ("key")}), row.at ("value").get<std::string> ());
-        } else {
-            // The case names the outcome: the v11 rows were converted and the host started.
-            ASSERT_EQ (expected.at ("startup"), "converted");
-            runtime.start (zlink::routing_id_t::from ("startup"));
-            EXPECT_EQ (store.value (format_key), store_format ("value"));
-            for (const auto &row : settings.at ("rows"))
-                EXPECT_EQ (store.value ({row.at ("key")}), std::nullopt);
-            for (const auto &[key, value] : expected.at ("counters").items ())
-                EXPECT_EQ (store.value ({key}), value.get<std::string> ());
-            for (const auto &key : expected.at ("absentCounters"))
-                EXPECT_EQ (store.value ({key}), std::nullopt);
-        }
-        EXPECT_EQ (store.writes_before_conversion.load (), 0u);
-    }
+    startup_store_t store;
+    provider_location_repository_t repository (store);
+    ASSERT_EQ (repository.ensure_store_format ({}).result ().value (),
+               store_format_result_t::ready);
+    EXPECT_EQ (store.scan_calls.load (), 0u);
+    EXPECT_EQ (store.rows ().size (), 2u);
+    EXPECT_EQ (store.value (format_key), store_format ("value"));
+    EXPECT_TRUE (store.value (store_id_key));
 }
 
-TEST (LocationStoreFormat, SharedConcurrentStartupConversion)
+TEST (LocationStoreFormat, ConcurrentStartupInitializesOnlyTheMarker)
 {
-    const auto contract = fixture ().at ("concurrentStartupConversion");
-    const auto mesh = contract.at ("mesh").get<std::string> ();
-    const auto expected = contract.at ("expected");
     startup_store_t store;
-    store.seed ("zlink:v11:object-counter", contract.at ("legacyNextObjectGeneration").dump ());
-    store.seed ("zlink:v11:authority-owner-counter",
-                contract.at ("legacyNextAuthorityOwnerGeneration").dump ());
-    for (const auto &row : contract.at ("records")) {
-        const auto &descriptor = row.at ("descriptorRoutingIdHex");
-        if (!descriptor.is_null ())
-            store.seed_descriptor (mesh, descriptor.get<std::string> ());
-        auto rid = row.at ("legacyRid").get<std::string> ();
-        if (const auto separator = rid.find (':'); separator != std::string::npos)
-            rid.replace (separator, 1, "%3A");
-        const json_t value{{"active",
-                            {{"actors", row.at ("activeActorSlots")},
-                             {"spots", 0},
-                             {"spotTypes", json_t::object ()}}},
-                           {"pending",
-                            {{"actors", row.at ("pendingActorSlots")},
-                             {"spots", 0},
-                             {"spotTypes", json_t::object ()}}}};
-        store.seed ("zlink:v11:capacity:" + mesh + ":" + rid, value.dump ());
-    }
-
-    const int startups = contract.at ("startupCount");
+    constexpr int startups = 2;
     std::barrier start (startups);
     std::barrier marker_reads (startups);
     store.first_marker_reads = &marker_reads;
@@ -267,113 +197,21 @@ TEST (LocationStoreFormat, SharedConcurrentStartupConversion)
     for (auto &job : jobs)
         ASSERT_NO_THROW (job.get ());
     EXPECT_EQ (store.value (format_key), store_format ("value"));
-    EXPECT_EQ (store.value (floor_key), expected.at ("generationFloor").dump ());
-    const auto remaining = store.scan ({"zlink:v11:capacity:", {}, 100}).result ().value ();
-    EXPECT_EQ (std::get<store_scan_page_t> (remaining).items.size (),
-               expected.at ("remainingLegacyRecords").get<std::size_t> ());
-    EXPECT_EQ (store.writes_before_conversion.load (),
-               expected.at ("writesBeforeConversion").get<unsigned> ());
-    for (const auto &row : contract.at ("records")) {
-        const auto prefix = std::string ("zlink:v12:capacity") + '\0' + mesh + '\0'
-                            + row.at ("expectedRoutingIdHex").get<std::string> () + '\0' + "actors"
-                            + '\0';
-        EXPECT_EQ (store.value ({prefix + "active"}), row.at ("activeActorSlots").dump ());
-        const auto pending = row.at ("pendingActorSlots");
-        EXPECT_EQ (store.value ({prefix + "pending"}),
-                   pending == 0 ? std::nullopt : std::optional{pending.dump ()});
-    }
+    EXPECT_FALSE (store.value (floor_key));
+    EXPECT_EQ (store.writes_before_marker.load (), 0u);
 }
 
 TEST (LocationStoreFormat, LeaseRenewalKeepsCompletedFormat)
 {
     startup_store_t store;
     provider_location_repository_t repository (store);
-    location_runtime_t runtime (repository, {}, "conversion-owner");
+    location_runtime_t runtime (repository, {}, "format-owner");
     runtime.start (zlink::routing_id_t::from ("startup"));
     EXPECT_EQ (store.value (format_key), store_format ("value"));
     const auto marker_reads_after_startup = store.marker_reads.load ();
     EXPECT_GT (marker_reads_after_startup, 0u);
     EXPECT_TRUE (std::holds_alternative<owner_lease_renewed_t> (runtime.renew_owner_lease_once ()));
     EXPECT_EQ (store.marker_reads.load (), marker_reads_after_startup);
-}
-
-TEST (LocationStoreFormat, CapacityConflictAndLostResponse)
-{
-    const std::string old_key = "zlink:v11:capacity:mesh:node";
-    const std::string counter = std::string ("zlink:v12:capacity") + '\0' + "mesh" + '\0'
-                                + "6e6f6465" + '\0' + "actors" + '\0' + "active";
-    const auto record = [] (int active) {
-        return std::string (R"({"active":{"actors":)") + std::to_string (active)
-               + R"(,"spots":0,"spotTypes":{}},"pending":{"actors":0,"spots":0,"spotTypes":{}}})";
-    };
-    for (const auto scenario :
-         {"existing", "existing_zero", "zero_lost", "removed", "changed", "lost_before"}) {
-        SCOPED_TRACE (scenario);
-        startup_store_t store;
-        const auto original = record (std::string_view (scenario) == "zero_lost"
-                                          || std::string_view (scenario) == "existing_zero"
-                                        ? 0
-                                        : 1);
-        store.seed (old_key, original);
-        if (std::string_view (scenario) == "existing"
-            || std::string_view (scenario) == "existing_zero")
-            store.seed (counter, "7");
-        store.on_capacity_write =
-          [&] (const store_write_request_t &request) -> task_t<store_write_result_t> {
-            const std::string_view mode = scenario;
-            if (mode == "existing_zero") {
-                EXPECT_EQ (request.mutations.size (), 1u);
-                EXPECT_EQ (request.conditions.size (), 2u); // the capacity row and the Store ID
-            }
-            if (mode == "zero_lost") {
-                (void) co_await store.store.write (request);
-                throw framework_exception_t (framework_error_kind_t::unavailable, "lost response");
-            }
-            if (mode == "removed") {
-                store_write_request_t update;
-                update.mutations.push_back (store_delete_t{{old_key}});
-                (void) co_await store.store.write (std::move (update));
-                co_return store_write_conflict_t{};
-            }
-            if (mode == "changed") {
-                store_write_request_t update;
-                update.mutations.push_back (
-                  store_put_t{{old_key}, bytes (record (2)), std::nullopt});
-                (void) co_await store.store.write (std::move (update));
-                co_return store_write_conflict_t{};
-            }
-            if (mode == "lost_before")
-                throw framework_exception_t (framework_error_kind_t::unavailable, "lost response");
-            co_return co_await store.store.write (request);
-        };
-        provider_location_repository_t repository (store);
-        location_runtime_t runtime (repository, {}, "conversion-owner");
-        if (std::string_view (scenario) == "existing") {
-            try {
-                runtime.start (zlink::routing_id_t::from ("startup"));
-                ADD_FAILURE () << "Expected configuration error";
-            }
-            catch (const framework_exception_t &error) {
-                EXPECT_EQ (error.kind (), framework_error_kind_t::protocol_error);
-            }
-            EXPECT_EQ (store.value ({old_key}), original);
-            EXPECT_EQ (store.value ({counter}), "7");
-            EXPECT_EQ (store.value (format_key), std::nullopt);
-        } else {
-            ASSERT_NO_THROW (runtime.start (zlink::routing_id_t::from ("startup")));
-            EXPECT_EQ (store.value ({old_key}), std::nullopt);
-            EXPECT_EQ (store.value (format_key), store_format ("value"));
-            if (std::string_view (scenario) == "existing_zero")
-                EXPECT_EQ (store.value ({counter}), "7");
-            if (std::string_view (scenario) == "changed")
-                EXPECT_EQ (store.value ({counter}), "2");
-            if (std::string_view (scenario) == "lost_before")
-                EXPECT_EQ (store.value ({counter}), "1");
-            if (std::string_view (scenario) == "zero_lost"
-                || std::string_view (scenario) == "removed")
-                EXPECT_EQ (store.value ({counter}), std::nullopt);
-        }
-    }
 }
 
 std::string other_store_id ()
@@ -536,60 +374,34 @@ TEST (LocationStoreId, RenewalAndReleaseDoNotReadTheStoreId)
     EXPECT_EQ (writes, 2u);
 }
 
-// Every batch that prepares the format carries the Store ID: the Store is replaced just before the
-// named batch arrives, and that batch must leave the new Store as it is.
-TEST (LocationStoreId, EveryFormatBatchStopsInAChangedStore)
+TEST (LocationStoreId, FormatInitializationStopsInAChangedStore)
 {
-    constexpr auto aggregate = "zlink:v11:aggregate:000000000000400080000000000000a1";
-    constexpr auto capacity = "zlink:v11:capacity:mesh:target";
-    for (const std::string key :
-         {std::string (aggregate), floor_key.value, std::string (capacity), format_key.value}) {
-        for (const bool rebuilt : {false, true}) {
-            SCOPED_TRACE (key);
-            SCOPED_TRACE (rebuilt);
-            startup_store_t store;
-            store.seed (aggregate, json_t{{"aggregateId", "000000000000400080000000000000a1"},
-                                          {"aggregateGeneration", 1},
-                                          {"status", "preparing"},
-                                          {"targetMeshName", "mesh"},
-                                          {"targetNodeRid", "target"},
-                                          {"targetLifecycleGeneration", 1},
-                                          {"targetOwner",
-                                           {{"ownerId", "target-owner"}, {"leaseGeneration", 1}}},
-                                          {"capacityBundle", {{"actors", 1}, {"spots", 0}}}}
-                                     .dump ());
-            store.seed (
-              capacity,
-              R"({"active":{"actors":4,"spots":0,"spotTypes":{}},"pending":{"actors":0,"spots":0,"spotTypes":{}}})");
-            std::optional<std::map<std::string, std::vector<std::byte>>> replaced;
-            store.before_write = [&] (const store_write_request_t &request) -> task_t<void> {
-                if (replaced
-                    || std::ranges::none_of (request.mutations, [&] (const auto &mutation) {
-                           return std::visit ([] (const auto &item) { return item.key.value; },
-                                              mutation)
-                                  == key;
-                       }))
-                    co_return;
-                store_write_request_t change;
-                if (rebuilt)
-                    change.mutations.push_back (
-                      store_put_t{store_id_key, bytes (other_store_id ()), std::nullopt});
-                else
-                    change.mutations.push_back (store_delete_t{store_id_key});
-                (void) co_await store.store.write (std::move (change));
-                replaced = store.rows ();
-            };
-            provider_location_repository_t repository (store);
-            const auto prepared = repository.ensure_store_format ({}).result ();
-            ASSERT_TRUE (prepared);
-            EXPECT_EQ (prepared.value (), store_format_result_t::store_changed);
-            ASSERT_TRUE (replaced);
-            EXPECT_EQ (store.rows (), *replaced);
-            // The change stays visible until the process forgets the old Store.
-            EXPECT_EQ (repository.ensure_store_format ({}).result ().value (),
-                       store_format_result_t::store_changed);
-            EXPECT_EQ (store.rows (), *replaced);
-        }
+    for (const bool rebuilt : {false, true}) {
+        SCOPED_TRACE (rebuilt);
+        startup_store_t store;
+        std::optional<std::map<std::string, std::vector<std::byte>>> replaced;
+        store.before_write = [&] (const store_write_request_t &request) -> task_t<void> {
+            if (replaced || !startup_store_t::puts (request, format_key))
+                co_return;
+            store_write_request_t change;
+            if (rebuilt)
+                change.mutations.push_back (
+                  store_put_t{store_id_key, bytes (other_store_id ()), std::nullopt});
+            else
+                change.mutations.push_back (store_delete_t{store_id_key});
+            (void) co_await store.store.write (std::move (change));
+            replaced = store.rows ();
+        };
+        provider_location_repository_t repository (store);
+        const auto prepared = repository.ensure_store_format ({}).result ();
+        ASSERT_TRUE (prepared);
+        EXPECT_EQ (prepared.value (), store_format_result_t::store_changed);
+        ASSERT_TRUE (replaced);
+        EXPECT_EQ (store.rows (), *replaced);
+        // The change stays visible until the process forgets the old Store.
+        EXPECT_EQ (repository.ensure_store_format ({}).result ().value (),
+                   store_format_result_t::store_changed);
+        EXPECT_EQ (store.rows (), *replaced);
     }
 }
 
@@ -751,7 +563,11 @@ TEST (LocationStoreFormat, OldOrUnknownStoreStopsStartupUnchanged)
         startup_store_t store;
         store.seed_case (name);
         store.seed (floor_key.value, "17");
-        store.seed ("zlink:v11:capacity:mesh:target", "left as it is");
+        const auto rows =
+          fixture ().at ("v11ConversionCases").at ("cases").at ("pendingV11Aggregate").at ("rows");
+        ASSERT_FALSE (rows.empty ());
+        for (const auto &row : rows)
+            store.seed (row.at ("key"), row.at ("value").get<std::string> ());
         const auto before = store.rows ();
         expect_startup_refused (store, message);
         EXPECT_EQ (store.rows (), before);
@@ -763,17 +579,14 @@ TEST (LocationStoreFormat, OldMarkerWrittenDuringPreparationStopsStartup)
 {
     const auto old_marker =
       store_format_case ("earlierVersionStartsMeanwhile").at ("writtenBeforeMarker");
-    for (const auto &key : {floor_key, format_key}) {
-        SCOPED_TRACE (key.value);
-        startup_store_t store;
-        write_before (store, old_marker, key);
-        expect_startup_refused (store, store_format ("earlierVersionError"));
-        EXPECT_EQ (store.value (format_key), old_marker.at ("value").get<std::string> ());
-        // The refused host claims no lease.
-        EXPECT_FALSE (std::ranges::any_of (store.rows (), [] (const auto &row) {
-            return row.first.starts_with (std::string ("owner-lease") + '\0');
-        }));
-    }
+    startup_store_t store;
+    write_before (store, old_marker, format_key);
+    expect_startup_refused (store, store_format ("earlierVersionError"));
+    EXPECT_EQ (store.value (format_key), old_marker.at ("value").get<std::string> ());
+    // The refused host claims no lease.
+    EXPECT_FALSE (std::ranges::any_of (store.rows (), [] (const auto &row) {
+        return row.first.starts_with (std::string ("owner-lease") + '\0');
+    }));
 }
 
 // A host that started without the Store reads a damaged row before it has judged the format. The
@@ -846,99 +659,46 @@ TEST (LocationStoreFormat, RenewInAnOldOrUnknownStoreWritesNothing)
     }
 }
 
-// put_missing propagates unavailable without retrying when the key is still missing, reconciles a
-// lost reply by reading the stored value once, and adopts a peer's floor on Conflict.
-TEST (LocationStoreFormat, FormatAndFloorWriteFailuresDoNotRetryAndReconcileLostReply)
+TEST (LocationStoreFormat, FormatWriteReconcilesLostReply)
 {
-    for (const auto &key : {floor_key, format_key}) {
-        // Pre-write failure: key stays missing, unavailable propagates, no second write.
-        {
-            SCOPED_TRACE ("pre-write-failure:" + key.value);
-            startup_store_t store;
-            int attempts = 0;
-            int reads_after_failure = 0;
-            store.on_read = [&] (const store_key_t &read_key) {
-                if (attempts > 0 && read_key.value == key.value)
-                    ++reads_after_failure;
-            };
-            store.on_write = [&] (const store_write_request_t &request)
-              -> task_t<std::optional<store_write_result_t>> {
-                if (!startup_store_t::puts (request, key))
-                    co_return std::nullopt;
-                if (++attempts > 1) {
-                    ADD_FAILURE () << "Unexpected second write for " << key.value;
-                    throw std::logic_error ("unexpected second write");
-                }
-                throw framework_exception_t (framework_error_kind_t::unavailable,
-                                             "injected pre-write failure");
-            };
-            provider_location_repository_t repository (store);
-            const auto prepared = repository.ensure_store_format ({}).result ();
-            ASSERT_FALSE (prepared);
-            EXPECT_EQ (prepared.error_kind (), framework_error_kind_t::unavailable);
-            EXPECT_EQ (attempts, 1);
-            EXPECT_GE (reads_after_failure, 1);
-            EXPECT_EQ (store.value (key), std::nullopt);
-        }
-
-        // Lost reply after commit: key was written before failing, re-read completes with no retry.
-        {
-            SCOPED_TRACE ("lost-reply:" + key.value);
-            startup_store_t store;
-            int attempts = 0;
-            int reads_after_failure = 0;
-            store.on_read = [&] (const store_key_t &read_key) {
-                if (attempts > 0 && read_key.value == key.value)
-                    ++reads_after_failure;
-            };
-            store.on_write = [&] (const store_write_request_t &request)
-              -> task_t<std::optional<store_write_result_t>> {
-                if (!startup_store_t::puts (request, key))
-                    co_return std::nullopt;
-                if (++attempts > 1) {
-                    ADD_FAILURE () << "Unexpected second write for " << key.value;
-                    throw std::logic_error ("unexpected second write");
-                }
-                const auto applied = co_await store.store.write (request);
-                EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (applied));
-                throw framework_exception_t (framework_error_kind_t::unavailable,
-                                             "injected lost reply");
-            };
-            provider_location_repository_t repository (store);
-            ASSERT_TRUE (repository.ensure_store_format ({}).result ());
-            EXPECT_EQ (attempts, 1);
-            EXPECT_GE (reads_after_failure, 1);
-            EXPECT_EQ (store.value (format_key), store_format ("value"));
-            EXPECT_EQ (store.value (floor_key), "1");
-        }
-    }
-
-    // Floor conflict with another host's valid floor adopts that floor without retrying.
-    {
+    for (const bool applied : {false, true}) {
+        SCOPED_TRACE (applied);
         startup_store_t store;
-        int floor_attempts = 0;
+        int attempts = 0;
+        std::vector<std::string> reads;
+        store.on_read = [&] (const store_key_t &key) {
+            if (attempts)
+                reads.push_back (key.value);
+        };
         store.on_write =
           [&] (
             const store_write_request_t &request) -> task_t<std::optional<store_write_result_t>> {
-            if (!startup_store_t::puts (request, floor_key))
+            if (!startup_store_t::puts (request, format_key))
                 co_return std::nullopt;
-            if (++floor_attempts > 1) {
-                ADD_FAILURE () << "Unexpected second floor write";
-                throw std::logic_error ("unexpected second floor write");
+            if (++attempts > 1)
+                throw std::logic_error ("unexpected second write");
+            if (applied) {
+                const auto result = co_await store.store.write (request);
+                EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (result));
             }
-            store.seed (floor_key.value, "42");
-            co_return std::nullopt;
+            throw framework_exception_t (framework_error_kind_t::unavailable, "lost reply");
         };
         provider_location_repository_t repository (store);
-        ASSERT_TRUE (repository.ensure_store_format ({}).result ());
-        EXPECT_EQ (floor_attempts, 1);
-        EXPECT_EQ (store.value (floor_key), "42");
-        EXPECT_EQ (store.value (format_key), store_format ("value"));
-        const auto claimed =
-          repository.claim_owner_lease ("floor-owner", std::chrono::seconds (30)).result ();
-        ASSERT_TRUE (claimed);
-        ASSERT_TRUE (std::holds_alternative<owner_lease_claimed_t> (claimed.value ()));
-        EXPECT_EQ (std::get<owner_lease_claimed_t> (claimed.value ()).token.lease_generation, 1);
+        const auto prepared = repository.ensure_store_format ({}).result ();
+        if (applied) {
+            ASSERT_TRUE (prepared);
+            EXPECT_EQ (prepared.value (), store_format_result_t::ready);
+            EXPECT_EQ (store.value (format_key), store_format ("value"));
+        } else {
+            ASSERT_FALSE (prepared);
+            EXPECT_EQ (prepared.error_kind (), framework_error_kind_t::unavailable);
+            EXPECT_FALSE (store.value (format_key));
+        }
+        EXPECT_EQ (attempts, 1);
+        ASSERT_GE (reads.size (), 2u);
+        EXPECT_EQ (reads[0], store_id_key.value);
+        EXPECT_EQ (reads[1], format_key.value);
+        EXPECT_FALSE (store.value (floor_key));
     }
 }
 
