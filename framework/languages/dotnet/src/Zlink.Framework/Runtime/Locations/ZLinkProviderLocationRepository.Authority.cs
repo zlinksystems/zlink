@@ -1759,7 +1759,12 @@ internal sealed partial class ZLinkProviderLocationRepository
                 return ZLinkAggregateCommitResult.Stale;
             if (aggregate.Record.State == "preparing")
             {
-                await ReadInventoryEntriesAsync(fence, aggregate.Record, cancellationToken)
+                _ = await TryReadAggregateInventoryAsync(
+                        key,
+                        aggregate,
+                        () => ReadInventoryEntriesAsync(fence, aggregate.Record, cancellationToken),
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
                 return ZLinkAggregateCommitResult.Stale;
             }
@@ -1773,12 +1778,16 @@ internal sealed partial class ZLinkProviderLocationRepository
                     )
                     .ConfigureAwait(false);
             }
-            var participants = await ReadAggregateParticipantsAsync(
-                    fence,
-                    aggregate.Record,
+            var (inventoryFound, participants) = await TryReadAggregateInventoryAsync(
+                    key,
+                    aggregate,
+                    () =>
+                        ReadAggregateParticipantsAsync(fence, aggregate.Record, cancellationToken),
                     cancellationToken
                 )
                 .ConfigureAwait(false);
+            if (!inventoryFound)
+                return ZLinkAggregateCommitResult.Stale;
             var request = ZLinkAggregateInventory.ToRequest(
                 aggregate.Record,
                 participants.Select(ToParticipant).ToArray()
@@ -2857,7 +2866,11 @@ internal sealed partial class ZLinkProviderLocationRepository
                                     [
                                         new ZLinkStoreMutation.Put(
                                             AuthorityMetaKey(key),
-                                            Encode(authority.Meta.WithoutParticipantFence()),
+                                            Encode(
+                                                authority.Meta.WithoutAbortedAggregate(
+                                                    fence.AggregateId
+                                                )
+                                            ),
                                             null
                                         ),
                                     ]
@@ -3080,6 +3093,45 @@ internal sealed partial class ZLinkProviderLocationRepository
                 found.Value.StoreNow
             )
             : null;
+    }
+
+    private async ValueTask<(bool Found, T Result)> TryReadAggregateInventoryAsync<T>(
+        ZLinkStoreKey aggregateKey,
+        StoredRecord<Aggregate> expectedAggregate,
+        Func<ValueTask<T>> readInventory,
+        CancellationToken cancellationToken,
+        ZLinkAuthorityKey? expectedAuthorityKey = null,
+        ZLinkStoreVersion? expectedAuthorityVersion = null
+    )
+    {
+        try
+        {
+            return (true, await readInventory().ConfigureAwait(false));
+        }
+        catch (ZLinkRelocationDataLostException)
+        {
+            var latestAggregate = await ReadAggregateAsync(aggregateKey, cancellationToken)
+                .ConfigureAwait(false);
+            if (
+                latestAggregate is null
+                || latestAggregate.Version != expectedAggregate.Version
+                || latestAggregate.Record.State != expectedAggregate.Record.State
+            )
+                return (false, default!);
+            if (expectedAuthorityKey is { } authorityKey)
+            {
+                var latestRow = await ReadAuthorityRecordAsync(
+                        authorityKey,
+                        null,
+                        false,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                if (latestRow is null || latestRow.Version != expectedAuthorityVersion)
+                    return (false, default!);
+            }
+            throw;
+        }
     }
 
     private async ValueTask<IReadOnlyList<ZLinkAggregateInventory.Entry>> ReadInventoryEntriesAsync(
@@ -3330,8 +3382,17 @@ internal sealed partial class ZLinkProviderLocationRepository
         if (aggregate.State is not ("prepared" or "committed"))
             return new ZLinkAggregatePrepareResult.Conflict();
         if (aggregate.State == "prepared")
-            await ReadAggregateParticipantsAsync(fence, aggregate, cancellationToken)
+        {
+            var (inventoryFound, _) = await TryReadAggregateInventoryAsync(
+                    AggregateKey(Prefix, fence),
+                    stored,
+                    () => ReadAggregateParticipantsAsync(fence, aggregate, cancellationToken),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
+            if (!inventoryFound)
+                return new ZLinkAggregatePrepareResult.Conflict();
+        }
         if (request.Participants.Count > 0)
         {
             var participant = request.Participants[
@@ -3398,8 +3459,17 @@ internal sealed partial class ZLinkProviderLocationRepository
             .ConfigureAwait(false);
         if (aggregate?.Record.State != "prepared")
             return false;
-        var entries = await ReadInventoryEntriesAsync(fence, aggregate.Record, cancellationToken)
+        var (inventoryFound, entries) = await TryReadAggregateInventoryAsync(
+                AggregateKey(Prefix, fence),
+                aggregate,
+                () => ReadInventoryEntriesAsync(fence, aggregate.Record, cancellationToken),
+                cancellationToken,
+                representative,
+                current.Version
+            )
             .ConfigureAwait(false);
+        if (!inventoryFound)
+            return false;
         var index = ZLinkAuthorityKeyCodec.RelocationRepresentativeIndex(
             entries,
             static entry => new ZLinkAuthorityKey(entry.AuthorityKey)
@@ -3835,6 +3905,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                             );
                             break;
                         case "aborted":
+                            meta = meta.WithoutAbortedAggregate(marker.Fence.AggregateId);
                             break;
                         case "committed":
                             if (marker.Index >= aggregate.Record.ParticipantCount)
@@ -4534,6 +4605,16 @@ internal sealed partial class ZLinkProviderLocationRepository
             this with
             {
                 Aggregate = ZLinkAuthorityAggregateCodec.WithParticipant(Aggregate, null),
+                VisibleStoreVersion = null,
+            };
+
+        internal AuthorityMeta WithoutAbortedAggregate(Guid aggregateId) =>
+            this with
+            {
+                Aggregate = ZLinkAuthorityAggregateCodec.WithoutAbortedAggregate(
+                    Aggregate,
+                    aggregateId
+                ),
                 VisibleStoreVersion = null,
             };
     }

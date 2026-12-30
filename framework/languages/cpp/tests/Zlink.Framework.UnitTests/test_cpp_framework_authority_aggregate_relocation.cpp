@@ -1197,6 +1197,64 @@ TEST_F (SpotWideAuthorityRelocation, AcceptsForeignRepresentativeCaptureWithStea
     EXPECT_NE (read ().store_version, original.store_version);
 }
 
+TEST_F (SpotWideAuthorityRelocation,
+        RetriedCommitAfterNormalizedTargetCleanupAdoptsTargetWithoutRollback)
+{
+    std::atomic_size_t committed_cleanup_calls{0};
+    public_authority_store_adapter_t cleanup_authority (
+      repository, {},
+      [&] (aggregate_fence_t fence, location_owner_token_t, std::string) -> task_t<void> {
+          ++committed_cleanup_calls;
+          (void) co_await repository.delete_relocation_inventory (fence);
+      });
+    ASSERT_TRUE (cleanup_authority.record_target_prepared (spot, prepare).result ().value ());
+    const auto result = prepare_aggregate ();
+    ASSERT_EQ (result.status, aggregate_publish_status_t::prepared);
+    public_aggregate_authority_adapter_t adapter (repository);
+    const auto committed = adapter.commit (result.fence);
+    ASSERT_EQ (committed.status, aggregate_publish_status_t::committed);
+
+    const auto committed_spot = std::get<authority_snapshot_t> (
+      repository.read_authority (spot_authority_key (spot.key)).result ().value ());
+    auto target_spot = spot;
+    target_spot.node_id = "t";
+    target_spot.authority_owner_generation = committed_spot.authority_owner_generation;
+
+    // First finish_relocation clears relocation and invokes _committed_cleanup to retire inventory.
+    ASSERT_TRUE (cleanup_authority.finish_relocation (target_spot, prepare));
+    EXPECT_EQ (committed_cleanup_calls.load (), 1u);
+
+    // Calling finish_relocation again on an already-normalized authority still invokes _committed_cleanup.
+    ASSERT_TRUE (cleanup_authority.finish_relocation (target_spot, prepare));
+    EXPECT_EQ (committed_cleanup_calls.load (), 2u);
+
+    // Retried commit fails/conflicts because target already cleaned up inventory + aggregate.
+    EXPECT_NE (adapter.commit (result.fence).status, aggregate_publish_status_t::committed);
+    EXPECT_EQ (repository.commit_aggregate (result.fence.durable_fence).result ().value (),
+               aggregate_commit_result_t::stale);
+
+    // Caller reads authority for every participant and adopts normalized target without rollback.
+    const auto observed_spot = cleanup_authority.read (spot.kind, spot.key);
+    ASSERT_TRUE (observed_spot.has_value ());
+    EXPECT_TRUE (observed_spot->committed_relocation_id.empty ());
+    EXPECT_EQ (observed_spot->target_owner.owner_id, target.owner.owner_id);
+    EXPECT_TRUE (authority_relocation_payload_codec_t::matches_restore_identity (
+      *observed_spot, spot, target_spot, target.node_lifecycle_generation, target.owner,
+      "direct:1:2:1", 0u));
+
+    const auto committed_actor = read ();
+    auto target_actor = actor;
+    target_actor.node_id = "t";
+    target_actor.authority_owner_generation = committed_actor.authority_owner_generation;
+    const auto observed_actor = cleanup_authority.read (actor.kind, actor.key);
+    ASSERT_TRUE (observed_actor.has_value ());
+    EXPECT_TRUE (observed_actor->committed_relocation_id.empty ());
+    EXPECT_EQ (observed_actor->target_owner.owner_id, target.owner.owner_id);
+    EXPECT_TRUE (authority_relocation_payload_codec_t::matches_restore_identity (
+      *observed_actor, actor, target_actor, target.node_lifecycle_generation, target.owner,
+      "direct:1:2:1", 0u));
+}
+
 TEST_F (SpotWideAuthorityRelocation, AggregateCommitWritesNoReplyRowsForNoCapturedRequests)
 {
     commit_with_reply_rows (0);

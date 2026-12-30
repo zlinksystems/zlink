@@ -924,6 +924,10 @@ internal sealed class ZLinkSpotRetireScheduler(
                                     runtime,
                                     spotKey,
                                     current,
+                                    new ZLinkLocationOwnerToken(
+                                        sourceAuthority.OwnerId,
+                                        sourceAuthority.OwnerLeaseGeneration
+                                    ),
                                     fence,
                                     token
                                 )

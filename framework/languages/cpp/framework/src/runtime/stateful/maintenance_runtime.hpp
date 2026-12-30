@@ -306,6 +306,7 @@ struct aggregate_publish_result_t
     aggregate_publish_status_t status = aggregate_publish_status_t::failed;
     aggregate_relocation_fence_t fence;
     std::vector<authority_relocation_reference_t> current;
+    std::vector<std::uint64_t> target_authority_owner_generations{};
 };
 
 class aggregate_authority_port_t

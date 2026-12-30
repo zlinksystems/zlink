@@ -413,13 +413,22 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                    && authority_aggregate_codec::number (durable_target, "attemptGeneration")
                         == prepare.target_attempt_generation;
         };
+        const auto schedule_committed_cleanup = [&] (const authority_snapshot_t &current) {
+            if (target.kind != object_kind_t::actor && _committed_cleanup)
+                (void) infrastructure_result ([&] {
+                    return _committed_cleanup (sealed_inventory_fence (prepare.relocation),
+                                               current.owner, current.allocation.target.mesh_name);
+                });
+        };
         const auto read =
           infrastructure_result ([&] { return _store->read_authority (key); }).value ();
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
         if (!snapshot)
             return false;
-        if (is_normalized (*snapshot))
+        if (is_normalized (*snapshot)) {
+            schedule_committed_cleanup (*snapshot);
             return true;
+        }
         if (!matches_relocation (*snapshot))
             return false;
         auto completed = *snapshot;
@@ -435,8 +444,10 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                 const auto *conflict = std::get_if<authority_conflict_t> (&marked);
                 const auto *current =
                   conflict ? std::get_if<authority_snapshot_t> (&conflict->current) : nullptr;
-                if (current && is_normalized (*current))
+                if (current && is_normalized (*current)) {
+                    schedule_committed_cleanup (*current);
                     return true;
+                }
                 if (!current || !matches_relocation (*current)
                     || current->aggregate->relocation->phase != "completed")
                     return false;
@@ -453,14 +464,23 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
         const auto *conflict = std::get_if<authority_conflict_t> (&result);
         if (!conflict)
             return false;
-        if (const auto *current = std::get_if<authority_snapshot_t> (&conflict->current))
-            return is_normalized (*current);
+        if (const auto *current = std::get_if<authority_snapshot_t> (&conflict->current)) {
+            if (is_normalized (*current)) {
+                schedule_committed_cleanup (*current);
+                return true;
+            }
+            return false;
+        }
         if (std::holds_alternative<authority_missing_t> (conflict->current))
             return false;
         const auto rechecked =
           infrastructure_result ([&] { return _store->read_authority (key); }).value ();
         const auto *latest = std::get_if<authority_snapshot_t> (&rechecked);
-        return latest != nullptr && is_normalized (*latest);
+        if (latest != nullptr && is_normalized (*latest)) {
+            schedule_committed_cleanup (*latest);
+            return true;
+        }
+        return false;
     }
 
     std::optional<std::vector<relocation_participant_identity_t>>
@@ -653,11 +673,20 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
         if (auto relocation = decode_current (result))
             return relocation;
         const auto *snapshot = std::get_if<authority_snapshot_t> (&result);
-        if (!snapshot || kind != object_kind_t::user_spot)
+        if (!snapshot)
             return std::nullopt;
-        const auto ready = runtime::decode_ready_user_spot_authority_payload (snapshot->payload);
-        if (!ready || ready->spot_id != key)
+        if (kind == object_kind_t::user_spot) {
+            const auto ready =
+              runtime::decode_ready_user_spot_authority_payload (snapshot->payload);
+            if (!ready || ready->spot_id != key)
+                return std::nullopt;
+        } else if (kind == object_kind_t::actor) {
+            const auto ready = runtime::decode_direct_actor_authority_payload (snapshot->payload);
+            if (!ready || ready->actor_id != key)
+                return std::nullopt;
+        } else {
             return std::nullopt;
+        }
         const auto current = current_owner (*snapshot, kind, key);
         // Steady authority names the current owner; it carries no predecessor claim.
         return authority_relocation_reference_t{.source = current,
@@ -1299,10 +1328,13 @@ class public_aggregate_authority_adapter_t final : public aggregate_authority_po
         if (!created && !existing)
             return {aggregate_publish_status_t::conflict, {}, {}};
         auto public_fence = created ? created->fence : existing->fence;
+        auto target_generations = created ? created->target_authority_owner_generations
+                                          : existing->target_authority_owner_generations;
         public_fence.relocation_replies.assign (replies.begin (), replies.end ());
         return {aggregate_publish_status_t::prepared,
                 aggregate_relocation_fence_t{public_fence.aggregate_generation, public_fence},
-                {}};
+                {},
+                std::move (target_generations)};
     }
 
     /* Check the committed participant against the projection of its sealed bytes. */

@@ -1455,6 +1455,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         std::vector<protocol::relocation_object_t> wire_objects;
         std::shared_ptr<stateful::relocation_seal_binding_t> spot_restore;
         std::optional<stateful::aggregate_relocation_fence_t> authority_fence;
+        std::vector<std::uint64_t> planned_target_owner_generations;
         std::vector<session_route_state_t> session_routes;
         relocation_target_phase_t phase = relocation_target_phase_t::waiting_cutover;
         struct captured_request_t

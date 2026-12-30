@@ -299,8 +299,16 @@ export interface ZLinkAggregateFence {
 }
 
 export type ZLinkAggregatePrepareResult =
-  | { readonly kind: 'prepared'; readonly fence: ZLinkAggregateFence }
-  | { readonly kind: 'alreadyPrepared'; readonly fence: ZLinkAggregateFence }
+  | {
+      readonly kind: 'prepared';
+      readonly fence: ZLinkAggregateFence;
+      readonly targetAuthorityOwnerGenerations?: ReadonlyMap<string, bigint>;
+    }
+  | {
+      readonly kind: 'alreadyPrepared';
+      readonly fence: ZLinkAggregateFence;
+      readonly targetAuthorityOwnerGenerations?: ReadonlyMap<string, bigint>;
+    }
   | { readonly kind: 'conflict' }
   | { readonly kind: 'stale' }
   | { readonly kind: 'generationExhausted' };

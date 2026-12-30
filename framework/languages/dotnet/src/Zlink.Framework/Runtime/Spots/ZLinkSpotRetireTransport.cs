@@ -465,6 +465,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                         runtime,
                         spot.AuthorityKey,
                         source,
+                        reservation.Inventory.SourceOwner,
                         relocation.Fence,
                         cancellationToken
                     )
@@ -480,18 +481,30 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
 
     /// <summary>
     /// Location runtime §6.1/§10: the source keeps the authority and ends this relocation in one
-    /// write, so no later target commit can win. False means that the row changed first and the
-    /// caller reads it again.
+    /// write, so no later target commit can win. False means that the row changed first (including
+    /// ownership moving away from <paramref name="expectedSourceOwner"/>) and the caller reads it
+    /// again. When <paramref name="source"/> is still owned by
+    /// <paramref name="expectedSourceOwner"/> and <c>Relocation</c> is already <c>null</c>
+    /// (for example after an aborted aggregate is hidden per §8.2), the source already kept
+    /// ownership and this returns <c>true</c>.
     /// </summary>
     internal static async ValueTask<bool> TryPreserveSourceAsync(
         IZLinkLocationRepository store,
         ZLinkFrameworkRuntime? runtime,
         ZLinkAuthorityKey key,
         ZLinkAuthoritySnapshot source,
+        ZLinkLocationOwnerToken expectedSourceOwner,
         ZLinkAggregateFence fence,
         CancellationToken cancellationToken
     )
     {
+        if (
+            source.OwnerId != expectedSourceOwner.OwnerId
+            || source.OwnerLeaseGeneration != expectedSourceOwner.LeaseGeneration
+        )
+            return false;
+        if (source.Relocation is null)
+            return true;
         if (
             source.Relocation is not { } progress
             || progress.RelocationId != fence.AggregateId
@@ -1351,8 +1364,16 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 );
             try
             {
+                var fence = new ZLinkAggregateFence(
+                    stage.Envelope.AggregateId,
+                    stage.Envelope.AggregateGeneration
+                );
                 _ = await coordinator
-                    .PublishAsync(request, cancellationToken)
+                    .PublishAsync(
+                        request,
+                        cancellationToken,
+                        canAdoptNormalizedTarget: () => IsStageActiveForAdoption(fence, stage)
+                    )
                     .ConfigureAwait(false);
                 return;
             }
@@ -1379,6 +1400,9 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 .ConfigureAwait(false);
         }
     }
+
+    private bool IsStageActiveForAdoption(ZLinkAggregateFence fence, TargetStage stage) =>
+        stage.IsActiveForAdoption(_staged, fence);
 
     private bool IsStageOwnerLeaseValid(TargetStage stage) =>
         runtime.LocationLifecycle?.IsOwnerLeaseValid(stage.TargetOwner) == true;
@@ -3479,6 +3503,18 @@ internal sealed record TargetStage(
         get => AwaitStateLane(_lane.RunAsync(() => (TargetStageAbortState)_abortState));
         set => AwaitStateLane(_lane.RunAsync(() => _abortState = (int)value));
     }
+
+    internal bool IsActiveForAdoption(
+        ConcurrentDictionary<ZLinkAggregateFence, ITargetStageEntry> staged,
+        ZLinkAggregateFence fence
+    ) =>
+        AwaitStateLane(
+            _lane.RunAsync(() =>
+                (TargetStageAbortState)_abortState == TargetStageAbortState.Staged
+                && staged.TryGetValue(fence, out var current)
+                && ReferenceEquals(current, this)
+            )
+        );
 
     internal ulong TargetActorAuthorityOwnerGeneration(string actorId) =>
         TargetActorAuthorityOwnerGeneration(ZLinkActorId.FromBoundary(actorId, nameof(actorId)));

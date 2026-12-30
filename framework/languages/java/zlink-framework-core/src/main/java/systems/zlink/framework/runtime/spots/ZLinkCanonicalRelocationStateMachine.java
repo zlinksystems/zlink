@@ -2099,7 +2099,11 @@ final class ZLinkCanonicalRelocationStateMachine
                                                                                 prepared,
                                                                                 completions
                                                                                         .acceptedRows(),
-                                                                                targetStoreSignal));
+                                                                                targetStoreSignal,
+                                                                                () ->
+                                                                                        isTargetAttemptActiveForAdoption(
+                                                                                                fence,
+                                                                                                attempt)));
                                                     });
                                 });
 
@@ -2415,6 +2419,14 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     private record ReplyRetention(ZLinkLocationOwnerToken writer, Instant due) {}
+
+    private boolean isTargetAttemptActiveForAdoption(Fence fence, TargetAttempt attempt) {
+        return inStateLane(
+                () ->
+                        targets.get(fence) == attempt
+                                && !terminalTargets.containsKey(fence)
+                                && !attempt.terminal().isDone());
+    }
 
     private void retainTerminalTarget(Fence fence, TargetAttempt attempt) {
         var prepare = attempt.prepare();

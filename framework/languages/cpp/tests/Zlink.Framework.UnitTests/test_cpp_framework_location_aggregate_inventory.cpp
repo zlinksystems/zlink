@@ -462,15 +462,21 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
             ASSERT_EQ (repository.abort_aggregate (fence).result ().value (),
                        aggregate_abort_result_t::aborted);
 
-        replace_progress (repository, representative, nullptr);
-        ASSERT_TRUE (repository.delete_relocation_inventory (fence).result ().value ());
-        EXPECT_TRUE (repository.read_aggregate_participants (fence).result ().value ());
-        EXPECT_TRUE (provider.deletion_order.empty ());
-        const auto still_in_progress = current (repository, first.key);
-        ASSERT_TRUE (still_in_progress.aggregate && still_in_progress.aggregate->relocation);
-        EXPECT_EQ (still_in_progress.aggregate->relocation->relocation_id, id);
+        if (commit) {
+            replace_progress (repository, representative, nullptr);
+            ASSERT_FALSE (repository.delete_relocation_inventory (fence).result ().value ());
+            EXPECT_TRUE (repository.read_aggregate_participants (fence).result ().value ());
+            EXPECT_TRUE (provider.deletion_order.empty ());
+            const auto still_in_progress = current (repository, first.key);
+            ASSERT_TRUE (still_in_progress.aggregate && still_in_progress.aggregate->relocation);
+            EXPECT_EQ (still_in_progress.aggregate->relocation->relocation_id, id);
 
-        replace_progress (repository, first, nullptr);
+            replace_progress (repository, first, nullptr);
+        } else {
+            // §8.2: aborted aggregate hides matching relocation on read and clears it on cleanup.
+            const auto aborted_first = current (repository, first.key);
+            EXPECT_FALSE (aborted_first.aggregate && aborted_first.aggregate->relocation);
+        }
         std::optional<task_t<authority_read_result_t>> pending_read;
         zlink::framework::test::scope_exit_t release_read ([&] {
             if (pending_read) {
@@ -478,8 +484,8 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
                 (void) pending_read->result ();
             }
         });
-        if (use_provider) {
-            // Observe a raw marker just before its terminal aggregate records are retired.
+        if (use_provider && !commit) {
+            // Observe a raw marker just before its aborted aggregate records are retired.
             provider.pause_after_read =
               store_key_t{std::string ("authority\0actor\0", 16) + "actor-b"};
             pending_read.emplace (repository.read_authority (second.key));
@@ -490,8 +496,7 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
             release_read.run ();
             const auto observed = pending_read->result ().value ();
             ASSERT_TRUE (std::holds_alternative<authority_snapshot_t> (observed));
-            EXPECT_EQ (std::get<authority_snapshot_t> (observed).payload,
-                       commit ? second.authority_payload : source_payloads[1]);
+            EXPECT_EQ (std::get<authority_snapshot_t> (observed).payload, source_payloads[1]);
         }
         EXPECT_FALSE (repository.read_aggregate_participants (fence).result ().value ());
         EXPECT_FALSE (repository.read_relocation_inventory (fence, digest).result ().value ());
@@ -1139,5 +1144,213 @@ TEST_F (LocationAggregateInventory, PreservesPreparedInventoryWithMissingRootOrP
 TEST_F (LocationAggregateInventory, PreservesCompleteTerminalInventoryWithUnlistedRecord)
 {
     preserve_damaged_inventory ("participant:3:authorityPayload", true);
+}
+
+TEST_F (LocationAggregateInventory, AbortedAggregateHidesAndClearsMatchingRelocationAndInventory)
+{
+    observed_inventory_store_t provider;
+    provider_location_repository_t repository (provider);
+    auto request = make_request (repository);
+    auto &representative = request.participants.back ();
+    auto coordinator = position (source);
+    coordinator["expectedStoreVersion"] = representative.expected_store_version;
+    auto destination = position (target);
+    destination["attemptGeneration"] = "1";
+    replace_progress (repository, representative,
+                      {{"relocationId", aggregate_inventory::uuid (request.aggregate_id)},
+                       {"phase", "prepared"},
+                       {"source", position (source)},
+                       {"target", destination},
+                       {"coordinator", coordinator},
+                       {"sourceInventorySha256", std::string (64, '0')},
+                       {"applicationVersion", "1"}});
+    request.relocation_attempt = aggregate_relocation_attempt_t{representative.key, 1};
+    const auto prepared = repository.prepare_aggregate (request).result ().value ();
+    ASSERT_TRUE (std::holds_alternative<aggregate_prepared_t> (prepared));
+    const auto fence = std::get<aggregate_prepared_t> (prepared).fence;
+    const auto suffix = aggregate_inventory::key_suffix (fence);
+    const auto aggregate_key = store_key_t{"zlink:v11:aggregate:" + suffix};
+
+    ASSERT_EQ (repository.abort_aggregate (fence).result ().value (),
+               aggregate_abort_result_t::aborted);
+
+    // §8.2: aborted aggregate hides both marker and matching relocation on read.
+    const auto projected = current (repository, representative.key);
+    EXPECT_FALSE (projected.aggregate && projected.aggregate->relocation);
+
+    // Cleanup clears marker + matching relocation and deletes inventory pages, root, and aggregate.
+    EXPECT_TRUE (repository.delete_relocation_inventory (fence).result ().value ());
+
+    const auto raw_authorities =
+      std::get<store_scan_page_t> (
+        provider.inner.scan ({std::string ("authority\0", 10), {}, 100}).result ().value ())
+        .items;
+    ASSERT_EQ (raw_authorities.size (), request.participants.size ());
+    for (const auto &item : raw_authorities) {
+        const std::string text (reinterpret_cast<const char *> (item.value.bytes.data ()),
+                                item.value.bytes.size ());
+        EXPECT_EQ (text.find ("\"aggregate\""), std::string::npos) << text;
+        EXPECT_EQ (text.find ("\"relocation\""), std::string::npos) << text;
+    }
+    const auto remaining =
+      std::get<store_scan_page_t> (
+        provider.inner.scan ({inventory_prefix_for (suffix), {}, 100}).result ().value ())
+        .items;
+    EXPECT_TRUE (remaining.empty ());
+    EXPECT_TRUE (std::holds_alternative<store_missing_t> (
+      provider.inner.read (aggregate_key).result ().value ()));
+}
+
+TEST_F (LocationAggregateInventory,
+        CommitAndReadConvergeWhenCleanupRetiresInventoryWhilePreservingDataLost)
+{
+    // 1. Concurrent cleanup during commit -> stale (not data_lost).
+    {
+        observed_inventory_store_t provider;
+        provider_location_repository_t repository (provider);
+        const auto request = make_request (repository);
+        const auto prepared = repository.prepare_aggregate (request).result ().value ();
+        ASSERT_TRUE (std::holds_alternative<aggregate_prepared_t> (prepared));
+        const auto fence = std::get<aggregate_prepared_t> (prepared).fence;
+        const auto suffix = aggregate_inventory::key_suffix (fence);
+        provider.pause_after_read = store_key_t{"zlink:v11:aggregate:" + suffix};
+
+        auto pending = repository.commit_aggregate (fence);
+        zlink::framework::test::scope_exit_t release ([&] {
+            provider.resume_read.complete (result_t<void>::success ());
+            (void) pending.result ();
+        });
+        provider.read_paused.task ().result ().value ();
+        ASSERT_EQ (repository.abort_aggregate (fence).result ().value (),
+                   aggregate_abort_result_t::aborted);
+        ASSERT_TRUE (repository.delete_relocation_inventory (fence).result ().value ());
+        release.run ();
+        EXPECT_EQ (pending.result ().value (), aggregate_commit_result_t::stale);
+    }
+
+    // 2. True corruption during commit (prepared aggregate unchanged, root missing) -> data_lost.
+    {
+        observed_inventory_store_t provider;
+        provider_location_repository_t repository (provider);
+        const auto request = make_request (repository);
+        const auto prepared = repository.prepare_aggregate (request).result ().value ();
+        ASSERT_TRUE (std::holds_alternative<aggregate_prepared_t> (prepared));
+        const auto fence = std::get<aggregate_prepared_t> (prepared).fence;
+        const auto suffix = aggregate_inventory::key_suffix (fence);
+        const auto root = store_key_t{inventory_prefix_for (suffix) + "root"};
+        ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+          provider.inner.write ({{}, {store_delete_t{root}}}).result ().value ()));
+        const auto result = repository.commit_aggregate (fence).result ();
+        ASSERT_FALSE (result);
+        EXPECT_EQ (result.error ()->kind (), framework_error_kind_t::data_lost);
+    }
+
+    // 3. Concurrent cleanup during project_authority_async -> re-read converges (not data_lost).
+    {
+        observed_inventory_store_t provider;
+        provider_location_repository_t repository (provider);
+        const auto request = make_request (repository);
+        const auto prepared = repository.prepare_aggregate (request).result ().value ();
+        ASSERT_TRUE (std::holds_alternative<aggregate_prepared_t> (prepared));
+        const auto fence = std::get<aggregate_prepared_t> (prepared).fence;
+        const auto suffix = aggregate_inventory::key_suffix (fence);
+        ASSERT_EQ (repository.commit_aggregate (fence).result ().value (),
+                   aggregate_commit_result_t::committed);
+        const auto participant_key = request.participants.front ().key;
+        provider.pause_after_read = store_key_t{"zlink:v11:aggregate:" + suffix};
+
+        auto pending = repository.read_authority (participant_key);
+        zlink::framework::test::scope_exit_t release ([&] {
+            provider.resume_read.complete (result_t<void>::success ());
+            (void) pending.result ();
+        });
+        provider.read_paused.task ().result ().value ();
+        ASSERT_TRUE (repository.delete_relocation_inventory (fence).result ().value ());
+        release.run ();
+        const auto read = pending.result ().value ();
+        const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
+        ASSERT_NE (snapshot, nullptr);
+        EXPECT_EQ (snapshot->owner.owner_id, target.owner.owner_id);
+    }
+
+    // 4. True corruption during project_authority_async (row version unchanged, payload missing) -> data_lost.
+    {
+        observed_inventory_store_t provider;
+        provider_location_repository_t repository (provider);
+        const auto request = make_request (repository);
+        const auto prepared = repository.prepare_aggregate (request).result ().value ();
+        ASSERT_TRUE (std::holds_alternative<aggregate_prepared_t> (prepared));
+        const auto fence = std::get<aggregate_prepared_t> (prepared).fence;
+        const auto suffix = aggregate_inventory::key_suffix (fence);
+        ASSERT_EQ (repository.commit_aggregate (fence).result ().value (),
+                   aggregate_commit_result_t::committed);
+        const auto payload_key =
+          store_key_t{inventory_prefix_for (suffix) + "participant:0:authorityPayload"};
+        ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+          provider.inner.write ({{}, {store_delete_t{payload_key}}}).result ().value ()));
+        const auto read = repository.read_authority (request.participants.front ().key).result ();
+        ASSERT_FALSE (read);
+        EXPECT_EQ (read.error ()->kind (), framework_error_kind_t::data_lost);
+    }
+}
+
+TEST_F (LocationAggregateInventory,
+        CommittedCleanupNormalizesRemainingParticipantsAndRetriesOnNextPass)
+{
+    observed_inventory_store_t provider;
+    provider_location_repository_t repository (provider);
+    auto request = make_request (repository);
+    auto &representative = request.participants.front ();
+    auto coordinator = position (source);
+    coordinator["expectedStoreVersion"] = representative.expected_store_version;
+    auto destination = position (target);
+    destination["attemptGeneration"] = "1";
+    replace_progress (repository, representative,
+                      {{"relocationId", aggregate_inventory::uuid (request.aggregate_id)},
+                       {"phase", "prepared"},
+                       {"source", position (source)},
+                       {"target", destination},
+                       {"coordinator", coordinator},
+                       {"sourceInventorySha256", std::string (64, '0')},
+                       {"applicationVersion", "1"}});
+    request.relocation_attempt = aggregate_relocation_attempt_t{representative.key, 1};
+    const auto prepared = repository.prepare_aggregate (request).result ().value ();
+    ASSERT_TRUE (std::holds_alternative<aggregate_prepared_t> (prepared));
+    const auto fence = std::get<aggregate_prepared_t> (prepared).fence;
+    const auto suffix = aggregate_inventory::key_suffix (fence);
+    const auto aggregate_key = store_key_t{"zlink:v11:aggregate:" + suffix};
+    ASSERT_EQ (repository.commit_aggregate (fence).result ().value (),
+               aggregate_commit_result_t::committed);
+
+    // First pass: participant 0 still has matching relocation -> must NOT return true,
+    // must still normalize participants 1..2, and must keep inventory + aggregate for retry.
+    EXPECT_FALSE (repository.delete_relocation_inventory (fence).result ().value ());
+    const auto raw_after_first =
+      std::get<store_scan_page_t> (
+        provider.inner.scan ({std::string ("authority\0", 10), {}, 100}).result ().value ())
+        .items;
+    ASSERT_EQ (raw_after_first.size (), request.participants.size ());
+    std::size_t normalized_count = 0;
+    for (const auto &item : raw_after_first) {
+        const std::string text (reinterpret_cast<const char *> (item.value.bytes.data ()),
+                                item.value.bytes.size ());
+        if (text.find ("\"aggregate\"") == std::string::npos)
+            ++normalized_count;
+    }
+    EXPECT_EQ (normalized_count, request.participants.size () - 1);
+    EXPECT_TRUE (std::holds_alternative<store_found_t> (
+      provider.inner.read (aggregate_key).result ().value ()));
+
+    // Clear relocation on participant 0, then next pass completes cleanup.
+    replace_progress (repository, representative, nullptr);
+
+    EXPECT_TRUE (repository.delete_relocation_inventory (fence).result ().value ());
+    const auto remaining =
+      std::get<store_scan_page_t> (
+        provider.inner.scan ({inventory_prefix_for (suffix), {}, 100}).result ().value ())
+        .items;
+    EXPECT_TRUE (remaining.empty ());
+    EXPECT_TRUE (std::holds_alternative<store_missing_t> (
+      provider.inner.read (aggregate_key).result ().value ()));
 }
 } // namespace
