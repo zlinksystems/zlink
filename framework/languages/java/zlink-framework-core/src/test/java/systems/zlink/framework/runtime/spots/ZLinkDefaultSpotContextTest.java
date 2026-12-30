@@ -366,17 +366,34 @@ final class ZLinkDefaultSpotContextTest {
         assertFalse(requested.get().toCompletableFuture().join());
 
         try (ZLinkWorkerPool workers = new ZLinkWorkerPool(1, 1, Duration.ofSeconds(5))) {
-            var spotRuntime =
-                    new ZLinkSpotRuntime(
-                            new ZLinkJavaBackendAdapterFactory(),
-                            new ZLinkBackendAdapterOptions(Duration.ofSeconds(5)),
-                            new DefaultZLinkFrameworkOptions().registration());
-            try {
-                DefaultInstanceSpotContext instance = host.instanceContext(workers, spotRuntime);
-                assertTrue(instance.close().toCompletableFuture().join());
-                assertEquals(1, host.instanceCloseRequests.get());
-            } finally {
-                spotRuntime.closeAsync().toCompletableFuture().join();
+            var backend = new ZLinkJavaBackendAdapterFactory();
+            var adapterOptions = new ZLinkBackendAdapterOptions(Duration.ofSeconds(5));
+            var options = new DefaultZLinkFrameworkOptions();
+            options.addRouteMesh("mesh-a");
+            try (var backendContext = backend.createChannelAdapter(adapterOptions).createContext();
+                    var mesh =
+                            backend.createMeshAdapter(adapterOptions)
+                                    .createMeshNode(backendContext, "mesh-a")) {
+                var spotRuntime =
+                        new ZLinkSpotRuntime(
+                                backend,
+                                adapterOptions,
+                                options.registration(),
+                                null,
+                                backendContext,
+                                new systems.zlink.framework.runtime.messaging
+                                        .ZLinkStringMessageSerializer(),
+                                ZLinkHandlerActivator.reflection(),
+                                null,
+                                java.util.Map.of("mesh-a", mesh));
+                try {
+                    DefaultInstanceSpotContext instance =
+                            host.instanceContext(workers, spotRuntime);
+                    assertTrue(instance.close().toCompletableFuture().join());
+                    assertEquals(1, host.instanceCloseRequests.get());
+                } finally {
+                    spotRuntime.closeAsync().toCompletableFuture().join();
+                }
             }
         }
     }

@@ -156,19 +156,43 @@ struct held_worker_t
     }
 };
 
+fw::task_t<int> run_held_io_worker (std::shared_ptr<std::promise<void>> started,
+                                    std::shared_ptr<fw::task_completion_source_t<void>> release)
+{
+    started->set_value ();
+    co_await release->task ();
+    co_return 1;
+}
+
+fw::task_t<int>
+run_chained_io_worker (std::shared_ptr<worker_instance_t> spot,
+                       std::shared_ptr<std::promise<void>> first_started,
+                       std::shared_ptr<fw::task_completion_source_t<void>> first_release,
+                       std::shared_ptr<std::promise<void>> second_started,
+                       std::shared_ptr<fw::task_completion_source_t<void>> second_release,
+                       std::shared_ptr<std::optional<fw::task_t<int>>> second_call)
+{
+    first_started->set_value ();
+    co_await first_release->task ();
+    second_call->emplace (spot->context ()
+                            .run_io_worker ([second_started, second_release] () {
+                                return run_held_io_worker (second_started, second_release);
+                            })
+                            .async ());
+    co_return 1;
+}
+
 template <typename TContext>
 std::unique_ptr<held_worker_t> start_held_worker (TContext &ctx, bool io)
 {
     auto held = std::make_unique<held_worker_t> ();
     if (io) {
-        held->call.emplace (ctx
-                              .run_io_worker ([started = held->started,
-                                               release = held->io_release] () -> fw::task_t<int> {
-                                  started->set_value ();
-                                  co_await release->task ();
-                                  co_return 1;
-                              })
-                              .async ());
+        held->call.emplace (
+          ctx
+            .run_io_worker ([started = held->started, release = held->io_release] () {
+                return run_held_io_worker (started, release);
+            })
+            .async ());
     } else {
         held->call.emplace (
           ctx
@@ -198,10 +222,10 @@ void configure_host (host_t &host,
     options.configure_locations ().owner_lease_renew_interval = 10ms;
     options.configure_locations ().owner_lease_fencing_margin =
       zlink::framework::test::short_owner_lease_fencing_margin;
-    auto &mesh = options.add_route_mesh (mesh_name)
-                   .set_object_role (fw::object_role_t::server)
-                   .set_routing_id (zlink::routing_id_t::from (rid))
-                   .listen ("tcp://127.0.0.1:0");
+    auto mesh = options.add_route_mesh (mesh_name)
+                  .set_object_role (fw::object_role_t::server)
+                  .set_routing_id (zlink::routing_id_t::from (rid))
+                  .listen ("tcp://127.0.0.1:0");
     if (idle_timeout)
         mesh.set_instance_spot_idle_timeout (*idle_timeout);
     mesh.add_instance_spot_factory<worker_instance_t> (
@@ -398,23 +422,14 @@ TEST (SpotClosingWorkersSingle, ExplicitCloseWaitsForSecondWorkerAndAllowsCallba
     auto first_release = std::make_shared<fw::task_completion_source_t<void>> ();
     auto second_started = std::make_shared<std::promise<void>> ();
     auto second_release = std::make_shared<fw::task_completion_source_t<void>> ();
-    std::optional<fw::task_t<int>> second_call;
+    auto second_call = std::make_shared<std::optional<fw::task_t<int>>> ();
     auto first_call =
       spot->context ()
-        .run_io_worker ([spot, first_started, first_release, second_started, second_release,
-                         &second_call] () -> fw::task_t<int> {
-            first_started->set_value ();
-            co_await first_release->task ();
-            second_call.emplace (
-              spot->context ()
-                .run_io_worker ([second_started, second_release] () -> fw::task_t<int> {
-                    second_started->set_value ();
-                    co_await second_release->task ();
-                    co_return 2;
-                })
-                .async ());
-            co_return 1;
-        })
+        .run_io_worker (
+          [spot, first_started, first_release, second_started, second_release, second_call] () {
+              return run_chained_io_worker (spot, first_started, first_release, second_started,
+                                            second_release, second_call);
+          })
         .async ();
 
     ASSERT_EQ (first_started->get_future ().wait_for (wait_budget), std::future_status::ready);
@@ -515,12 +530,16 @@ class probe_entry_spot_t final : public fw::entry_spot_t<probe_member_t>
     }
     fw::entry_spot_context_t &context () noexcept override { return _context; }
     const fw::entry_spot_context_t &context () const noexcept override { return _context; }
-    void configure () override {}
-    fw::task_t<void> on_actor_joined (probe_member_t &actor) override
+    void configure () override
+    {
+        _context.handlers ().add_actor_request<&probe_entry_spot_t::move> ();
+    }
+    reply_t move (probe_member_t &actor, fw::message_context_t &, const request_t &)
     {
         actor.context ().join_spot (fw::spot_id_t ("actor-spot")).defer ();
-        co_return;
+        return {1};
     }
+    fw::task_t<void> on_actor_joined (probe_member_t &) override { co_return; }
     fw::task_t<void> on_leave_actor (probe_member_t &) override { co_return; }
 
   private:
@@ -551,10 +570,9 @@ class actor_worker_user_spot_t final : public fw::spot_t<probe_member_t>
         co_return fw::spot_actor_join_result_t::accept ();
     }
 
-    fw::task_t<void> on_actor_joined (probe_member_t &actor) override
+    fw::task_t<void> on_actor_joined (probe_member_t &) override
     {
         *_held_out = start_held_worker (_context, true);
-        co_await _context.leave_actor (actor);
         _left_signal->set_value ();
         co_return;
     }
@@ -595,10 +613,10 @@ TEST (SpotClosingWorkersSingle, ActorSubmittedWorkerIsWaitedBySubmittingSpotBefo
     options.configure_locations ().owner_lease_renew_interval = 10ms;
     options.configure_locations ().owner_lease_fencing_margin =
       zlink::framework::test::short_owner_lease_fencing_margin;
-    auto &mesh = options.add_route_mesh (mesh_name)
-                   .set_object_role (fw::object_role_t::server)
-                   .set_routing_id (zlink::routing_id_t::from ("actor-worker-host"))
-                   .listen ("tcp://127.0.0.1:0");
+    auto mesh = options.add_route_mesh (mesh_name)
+                  .set_object_role (fw::object_role_t::server)
+                  .set_routing_id (zlink::routing_id_t::from ("actor-worker-host"))
+                  .listen ("tcp://127.0.0.1:0");
     mesh.add_entry_spot<probe_entry_spot_t> ([] (fw::entry_spot_context_t ctx) {
         return std::make_shared<probe_entry_spot_t> (std::move (ctx));
     });
@@ -630,6 +648,12 @@ TEST (SpotClosingWorkersSingle, ActorSubmittedWorkerIsWaitedBySubmittingSpotBefo
                                  .result_for (wait_budget);
     ASSERT_TRUE (created_actor && *created_actor);
 
+    const auto moved = services.get_required<fw::actor_client_t> ()
+                         .request (fw::actor_id_t ("actor-w-1"), request_t{})
+                         .async<reply_t> ()
+                         .result_for (wait_budget);
+    ASSERT_TRUE (moved && *moved);
+
     ASSERT_EQ (left_signal->get_future ().wait_for (wait_budget), std::future_status::ready);
     ASSERT_TRUE (held);
     ASSERT_NO_FATAL_FAILURE (held->await_started ());
@@ -640,6 +664,13 @@ TEST (SpotClosingWorkersSingle, ActorSubmittedWorkerIsWaitedBySubmittingSpotBefo
         spot = user_spot;
     }
     ASSERT_TRUE (spot);
+    std::shared_ptr<probe_member_t> actor;
+    {
+        std::lock_guard lock (actor_factory->mutex);
+        actor = actor_factory->last_actor;
+    }
+    ASSERT_TRUE (actor);
+    ASSERT_TRUE (spot->context ().leave_actor (*actor).result_for (wait_budget));
 
     auto close_task = spot->context ().close ();
     std::this_thread::sleep_for (40ms);
