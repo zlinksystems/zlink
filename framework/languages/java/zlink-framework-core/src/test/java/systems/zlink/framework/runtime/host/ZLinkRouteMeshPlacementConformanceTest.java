@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.host;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -14,6 +15,14 @@ import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.channels.ZLinkRouteMeshRuntimeOptions;
+import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
@@ -94,6 +103,84 @@ final class ZLinkRouteMeshPlacementConformanceTest {
         }
     }
 
+    @Test
+    void meshObservationReportsLocationHealthChanges() throws Exception {
+        var store = new PlacementStore();
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(store);
+        String mesh = "placement-health";
+        options.addRouteMesh(mesh)
+                .listen("inproc://" + mesh + "-" + System.nanoTime())
+                .setRoutingId(nodeRid(mesh, "health"))
+                .objects()
+                .server()
+                .addEntrySpot(PlacementEntrySpot.class);
+        try (var runtime = startPlacementHost(options, store);
+                var observation =
+                        new ReadyObservation(mesh, runtime.routeMeshRuntime().observe(mesh, 8))) {
+            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime).toCompletableFuture().join();
+            assertTrue(renew(runtime));
+            observation.ready.get(10, TimeUnit.SECONDS);
+            store.unavailable = true;
+            try {
+                assertFalse(renew(runtime));
+                observation.degraded.get(10, TimeUnit.SECONDS);
+            } finally {
+                store.unavailable = false;
+            }
+            assertTrue(renew(runtime));
+            observation.recovered.get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static boolean renew(ZLinkFrameworkRuntime runtime) {
+        return ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)
+                .toCompletableFuture()
+                .join();
+    }
+
+    private static final class PlacementStore implements ZLinkLocationStore {
+        private final ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        volatile boolean unavailable;
+
+        @Override
+        public CompletionStage<ZLinkStoreReadResult> read(
+                ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            return unavailable ? failed() : store.read(key, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreWriteResult> write(
+                ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+            return unavailable ? failed() : store.write(request, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreScanResult> scan(
+                ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
+            return unavailable ? failed() : store.scan(request, cancellation);
+        }
+
+        private static <T> CompletionStage<T> failed() {
+            return CompletableFuture.failedFuture(new IllegalStateException("Store unavailable"));
+        }
+    }
+
+    private static ZLinkFrameworkRuntime startPlacementHost(
+            DefaultZLinkFrameworkOptions options, ZLinkLocationStore store) {
+        var registeredStores =
+                ZLinkRegisteredLocationStores.fromUnified(
+                        new ZLinkProviderLocationRepository(store));
+        return ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                options,
+                new ZLinkJavaBackendAdapterFactory(),
+                systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
+                        .reflection(),
+                null,
+                new ZLinkFrameworkRuntimeTestAccess.Construction()
+                        .locationStores(registeredStores));
+    }
+
     private static void runScenario(JsonNode lease, JsonNode scenario) throws Exception {
         String name = scenario.path("name").asText();
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
@@ -139,25 +226,11 @@ final class ZLinkRouteMeshPlacementConformanceTest {
             }
         }
 
-        var registeredStores =
-                ZLinkRegisteredLocationStores.fromUnified(
-                        new ZLinkProviderLocationRepository(store));
-        try (ZLinkFrameworkRuntime runtime =
-                        ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
-                                options,
-                                new ZLinkJavaBackendAdapterFactory(),
-                                systems.zlink.framework.runtime.internal.handlers
-                                        .ZLinkHandlerActivator.reflection(),
-                                null,
-                                new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                        .locationStores(registeredStores));
+        try (ZLinkFrameworkRuntime runtime = startPlacementHost(options, store);
                 var readiness = new MeshReadiness(runtime, scenario)) {
             List<CompletableFuture<?>> held = new ArrayList<>();
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime).toCompletableFuture().join();
-            assertTrue(
-                    ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)
-                            .toCompletableFuture()
-                            .join());
+            assertTrue(renew(runtime));
             readiness.await();
             String lastActorId = null;
             String lastSpotId = null;
@@ -325,6 +398,8 @@ final class ZLinkRouteMeshPlacementConformanceTest {
             implements Flow.Subscriber<ZLinkObservedStatus<ZLinkMeshNodeSnapshot>>, AutoCloseable {
         private final String meshName;
         private final CompletableFuture<Void> ready = new CompletableFuture<>();
+        private final CompletableFuture<Void> degraded = new CompletableFuture<>();
+        private final CompletableFuture<Void> recovered = new CompletableFuture<>();
         private Flow.Subscription subscription;
         private volatile ZLinkObservedStatus<ZLinkMeshNodeSnapshot> last;
         private volatile int notifications;
@@ -349,13 +424,18 @@ final class ZLinkRouteMeshPlacementConformanceTest {
             notifications++;
             if (meshName.equals(value.status().meshName())
                     && value.status().state() == ZLinkTopologyState.READY) {
+                if (degraded.isDone()) recovered.complete(null);
                 ready.complete(null);
+            } else if (ready.isDone() && value.status().state() == ZLinkTopologyState.DEGRADED) {
+                degraded.complete(null);
             }
         }
 
         @Override
         public void onError(Throwable failure) {
             ready.completeExceptionally(failure);
+            degraded.completeExceptionally(failure);
+            recovered.completeExceptionally(failure);
         }
 
         @Override

@@ -576,6 +576,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             : null;
             if (this.locationRuntime != null) {
                 var meshPeerAuthorityResolver = peerAuthorityResolver;
+                this.locationRuntime.setStoreHealthSignal(routeMeshRuntime::signalAll);
                 this.locationRuntime.setStoreReplacedListener(
                         () -> {
                             this.storeLocationResolvers.invalidateAllRoutes();
