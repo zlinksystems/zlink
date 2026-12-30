@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/diagnostics/runtime_observation.hpp"
+#include "runtime/handlers/handler_registry_runtime.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 
 #include <zlink/framework/contracts/channels/call.hpp>
 #include <zlink/framework/contracts/configuration/app.hpp>
 
 #include <chrono>
+#include <cstdlib>
 #include <future>
 #include <memory>
 #include <string_view>
@@ -19,7 +22,12 @@ bool exercise (std::string_view name)
     auto done = std::make_shared<std::promise<void>> ();
     auto completed = done->get_future ();
     auto signal = [done] { done->set_value (); };
-    if (name == "call") {
+    if (name == "handler") {
+        detail::handler_invocation_executor ()->submit (signal);
+    } else if (name == "stream") {
+        detail::configure_stream_dispatch_executor ();
+        detail::stream_dispatch_executor_for_batch ()->submit (signal);
+    } else if (name == "call") {
         if (!detail::submit_blocking_call (signal))
             return false;
     } else if (name == "observation") {
@@ -50,6 +58,8 @@ class exercise_service_t final : public hosted_service_t
 
     task_t<void> start (service_provider_t &) override
     {
+        if (_name == "live")
+            std::exit (exercise ("handler") && exercise ("stream") ? EXIT_SUCCESS : EXIT_FAILURE);
         _passed = exercise (_name);
         _app.stop ();
         co_return;
@@ -70,6 +80,7 @@ extern "C" __declspec (dllexport) int run_process_executor (const char *name, bo
         return exercise (name) ? 0 : 1;
     bool passed = false;
     auto app = zlink::framework::app_t::create ();
+    app.add_zlink_framework ([] (zlink::framework::zlink_framework_options_t &) {});
     app.add_hosted_service (std::make_unique<exercise_service_t> (app, name, passed));
     return app.run (0, nullptr) == 0 && passed ? 0 : 1;
 }

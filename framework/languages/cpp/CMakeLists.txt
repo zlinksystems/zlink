@@ -3406,6 +3406,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       endforeach()
     endforeach()
     zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_process_executor_live_host
+      COMMAND test_cpp_framework_process_executor live host
+      LABELS "framework-unit;framework-regression;framework-host"
+      TIMEOUT 15)
+    zlink_framework_cpp_add_test(
       NAME test_cpp_framework_windows_break_shutdown
       COMMAND test_cpp_framework_app_host --windows-break-shutdown
       LABELS "framework-unit;framework-regression;framework-host"
