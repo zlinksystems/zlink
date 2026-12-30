@@ -3402,6 +3402,29 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-unit;framework-regression;framework-host;diagnostics"
     TIMEOUT 30)
   if(WIN32)
+    # Keep the process boundary even when the default test build links the framework statically.
+    add_library(zlink_process_executor_fixture SHARED tests/support/process_executor.cpp)
+    target_link_libraries(zlink_process_executor_fixture PRIVATE zlink::framework)
+    zlink_framework_cpp_add_boost_headers(zlink_process_executor_fixture)
+    target_include_directories(zlink_process_executor_fixture PRIVATE framework/src)
+    add_executable(test_cpp_framework_process_executor
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_process_executor.cpp)
+    target_compile_features(test_cpp_framework_process_executor PRIVATE cxx_std_20)
+    target_link_libraries(test_cpp_framework_process_executor PRIVATE zlink_process_executor_fixture)
+    foreach(_executor call observation multicast)
+      foreach(_mode host standalone)
+        zlink_framework_cpp_add_test(
+          NAME test_cpp_framework_process_executor_${_executor}_${_mode}
+          COMMAND test_cpp_framework_process_executor ${_executor} ${_mode}
+          LABELS "framework-unit;framework-regression;framework-host"
+          TIMEOUT 15)
+      endforeach()
+    endforeach()
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_process_executor_live_host
+      COMMAND test_cpp_framework_process_executor live host
+      LABELS "framework-unit;framework-regression;framework-host"
+      TIMEOUT 15)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_windows_break_shutdown
       COMMAND test_cpp_framework_app_host --windows-break-shutdown
