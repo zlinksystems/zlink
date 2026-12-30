@@ -3,9 +3,15 @@ import { dirname, join } from 'node:path';
 import type { ZLinkStoreKey, ZLinkStoreScanRequest } from '@zlink-systems/framework';
 
 const requireFramework = createRequire(__filename);
-export const bounds = requireFramework(
-  join(dirname(requireFramework.resolve('@zlink-systems/framework')), 'internal')
-) as typeof import('../../../framework/src/internal');
+const frameworkDist = dirname(requireFramework.resolve('@zlink-systems/framework'));
+type StoreBounds = typeof import('../../../framework/src/contracts/Locations/Stores') &
+  typeof import('../../../framework/src/runtime/locations/provider-store-input') &
+  typeof import('../../../framework/src/runtime/locations/provider-write-request');
+export const bounds: StoreBounds = {
+  ...requireFramework(join(frameworkDist, 'contracts/Locations/Stores')),
+  ...requireFramework(join(frameworkDist, 'runtime/locations/provider-store-input')),
+  ...requireFramework(join(frameworkDist, 'runtime/locations/provider-write-request'))
+};
 
 export function text(value: string, minimum: number, maximum: number): string {
   if (typeof value !== 'string') throw new TypeError('Store input must be a string');
