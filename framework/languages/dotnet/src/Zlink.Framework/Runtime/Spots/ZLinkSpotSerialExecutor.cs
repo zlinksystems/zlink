@@ -1904,7 +1904,7 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         }
     }
 
-    private void RecordApplicationWorkCompleted() =>
+    internal void RecordApplicationWorkCompleted() =>
         Volatile.Write(ref _lastApplicationWorkCompletedAt, Stopwatch.GetTimestamp());
 
     private ZLinkApplicationExecutionContext.Scope PushExecutionScope(

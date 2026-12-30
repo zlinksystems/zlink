@@ -23,11 +23,16 @@ internal static class ZLinkSpotClosingInvocation
         Func<ZLinkSpotClosingContext, CancellationToken, ValueTask> callback,
         ZLinkSpotCloseReason reason,
         DateTimeOffset deadline,
-        CancellationToken deadlineSignal
+        CancellationToken deadlineSignal,
+        bool hostShutdownActive = false
     )
     {
         ArgumentNullException.ThrowIfNull(callback);
-        if (reason != ZLinkSpotCloseReason.HostShutdown && deadlineSignal.IsCancellationRequested)
+        if (
+            reason != ZLinkSpotCloseReason.HostShutdown
+            && !hostShutdownActive
+            && deadlineSignal.IsCancellationRequested
+        )
             throw new DeadlineExceededException(
                 "The SPOT closing deadline elapsed before the lifecycle callback started."
             );
@@ -48,7 +53,7 @@ internal static class ZLinkSpotClosingInvocation
             );
         }
         catch (Exception exception)
-            when (reason == ZLinkSpotCloseReason.HostShutdown
+            when ((reason == ZLinkSpotCloseReason.HostShutdown || hostShutdownActive)
                 && exception is OperationCanceledException or ObjectDisposedException
             )
         {

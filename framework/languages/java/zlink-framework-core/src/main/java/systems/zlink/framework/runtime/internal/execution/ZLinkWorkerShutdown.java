@@ -16,9 +16,18 @@ public abstract class ZLinkWorkerShutdown implements Runnable {
         private final String spotId;
         private int running;
         private CompletableFuture<Void> drained;
+        private volatile Runnable onFinish;
 
         public Owner(String spotId) {
             this.spotId = spotId;
+        }
+
+        public void onFinish(Runnable callback) {
+            this.onFinish = callback;
+        }
+
+        public synchronized boolean hasRunning() {
+            return running != 0;
         }
 
         private synchronized void start() {
@@ -26,27 +35,44 @@ public abstract class ZLinkWorkerShutdown implements Runnable {
         }
 
         private void finish() {
-            CompletableFuture<Void> signal;
+            CompletableFuture<Void> signal = null;
             synchronized (this) {
-                signal = --running == 0 ? drained : null;
+                Runnable callback = onFinish;
+                if (callback != null) callback.run();
+                if (--running == 0) {
+                    signal = drained;
+                    drained = null;
+                }
             }
             if (signal != null) signal.complete(null);
         }
 
         public CompletionStage<Void> beforeClosing(Supplier<CompletionStage<Void>> callback) {
-            CompletableFuture<Void> waiting;
+            return beforeClosing(ignored -> callback.get());
+        }
+
+        public CompletionStage<Void> beforeClosing(
+                java.util.function.Function<Boolean, CompletionStage<Void>> callback) {
+            return beforeClosing(callback, false);
+        }
+
+        private CompletionStage<Void> beforeClosing(
+                java.util.function.Function<Boolean, CompletionStage<Void>> callback,
+                boolean waited) {
+            CompletableFuture<Void> waiting = null;
             synchronized (this) {
-                if (drained == null)
-                    drained =
-                            running == 0
-                                    ? CompletableFuture.completedFuture(null)
-                                    : new CompletableFuture<>();
-                waiting = drained;
+                if (running != 0) {
+                    if (drained == null) {
+                        drained = new CompletableFuture<>();
+                    }
+                    waiting = drained;
+                }
             }
-            return waiting.isDone()
-                    ? callback.get()
-                    : ZLinkSerialExecutionQueue.manageCurrentInTurn(waiting.copy())
-                            .thenCompose(ignored -> callback.get());
+            if (waiting == null) {
+                return callback.apply(waited);
+            }
+            return ZLinkSerialExecutionQueue.yieldCurrent(waiting.copy())
+                    .thenCompose(ignored -> beforeClosing(callback, true));
         }
     }
 

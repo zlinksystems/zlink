@@ -73,7 +73,9 @@ export class ZLinkSpotSerialTurnExecutor {
     readonly sourceSpotId?: SpotId,
     schedulerOptions?: ZLinkSerialSchedulerOptions
   ) {
-    this.workers = new SpotWorkers(sourceSpotId);
+    this.workers = new SpotWorkers(sourceSpotId, () => {
+      this.lastActivityAtMs = performance.now();
+    });
     this.scheduler = new ZLinkSerialExecutionQueue(
       (record) => this.runQueuedRecord(record),
       schedulerOptions,
@@ -101,6 +103,10 @@ export class ZLinkSpotSerialTurnExecutor {
 
   get hasPendingWork(): boolean {
     return this.scheduler.hasPendingWork;
+  }
+
+  get hasPendingApplicationWork(): boolean {
+    return this.scheduler.hasPendingApplicationWork;
   }
 
   get lastActivityAt(): number {
@@ -530,8 +536,9 @@ export class ZLinkSpotSerialTurnExecutor {
       work
     );
     this.depth += 1;
-    this.lastActivityAtMs = performance.now();
-    turn.started = this.lastActivityAtMs;
+    const started = performance.now();
+    this.lastActivityAtMs = started;
+    turn.started = started;
     turn.nextRunning = this.running;
     if (this.running !== undefined) this.running.previousRunning = turn;
     this.running = turn;

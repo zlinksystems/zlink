@@ -8781,8 +8781,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 RoutingId.From("target-node"),
                 2,
                 new ZLinkLocationOwnerToken("target-owner", 2),
-                3,
-                DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5)
+                3
             )
         );
         var shellSeal = await activation.TrySealPerActorShellRelocationAsync();
@@ -8866,8 +8865,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 RoutingId.From("target-node"),
                 2,
                 new ZLinkLocationOwnerToken("target-owner", 2),
-                3,
-                DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5)
+                3
             )
         );
         var candidateRef = new ZLinkBackendActorRef(
@@ -8935,8 +8933,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 RoutingId.From("target-node"),
                 2,
                 new ZLinkLocationOwnerToken("target-owner", 2),
-                3,
-                DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5)
+                3
             )
         );
         var messageFollow = new TaskCompletionSource(
@@ -9004,8 +9001,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 RoutingId.From("target-node"),
                 2,
                 new ZLinkLocationOwnerToken("target-owner", 2),
-                3,
-                DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5)
+                3
             )
         );
 
@@ -9371,8 +9367,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     spotNode.Node.RoutingId,
                     spotNode.Node.MeshStatus().LifecycleGeneration,
                     owner,
-                    1,
-                    DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5)
+                    1
                 )
             );
             var membersDrained = activation.WaitForPerActorMembersDrainedAsync(

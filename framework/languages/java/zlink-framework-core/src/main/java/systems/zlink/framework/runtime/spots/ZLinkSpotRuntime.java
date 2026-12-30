@@ -2263,6 +2263,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         for (var node : nodes) {
             closing.add(node.instanceActivationTerminals().toCompletableFuture());
         }
+        closing.addAll(List.copyOf(detachedRelocationCleanups));
         return CompletableFuture.allOf(closing.toArray(CompletableFuture[]::new))
                 .whenComplete(
                         (ignored, failure) -> {
@@ -2493,7 +2494,52 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return CompletableFuture.runAsync(workerPool::close, Thread.ofPlatform().daemon()::start);
     }
 
+    private final java.util.Set<CompletableFuture<Void>> detachedRelocationCleanups =
+            ConcurrentHashMap.newKeySet();
+    private volatile Instant shutdownDeadline;
+
+    Instant shutdownDeadline() {
+        return shutdownDeadline;
+    }
+
+    Instant resolveClosingDeadline(ZLinkSpotCloseReason reason, Instant deadline, boolean waited) {
+        Instant hostShutdown =
+                reason == ZLinkSpotCloseReason.HOST_SHUTDOWN ? null : shutdownDeadline;
+        if (hostShutdown != null) {
+            return hostShutdown;
+        }
+        if (waited || deadline == null) {
+            return defaultCloseDeadline(Instant.now());
+        }
+        return deadline;
+    }
+
+    void trackDetachedRelocationCleanup(Supplier<CompletionStage<Void>> cleanup) {
+        CompletableFuture<Void> tracker = new CompletableFuture<>();
+        detachedRelocationCleanups.add(tracker);
+        CompletionStage<Void> stage;
+        try {
+            stage = Objects.requireNonNull(cleanup.get(), "detached relocation cleanup");
+        } catch (Throwable failure) {
+            stage = CompletableFuture.failedFuture(failure);
+        }
+        stage.whenComplete(
+                (ignored, failure) -> {
+                    detachedRelocationCleanups.remove(tracker);
+                    if (failure != null) {
+                        ZLinkTelemetryOwner.log(
+                                telemetryHost(),
+                                LOGGER,
+                                java.util.logging.Level.WARNING,
+                                () -> "Relocation source cleanup failed:",
+                                failure);
+                    }
+                    tracker.complete(null);
+                });
+    }
+
     public CompletionStage<Void> notifyClosing(Instant deadline) {
+        shutdownDeadline = deadline;
         List<CompletableFuture<Void>> closing = new ArrayList<>();
         closing.add(
                 spotLifecycle
@@ -2506,6 +2552,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             .closingStage(ZLinkSpotCloseReason.HOST_SHUTDOWN, deadline)
                             .toCompletableFuture());
         }
+        closing.addAll(List.copyOf(detachedRelocationCleanups));
         return finishClosing(workerPool, closing);
     }
 
@@ -7487,22 +7534,46 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         }
     }
 
-    CompletionStage<Void> discardInstanceSpotActivation(ZLinkInstanceSpotActivation activation) {
+    private void removeInstanceSpotActivation(ZLinkInstanceSpotActivation activation) {
         if (instanceSpotActivations.remove(activation.context.spotId(), activation)) {
             recordInstanceCount(activation, -1);
             signalCountChanged();
         }
         activation.discardCloseCoordinator();
+    }
+
+    private void forgetInstanceIntentIfExpected(ZLinkInstanceSpotActivation activation) {
+        ZLinkInternalMeshNode routeNode = routeMeshNodesByName.get(activation.context.meshName());
+        if (routeNode != null && activation.hasExpectedNodeGeneration()) {
+            routeNode.forgetInstanceIntent(activation.authorityRouteFence());
+        }
+    }
+
+    CompletionStage<Void> detachRelocatedInstanceSpotActivation(
+            ZLinkInstanceSpotActivation activation) {
+        removeInstanceSpotActivation(activation);
+        return activation
+                .context
+                .closeTimersAsync()
+                .whenComplete(
+                        (ignored, failure) ->
+                                trackDetachedRelocationCleanup(
+                                        () ->
+                                                activation
+                                                        .closeAsync(
+                                                                ZLinkSpotCloseReason.RELOCATION_OUT,
+                                                                null)
+                                                        .whenComplete(
+                                                                (ignored2, failure2) ->
+                                                                        forgetInstanceIntentIfExpected(
+                                                                                activation))));
+    }
+
+    CompletionStage<Void> discardInstanceSpotActivation(ZLinkInstanceSpotActivation activation) {
+        removeInstanceSpotActivation(activation);
         return activation
                 .closeResourcesAsync()
-                .whenComplete(
-                        (ignored, failure) -> {
-                            ZLinkInternalMeshNode routeNode =
-                                    routeMeshNodesByName.get(activation.context.meshName());
-                            if (routeNode != null && activation.hasExpectedNodeGeneration()) {
-                                routeNode.forgetInstanceIntent(activation.authorityRouteFence());
-                            }
-                        });
+                .whenComplete((ignored, failure) -> forgetInstanceIntentIfExpected(activation));
     }
 
     private CompletionStage<Void> discardInstanceSpotActivation(

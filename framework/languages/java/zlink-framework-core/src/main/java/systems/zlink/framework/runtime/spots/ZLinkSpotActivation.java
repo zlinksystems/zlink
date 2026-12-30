@@ -552,24 +552,28 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
         if (spot == null) {
             return CompletableFuture.completedFuture(null);
         }
-        Supplier<CompletionStage<Void>> callback =
-                () ->
-                        closingCallback(
-                                () ->
-                                        host.runWithOutbound(
-                                                context.dispatchOutbound(),
-                                                () ->
-                                                        ZLinkHandlerStages.fromStageSupplier(
-                                                                () ->
-                                                                        spot.onClosing(
-                                                                                new ZLinkSpotClosingContext(
-                                                                                        reason,
-                                                                                        deadline)))));
         var closing =
                 context.runClosing(
-                        reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
-                                ? () -> context.workers.beforeClosing(callback)
-                                : callback);
+                        () ->
+                                context.workers.beforeClosing(
+                                        waited -> {
+                                            Instant effectiveDeadline =
+                                                    host.resolveClosingDeadline(
+                                                            reason, deadline, waited);
+                                            return closingCallback(
+                                                    () ->
+                                                            host.runWithOutbound(
+                                                                    context.dispatchOutbound(),
+                                                                    () ->
+                                                                            ZLinkHandlerStages
+                                                                                    .fromStageSupplier(
+                                                                                            () ->
+                                                                                                    spot
+                                                                                                            .onClosing(
+                                                                                                                    new ZLinkSpotClosingContext(
+                                                                                                                            reason,
+                                                                                                                            effectiveDeadline)))));
+                                        }));
         return reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
                 ? closing.exceptionallyCompose(ZLinkDiscardedExecutionException::awaitDisposal)
                 : closing;

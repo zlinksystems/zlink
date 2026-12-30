@@ -27,7 +27,10 @@ import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.execution.ZLinkWorkerPool;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget;
+import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
+import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.handlers.ZLinkScannedHandlerCatalog;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterOptions;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
@@ -363,9 +366,35 @@ final class ZLinkDefaultSpotContextTest {
         assertFalse(requested.get().toCompletableFuture().join());
 
         try (ZLinkWorkerPool workers = new ZLinkWorkerPool(1, 1, Duration.ofSeconds(5))) {
-            DefaultInstanceSpotContext instance = host.instanceContext(workers);
-            assertTrue(instance.close().toCompletableFuture().join());
-            assertEquals(1, host.instanceCloseRequests.get());
+            var backend = new ZLinkJavaBackendAdapterFactory();
+            var adapterOptions = new ZLinkBackendAdapterOptions(Duration.ofSeconds(5));
+            var options = new DefaultZLinkFrameworkOptions();
+            options.addRouteMesh("mesh-a");
+            try (var backendContext = backend.createChannelAdapter(adapterOptions).createContext();
+                    var mesh =
+                            backend.createMeshAdapter(adapterOptions)
+                                    .createMeshNode(backendContext, "mesh-a")) {
+                var spotRuntime =
+                        new ZLinkSpotRuntime(
+                                backend,
+                                adapterOptions,
+                                options.registration(),
+                                null,
+                                backendContext,
+                                new systems.zlink.framework.runtime.messaging
+                                        .ZLinkStringMessageSerializer(),
+                                ZLinkHandlerActivator.reflection(),
+                                null,
+                                java.util.Map.of("mesh-a", mesh));
+                try {
+                    DefaultInstanceSpotContext instance =
+                            host.instanceContext(workers, spotRuntime);
+                    assertTrue(instance.close().toCompletableFuture().join());
+                    assertEquals(1, host.instanceCloseRequests.get());
+                } finally {
+                    spotRuntime.closeAsync().toCompletableFuture().join();
+                }
+            }
         }
     }
 
@@ -1175,6 +1204,11 @@ final class ZLinkDefaultSpotContextTest {
         }
 
         DefaultInstanceSpotContext instanceContext(ZLinkWorkerPool workerPool) {
+            return instanceContext(workerPool, null);
+        }
+
+        DefaultInstanceSpotContext instanceContext(
+                ZLinkWorkerPool workerPool, ZLinkSpotRuntime spotRuntime) {
             ZLinkScannedHandlerCatalog scannedHandlers = new ZLinkScannedHandlerCatalog(List.of());
             var context =
                     new DefaultInstanceSpotContext(
@@ -1189,7 +1223,7 @@ final class ZLinkDefaultSpotContextTest {
                             backendSpot);
             systems.zlink.framework.spots.ZLinkInstanceSpot spot = () -> context;
             var activation =
-                    new ZLinkInstanceSpotActivation(null, null, spot, backendSpot, context);
+                    new ZLinkInstanceSpotActivation(spotRuntime, null, spot, backendSpot, context);
             activation.setAuthorityFence(
                     new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
                             .InstanceRouteFence(
