@@ -367,11 +367,9 @@ public sealed class DiscardedActorJoinCompletionTests
 
         internal static async Task<DiscardedJoinHost> StartAsync(bool remoteSpot = false)
         {
-            var initialUtc = DateTimeOffset.UtcNow - TimeSpan.FromHours(1);
-            var time = new ControllableTimeProvider(initialUtc);
-            var spotTime = remoteSpot ? new ControllableTimeProvider(initialUtc) : time;
+            var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
             var store = new JoinCommitGateStore(
-                new ZLinkInMemoryProviderLocationStore(spotTime),
+                new ZLinkInMemoryProviderLocationStore(time),
                 $"authority\0actor\0{ActorId}"
             );
             var probe = new DiscardedJoinProbe();
@@ -405,11 +403,13 @@ public sealed class DiscardedActorJoinCompletionTests
                 {
                     o.DisableImplicitHandlerAutoRegistration();
                     o.AddLocationStore(store);
-                    o.UseTestTimeProvider(spotTime);
+                    o.UseTestTimeProvider(time);
                     o.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
                     var spotOptions = o.ConfigureLocations();
+                    spotOptions.OwnerLeaseTtl = TimeSpan.FromMinutes(10);
+                    spotOptions.OwnerLeaseRenewInterval = TimeSpan.FromMinutes(3);
                     spotOptions.OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(1);
-                    spotOptions.OwnerIsolationTimeout = TimeSpan.FromSeconds(48);
+                    spotOptions.OwnerIsolationTimeout = TimeSpan.FromMinutes(10);
                     var objects = o.AddRouteMesh(Mesh)
                         .Listen("tcp://127.0.0.1:0")
                         .Objects()
