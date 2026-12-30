@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const { Message } = require('@zlink-systems/zlink');
+const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
 const internal = require('../../packages/framework/dist/internal');
 const {
   ZLinkLocationRuntime
@@ -11,6 +12,12 @@ const {
 const {
   runActorHandlerWithDeferredJoins
 } = require('../../packages/framework/dist/runtime/actors/actor-join-deferred-scope');
+const {
+  ZLinkActorTransferRuntime
+} = require('../../packages/framework/dist/runtime/host/actor-transfer-runtime');
+const {
+  notifySourcePreservedActorJoinFailure
+} = require('../../packages/framework/dist/runtime/host/service-relocation-host-runtime');
 
 function deferred() {
   let resolve;
@@ -71,6 +78,7 @@ async function createDiscardedJoinHarness(t) {
   const flowErrors = [];
   const joinEntered = deferred();
   const releaseJoin = deferred();
+  let activeJoinOperationId;
   const actorRef = { nodeRid: 'node-a', actorId: 'actor-1', generation: 1n };
 
   const coordinator = {
@@ -81,7 +89,8 @@ async function createDiscardedJoinHarness(t) {
         }
       })
     }),
-    async joinSpot() {
+    async joinSpot(_actor, _state, _spotId, _request, _timeoutMs, _signal, operationId) {
+      activeJoinOperationId = operationId;
       joinEntered.resolve();
       const outcome = await releaseJoin.promise;
       if (outcome === 'accepted') {
@@ -152,12 +161,23 @@ async function createDiscardedJoinHarness(t) {
   state.markLocationOwned();
 
   return {
+    actors,
     actor: created.actor,
+    actorRef: {
+      actorId: 'actor-1',
+      objectGeneration: 1n,
+      meshName: 'mesh',
+      nodeRid: 'node-a'
+    },
     state,
+    lifecycle,
     completions,
     flowErrors,
     joinEntered,
     releaseJoin,
+    get activeJoinOperationId() {
+      return activeJoinOperationId;
+    },
     async loseLeaseAndReclaim() {
       const lostGeneration = runtime.currentOwnerToken.leaseGeneration;
       now += 2_000;
@@ -209,3 +229,151 @@ for (const outcome of ['accepted', 'rejected', 'failed', 'canceled']) {
     assert.equal(h.completions.length, 1);
   });
 }
+
+test('Location runtime §5.1: latched execution loss suppresses onJoinCompleted before actorValue is cleared', async (t) => {
+  const h = await createDiscardedJoinHarness(t);
+
+  const joinTask = runActorHandlerWithDeferredJoins(() => {
+    h.actor.context.joinSpot('room-1').defer();
+  });
+  await h.joinEntered.promise;
+
+  // While moving, steadyReady() is false so clearAfterDestroy() is deferred, but execution loss
+  // is latched immediately in the location runtime.
+  h.state.beginMove(h.activeJoinOperationId);
+  try {
+    await h.loseLeaseAndReclaim();
+    assert.equal(h.state.actor, h.actor);
+    assert.equal(h.lifecycle.executionDecision(h.actor), 'lost');
+
+    h.releaseJoin.resolve('accepted');
+    await joinTask;
+
+    assert.equal(h.completions.length, 0);
+    assert.equal(h.flowErrors.length, 0);
+  } finally {
+    h.state.endMove();
+  }
+  assert.equal(h.state.hasPendingMembershipTransition, false);
+});
+
+for (const status of ['accepted', 'failed']) {
+  test(`Location runtime §5.1: transferred Actor discard before mailbox turn omits onJoinCompleted (${status})`, async (t) => {
+    const h = await createDiscardedJoinHarness(t);
+    const transfer = new ZLinkActorTransferRuntime({
+      actorManager: () => h.actors
+    });
+    const operationId = { high: 1n, low: status === 'accepted' ? 2n : 3n };
+    const completion =
+      status === 'accepted'
+        ? transfer.prepareDeferredJoinAccepted('actor-1', operationId, h.actorRef, Buffer.alloc(0))
+        : transfer.prepareDeferredJoinFailed(
+            'actor-1',
+            operationId,
+            h.actorRef,
+            ZLinkFrameworkErrorKind.InternalFailure
+          );
+
+    const mailboxEntered = deferred();
+    const releaseMailbox = deferred();
+    const delivery = transfer.deliverDeferredJoinCompletion(
+      completion,
+      h.actor,
+      h.actorRef,
+      async (operation) => {
+        mailboxEntered.resolve();
+        await releaseMailbox.promise;
+        await operation();
+      }
+    );
+
+    await mailboxEntered.promise;
+    await h.loseLeaseAndReclaim();
+    releaseMailbox.resolve();
+    await delivery;
+
+    assert.equal(h.completions.length, 0);
+  });
+
+  test(`Location runtime §5.1: transferred Actor delivery before discard invokes onJoinCompleted once (${status})`, async (t) => {
+    const h = await createDiscardedJoinHarness(t);
+    const transfer = new ZLinkActorTransferRuntime({
+      actorManager: () => h.actors
+    });
+    const operationId = { high: 1n, low: status === 'accepted' ? 4n : 5n };
+    const completion =
+      status === 'accepted'
+        ? transfer.prepareDeferredJoinAccepted('actor-1', operationId, h.actorRef, Buffer.alloc(0))
+        : transfer.prepareDeferredJoinFailed(
+            'actor-1',
+            operationId,
+            h.actorRef,
+            ZLinkFrameworkErrorKind.InternalFailure
+          );
+
+    await transfer.deliverDeferredJoinCompletion(
+      completion,
+      h.actor,
+      h.actorRef,
+      async (operation) => await operation()
+    );
+    assert.equal(h.completions.length, 1);
+    assert.equal(h.completions[0].status, status);
+
+    await h.loseLeaseAndReclaim();
+    assert.equal(h.completions.length, 1);
+  });
+}
+
+test('Location runtime §5.1: source-preserved Join failure omits onJoinCompleted after discard and releases claim', async (t) => {
+  const h = await createDiscardedJoinHarness(t);
+  const diagnostics = [];
+  let claimReleased = 0;
+  const profile = {
+    actor: h.actor,
+    state: h.state,
+    operationId: { high: 9n, low: 1n },
+    releaseClaim: () => {
+      claimReleased += 1;
+    }
+  };
+
+  await h.loseLeaseAndReclaim();
+  await notifySourcePreservedActorJoinFailure(
+    profile,
+    { error: new Error('Relocation aborted.') },
+    (level, message, details) => diagnostics.push({ level, message, details })
+  );
+
+  assert.equal(profile.sourcePreservedNotified, true);
+  assert.equal(h.completions.length, 0);
+  assert.equal(diagnostics.length, 0);
+  assert.equal(claimReleased, 1);
+});
+
+test('Location runtime §5.1: source-preserved Join failure before discard invokes onJoinCompleted once and releases claim', async (t) => {
+  const h = await createDiscardedJoinHarness(t);
+  const diagnostics = [];
+  let claimReleased = 0;
+  const profile = {
+    actor: h.actor,
+    state: h.state,
+    operationId: { high: 9n, low: 2n },
+    releaseClaim: () => {
+      claimReleased += 1;
+    }
+  };
+
+  await notifySourcePreservedActorJoinFailure(
+    profile,
+    { error: new Error('Relocation aborted.') },
+    (level, message, details) => diagnostics.push({ level, message, details })
+  );
+
+  assert.equal(profile.sourcePreservedNotified, true);
+  assert.equal(h.completions.length, 1);
+  assert.equal(h.completions[0].status, 'failed');
+  assert.equal(h.completions[0].kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
+  assert.equal(diagnostics.length, 1);
+  assert.equal(claimReleased, 1);
+});

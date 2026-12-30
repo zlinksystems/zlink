@@ -219,7 +219,10 @@ export class ZLinkActorRuntimeState {
       actor: ZLinkBackendActorRef,
       meshName: string | undefined
     ) => ZLinkRemoteBoundSessionTarget | null | undefined,
-    private readonly sessionBindingNode?: (meshName?: string) => ZLinkBackendMeshNode | undefined
+    private readonly sessionBindingNode?: (meshName?: string) => ZLinkBackendMeshNode | undefined,
+    private readonly executionDecision?: (
+      actor: ZLinkActor
+    ) => import('../admission').ZLinkExecutionDecision | undefined
   ) {
     if (isStructuralGuardEnabled()) {
       guardBoundSessionTargetWrites(this);
@@ -242,6 +245,14 @@ export class ZLinkActorRuntimeState {
 
   get actor(): ZLinkActor | undefined {
     return this.actorValue;
+  }
+
+  /**
+   * Location runtime §5.1: an Actor whose execution right was lost or whose local instance was
+   * cleared must not invoke unstarted Join completion callbacks.
+   */
+  canDeliverJoinCompletion(actor: ZLinkActor): boolean {
+    return this.actorValue === actor && this.executionDecision?.(actor) !== 'lost';
   }
 
   get spot(): ZLinkSpot | undefined {

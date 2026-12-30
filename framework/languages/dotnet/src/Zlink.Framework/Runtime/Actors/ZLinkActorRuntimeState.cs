@@ -393,6 +393,13 @@ internal sealed class ZLinkActorRuntimeState(
     public bool ContextInvalidated =>
         Volatile.Read(ref _contextInvalidated) != 0 || Activation?.IsDisposed == true;
 
+    /// <summary>
+    /// Location runtime §5.1: an Actor whose execution ownership was lost or whose local instance
+    /// was retired must not invoke unstarted Join completion callbacks.
+    /// </summary>
+    internal bool CanDeliverJoinCompletion(IZLinkActor actor) =>
+        ExecutionStatus != ZLinkObjectExecutionStatus.OwnershipLost && ReferenceEquals(Actor, actor);
+
     // The Spots whose Actor lane holds the work of the running application turn and lifecycle
     // turn. A Leave can commit while that work waits, so Activation may already name another
     // placement. In SpotWide a lifecycle turn can run while an application turn is yielded.

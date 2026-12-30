@@ -37,6 +37,7 @@ import {
   ownerFence,
   type ZLinkActorMessageFollowOwnerFence
 } from '../actors/actor-message-follow-context';
+import { DefaultZLinkActorContext } from '../actors/actor-context';
 import type { ZLinkActorRuntimeState } from '../actors/actor-runtime-state';
 import type { ZLinkBackendActorRef, ZLinkBackendMeshNode } from '../backend';
 import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
@@ -428,6 +429,17 @@ export class ZLinkActorTransferRuntime {
     actorRef: ActorRef,
     submitMailbox: (operation: () => Promise<void>) => Promise<void>
   ): Promise<void> {
+    const canDeliver = (): boolean => {
+      if (
+        actor.context instanceof DefaultZLinkActorContext &&
+        !actor.context.canDeliverJoinCompletion(actor)
+      ) {
+        return false;
+      }
+      const liveState = this.options.actorManager()?.getState(actor.context.actorId);
+      return liveState === undefined || liveState.canDeliverJoinCompletion(actor);
+    };
+    if (!canDeliver()) return;
     const targetActorRef = this.options
       .actorManager()
       ?.getState(actor.context.actorId)?.nativeActorRef;
@@ -446,6 +458,7 @@ export class ZLinkActorTransferRuntime {
       );
     }
     await submitMailbox(async () => {
+      if (!canDeliver()) return;
       if (completion.status === 'failed') {
         await actor.onJoinCompleted?.({
           status: 'failed',
