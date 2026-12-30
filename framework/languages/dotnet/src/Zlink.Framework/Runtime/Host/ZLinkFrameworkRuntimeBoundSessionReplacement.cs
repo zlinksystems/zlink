@@ -7,6 +7,7 @@ namespace Zlink.Framework.Runtime.Host;
 internal sealed partial class ZLinkFrameworkRuntime
 {
     internal bool TryHandleBoundSessionReplacedNotification(
+        string receivingMeshName,
         RoutingId receivingNodeRid,
         RoutingId sourceNodeRid,
         ZLinkServiceWireCodec.BoundSessionReplacedRecord record
@@ -21,15 +22,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             return false;
 
         var state = _state;
-        var nodeRuntime = state is null
-            ? null
-            : AwaitStateLane(
-                state.RunStateAsync(() =>
-                    state.SpotNodes.Values.SingleOrDefault(node =>
-                        node.Node.RoutingId == receivingNodeRid
-                    )
-                )
-            );
+        var nodeRuntime = state?.FindSpotNodeByRoutingId(receivingMeshName, receivingNodeRid);
         if (nodeRuntime?.LocalSessionOwner is not { } sessionOwner)
         {
             Flow.TraceSessionBindingControlDrop(

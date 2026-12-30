@@ -222,10 +222,11 @@ export class ZLinkSpotActorMembership {
     insideJoin?: () => boolean
   ): Promise<void> {
     const entryNodeRid =
-      (meshName === undefined ? undefined : this.options.nodeRidProvider?.(meshName)) ??
-      this.options.entryNodeRidProvider?.() ??
-      this.options.entryNodeRid ??
-      this.options.nodeRid;
+      meshName !== undefined
+        ? this.options.nodeRidProvider?.(meshName)
+        : (this.options.entryNodeRidProvider?.() ??
+          this.options.entryNodeRid ??
+          this.options.nodeRid);
     if (entryNodeRid === undefined) {
       throw new ZLinkConfigurationException(
         'Spot actor leave requires an Entry Spot node routing id.'

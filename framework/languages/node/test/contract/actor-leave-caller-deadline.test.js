@@ -77,7 +77,8 @@ test('public Spot leave caller cancellation reacquires its turn while original E
   const activation = { serial, spot: {} };
   const membership = new ZLinkSpotActorMembership({
     resolveActivation: () => activation,
-    entryNodeRid: 'entry'
+    entryNodeRid: 'entry',
+    nodeRidProvider: () => 'entry'
   });
   const context = createSpotContext({
     meshName: 'mesh',

@@ -373,7 +373,7 @@ test('pre-cutover rollback restores the source queue and state before one-way Se
       }
     }),
     actorManager: () => undefined,
-    primaryMeshNode: () => ({
+    requireMeshNode: () => ({
       status: () => ({ routingId: 'source-node', lifecycleGeneration: 2n })
     }),
     async notifyEntrySpotActorLeft() {},
@@ -4352,7 +4352,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     actorManager: () => sourceActorManager,
     authorityStore: () => location,
     currentOwner: () => ({ ownerId: 'source-owner', leaseGeneration: 3n }),
-    primaryMeshNode: () => sourceNode,
+    requireMeshNode: () => sourceNode,
     routeTransport: {},
     notifyEntrySpotActorLeft: async () => {},
     locationLifecycle: () => undefined,

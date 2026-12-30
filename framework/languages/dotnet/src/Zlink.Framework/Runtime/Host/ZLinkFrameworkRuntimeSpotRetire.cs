@@ -10,6 +10,7 @@ namespace Zlink.Framework.Runtime.Host;
 internal sealed partial class ZLinkFrameworkRuntime
 {
     internal async ValueTask<ZLinkRelocationReplyAckState> RelayRelocationReplyAsync(
+        string meshName,
         RoutingId sourceNodeRid,
         ZLinkServiceWireCodec.ReplyRelayRecord relay,
         ZLinkServiceWireCodec.RequestSourceFence expectedSource,
@@ -17,7 +18,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken
     )
     {
-        var node = GetSpotNodeRuntime(relay.Coordinator.NodeRid);
+        var node = GetSpotNodeRuntime(meshName, relay.Coordinator.NodeRid);
         var messages = ZLinkRawRouterServicePort.CreateMessages(
             payload,
             static part => Message.From(part)
@@ -56,7 +57,7 @@ internal sealed partial class ZLinkFrameworkRuntime
     )
     {
         var targetRid = RoutingId.FromHex(request.TargetNodeRid);
-        var node = GetSpotNodeRuntime(targetRid);
+        var node = GetSpotNodeRuntime(request.MeshName, targetRid);
         var spotParticipant = envelope.Participants.Single(static participant =>
             participant.ObjectKind
                 is ZLinkPlacementObjectKind.UserSpot

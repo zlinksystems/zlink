@@ -126,7 +126,11 @@ internal sealed partial class ZLinkFrameworkRuntime
                 [reply.ToFrame(replay.Header)]
             );
             replyDeliveries.Add(
-                ScheduleRelocationReply(new(identity.AggregateId, writer, entry), relay)
+                ScheduleRelocationReply(
+                    targetAuthority.MeshName,
+                    new(identity.AggregateId, writer, entry),
+                    relay
+                )
             );
             return ValueTask.CompletedTask;
         }
@@ -243,6 +247,7 @@ internal sealed partial class ZLinkFrameworkRuntime
     }
 
     private Task ScheduleRelocationReply(
+        string meshName,
         ZLinkRelocationReplyRow result,
         ZLinkServiceWireCodec.ReplyRelayRecord relay
     )
@@ -256,7 +261,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             {
                 try
                 {
-                    await PublishAndDeliverRelocationReplyAsync(result, relay, token)
+                    await PublishAndDeliverRelocationReplyAsync(meshName, result, relay, token)
                         .ConfigureAwait(false);
                     completion.TrySetResult();
                 }
@@ -273,6 +278,7 @@ internal sealed partial class ZLinkFrameworkRuntime
     }
 
     private async ValueTask PublishAndDeliverRelocationReplyAsync(
+        string meshName,
         ZLinkRelocationReplyRow result,
         ZLinkServiceWireCodec.ReplyRelayRecord relay,
         CancellationToken cancellationToken
@@ -311,6 +317,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 if (pending is not { Entry.Delivery: ZLinkRelocationCompletionDelivery.Pending })
                     return;
                 var evidence = await TryDeliverStoredRelocationReplyAsync(
+                        meshName,
                         pending,
                         cancellationToken
                     )
@@ -336,6 +343,7 @@ internal sealed partial class ZLinkFrameworkRuntime
     }
 
     private async ValueTask<ZLinkRelocationCompletionDelivery> TryDeliverStoredRelocationReplyAsync(
+        string meshName,
         ZLinkRelocationReplyRow row,
         CancellationToken cancellationToken
     )
@@ -366,6 +374,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 return ZLinkRelocationCompletionDelivery.SourceLeaseExpired;
 
             var acknowledgement = await RelayRelocationReplyAsync(
+                    meshName,
                     sourceRid,
                     relay,
                     sourceFence,

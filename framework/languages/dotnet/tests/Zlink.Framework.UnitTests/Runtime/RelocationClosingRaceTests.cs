@@ -1183,6 +1183,7 @@ public sealed class RelocationClosingRaceTests
             await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
                 targetRuntime
                     .StageCanonicalInboundAsync(
+                        MeshName,
                         prepare,
                         rootEnvelope,
                         source.NodeRid,
@@ -1191,6 +1192,7 @@ public sealed class RelocationClosingRaceTests
                     .AsTask()
             );
             await targetRuntime.StageCanonicalInboundAsync(
+                MeshName,
                 prepare,
                 completeEnvelope,
                 source.NodeRid,
@@ -1209,6 +1211,7 @@ public sealed class RelocationClosingRaceTests
             registration
         );
         var context = await staging.ReadStageContextAsync(
+            MeshName,
             prepare,
             completeEnvelope,
             CancellationToken.None

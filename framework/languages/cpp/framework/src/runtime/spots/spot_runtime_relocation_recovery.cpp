@@ -447,7 +447,7 @@ task_t<void> spot_node_runtime_t::discard_actor_join_recovery_async (
         if (discarded) {
             const auto actor =
               actor_ref_access_t::make (node_rid_t::from_string (target.node_id), stable_type,
-                                        target.key, target.object_generation);
+                                        target.key, target.object_generation, target.mesh_name);
             auto terminal = fail_handoff_backlog (node, std::move (*discarded), &actor);
             detail::observe_task_completion (terminal, [] (const result_t<void> &) {});
         }
@@ -484,8 +484,9 @@ task_t<void> spot_node_runtime_t::retire_relocation_source_in (
     for (const auto &source : sources) {
         if (source.kind != runtime::stateful::object_kind_t::actor)
             continue;
-        auto actor = actor_ref_access_t::make (node_rid_t::from_string (source.node_id), {},
-                                               source.key, source.object_generation);
+        auto actor =
+          actor_ref_access_t::make (node_rid_t::from_string (source.node_id), {}, source.key,
+                                    source.object_generation, source.mesh_name);
         try {
             const auto released = co_await self._state->lane.run_task ([&self, &actor, source] {
                 const auto type = self._state->actor_types_by_id.find (source.key);
@@ -493,7 +494,7 @@ task_t<void> spot_node_runtime_t::retire_relocation_source_in (
                     return result_t<bool>::success (false);
                 actor =
                   actor_ref_access_t::make (node_rid_t::from_string (source.node_id), type->second,
-                                            source.key, source.object_generation);
+                                            source.key, source.object_generation, source.mesh_name);
                 return self.release_local_actor_on_lane (actor,
                                                          framework_error_kind_t::unavailable);
             });

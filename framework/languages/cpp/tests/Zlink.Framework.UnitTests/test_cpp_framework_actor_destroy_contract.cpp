@@ -1045,7 +1045,7 @@ TEST_F (ActorDestroyContract, RemoteDestroyOfAnotherGenerationIsInvalid)
     caller_t caller;
     ASSERT_NO_FATAL_FAILURE (start_unconnected_caller (caller));
     const auto other = fw::detail::actor_ref_access_t::make (
-      actor ().node_rid (), actor_type, actor_id, actor ().object_generation () + 1);
+      actor ().node_rid (), actor_type, actor_id, actor ().object_generation () + 1, {});
     expect_destroy_error (caller, other, fw::framework_error_kind_t::invalid_operation,
                           "ActorRef does not match the current actor incarnation");
     EXPECT_EQ (current_authority ().store_version, before_destroy.store_version);

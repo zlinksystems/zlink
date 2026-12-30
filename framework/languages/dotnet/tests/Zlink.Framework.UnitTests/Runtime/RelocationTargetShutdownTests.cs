@@ -470,7 +470,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             );
             settlement.HoldAbort = holdAbort;
             var admission = target
-                .Runtime.GetSpotNodeRuntime(target.LocalNodeRid)
+                .Runtime.GetSpotNodeRuntime(RelocationBehaviorHost.MeshName, target.LocalNodeRid)
                 .ActivationAdmission;
             if (verified || failRollback)
             {

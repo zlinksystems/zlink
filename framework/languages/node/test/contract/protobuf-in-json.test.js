@@ -972,7 +972,7 @@ test(
         routeRequestHandlers: requestHandlers,
         meshChannels: { work: { server: true, requestHandlers } }
       });
-      const endpoint = target.host.requirePrimaryMeshNode().status().localEndpoint;
+      const endpoint = target.host.requireMeshNode(undefined).status().localEndpoint;
       const { host, registration } = await start({
         router: {
           routingId: 'caller',
