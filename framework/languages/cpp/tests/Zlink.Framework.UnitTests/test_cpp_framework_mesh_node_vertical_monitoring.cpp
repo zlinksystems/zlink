@@ -96,6 +96,41 @@ static_assert (!exposes_endpoint<zlink::framework::mesh_peer_snapshot_t>);
 
 namespace framework_mesh_node_vertical_tests
 {
+void verify_location_polling_interval ()
+{
+    namespace fw = zlink::framework;
+    auto registration = make_node ("tcp://127.0.0.1:0", "observe-initial-weight");
+    registration->placement_weight = 100;
+    auto node = std::make_shared<fw::detail::mesh_node_runtime_t> (registration);
+    node->start ().result ().value ();
+    monitoring_mesh_store_t monitoring_store;
+    using access = fw::runtime::route_mesh_runtime_service_test_access_t;
+    fw::runtime::live_location_reader_t reader (monitoring_store);
+    constexpr auto interval = 700ms;
+    fw::runtime::route_mesh_runtime_service_t runtime ({node}, nullptr, &monitoring_store, {}, {},
+                                                       &reader, interval);
+    fw::runtime::route_mesh_runtime_service_t standalone ({node}, nullptr, &monitoring_store, {},
+                                                          {}, nullptr, interval);
+    for (auto *monitor : {&runtime, &standalone}) {
+        monitoring_store.lists = 0;
+        auto now = std::chrono::steady_clock::time_point{};
+        const auto refresh = [&] {
+            if (monitor == &runtime && now.time_since_epoch () % interval == 0ms)
+                reader.poll_mesh_sources ("vertical-mesh").result ().value ();
+            access::poll_descriptors (*monitor, "vertical-mesh", now);
+            assert (monitoring_store.lists == 1 + now.time_since_epoch () / interval);
+        };
+        refresh ();
+        access::pump_management ([&] { return now; }, refresh,
+                                 [&] (auto due) {
+                                     now = due;
+                                     return now.time_since_epoch () <= 2 * interval;
+                                 });
+        assert (monitoring_store.lists == 3);
+    }
+    node->stop ();
+}
+
 void verify_observation_starts_with_weight_changed_before_subscription ()
 {
     namespace fw = zlink::framework;
