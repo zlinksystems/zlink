@@ -3646,11 +3646,41 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         // A provider may throw cancellation before returning its stage.
         var read =
                 settleEndedSpotCreation(envelope.targetSpotId())
-                        .thenCompose(
-                                settled ->
-                                        store.read(
+                        .handle(
+                                (settled, failure) -> {
+                                    if (failure == null) {
+                                        return store.read(
                                                 key,
-                                                envelope.request() ? cancellation : () -> false))
+                                                envelope.request() ? cancellation : () -> false);
+                                    }
+                                    Throwable cause = unwrapCompletion(failure);
+                                    if (!(cause instanceof ZLinkFrameworkException framework)
+                                            || framework.kind()
+                                                    != ZLinkFrameworkErrorKind.UNAVAILABLE) {
+                                        return CompletableFuture
+                                                .<systems.zlink.framework.runtime.internal.locations
+                                                                .ZLinkAuthorityReadResult>
+                                                        failedFuture(cause);
+                                    }
+                                    return store.read(
+                                                    key,
+                                                    envelope.request() ? cancellation : () -> false)
+                                            .thenCompose(
+                                                    current ->
+                                                            current
+                                                                            instanceof
+                                                                            systems.zlink.framework
+                                                                                    .runtime
+                                                                                    .internal
+                                                                                    .locations
+                                                                                    .ZLinkAuthorityMissing
+                                                                    ? CompletableFuture
+                                                                            .completedFuture(
+                                                                                    current)
+                                                                    : CompletableFuture
+                                                                            .failedFuture(cause));
+                                })
+                        .thenCompose(stage -> stage)
                         .exceptionallyCompose(
                                 failure ->
                                         CompletableFuture.failedFuture(
@@ -7886,41 +7916,31 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         }
     }
 
-    CompletionStage<Void> detachInstanceSpotActivation(ZLinkInstanceSpotActivation activation) {
+    private CompletionStage<Void> retireInstanceSpotActivation(
+            ZLinkInstanceSpotActivation activation, boolean detachOnly) {
         if (instanceSpotActivations.remove(activation.context.spotId(), activation)) {
             recordInstanceCount(activation, -1);
             signalCountChanged();
         }
         activation.discardCloseCoordinator();
-        return activation
-                .context
-                .detachResourcesAsync()
-                .whenComplete(
-                        (ignored, failure) -> {
-                            ZLinkInternalMeshNode routeNode =
-                                    routeMeshNodesByName.get(activation.context.meshName());
-                            if (routeNode != null && activation.hasExpectedNodeGeneration()) {
-                                routeNode.forgetInstanceIntent(activation.authorityRouteFence());
-                            }
-                        });
+        CompletionStage<Void> closed =
+                detachOnly ? activation.detachResourcesAsync() : activation.closeResourcesAsync();
+        return closed.whenComplete(
+                (ignored, failure) -> {
+                    ZLinkInternalMeshNode routeNode =
+                            routeMeshNodesByName.get(activation.context.meshName());
+                    if (routeNode != null && activation.hasExpectedNodeGeneration()) {
+                        routeNode.forgetInstanceIntent(activation.authorityRouteFence());
+                    }
+                });
+    }
+
+    CompletionStage<Void> detachInstanceSpotActivation(ZLinkInstanceSpotActivation activation) {
+        return retireInstanceSpotActivation(activation, true);
     }
 
     CompletionStage<Void> discardInstanceSpotActivation(ZLinkInstanceSpotActivation activation) {
-        if (instanceSpotActivations.remove(activation.context.spotId(), activation)) {
-            recordInstanceCount(activation, -1);
-            signalCountChanged();
-        }
-        activation.discardCloseCoordinator();
-        return activation
-                .closeResourcesAsync()
-                .whenComplete(
-                        (ignored, failure) -> {
-                            ZLinkInternalMeshNode routeNode =
-                                    routeMeshNodesByName.get(activation.context.meshName());
-                            if (routeNode != null && activation.hasExpectedNodeGeneration()) {
-                                routeNode.forgetInstanceIntent(activation.authorityRouteFence());
-                            }
-                        });
+        return retireInstanceSpotActivation(activation, false);
     }
 
     private CompletionStage<Void> discardInstanceSpotActivation(

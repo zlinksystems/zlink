@@ -1603,17 +1603,25 @@ TEST_F (LocalPlacementOwner, ActorRecreationWaitsWhilePreparedDiscardIsHeld)
     }
     ASSERT_EQ (rt::execution_right_t::state_t::open, rt::lease_access::decide (runtime ()).state);
 
+    const auto admission_key = fw::detail::activation_admission_t::actor_key (created_actor);
     const auto before_instances = gate->instances.load ();
     auto recreated = std::async (
       std::launch::async, [this] { return create (caller (), object_t::actor, creation_timeout); });
-    // Confirm the recreation has claimed the Store reservation and remains blocked on the
-    // previous generation's discard slot without creating a new instance yet.
-    const auto reserve_deadline = std::chrono::steady_clock::now () + wait_budget;
-    while (!read (key) && std::chrono::steady_clock::now () < reserve_deadline)
+    // Confirm the recreation has entered target activation admission (immediately before
+    // await_local_discard) and remains blocked on the previous generation's discard slot without
+    // creating a new instance yet.
+    const auto admit_deadline = std::chrono::steady_clock::now () + wait_budget;
+    while (!node->activation_admission->holds (admission_key)
+           && recreated.wait_for (std::chrono::milliseconds (0)) != std::future_status::ready
+           && gate->instances.load () == before_instances
+           && std::chrono::steady_clock::now () < admit_deadline) {
         std::this_thread::yield ();
-    ASSERT_TRUE (read (key));
+    }
+    ASSERT_TRUE (node->activation_admission->holds (admission_key))
+      << "recreation did not hold target activation admission while previous discard was held";
     EXPECT_EQ (std::future_status::timeout, recreated.wait_for (std::chrono::milliseconds (100)));
     EXPECT_EQ (before_instances, gate->instances.load ());
+    EXPECT_TRUE (node->activation_admission->holds (admission_key));
 
     release->complete (fw::result_t<void>::success ());
     const auto next = recreated.get ();

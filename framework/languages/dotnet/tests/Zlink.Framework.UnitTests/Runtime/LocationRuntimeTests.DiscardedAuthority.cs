@@ -411,7 +411,7 @@ public sealed partial class LocationRuntimeTests
             Assert.True(shutdown.IsCancellationRequested);
             await node.ForceStopAsync(CancellationToken.None).AsTask().WaitAsync(timeout);
             Assert.False(discarding!.IsCompleted);
-            Assert.Same(queued, Assert.Single(node.Pump.RegisterSpot(spot.SpotId).Routes));
+            AssertDiscardRequestFramesReleased(queued);
             releaseIngress.TrySetResult();
             await ingress.WaitAsync(timeout);
             await localDiscard.WaitAsync(timeout);

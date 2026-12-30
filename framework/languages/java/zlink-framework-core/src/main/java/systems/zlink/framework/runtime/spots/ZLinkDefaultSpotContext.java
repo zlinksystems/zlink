@@ -791,7 +791,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
 
     CompletionStage<Void> closeResourcesAsync() {
         if (execution != null) execution.close();
-        return startTimerClosingAsync()
+        return closeTimerRegistrationsAsync()
                 .whenComplete(
                         (ignored, failure) -> {
                             try {

@@ -217,7 +217,7 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
     }
 
     CompletionStage<Void> closeTimersAsync() {
-        return startTimerClosingAsync();
+        return timers.closeAsync();
     }
 
     void closeHandlerInstances() {

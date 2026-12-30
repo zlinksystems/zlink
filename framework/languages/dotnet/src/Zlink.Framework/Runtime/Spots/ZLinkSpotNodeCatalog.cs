@@ -1486,9 +1486,9 @@ internal sealed class ZLinkSpotNodeCatalog(
             }
             else
             {
-                var nativeToDispose = Interlocked.Exchange(ref _createdNativeSpot, null);
-                if (nativeToDispose is not null)
-                    await nativeToDispose.DisposeAsync().ConfigureAwait(false);
+                // Activation factory startup already disposes nativeSpot on failure, and
+                // AttachNativeSpotAsync/DetachPending dispose it on discard.
+                Interlocked.Exchange(ref _createdNativeSpot, null);
             }
             _admission.Release();
             await _catalog.EndCreationAsync().ConfigureAwait(false);

@@ -1135,6 +1135,96 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     }
 
     /**
+     * Location runtime §5.1: recreating an Instance Spot with the same ID succeeds even while the
+     * discarded Instance Spot's timer handler is still blocked, and detaching cancels its idle
+     * check and marks activation resources closed.
+     */
+    @Test
+    void sameIdInstanceSpotRecreatesWhileTimerHandlerBlocksAndCancelsIdleCheck() throws Exception {
+        String instanceId = RetainedHost.INSTANCE;
+        var backing = RetainedHost.store();
+        try (var f = new RetainedHost("source", null, backing)) {
+            f.state.enableInstanceTimer = true;
+            var timerHandling = f.holdNext(f.state.timerHandling);
+            try {
+                f.create(instanceId);
+                var oldInstance = f.authorityOf(instanceId);
+                get(timerHandling.started());
+
+                // Schedule an idle check on the live Instance Spot activation so we can verify
+                // discard cancels it before signalling detach.
+                var spotRuntime = ZLinkFrameworkRuntimeTestAccess.spots(f.host);
+                var activationsField =
+                        spotRuntime.getClass().getDeclaredField("instanceSpotActivations");
+                activationsField.setAccessible(true);
+                var activations = (java.util.Map<?, ?>) activationsField.get(spotRuntime);
+                var oldActivation = activations.get(instanceId);
+                assertNotNull(oldActivation);
+                var startIdle =
+                        oldActivation
+                                .getClass()
+                                .getDeclaredMethod("startIdleEviction", Duration.class);
+                startIdle.setAccessible(true);
+                startIdle.invoke(oldActivation, Duration.ofMinutes(1));
+                var idleCheckField = oldActivation.getClass().getDeclaredField("idleCheck");
+                idleCheckField.setAccessible(true);
+                var scheduledIdle =
+                        (java.util.concurrent.ScheduledFuture<?>) idleCheckField.get(oldActivation);
+                assertNotNull(scheduledIdle);
+                assertFalse(scheduledIdle.isCancelled());
+
+                var ended = f.locations.currentOwnerToken();
+                f.endLease();
+                var withCleanup = f.locations.renewOwnerLeaseOnce().toCompletableFuture();
+                RetainedHost.awaitCondition(
+                        "no lease was taken after the lost one",
+                        () ->
+                                f.locations.isOwnerAdmissionOpen()
+                                        && !f.locations.currentOwnerToken().equals(ended));
+                RetainedHost.awaitCondition(
+                        "local discard did not detach while Instance Spot timer handler blocked",
+                        () -> f.locations.localGenerationCount() == 0);
+                assertFalse(withCleanup.isDone());
+                assertTrue(scheduledIdle.isCancelled());
+                assertNull(idleCheckField.get(oldActivation));
+                var resourcesClosedField =
+                        oldActivation.getClass().getDeclaredField("resourcesClosed");
+                resourcesClosedField.setAccessible(true);
+                assertTrue(resourcesClosedField.getBoolean(oldActivation));
+
+                if (get(f.provider.read(RetainedHost.key(instanceId), () -> false))
+                        instanceof ZLinkAuthoritySnapshot snapshot) {
+                    assertTrue(
+                            get(
+                                    f.provider.cleanupDiscarded(
+                                            RetainedHost.key(instanceId),
+                                            snapshot,
+                                            f.locations.currentOwnerToken(),
+                                            () -> false)),
+                            () -> f.describe(instanceId));
+                }
+                assertEquals(
+                        1,
+                        get(f.start(instanceId, CompletableFuture.completedFuture(null)))
+                                .handled());
+                assertTrue(
+                        f.authorityOf(instanceId).objectGeneration()
+                                > oldInstance.objectGeneration());
+                assertFalse(withCleanup.isDone());
+
+                timerHandling.release().complete(null);
+                assertTrue(get(withCleanup), f.locations::lastError);
+                assertEquals(
+                        2,
+                        get(f.start(instanceId, CompletableFuture.completedFuture(null)))
+                                .handled());
+            } finally {
+                timerHandling.release().complete(null);
+            }
+        }
+    }
+
+    /**
      * A Join already in flight on a User Spot's lane that commits after the initial member discard
      * pass must still be discarded by the post-drain discardLocalMembers pass.
      */
@@ -2461,6 +2551,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         final java.util.concurrent.atomic.AtomicReference<HeldAnswer> timerHandling =
                 new java.util.concurrent.atomic.AtomicReference<>();
         volatile boolean enableRoomTimer;
+        volatile boolean enableInstanceTimer;
         final java.util.concurrent.atomic.AtomicReference<HeldAnswer> joining =
                 new java.util.concurrent.atomic.AtomicReference<>();
         final AtomicInteger roomFactories = new AtomicInteger();
@@ -2686,7 +2777,22 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
         @Override
         public CompletionStage<Void> onInitialize() {
+            if (state.enableInstanceTimer) {
+                return context.addTimer(
+                                "instance-tick",
+                                Duration.ofMillis(10),
+                                RetainedInstanceTick.class,
+                                new ZLinkTimerOptions(
+                                        ZLinkTimerOverrunPolicy.SKIP_LATE_TICKS, 1, false))
+                        .thenCompose(ignored -> state.initialize());
+            }
             return state.initialize();
+        }
+    }
+
+    public static final class RetainedInstanceTick {
+        public CompletionStage<Void> handle(RetainedInstance spot, ZLinkTimerTick tick) {
+            return RetainedState.step(spot.state.timerHandling);
         }
     }
 
