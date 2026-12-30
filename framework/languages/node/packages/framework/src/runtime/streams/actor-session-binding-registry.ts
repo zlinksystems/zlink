@@ -69,6 +69,7 @@ export interface ZLinkActorSessionRoute<
   sealId?: string;
   sessionRelocationResult?: SessionRelocationResult;
   authorityFence?: ZLinkActorSessionAuthorityFence;
+  closingAfterSealTimeout?: boolean;
 }
 
 export interface ZLinkActorSessionRelocationClaim {
@@ -230,8 +231,18 @@ export class ZLinkActorSessionBindingRegistry<
     sessionIdentity?: RoutingId,
     commitActor?: () => void
   ): void {
+    for (const candidate of this.routes.values()) {
+      if (candidate.context === context && candidate.closingAfterSealTimeout === true) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          `Session is closed while installing an Actor binding for '${actor.actorId}'.`
+        );
+      }
+    }
     const current = this.routes.get(actor.actorId);
-    if (current !== previous) {
+    const effectivePrevious =
+      previous === undefined && current?.closingAfterSealTimeout === true ? current : previous;
+    if (current !== effectivePrevious) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.ActorSessionNotBound,
         `Actor '${actor.actorId}' session binding changed before route commit.`,
@@ -241,15 +252,15 @@ export class ZLinkActorSessionBindingRegistry<
 
     const currentSessionIdentity = sessionIdentity ?? sessionIdentityFromContext(context);
     const sameBinding =
-      previous !== undefined &&
-      previous.bindingToken === bindingToken &&
-      (previous.context === context ||
-        (previous.sessionIdentity !== undefined &&
+      effectivePrevious !== undefined &&
+      effectivePrevious.bindingToken === bindingToken &&
+      (effectivePrevious.context === context ||
+        (effectivePrevious.sessionIdentity !== undefined &&
           currentSessionIdentity !== undefined &&
-          routingIdsEqual(previous.sessionIdentity, currentSessionIdentity)));
+          routingIdsEqual(effectivePrevious.sessionIdentity, currentSessionIdentity)));
     const controls = context.actorSlotControls;
     const actorSlot = sameBinding
-      ? previous.actorSlot
+      ? effectivePrevious.actorSlot
       : controls === undefined
         ? undefined
         : this.issueActorSlot(context);
@@ -262,15 +273,17 @@ export class ZLinkActorSessionBindingRegistry<
       actorSlot,
       actorSlot === undefined ? undefined : generation
     );
-    let slotAnnouncement = sameBinding ? previous.slotAnnouncement : undefined;
+    let slotAnnouncement = sameBinding ? effectivePrevious.slotAnnouncement : undefined;
 
     try {
-      if (previous !== undefined && !sameBinding) {
+      if (effectivePrevious !== undefined && !sameBinding) {
         const unbound = this.unbindCore(
           actor.actorId,
-          previous.context,
-          previous.bindingToken,
-          ZLinkActorSessionBindingTermination.BindingEnd
+          effectivePrevious.context,
+          effectivePrevious.bindingToken,
+          effectivePrevious.closingAfterSealTimeout === true
+            ? ZLinkActorSessionBindingTermination.PhysicalDisconnect
+            : ZLinkActorSessionBindingTermination.BindingEnd
         );
         void unbound?.catch((error) =>
           this.errorSink?.()?.reportRuntimeTaskException('retired session actor unbound', error)
@@ -419,11 +432,34 @@ export class ZLinkActorSessionBindingRegistry<
   }
 
   private findCore(actorId: string): TActor | undefined {
-    return this.routes.get(actorId)?.actor;
+    return this.openRouteCore(actorId)?.actor;
   }
 
   async route(actorId: string): Promise<ZLinkActorSessionRoute<TContext, TActor> | undefined> {
     return await this.lane.run(() => this.routeCore(actorId));
+  }
+
+  /** Selects the exact physical route even while closing after a seal timeout (§8.1). */
+  async routeForPhysicalDisconnect(
+    actorId: string
+  ): Promise<ZLinkActorSessionRoute<TContext, TActor> | undefined> {
+    return await this.lane.run(() => this.routes.get(actorId));
+  }
+
+  /** Selects the exact binding for physical Session close after relocation failure (§8.1). */
+  async routeForSessionClose(
+    actorId: string,
+    sessionRid: RoutingId,
+    bindingGeneration?: bigint
+  ): Promise<ZLinkActorSessionRoute<TContext, TActor> | undefined> {
+    return await this.lane.run(() => {
+      const route = this.routes.get(actorId);
+      const generation = route?.actor.ref.bindingGeneration;
+      return routingIdsEqual(route?.sessionIdentity, sessionRid) &&
+        (bindingGeneration === undefined || generation === bindingGeneration)
+        ? route
+        : undefined;
+    });
   }
 
   async submitReply<T>(
@@ -432,11 +468,19 @@ export class ZLinkActorSessionBindingRegistry<
     submit: (header: ZLinkStreamFrameHeader) => Promise<T>
   ): Promise<T> {
     const { submission } = await this.lane.run(() => {
-      const current =
-        header.actorSlot === undefined ||
-        [...this.routes.values()].some(
-          (route) => route.context === context && route.actorSlot === header.actorSlot
-        );
+      let current = header.actorSlot === undefined;
+      if (!current) {
+        for (const route of this.routes.values()) {
+          if (
+            route.closingAfterSealTimeout !== true &&
+            route.context === context &&
+            route.actorSlot === header.actorSlot
+          ) {
+            current = true;
+            break;
+          }
+        }
+      }
       return {
         submission: submit(
           current
@@ -484,8 +528,13 @@ export class ZLinkActorSessionBindingRegistry<
     });
   }
 
+  private openRouteCore(actorId: string): ZLinkActorSessionRoute<TContext, TActor> | undefined {
+    const route = this.routes.get(actorId);
+    return route?.closingAfterSealTimeout === true ? undefined : route;
+  }
+
   private routeCore(actorId: string): ZLinkActorSessionRoute<TContext, TActor> | undefined {
-    return this.routes.get(actorId);
+    return this.openRouteCore(actorId);
   }
 
   async capturePendingReplyClaim(
@@ -503,7 +552,7 @@ export class ZLinkActorSessionBindingRegistry<
     actor: ZLinkActorSessionBindingActor,
     bindingToken: string
   ): { readonly context: TContext } | undefined {
-    const route = this.routes.get(actorId);
+    const route = this.openRouteCore(actorId);
     if (route === undefined || route.actor !== actor || route.bindingToken !== bindingToken) {
       return undefined;
     }
@@ -606,7 +655,7 @@ export class ZLinkActorSessionBindingRegistry<
   }
 
   private requireRouteCore(actorId: string): ZLinkActorSessionRoute<TContext, TActor> {
-    const route = this.routes.get(actorId);
+    const route = this.openRouteCore(actorId);
     if (route !== undefined) {
       return route;
     }
@@ -899,7 +948,12 @@ export class ZLinkActorSessionBindingRegistry<
     // A closed transport cannot participate in a new relocation while §7
     // retains its binding for a pending disconnect callback.
     const current = this.routes.get(actorId);
-    const route = current?.context.transportClosed === true ? undefined : current;
+    const route =
+      current === undefined ||
+      current.context.transportClosed === true ||
+      current.closingAfterSealTimeout === true
+        ? undefined
+        : current;
     const bindingResult = route?.sessionRelocationResult;
     const recorded =
       this.absentSessionRelocationResults.get(key)?.result ??
@@ -1232,9 +1286,25 @@ export class ZLinkActorSessionBindingRegistry<
   }
 
   private clearRelocationCore(actorId: string, error: unknown, sealId?: string): void {
-    const result = this.routes.get(actorId)?.sessionRelocationResult;
+    const route = this.routes.get(actorId);
+    const result = route?.sessionRelocationResult;
     if (sealId !== undefined && (result?.key !== sealId || result.seal?.phase === 'terminal'))
       return;
+    const isSealTimeout =
+      sealId !== undefined &&
+      error instanceof ZLinkFrameworkException &&
+      error.kind === ZLinkFrameworkErrorKind.DeadlineExceeded;
+    if (isSealTimeout && route !== undefined) {
+      for (const candidate of this.routes.values()) {
+        if (candidate.context === route.context) {
+          candidate.closingAfterSealTimeout = true;
+          if (candidate.actor.actorId !== actorId) {
+            candidate.sealId = undefined;
+            this.rejectSealWaiters(candidate.actor.actorId, error, 'target_closed');
+          }
+        }
+      }
+    }
     const queue = this.relocations.get(actorId);
     if (queue === undefined) return;
     this.rejectSealWaiters(

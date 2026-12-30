@@ -391,11 +391,17 @@ public final class ZLinkStreamBindingIndex {
         }
 
         public CompletionStage<Void> retireAll() {
+            retired = true;
             return update(
                     () -> {
                         retired = true;
                         for (var attempt : List.copyOf(prepared)) attempt.discard();
-                        actorIds.forEach(byActor::remove);
+                        for (String actorId : actorIds) {
+                            Binding current = byActor.get(actorId);
+                            if (current != null && current.session() == this) {
+                                byActor.remove(actorId);
+                            }
+                        }
                         actorIds.clear();
                         superseded.remove(owner);
                     });
@@ -424,6 +430,7 @@ public final class ZLinkStreamBindingIndex {
             String actorId, long objectGeneration, long bindingGeneration, SessionRoutes session) {
         Binding current = byActor.get(actorId);
         if (current != null
+                && !current.session().retired
                 && current.actorSlot() != 0
                 && current.objectGeneration() == objectGeneration
                 && current.bindingGeneration() == bindingGeneration
@@ -434,6 +441,7 @@ public final class ZLinkStreamBindingIndex {
         if (bucket == null) return null;
         Attempt attempt = bucket.get(bindingGeneration);
         return attempt != null
+                        && !attempt.session.retired
                         && attempt.identity.objectGeneration() == objectGeneration
                         && (session == null || attempt.session == session)
                 ? attempt
