@@ -11,7 +11,7 @@ const schedulers = new WeakMap<ZLinkTimerClock, SpotTimerScheduler>();
 
 export function schedulerFor(clock: ZLinkTimerClock): SpotTimerScheduler {
   let scheduler = schedulers.get(clock);
-  if (!scheduler) {
+  if (scheduler === undefined) {
     scheduler = new SpotTimerScheduler(clock);
     schedulers.set(clock, scheduler);
   }
@@ -52,10 +52,10 @@ class SpotTimerScheduler {
   }
 
   private arm(): void {
-    const next = this.heap[0];
-    if (this.alarm && next && this.alarm.due === next.due) return;
+    const next = this.heap.at(0);
+    if (this.alarm !== undefined && next !== undefined && this.alarm.due === next.due) return;
     const previous = this.alarm;
-    if (next) {
+    if (next !== undefined) {
       const alarm = { due: next.due, handle: undefined as unknown };
       alarm.handle = this.clock.setTimeout(
         () => {
@@ -64,7 +64,7 @@ class SpotTimerScheduler {
           const now = this.clock.now();
           const limit = this.sequence;
           try {
-            while (this.heap.length && this.heap[0].due <= now && this.heap[0].sequence < limit) {
+            while (this.heap.length > 0 && this.heap[0].due <= now && this.heap[0].sequence < limit) {
               const entry = this.heap[0];
               this.remove(entry);
               entry.fire();
@@ -79,7 +79,7 @@ class SpotTimerScheduler {
     } else {
       this.alarm = undefined;
     }
-    if (previous) this.clock.clearTimeout(previous.handle);
+    if (previous !== undefined) this.clock.clearTimeout(previous.handle);
   }
 
   private remove(entry: Entry): void {

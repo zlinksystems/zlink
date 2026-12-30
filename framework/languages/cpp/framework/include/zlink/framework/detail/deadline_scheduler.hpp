@@ -74,9 +74,9 @@ class deadline_scheduler_t
             std::lock_guard lock (_mutex);
             if (state->cancelled.exchange (true, std::memory_order_acq_rel))
                 return;
-            if (++_retired >= 64 && _retired >= _deadlines.size () / 2) {
+            if (++retired_count () >= 64 && retired_count () >= _deadlines.size () / 2) {
                 _deadlines.compact ();
-                _retired = 0;
+                retired_count () = 0;
             }
         }
         _changed.notify_one ();
@@ -125,7 +125,7 @@ class deadline_scheduler_t
             while (!_deadlines.empty ()
                    && _deadlines.top ().state->cancelled.load (std::memory_order_acquire)) {
                 if (_deadlines.top ().retired_periodic ())
-                    --_retired;
+                    --retired_count ();
                 _deadlines.pop ();
             }
             if (_deadlines.empty ()) {
@@ -148,7 +148,7 @@ class deadline_scheduler_t
             auto deadline = std::move (const_cast<deadline_t &> (_deadlines.top ()));
             _deadlines.pop ();
             if (deadline.retired_periodic ())
-                --_retired;
+                --retired_count ();
             if (deadline.state->cancelled.exchange (true, std::memory_order_acq_rel))
                 continue;
             lock.unlock ();
@@ -171,7 +171,7 @@ class deadline_scheduler_t
     deadline_queue_t _deadlines;
     // The process singleton owns the count under _mutex. The inline worker
     // contract keeps the layout of the scheduler and its deadline tokens.
-    static inline std::size_t _retired = 0;
+    static std::size_t &retired_count () noexcept;
     std::uint64_t _next_sequence = 1;
     std::jthread _worker;
 };

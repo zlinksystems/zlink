@@ -573,10 +573,38 @@ test('Spot timer §4 shared deadline order', async () => {
   await settle();
   assert.deepEqual(deliveries, ['first', 'second']);
   await Promise.all([first.cancel(), second.cancel()]);
-  clock.advance(longPeriod - 100);
+  assert.equal(clock.elapsed, 100);
   clock.fireNext();
   await settle();
   assert.deepEqual(deliveries, ['first', 'second', 'last']);
   await last.cancel();
   assert.equal(clock.live, 0);
+});
+
+test('Spot timer §4 shared deadline segments', (t) => {
+  const {
+    scheduleDeadline
+  } = require('../../packages/framework/dist/runtime/execution/deadline-timer');
+  const {
+    schedulerFor
+  } = require('../../packages/framework/dist/runtime/spots/spot-timer-scheduler');
+  const clock = createClock(0, SOURCE_UNIX_ORIGIN);
+  t.mock.method(globalThis, 'setTimeout', clock.setTimeout);
+  t.mock.method(globalThis, 'clearTimeout', clock.clearTimeout);
+  t.mock.method(performance, 'now', clock.now);
+  const scheduler = schedulerFor({
+    now: clock.now,
+    setTimeout: scheduleDeadline,
+    clearTimeout: (alarm) => alarm.cancel()
+  });
+  const fired = [];
+  scheduler.schedule(() => fired.push('long'), 2_147_483_748);
+  scheduler.schedule(() => fired.push('short'), 10);
+  clock.fireNext();
+  assert.deepEqual(fired, ['short']);
+  clock.fireNext();
+  assert.equal(clock.elapsed, 2_147_483_657);
+  assert.deepEqual(fired, ['short']);
+  clock.fireNext();
+  assert.deepEqual(fired, ['short', 'long']);
 });
