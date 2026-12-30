@@ -409,7 +409,7 @@ public sealed class DiscardedActorJoinCompletionTests
                     spotOptions.OwnerLeaseTtl = TimeSpan.FromMinutes(10);
                     spotOptions.OwnerLeaseRenewInterval = TimeSpan.FromMinutes(3);
                     spotOptions.OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(1);
-                    spotOptions.OwnerIsolationTimeout = TimeSpan.FromMinutes(10);
+                    spotOptions.OwnerIsolationTimeout = TimeSpan.FromMinutes(20);
                     var objects = o.AddRouteMesh(Mesh)
                         .Listen("tcp://127.0.0.1:0")
                         .Objects()
