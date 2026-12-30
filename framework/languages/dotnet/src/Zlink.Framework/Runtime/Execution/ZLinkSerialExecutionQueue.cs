@@ -1491,8 +1491,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         if (
             _drainScheduled != 0
             || (
-                PoolFailure is null
-                && !HasRunnableApplicationUnderLock()
+                !HasRunnableApplicationUnderLock()
                 && _activeLifecycle?.ReadyContinuation is null
                 && !HasRunnableLifecycle()
             )
@@ -1606,64 +1605,12 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 created = ZLinkProcessExecutionPool.CreateApplicationSource(
                     _ => RunScheduledDrain(created!),
                     error => _errorSink.ReportRuntimeTaskException("serial-queue-drain", error),
-                    maximumConcurrentTurns: ZLinkProcessExecutionPool.ApplicationWorkerCount,
-                    onPoolFailure: ScheduleFailedDrain
+                    maximumConcurrentTurns: ZLinkProcessExecutionPool.ApplicationWorkerCount
                 );
                 _drainSource = created;
             }
             source = _drainSource;
-            if (source.Signal() is not null)
-                ScheduleFailedDrain(source);
-        }
-    }
-
-    private Exception? PoolFailure => (_sharedOwner ?? this)._drainSource?.PoolFailure;
-
-    private void ScheduleFailedDrain(ZLinkProcessExecutionPool.ApplicationSource source)
-    {
-        // An idle gate has no consumer reservation. The next publication will
-        // acquire it and encounter the failed source when signalling.
-        if (_sharedOwner is null)
-        {
-            lock (_admissionGate)
-            {
-                if (!ReferenceEquals(source, _drainSource))
-                    return;
-                if (_drainScheduled == 0 && ReserveDrainUnderLock() is null)
-                    return;
-            }
-        }
-        else if (Volatile.Read(ref _drainScheduled) == SharedGateIdle)
-            return;
-        if (Interlocked.Exchange(ref _failureScheduled, 1) == 0)
-            ThreadPool.UnsafeQueueUserWorkItem(
-                static state => _ = state.Queue.ContinueDrainAsync(state.Source),
-                (Queue: this, Source: source),
-                false
-            );
-    }
-
-    private int _failureScheduled;
-
-    private async Task ContinueDrainAsync(ZLinkProcessExecutionPool.ApplicationSource source)
-    {
-        await source.Completion.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        lock (_admissionGate)
-        {
-            Volatile.Write(ref _failureScheduled, 0);
-            if (!ReferenceEquals(source, _drainSource) || _drainScheduled == 0)
-                return;
-        }
-        try
-        {
-            if (ReferenceEquals(this, _sharedOwner))
-                await DrainSharedAsync(CancellationToken.None).ConfigureAwait(false);
-            else
-                await DrainAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (Exception error)
-        {
-            _errorSink.ReportRuntimeTaskException("serial-queue-drain", error);
+            source.Signal();
         }
     }
 
@@ -1720,8 +1667,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         if (_readyItem is not { Next: null } ready)
             return;
         if (
-            PoolFailure is not null && (_applicationQueue.Count > 0 || _lifecycleQueue.Count > 0)
-            || HasRunnableApplicationUnderLock()
+            HasRunnableApplicationUnderLock()
             || _activeLifecycle?.ReadyContinuation is not null
             || HasRunnableLifecycle()
         )
@@ -1763,8 +1709,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 var result = await item.InvokeAsync(
                         mailbox._reportHandlerException,
                         mailbox.GetExecutionToken(item),
-                        turn,
-                        PoolFailure
+                        turn
                     )
                     .ConfigureAwait(false);
                 if (result == ZLinkSerialWorkItemResult.Paused)
@@ -1912,8 +1857,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 var result = await item.InvokeAsync(
                         _reportHandlerException,
                         GetExecutionToken(item),
-                        turn,
-                        PoolFailure
+                        turn
                     )
                     .ConfigureAwait(false);
                 if (result == ZLinkSerialWorkItemResult.Paused)
@@ -1958,8 +1902,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     private bool TryTakeNextCore(out ZLinkSerialWorkItem item, out ulong claimGeneration)
     {
         claimGeneration = 0;
-        if (PoolFailure is not null && (_sealRequest is not null || _relocation is not null))
-            CloseOnGate();
         if (_sealRequest is not null)
         {
             if (_acceptedOperations == 0)
@@ -2197,8 +2139,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         var held = false;
         foreach (var item in _lifecycleQueue)
         {
-            if (PoolFailure is not null)
-                return item;
             var status = item.ExecutionStatus;
             if (ZLinkObjectExecution.IsHeld(status, GetExecutionToken(item)))
                 held = true;
@@ -2264,11 +2204,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         if (_applicationQueue.Head is not { } head)
             return null;
 
-        if (!continuationOnly && PoolFailure is not null)
-        {
-            headRunnable = true;
-            return head;
-        }
         var applicationAvailable = _sharedOwner is null || _readyItem is null || _active is null;
         // Read the head only when a candidate needs it, preserving short-circuit guards.
         // Reuse that value so a later publication cannot pass a rejected head.

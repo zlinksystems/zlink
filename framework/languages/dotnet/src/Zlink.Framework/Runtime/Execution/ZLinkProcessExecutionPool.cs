@@ -209,10 +209,7 @@ internal sealed class ZLinkProcessExecutionPool
         }
         _sources.Clear();
         foreach (var application in _applications)
-            if (application.FailUnderLock())
-                continuations.Add(
-                    (static state => ((ApplicationSource)state!).NotifyPoolFailure(), application)
-                );
+            application.FailUnderLock();
         _registrations.Clear();
         _dirty.Clear();
         _resuming.Clear();
@@ -296,8 +293,7 @@ internal sealed class ZLinkProcessExecutionPool
         int maximumConcurrentTurns = 1,
         Func<bool>? hasMoreWork = null,
         IZLinkRuntimeFailureReporter? owner = null,
-        string? name = null,
-        Action<ApplicationSource>? onPoolFailure = null
+        string? name = null
     )
     {
         var pool = Acquire(factory);
@@ -310,8 +306,7 @@ internal sealed class ZLinkProcessExecutionPool
                 maximumConcurrentTurns,
                 hasMoreWork,
                 owner,
-                name,
-                onPoolFailure
+                name
             );
             pool._applications.Add(source);
             if (pool._failure is not null)
@@ -1227,8 +1222,7 @@ internal sealed class ZLinkProcessExecutionPool
         int maximumConcurrentTurns,
         Func<bool>? hasMoreWork = null,
         IZLinkRuntimeFailureReporter? owner = null,
-        string? name = null,
-        Action<ApplicationSource>? onPoolFailure = null
+        string? name = null
     ) : IAsyncDisposable
     {
 #if DEBUG
@@ -1266,32 +1260,26 @@ internal sealed class ZLinkProcessExecutionPool
             }
         }
 
-        internal bool FailUnderLock()
+        internal void FailUnderLock()
         {
             _closing = true;
             if (ReadyEntry.List is not null)
                 pool._ready.Remove(ReadyEntry);
             CompleteDrainedUnderLock();
-            return onPoolFailure is not null;
         }
 
-        internal void NotifyPoolFailure() => onPoolFailure?.Invoke(this);
-
-        internal Exception? PoolFailure => Volatile.Read(ref pool._failure);
-
-        internal Exception? Signal()
+        internal void Signal()
         {
             lock (pool._gate)
             {
                 if (_closing)
-                    return pool._failure;
+                    return;
                 if (ReadyEntry.List is not null)
-                    return null;
+                    return;
                 _pendingSignals = 1;
                 ReadyEntry.Value = this;
                 pool._ready.AddLast(ReadyEntry);
                 pool.DispatchApplicationsUnderLock();
-                return null;
             }
         }
 
