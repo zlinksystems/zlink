@@ -430,11 +430,8 @@ export class ZLinkActorTransferRuntime {
     submitMailbox: (operation: () => Promise<void>) => Promise<void>
   ): Promise<void> {
     const canDeliver = (): boolean => {
-      if (
-        actor.context instanceof DefaultZLinkActorContext &&
-        !actor.context.canDeliverJoinCompletion(actor)
-      ) {
-        return false;
+      if (actor.context instanceof DefaultZLinkActorContext) {
+        return actor.context.canDeliverJoinCompletion(actor);
       }
       const liveState = this.options.actorManager()?.getState(actor.context.actorId);
       return liveState === undefined || liveState.canDeliverJoinCompletion(actor);
