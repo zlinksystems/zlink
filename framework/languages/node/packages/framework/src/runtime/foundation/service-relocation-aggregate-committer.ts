@@ -12,6 +12,7 @@ import type {
 import type { ZLinkObjectCreationStore } from '../locations/internal-store-contracts';
 import { compareInventoryAuthorityKeys } from '../locations/aggregate-inventory-store';
 import { selectRelocationRepresentativeAuthorityKey } from '../locations/authority-key-codec';
+import { preparedTargetAuthorityOwnerGenerations } from '../locations/location-store-repository';
 import type { ServiceRelocationEnvelope } from './service-relocation-runtime';
 
 export interface ServiceRelocationAggregateParticipantPlan {
@@ -36,6 +37,7 @@ export interface ServiceRelocationAggregatePlan {
 export interface ServicePreparedRelocationAggregate {
   readonly fence: ZLinkAggregateFence;
   readonly plan: ServiceRelocationAggregatePlan;
+  readonly plannedTargetAuthorityOwnerGenerations?: ReadonlyMap<string, bigint>;
 }
 
 type AggregateStore = Pick<ZLinkObjectCreationStore, 'prepareAggregate' | 'abortAggregate'>;
@@ -75,7 +77,11 @@ export class ServiceRelocationAggregateCommitter {
     ) {
       throw new Error('Location Store returned a different relocation aggregate fence.');
     }
-    return { fence: result.fence, plan };
+    return {
+      fence: result.fence,
+      plan,
+      plannedTargetAuthorityOwnerGenerations: preparedTargetAuthorityOwnerGenerations(result)
+    };
   }
 
   async abort(prepared: ServicePreparedRelocationAggregate, signal?: AbortSignal): Promise<void> {

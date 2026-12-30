@@ -6893,7 +6893,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     let committed = 0;
     const actor = 'actor' in prepared ? prepared.actor : undefined;
     const plannedOwnerGenerations =
-      'fence' in prepared ? preparedTargetAuthorityOwnerGenerations(prepared.fence) : undefined;
+      'plannedTargetAuthorityOwnerGenerations' in prepared &&
+      prepared.plannedTargetAuthorityOwnerGenerations !== undefined
+        ? prepared.plannedTargetAuthorityOwnerGenerations
+        : 'fence' in prepared
+          ? preparedTargetAuthorityOwnerGenerations(prepared.fence)
+          : undefined;
     const participants = 'actor' in prepared ? [prepared.actor] : prepared.plan.participants;
     for (const participant of participants) {
       let current: ZLinkAuthorityReadResult;

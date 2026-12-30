@@ -1328,9 +1328,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     }
 
     private bool IsStageActiveForAdoption(ZLinkAggregateFence fence, TargetStage stage) =>
-        _staged.TryGetValue(fence, out var current)
-        && ReferenceEquals(current, stage)
-        && stage.AbortState == TargetStageAbortState.Staged;
+        stage.IsActiveForAdoption(_staged, fence);
 
     private bool IsStageOwnerLeaseValid(TargetStage stage) =>
         runtime.LocationLifecycle?.IsOwnerLeaseValid(stage.TargetOwner) == true;
@@ -3422,6 +3420,18 @@ internal sealed record TargetStage(
         get => AwaitStateLane(_lane.RunAsync(() => (TargetStageAbortState)_abortState));
         set => AwaitStateLane(_lane.RunAsync(() => _abortState = (int)value));
     }
+
+    internal bool IsActiveForAdoption(
+        ConcurrentDictionary<ZLinkAggregateFence, ITargetStageEntry> staged,
+        ZLinkAggregateFence fence
+    ) =>
+        AwaitStateLane(
+            _lane.RunAsync(() =>
+                (TargetStageAbortState)_abortState == TargetStageAbortState.Staged
+                && staged.TryGetValue(fence, out var current)
+                && ReferenceEquals(current, this)
+            )
+        );
 
     internal ulong TargetActorAuthorityOwnerGeneration(string actorId) =>
         TargetActorAuthorityOwnerGeneration(ZLinkActorId.FromBoundary(actorId, nameof(actorId)));

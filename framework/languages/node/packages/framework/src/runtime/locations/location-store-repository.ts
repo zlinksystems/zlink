@@ -1498,8 +1498,13 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           signal
         );
         if (reserved.kind === 'applied') {
-          recordPreparedTargetAuthorityOwnerGenerations(fence, targetAuthorityOwnerGenerations);
-          return { kind: 'prepared', fence };
+          const preparedResult: ZLinkAggregatePrepareResult = { kind: 'prepared', fence };
+          recordPreparedTargetAuthorityOwnerGenerations(
+            preparedResult,
+            fence,
+            targetAuthorityOwnerGenerations
+          );
+          return preparedResult;
         }
 
         capacityConflict = true;
@@ -4923,34 +4928,24 @@ function decodeAggregateRecord(bytes: Uint8Array, fence: ZLinkAggregateFence): A
   return record;
 }
 
-const MAX_PREPARED_TARGET_GENERATIONS = 4096;
-const preparedTargetAuthorityOwnerGenerationsByFence = new Map<
-  string,
+const preparedTargetAuthorityOwnerGenerationsByObject = new WeakMap<
+  object,
   ReadonlyMap<string, bigint>
 >();
 
-function aggregateFenceLookupKey(fence: ZLinkAggregateFence): string {
-  return `${fence.aggregateId.value}:${fence.aggregateGeneration.toString()}`;
-}
-
 function recordPreparedTargetAuthorityOwnerGenerations(
+  result: object,
   fence: ZLinkAggregateFence,
   generations: ReadonlyMap<string, bigint>
 ): void {
-  const key = aggregateFenceLookupKey(fence);
-  preparedTargetAuthorityOwnerGenerationsByFence.delete(key);
-  preparedTargetAuthorityOwnerGenerationsByFence.set(key, generations);
-  while (preparedTargetAuthorityOwnerGenerationsByFence.size > MAX_PREPARED_TARGET_GENERATIONS) {
-    const oldest = preparedTargetAuthorityOwnerGenerationsByFence.keys().next().value;
-    if (oldest === undefined) break;
-    preparedTargetAuthorityOwnerGenerationsByFence.delete(oldest);
-  }
+  preparedTargetAuthorityOwnerGenerationsByObject.set(result, generations);
+  preparedTargetAuthorityOwnerGenerationsByObject.set(fence, generations);
 }
 
 export function preparedTargetAuthorityOwnerGenerations(
-  fence: ZLinkAggregateFence
+  target: object
 ): ReadonlyMap<string, bigint> | undefined {
-  return preparedTargetAuthorityOwnerGenerationsByFence.get(aggregateFenceLookupKey(fence));
+  return preparedTargetAuthorityOwnerGenerationsByObject.get(target);
 }
 
 function sameAggregateMarkerEntry(

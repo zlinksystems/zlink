@@ -79,6 +79,7 @@ async function prepareRelocation(store, sourceOwner, targetOwner, requestCount =
   assert.equal(before.ownerId, sourceOwner.ownerId);
   assert.equal(before.relocation.phase, 'prepared');
   return {
+    prepared,
     request,
     store,
     representativeAuthorityKey: request.representativeAuthorityKey,
@@ -1132,7 +1133,7 @@ test('aborted relocation retry does not adopt later relocation normalized on sam
   holdAuthorityRead = true;
   const reservationA = {
     prepared: {
-      fence: preparedA.fence,
+      fence: preparedA.prepared.fence,
       plan: {
         targetOwner: target.token,
         targetDescriptor: preparedA.targetDescriptor,
