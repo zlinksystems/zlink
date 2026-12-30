@@ -950,17 +950,19 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
           const auto failures = _state->spot_state->runtime_failures ();
           try {
               spot_node_runtime_t spot (_state->spot_state);
+              const auto source = s;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
               if (before_preserved_join_delivery)
                   co_await before_preserved_join_delivery ();
 #endif
-              const actor_join_failed_t completion{s->completion_operation_id_high,
-                                                   s->completion_operation_id_low,
+              const actor_join_failed_t completion{source->completion_operation_id_high,
+                                                   source->completion_operation_id_low,
                                                    framework_error_kind_t::deadline_exceeded};
-              if (spot.actor_uses_spot_execution_gate (s->actor)) {
+              if (spot.actor_uses_spot_execution_gate (source->actor)) {
                   // Post ahead of the retained replay prefix without waiting on the sealed gate.
                   auto delivery = spot.deliver_actor_join_completion (
-                    s->actor, completion, "Actor Join stopped after source preserved ownership");
+                    source->actor, completion,
+                    "Actor Join stopped after source preserved ownership");
                   detail::observe_task_terminal (
                     delivery, [failures] (const result_t<result_t<void>> &result) {
                         if (auto failure =
@@ -970,7 +972,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                   co_return;
               }
               auto delivered = co_await spot.deliver_actor_join_completion (
-                s->actor, completion, "Actor Join stopped after source preserved ownership");
+                source->actor, completion, "Actor Join stopped after source preserved ownership");
               if (!delivered)
                   failures->report (delivered.exception ());
           }
