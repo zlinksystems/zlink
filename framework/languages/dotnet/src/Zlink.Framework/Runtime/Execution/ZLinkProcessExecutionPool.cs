@@ -210,7 +210,10 @@ internal sealed class ZLinkProcessExecutionPool
             source.Waiting = false;
         }
         _sources.Clear();
-
+        foreach (var application in _applications)
+            continuations.Add(
+                (static state => ((ApplicationSource)state!).ReportPoolFailure(), application)
+            );
         _registrations.Clear();
         _dirty.Clear();
         _resuming.Clear();
@@ -310,7 +313,12 @@ internal sealed class ZLinkProcessExecutionPool
                 name
             );
             pool._applications.Add(source);
-
+            if (pool._failure is not null)
+                ThreadPool.UnsafeQueueUserWorkItem(
+                    static app => app.ReportPoolFailure(),
+                    source,
+                    false
+                );
             return source;
         }
     }
@@ -1278,6 +1286,13 @@ internal sealed class ZLinkProcessExecutionPool
 #if DEBUG
         internal Action? BeforeClaim { get; set; }
 #endif
+
+        internal void ReportPoolFailure()
+        {
+            if (PoolFailure is { } failure)
+                Report(failure);
+        }
+
         internal Exception? PoolFailure => Volatile.Read(ref pool._failure);
 
         internal void QueueFallback() =>

@@ -589,14 +589,12 @@ public sealed class MeshWorkerWaitCostTests(ITestOutputHelper output)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task FactoryFailureCompletesReceiveAndApplicationOnlySourceLifetimes(
-        bool applicationOnly
-    )
+    public async Task ExecutionSourceLifetimeFollowsItsOwner(bool applicationOnly)
     {
         if (
             await IsolatedTestProcess.RunIsolatedAsync(
                 typeof(MeshWorkerWaitCostTests),
-                nameof(FactoryFailureCompletesReceiveAndApplicationOnlySourceLifetimes)
+                nameof(ExecutionSourceLifetimeFollowsItsOwner)
             )
         )
             return;
@@ -605,41 +603,46 @@ public sealed class MeshWorkerWaitCostTests(ITestOutputHelper output)
         if (applicationOnly)
         {
             var calls = 0;
+            var reports = new ConcurrentQueue<Exception>();
+            var reported = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var ran = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var source = ZLinkProcessExecutionPool.CreateApplicationSource(
-                _ =>
+                turn =>
                 {
                     Interlocked.Increment(ref calls);
+                    ran.TrySetResult();
                     return ValueTask.CompletedTask;
                 },
-                _ => { },
+                error =>
+                {
+                    reports.Enqueue(error);
+                    reported.TrySetResult();
+                },
                 factory
             );
-            Task? disposal = null;
-            try
-            {
-                Assert.Same(
-                    failure,
-                    await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                        source.Completion.WaitAsync(TestGuard)
-                    )
-                );
-                var disposalTask = source.DisposeAsync().AsTask();
-                disposal = disposalTask;
-                Assert.Same(
-                    failure,
-                    await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                        disposalTask.WaitAsync(TestGuard)
-                    )
-                );
-                Assert.Equal(0, calls);
-            }
-            finally
-            {
-                if (disposal is null)
-                    await source.DisposeAsync();
-                else if (!disposal.IsCompleted)
-                    await disposal;
-            }
+            await reported.Task.WaitAsync(TestGuard);
+            Assert.Same(failure, Assert.Single(reports));
+            Assert.False(source.Completion.IsCompleted);
+            source.Signal();
+            await ran.Task.WaitAsync(TestGuard);
+            Assert.False(source.Completion.IsCompleted);
+            var disposal = source.DisposeAsync().AsTask();
+            Assert.Same(
+                failure,
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    source.Completion.WaitAsync(TestGuard)
+                )
+            );
+            Assert.Same(
+                failure,
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    disposal.WaitAsync(TestGuard)
+                )
+            );
+            Assert.Equal(1, calls);
+            Assert.Single(reports);
         }
         else
         {
