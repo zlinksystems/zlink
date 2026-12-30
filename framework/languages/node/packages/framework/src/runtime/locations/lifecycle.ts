@@ -133,6 +133,12 @@ export class ZLinkLocationLifecycle {
     this.runtime.discardExecution?.(owner);
   }
 
+  executionDecision(
+    owner: object | undefined
+  ): import('../admission').ZLinkExecutionDecision | undefined {
+    return this.runtime.executionDecision?.(owner);
+  }
+
   onOwnerLeaseEnded(listener: () => void): () => void {
     return this.runtime.onOwnerLeaseEnded?.(listener) ?? (() => {});
   }

@@ -2570,21 +2570,22 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 resume.TrySetCanceled(executionToken);
                 break;
             default:
-                resume.TrySetException(
-                    new ZLinkFrameworkException(
-                        admission == ZLinkSerialPostAdmission.OwnershipLost
-                            ? ZLinkFrameworkErrorKind.NotFound
-                            : ZLinkFrameworkErrorKind.ShuttingDown,
-                        admission switch
-                        {
-                            ZLinkSerialPostAdmission.Sealed =>
-                                "The execution unit is sealed for relocation before a yielded turn can resume.",
-                            ZLinkSerialPostAdmission.OwnershipLost =>
-                                "The object no longer owns execution before a yielded turn can resume.",
-                            _ => "The Spot is closed before a yielded turn can resume.",
-                        }
-                    )
+                var refusal = new ZLinkFrameworkException(
+                    admission == ZLinkSerialPostAdmission.OwnershipLost
+                        ? ZLinkFrameworkErrorKind.NotFound
+                        : ZLinkFrameworkErrorKind.ShuttingDown,
+                    admission switch
+                    {
+                        ZLinkSerialPostAdmission.Sealed =>
+                            "The execution unit is sealed for relocation before a yielded turn can resume.",
+                        ZLinkSerialPostAdmission.OwnershipLost =>
+                            "The object no longer owns execution before a yielded turn can resume.",
+                        _ => "The Spot is closed before a yielded turn can resume.",
+                    }
                 );
+                if (admission == ZLinkSerialPostAdmission.OwnershipLost)
+                    turn.RecordResumeRefusal(refusal);
+                resume.TrySetException(refusal);
                 break;
         }
 
@@ -2601,6 +2602,14 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         CancellationToken executionToken
     )
     {
+        var queueStatus = _executionAllowed?.Invoke() ?? ZLinkObjectExecutionStatus.Allowed;
+        var recordStatus = turn.Item.ExecutionStatus;
+        if (
+            queueStatus == ZLinkObjectExecutionStatus.OwnershipLost
+            || recordStatus == ZLinkObjectExecutionStatus.OwnershipLost
+        )
+            return ZLinkSerialPostAdmission.OwnershipLost;
+
         if (Volatile.Read(ref _completed) != 0)
             return ZLinkSerialPostAdmission.Closed;
         if (
@@ -2616,13 +2625,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         if (turn.LifecycleOwner is { } owner && !ReferenceEquals(_activeLifecycle, owner))
             return ZLinkSerialPostAdmission.Closed;
 
-        var queueStatus = _executionAllowed?.Invoke() ?? ZLinkObjectExecutionStatus.Allowed;
-        var recordStatus = turn.Item.ExecutionStatus;
-        if (
-            queueStatus == ZLinkObjectExecutionStatus.OwnershipLost
-            || recordStatus == ZLinkObjectExecutionStatus.OwnershipLost
-        )
-            return ZLinkSerialPostAdmission.OwnershipLost;
         if (queueStatus == ZLinkObjectExecutionStatus.Stopped)
             return ZLinkSerialPostAdmission.Closed;
         if (

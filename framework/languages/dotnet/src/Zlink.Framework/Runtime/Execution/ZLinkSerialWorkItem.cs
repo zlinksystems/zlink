@@ -355,7 +355,8 @@ internal sealed class ZLinkSerialWorkItem
                 _ = CompleteAfterSuspensionAsync(
                     callbackTask.WaitAsync(cancellationToken),
                     callbackTask,
-                    onUnhandledException
+                    onUnhandledException,
+                    turn
                 );
                 return ZLinkSerialWorkItemResult.Suspended;
             }
@@ -372,7 +373,8 @@ internal sealed class ZLinkSerialWorkItem
                 await CompleteAfterCancellationAsync(
                         callbackTask,
                         cancellationToken,
-                        onUnhandledException
+                        onUnhandledException,
+                        turn
                     )
                     .ConfigureAwait(false);
             else
@@ -386,7 +388,8 @@ internal sealed class ZLinkSerialWorkItem
         {
             // The failure report precedes the terminal on every path, so the caller that
             // observes the terminal also observes the report.
-            onUnhandledException(ex);
+            if (!turn.IsResumeRefusal(ex))
+                onUnhandledException(ex);
             ReleaseTerminal(ex);
             _completion!.TrySetException(ex);
             _ = _completion!.Task.Exception;
@@ -429,6 +432,7 @@ internal sealed class ZLinkSerialWorkItem
         Task callbackTask,
         CancellationToken cancellationToken,
         Action<Exception> onUnhandledException,
+        ZLinkSerialTurn turn,
         bool suspended = false
     )
     {
@@ -439,7 +443,8 @@ internal sealed class ZLinkSerialWorkItem
         catch (OperationCanceledException) { }
         catch (Exception exception)
         {
-            onUnhandledException(exception);
+            if (!turn.IsResumeRefusal(exception))
+                onUnhandledException(exception);
         }
         finally
         {
@@ -454,7 +459,8 @@ internal sealed class ZLinkSerialWorkItem
     private async Task CompleteAfterSuspensionAsync(
         Task boundedTask,
         Task callbackTask,
-        Action<Exception> onUnhandledException
+        Action<Exception> onUnhandledException,
+        ZLinkSerialTurn turn
     )
     {
         try
@@ -469,13 +475,14 @@ internal sealed class ZLinkSerialWorkItem
                     callbackTask,
                     cancellation.CancellationToken,
                     onUnhandledException,
+                    turn,
                     suspended: true
                 )
                 .ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            if (ex is not OperationCanceledException)
+            if (ex is not OperationCanceledException && !turn.IsResumeRefusal(ex))
                 onUnhandledException(ex);
             await ReleaseSuspendedTerminalAsync(ex).ConfigureAwait(false);
             _completion!.TrySetException(ex);

@@ -93,6 +93,7 @@
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionSendAdmission.cs"/>
         <Compile Include="Runtime/ActorCreateLateStoreReplyTests.cs"/>
         <Compile Include="Runtime/ActorRecreateAfterLeaseLossTests.cs"/>
+        <Compile Include="Runtime/DiscardedActorJoinCompletionTests.cs"/>
         <Compile Include="Runtime/CreationCommitSettlementTests.cs"/>
         <Compile Include="Runtime/StoredCreationResultLookupTests.cs"/>
         <Compile Include="Runtime/TargetOwnedCreationTests.cs"/>

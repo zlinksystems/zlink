@@ -279,30 +279,35 @@ internal sealed class ZLinkDeferredActorJoin(
                 }
                 catch (Exception exception)
                 {
-                    var kind = MapFailure(exception);
-                    //  The completion carries only a kind, so without this the
-                    //  originating exception is lost and every throw site that maps
-                    //  to the same kind looks identical from the outside. Trace it on
-                    //  the message flow as well, so the cause carries the same flow
-                    //  identity as the Join that produced it.
-                    Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
-                        $"deferred_join_failed kind={kind} {exception}"
-                    );
-                    if (runtime.Flow.CaptureEnabled)
-                        runtime.Flow.TraceDispatchError(
-                            new ZLinkDispatchFailure(
-                                ZLinkDispatchErrorSurface.SpotActor,
-                                ZLinkDispatchMessageKind.ActorRequest,
-                                ZLinkDispatchErrorReason.HandlerException,
-                                ZLinkDispatchErrorAction.ReplyError,
-                                "JoinSpot",
-                                ActorId: actor.Context.ActorId,
-                                Exception: exception,
-                                FlowId: _flow?.FlowId,
-                                FlowOrigin: _flow?.Origin
-                            )
+                    if (!actorState.CanDeliverJoinCompletion(actor))
+                        completion = null;
+                    else
+                    {
+                        var kind = MapFailure(exception);
+                        //  The completion carries only a kind, so without this the
+                        //  originating exception is lost and every throw site that maps
+                        //  to the same kind looks identical from the outside. Trace it on
+                        //  the message flow as well, so the cause carries the same flow
+                        //  identity as the Join that produced it.
+                        Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
+                            $"deferred_join_failed kind={kind} {exception}"
                         );
-                    completion = new ZLinkActorJoinCompletion.Failed(_operationId, kind);
+                        if (runtime.Flow.CaptureEnabled)
+                            runtime.Flow.TraceDispatchError(
+                                new ZLinkDispatchFailure(
+                                    ZLinkDispatchErrorSurface.SpotActor,
+                                    ZLinkDispatchMessageKind.ActorRequest,
+                                    ZLinkDispatchErrorReason.HandlerException,
+                                    ZLinkDispatchErrorAction.ReplyError,
+                                    "JoinSpot",
+                                    ActorId: actor.Context.ActorId,
+                                    Exception: exception,
+                                    FlowId: _flow?.FlowId,
+                                    FlowOrigin: _flow?.Origin
+                                )
+                            );
+                        completion = new ZLinkActorJoinCompletion.Failed(_operationId, kind);
+                    }
                 }
 
             // Source cleanup failures belong to the infrastructure task owner,
@@ -323,31 +328,36 @@ internal sealed class ZLinkDeferredActorJoin(
                 catch (Locations.ZLinkAuthorityUnsettledAtStopException exception)
                     when (completion is null)
                 {
-                    // Membership §4, §11: the target may have accepted the same operation.
-                    // Only a confirmed Preserve allows the source to deliver a failure.
-                    if (
-                        exception.Reason
-                        == Locations.ZLinkAuthorityStopFailureReason.SourcePreservedCleanupFailed
-                    )
-                        completion = new ZLinkActorJoinCompletion.Failed(
-                            _operationId,
-                            ZLinkFrameworkErrorKind.DeadlineExceeded
-                        );
-                    if (runtime.Flow.DispatchErrorsEnabled)
-                        runtime.Flow.TraceDispatchError(
-                            new ZLinkDispatchFailure(
-                                ZLinkDispatchErrorSurface.ActorRelocation,
-                                ZLinkDispatchMessageKind.Control,
-                                ZLinkDispatchErrorReporter.ReasonFrom(exception),
-                                completion is null
-                                    ? ZLinkDispatchErrorAction.Drop
-                                    : ZLinkDispatchErrorAction.FailCaller,
-                                "JoinSpot",
-                                ActorId: actor.Context.ActorId,
-                                CorrelationId: $"{_operationId.High}:{_operationId.Low}",
-                                Exception: exception
-                            )
-                        );
+                    if (actorState.CanDeliverJoinCompletion(actor))
+                    {
+                        // Membership §4, §11: the target may have accepted the same operation.
+                        // Only a confirmed Preserve allows the source to deliver a failure.
+                        if (
+                            exception.Reason
+                            == Locations
+                                .ZLinkAuthorityStopFailureReason
+                                .SourcePreservedCleanupFailed
+                        )
+                            completion = new ZLinkActorJoinCompletion.Failed(
+                                _operationId,
+                                ZLinkFrameworkErrorKind.DeadlineExceeded
+                            );
+                        if (runtime.Flow.DispatchErrorsEnabled)
+                            runtime.Flow.TraceDispatchError(
+                                new ZLinkDispatchFailure(
+                                    ZLinkDispatchErrorSurface.ActorRelocation,
+                                    ZLinkDispatchMessageKind.Control,
+                                    ZLinkDispatchErrorReporter.ReasonFrom(exception),
+                                    completion is null
+                                        ? ZLinkDispatchErrorAction.Drop
+                                        : ZLinkDispatchErrorAction.FailCaller,
+                                    "JoinSpot",
+                                    ActorId: actor.Context.ActorId,
+                                    CorrelationId: $"{_operationId.High}:{_operationId.Low}",
+                                    Exception: exception
+                                )
+                            );
+                    }
                 }
             if (completion is not null)
                 await runtime

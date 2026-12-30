@@ -2668,6 +2668,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken
     )
     {
+        if (!actorState.CanDeliverJoinCompletion(actor))
+            return;
         try
         {
             await actor.OnJoinCompletedAsync(completion, cancellationToken).ConfigureAwait(false);

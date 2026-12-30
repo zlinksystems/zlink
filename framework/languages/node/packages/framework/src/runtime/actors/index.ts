@@ -1095,7 +1095,8 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
           this.options.locationLifecycle?.discardExecution(state.actor);
       },
       this.options.projectBoundSession,
-      this.options.sessionBindingNode
+      this.options.sessionBindingNode,
+      (actor) => this.options.locationLifecycle?.executionDecision(actor)
     );
     const lifecycle = this.options.locationLifecycle as
       { captureExecutionTerm?(): number | undefined } | undefined;
