@@ -492,6 +492,8 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         CancellationToken cancellationToken
     )
     {
+        if (source.Relocation is null)
+            return true;
         if (
             source.Relocation is not { } progress
             || progress.RelocationId != fence.AggregateId

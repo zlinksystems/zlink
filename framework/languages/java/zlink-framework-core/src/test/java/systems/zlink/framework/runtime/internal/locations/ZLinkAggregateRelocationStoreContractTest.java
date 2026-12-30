@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -58,7 +59,7 @@ final class ZLinkAggregateRelocationStoreContractTest {
     }
 
     @Test
-    void providerAbortExposesPhysicalVersionsAndPreparedRelocations() {
+    void providerAbortExposesPhysicalVersionsAndClearsRelocations() {
         abortAuthorityProjection(provider(), false);
     }
 
@@ -99,7 +100,7 @@ final class ZLinkAggregateRelocationStoreContractTest {
             assertEquals(source.relocation(), after.relocation());
             assertEquals(source.storeVersion(), after.storeVersion());
         } else {
-            assertEquals(prepared.relocation(), after.relocation());
+            assertNull(after.relocation());
             assertNotEquals(source.storeVersion(), after.storeVersion());
         }
     }
@@ -175,7 +176,7 @@ final class ZLinkAggregateRelocationStoreContractTest {
                         + ", open aggregate generation="
                         + member.aggregateGeneration();
         assertAll(
-                () -> assertTrue(member.relocation().prepared(), state),
+                () -> assertNull(member.relocation(), state),
                 () -> assertEquals(0, member.aggregateGeneration(), state),
                 () -> assertTrue(source.sameIncarnation(member), state),
                 () ->
