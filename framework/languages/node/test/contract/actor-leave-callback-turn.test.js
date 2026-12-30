@@ -126,6 +126,7 @@ function createFixture({ onTimer, onJoined, onCommit, onPrevious, owner, actorId
     spotId: 'room',
     meshName: 'game',
     serial,
+    isJoiningActor: () => false,
     beginActorTransfer() {
       events.push('source-begin');
     },
