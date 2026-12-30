@@ -594,27 +594,83 @@ stream_host_service_t::listener_t::get_or_open_mesh_connection (
   const std::shared_ptr<detail::mesh_node_runtime_t> &mesh_node,
   const zlink::routing_id_t &session_rid)
 {
-    const std::lock_guard lock (bindings->mutex);
-    if (bindings->closing)
-        return std::nullopt;
     const auto mesh_name = mesh_node->mesh_name ();
-    if (const auto found = bindings->by_mesh.find (mesh_name); found != bindings->by_mesh.end ())
-        return found->second.connection;
-    const auto key = runtime::stateful::stream_session_registry_t::connection_key (session_rid);
-    auto connection = mesh_node->native_node ().sessions ().open (
-      key,
-      [this, session_rid, bindings] {
-          if (!bindings->physical_close_requested.exchange (true, std::memory_order_acq_rel))
-              request_core_peer_disconnect (session_rid, "transport_error");
-      },
-      mesh_node->routing_id (), mesh_node->native_node ().status ().lifecycle_generation (),
-      [this, session_rid, bindings] () -> task_t<void> {
-          if (!bindings->physical_close_requested.exchange (true, std::memory_order_acq_rel))
-              _core_socket->disconnect_rid (session_rid);
-          co_return;
-      });
-    bindings->by_mesh.emplace (mesh_name, session_mesh_bindings_t::entry_t{mesh_node, connection});
-    return connection;
+    {
+        std::unique_lock lock (bindings->mutex);
+        for (;;) {
+            if (bindings->closing)
+                return std::nullopt;
+            const auto found = bindings->by_mesh.find (mesh_name);
+            if (found != bindings->by_mesh.end ()) {
+                if (!found->second.opening && found->second.connection.has_value ())
+                    return *found->second.connection;
+                bindings->cv.wait (lock);
+                continue;
+            }
+            bindings->by_mesh.emplace (
+              mesh_name, session_mesh_bindings_t::mesh_slot_t{mesh_node, std::nullopt, true});
+            ++bindings->in_flight_opens;
+            break;
+        }
+    }
+
+    // Call sessions().open() outside bindings->mutex so bindings->mutex stays a leaf lock
+    // and never inverts lock order with stream_session_registry_t's state lane.
+    std::optional<runtime::stateful::stream_connection_t> opened;
+    try {
+        const auto key = runtime::stateful::stream_session_registry_t::connection_key (session_rid);
+        opened = mesh_node->native_node ().sessions ().open (
+          key,
+          [this, session_rid, bindings] {
+              if (!bindings->physical_close_requested.exchange (true, std::memory_order_acq_rel))
+                  request_core_peer_disconnect (session_rid, "transport_error");
+          },
+          mesh_node->routing_id (), mesh_node->native_node ().status ().lifecycle_generation (),
+          [this, session_rid, bindings] () -> task_t<void> {
+              if (!bindings->physical_close_requested.exchange (true, std::memory_order_acq_rel))
+                  _core_socket->disconnect_rid (session_rid);
+              co_return;
+          });
+    }
+    catch (...) {
+        {
+            const std::lock_guard lock (bindings->mutex);
+            if (const auto found = bindings->by_mesh.find (mesh_name);
+                found != bindings->by_mesh.end () && found->second.opening)
+                bindings->by_mesh.erase (found);
+            --bindings->in_flight_opens;
+        }
+        bindings->cv.notify_all ();
+        throw;
+    }
+
+    bool close_aborted = false;
+    {
+        const std::lock_guard lock (bindings->mutex);
+        if (bindings->closing) {
+            if (const auto found = bindings->by_mesh.find (mesh_name);
+                found != bindings->by_mesh.end () && found->second.opening)
+                bindings->by_mesh.erase (found);
+            close_aborted = true;
+        } else {
+            auto &slot = bindings->by_mesh[mesh_name];
+            slot.mesh_node = mesh_node;
+            slot.connection = *opened;
+            slot.opening = false;
+            --bindings->in_flight_opens;
+        }
+    }
+    if (close_aborted) {
+        (void) mesh_node->native_node ().sessions ().close (*opened);
+        {
+            const std::lock_guard lock (bindings->mutex);
+            --bindings->in_flight_opens;
+        }
+        bindings->cv.notify_all ();
+        return std::nullopt;
+    }
+    bindings->cv.notify_all ();
+    return *opened;
 }
 
 void stream_host_service_t::listener_t::configure_disconnect (
@@ -883,12 +939,16 @@ task_t<void> stream_host_service_t::listener_t::retire_actor_session_bindings (
         co_return;
     std::vector<session_mesh_bindings_t::entry_t> opened;
     {
-        const std::lock_guard lock (bindings->mutex);
+        std::unique_lock lock (bindings->mutex);
         bindings->closing = true;
+        bindings->cv.notify_all ();
+        bindings->cv.wait (lock, [&] { return bindings->in_flight_opens == 0; });
         opened.reserve (bindings->by_mesh.size ());
-        for (auto &[mesh_name, entry] : bindings->by_mesh) {
+        for (auto &[mesh_name, slot] : bindings->by_mesh) {
             (void) mesh_name;
-            opened.push_back (std::move (entry));
+            if (slot.mesh_node && slot.connection.has_value ())
+                opened.push_back (
+                  session_mesh_bindings_t::entry_t{std::move (slot.mesh_node), *slot.connection});
         }
         bindings->by_mesh.clear ();
         bindings->by_binding.clear ();

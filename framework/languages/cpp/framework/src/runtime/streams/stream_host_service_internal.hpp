@@ -123,10 +123,19 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
             runtime::stateful::stream_connection_t connection;
         };
 
+        struct mesh_slot_t
+        {
+            std::shared_ptr<detail::mesh_node_runtime_t> mesh_node;
+            std::optional<runtime::stateful::stream_connection_t> connection;
+            bool opening = false;
+        };
+
         std::mutex mutex;
+        std::condition_variable cv;
         bool closing = false;
+        std::size_t in_flight_opens = 0;
         std::atomic_bool physical_close_requested{false};
-        std::map<std::string, entry_t, std::less<>> by_mesh;
+        std::map<std::string, mesh_slot_t, std::less<>> by_mesh;
         std::map<std::pair<std::string, std::uint64_t>, entry_t> by_binding;
     };
 

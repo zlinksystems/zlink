@@ -998,8 +998,11 @@ void stream_host_service_t::listener_t::begin_core_session_close (
         }
         current->closing = true;
         if (current->mesh_bindings) {
-            const std::lock_guard bindings_lock (current->mesh_bindings->mutex);
-            current->mesh_bindings->closing = true;
+            {
+                const std::lock_guard bindings_lock (current->mesh_bindings->mutex);
+                current->mesh_bindings->closing = true;
+            }
+            current->mesh_bindings->cv.notify_all ();
         }
         record_connection_closed (close_reason);
         if (current->replacement) {
@@ -1537,8 +1540,8 @@ std::shared_ptr<void> stream_host_service_test_access_t::retain_connection (
     state->mesh_bindings =
       std::make_shared<stream_host_service_t::listener_t::session_mesh_bindings_t> ();
     state->mesh_bindings->by_mesh.emplace (
-      std::string{},
-      stream_host_service_t::listener_t::session_mesh_bindings_t::entry_t{nullptr, connection});
+      std::string{}, stream_host_service_t::listener_t::session_mesh_bindings_t::mesh_slot_t{
+                       nullptr, connection, false});
     (void) node.sessions ().close (connection);
     return state;
 }
