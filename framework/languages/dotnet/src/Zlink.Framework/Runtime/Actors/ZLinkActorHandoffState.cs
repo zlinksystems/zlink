@@ -218,7 +218,7 @@ internal sealed class ZLinkActorHandoffState(
                         TaskCreationOptions.RunContinuationsAsynchronously
                     );
                     _sourceHoldAdmission.ReleaseAll();
-                    _sourceHoldFrames.Clear();
+                    ClearFramesLocked(_sourceHoldFrames);
                     return;
                 }
 
@@ -248,8 +248,8 @@ internal sealed class ZLinkActorHandoffState(
                     foreach (var frame in _frames)
                         frame.CanonicalEncodedLength = 0;
                 else
-                    _frames.Clear();
-                _sourceHoldFrames.Clear();
+                    ClearFramesLocked(_frames);
+                ClearFramesLocked(_sourceHoldFrames);
                 _arrivalIndex = _frames
                     .Select(static frame => frame.ArrivalIndex + 1)
                     .DefaultIfEmpty(0)
@@ -310,11 +310,11 @@ internal sealed class ZLinkActorHandoffState(
             _targetPhase != ZLinkActorTargetHandoffPhase.Completed
             && _canonicalMaintenanceDrain?.Admit is null
         )
-            _frames.Clear();
+            ClearFramesLocked(_frames);
         else
             for (var index = 0; index < _frames.Count; index++)
                 _frames[index].CanonicalEncodedLength = 0;
-        _sourceHoldFrames.Clear();
+        ClearFramesLocked(_sourceHoldFrames);
         _arrivalIndex = _frames
             .Select(static frame => frame.ArrivalIndex + 1)
             .DefaultIfEmpty(0)
@@ -356,7 +356,7 @@ internal sealed class ZLinkActorHandoffState(
                 _deferredJoinCapture = false;
                 _sourceIngressAdmission.ReleaseAll();
                 _sourceHoldAdmission.ReleaseAll();
-                _sourceHoldFrames.Clear();
+                ClearFramesLocked(_sourceHoldFrames);
                 if (_canonicalMaintenanceDrain?.Admit is null)
                     _arrivalIndex = 0;
             })
@@ -405,24 +405,32 @@ internal sealed class ZLinkActorHandoffState(
         get { return AwaitStateLane(_lane.RunAsync(() => _staleSourceActor is not null)); }
     }
 
+    private static bool IsNonBlockingSourcePhase(ZLinkActorSourceHandoffPhase phase) =>
+        phase
+            is ZLinkActorSourceHandoffPhase.Idle
+                or ZLinkActorSourceHandoffPhase.Migrated
+                or ZLinkActorSourceHandoffPhase.Expired;
+
+    private static bool IsNonBlockingTargetPhase(ZLinkActorTargetHandoffPhase phase) =>
+        phase
+            is ZLinkActorTargetHandoffPhase.Idle
+                or ZLinkActorTargetHandoffPhase.Completed
+                or ZLinkActorTargetHandoffPhase.RolledBack;
+
+    private static void ClearFramesLocked(List<ZLinkActorHandoffFrame> frames)
+    {
+        for (var index = 0; index < frames.Count; index++)
+            frames[index].AcceptedSessionCompletion?.CompleteIfInHandoff();
+        frames.Clear();
+    }
+
     // Lock-free hint for same-host Session dispatch: stays false in steady
     // state (zero state-lane hop, zero allocation) and turns true whenever a
     // source or target handoff phase may block or capture local ingress.
     internal bool MayBlockLocalDispatch =>
         _deferredJoinCapture
-        || _sourcePhase
-            is ZLinkActorSourceHandoffPhase.Capturing
-                or ZLinkActorSourceHandoffPhase.AbortRestoring
-                or ZLinkActorSourceHandoffPhase.MessageFollowCommitted
-        || _targetPhase
-            is ZLinkActorTargetHandoffPhase.Importing
-                or ZLinkActorTargetHandoffPhase.AuthorityCommitted
-                or ZLinkActorTargetHandoffPhase.NotifyingJoined
-                or ZLinkActorTargetHandoffPhase.Prepared
-                or ZLinkActorTargetHandoffPhase.Replaying
-                or ZLinkActorTargetHandoffPhase.AdmissionOpenDraining
-                or ZLinkActorTargetHandoffPhase.Failed
-                or ZLinkActorTargetHandoffPhase.Quarantined;
+        || !IsNonBlockingSourcePhase(_sourcePhase)
+        || !IsNonBlockingTargetPhase(_targetPhase);
 
     public bool BlocksLocalDispatch
     {
@@ -430,14 +438,11 @@ internal sealed class ZLinkActorHandoffState(
     }
 
     private bool BlocksLocalDispatchOnStateLane() =>
-        _sourcePhase
-            is ZLinkActorSourceHandoffPhase.Capturing
-                or ZLinkActorSourceHandoffPhase.AbortRestoring
-                or ZLinkActorSourceHandoffPhase.MessageFollowCommitted
-        || IsTargetAdmissionClosedLocked()
-        || _targetPhase
-            is ZLinkActorTargetHandoffPhase.Failed
-                or ZLinkActorTargetHandoffPhase.Quarantined;
+        !IsNonBlockingSourcePhase(_sourcePhase)
+        || (
+            !IsNonBlockingTargetPhase(_targetPhase)
+            && _targetPhase != ZLinkActorTargetHandoffPhase.AdmissionOpenDraining
+        );
 
     public void CompleteSourceMigration()
     {
@@ -486,7 +491,7 @@ internal sealed class ZLinkActorHandoffState(
                 _sourcePhase = ZLinkActorSourceHandoffPhase.Idle;
                 _sourceIngressAdmission.ReleaseAll();
                 _sourceHoldAdmission.ReleaseAll();
-                _sourceHoldFrames.Clear();
+                ClearFramesLocked(_sourceHoldFrames);
                 _sourceCaptureSealed = false;
                 _sourceCommittedFrameCount = -1;
                 _sourceCommittedHoldCount = 0;
@@ -813,8 +818,8 @@ internal sealed class ZLinkActorHandoffState(
                 _targetPhase = ZLinkActorTargetHandoffPhase.Importing;
                 _sourceIngressAdmission.ReleaseAll();
                 _sourceHoldAdmission.ReleaseAll();
-                _frames.Clear();
-                _sourceHoldFrames.Clear();
+                ClearFramesLocked(_frames);
+                ClearFramesLocked(_sourceHoldFrames);
                 _arrivalIndex = 0;
                 foreach (
                     var frame in request.HandoffFrames.OrderBy(static frame => frame.ArrivalIndex)
@@ -910,8 +915,8 @@ internal sealed class ZLinkActorHandoffState(
                 _targetPhase = ZLinkActorTargetHandoffPhase.Importing;
                 _sourceIngressAdmission.ReleaseAll();
                 _sourceHoldAdmission.ReleaseAll();
-                _frames.Clear();
-                _sourceHoldFrames.Clear();
+                ClearFramesLocked(_frames);
+                ClearFramesLocked(_sourceHoldFrames);
                 long previousSequence = 0;
                 try
                 {
@@ -930,7 +935,7 @@ internal sealed class ZLinkActorHandoffState(
                 }
                 catch
                 {
-                    _frames.Clear();
+                    ClearFramesLocked(_frames);
                     _canonicalMaintenanceReplayReservations.Clear();
                     _handoffId = null;
                     _targetPhase = ZLinkActorTargetHandoffPhase.RolledBack;
@@ -1290,8 +1295,8 @@ internal sealed class ZLinkActorHandoffState(
                     )
                 );
                 _deferredJoinAwaitingTarget = false;
-                _frames.Clear();
-                _sourceHoldFrames.Clear();
+                ClearFramesLocked(_frames);
+                ClearFramesLocked(_sourceHoldFrames);
                 _importedFrameCount = 0;
                 _sourceTrailingImported = false;
                 _canonicalMaintenanceReplayReservations.Clear();
@@ -1382,8 +1387,8 @@ internal sealed class ZLinkActorHandoffState(
         _deferredJoinAwaitingTarget = false;
         _sourceIngressAdmission.ReleaseAll();
         _sourceHoldAdmission.ReleaseAll();
-        _frames.Clear();
-        _sourceHoldFrames.Clear();
+        ClearFramesLocked(_frames);
+        ClearFramesLocked(_sourceHoldFrames);
         _importedFrameCount = 0;
         _sourceTrailingImported = false;
         _handoffId = null;
@@ -1704,8 +1709,8 @@ internal sealed class ZLinkActorHandoffState(
                     .Concat(_sourceHoldFrames.Skip(_sourceCommittedHoldCount))
                     .OrderBy(static frame => frame.ArrivalIndex)
                     .ToArray();
-                _frames.Clear();
-                _sourceHoldFrames.Clear();
+                ClearFramesLocked(_frames);
+                ClearFramesLocked(_sourceHoldFrames);
                 var expiry = new CancellationTokenSource();
                 _messageFollowExpiry = expiry;
                 //  S1 (spec 25 §5): the cutover submit terminal this class
@@ -2404,8 +2409,8 @@ internal sealed class ZLinkActorHandoffState(
                 ReleaseSourceMembershipNotice();
                 _sourceIngressAdmission.ReleaseAll();
                 _sourceHoldAdmission.ReleaseAll();
-                _frames.Clear();
-                _sourceHoldFrames.Clear();
+                ClearFramesLocked(_frames);
+                ClearFramesLocked(_sourceHoldFrames);
                 ClearMessageFollowRouteLocked();
                 completion = _sourceCompletion;
                 _sourceCompletion = null;
@@ -2431,7 +2436,7 @@ internal sealed class ZLinkActorHandoffState(
         ReleaseSourceMembershipNotice();
         _sourceIngressAdmission.ReleaseAll();
         _sourceHoldAdmission.ReleaseAll();
-        _sourceHoldFrames.Clear();
+        ClearFramesLocked(_sourceHoldFrames);
         _importedFrameCount = 0;
         _sourceTrailingImported = false;
         _sourceCaptureSealed = false;
@@ -2515,8 +2520,8 @@ internal sealed class ZLinkActorHandoffState(
                 _targetPhase = ZLinkActorTargetHandoffPhase.Idle;
                 _sourceIngressAdmission.ReleaseAll();
                 _sourceHoldAdmission.ReleaseAll();
-                _frames.Clear();
-                _sourceHoldFrames.Clear();
+                ClearFramesLocked(_frames);
+                ClearFramesLocked(_sourceHoldFrames);
                 _importedFrameCount = 0;
                 _sourceTrailingImported = false;
                 _sourceCaptureSealed = false;
@@ -2558,8 +2563,8 @@ internal sealed class ZLinkActorHandoffState(
                 _targetPhase = ZLinkActorTargetHandoffPhase.Idle;
                 _sourceIngressAdmission.ReleaseAll();
                 _sourceHoldAdmission.ReleaseAll();
-                _frames.Clear();
-                _sourceHoldFrames.Clear();
+                ClearFramesLocked(_frames);
+                ClearFramesLocked(_sourceHoldFrames);
                 _importedFrameCount = 0;
                 _sourceTrailingImported = false;
                 _sourceCaptureSealed = false;

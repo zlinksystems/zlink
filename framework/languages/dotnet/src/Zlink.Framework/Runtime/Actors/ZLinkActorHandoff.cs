@@ -52,6 +52,7 @@ internal sealed record ZLinkActorHandoffFrame(
 {
     internal Func<ValueTask<bool>>? Withdraw { get; set; }
     internal Func<IReadOnlyList<Message>, SubmitResult>? BoundTerminal { get; init; }
+    internal ZLinkAcceptedSessionFrameCompletion? AcceptedSessionCompletion { get; init; }
     internal Task<bool>? TargetAdmission { get; init; }
     public long CanonicalEncodedLength { get; set; } = CanonicalEncodedLength;
 }
@@ -86,6 +87,9 @@ internal static class ZLinkActorHandoffFrames
                     ? frame.RouteContext.ReplyRequestId
                     : frame.RouteContext.OperationId.Low;
 
+        var acceptedSessionCompletion = frame.DetachAcceptedSessionCompletion();
+        acceptedSessionCompletion?.MarkCaptured();
+
         return new ZLinkActorHandoffFrame(
             frame.Origin,
             frame.ReplyActor.NodeRid.ToBytes().ToArray(),
@@ -114,14 +118,18 @@ internal static class ZLinkActorHandoffFrames
                 frame.RouteContext.IsBoundSessionRoute && relocationReplyRouteId != 0
                     ? frame.DirectReply
                     : null,
+            AcceptedSessionCompletion = acceptedSessionCompletion,
         };
     }
 
     internal static void CompleteBoundRequests(IReadOnlyList<ZLinkActorHandoffFrame> frames)
     {
         foreach (var frame in frames)
+        {
             if (frame.RelocationReplyRouteId != 0)
                 frame.BoundTerminal?.Invoke([]);
+            frame.AcceptedSessionCompletion?.CompleteIfInHandoff();
+        }
     }
 
     internal static long CanonicalEncodedLength(
@@ -176,7 +184,8 @@ internal static class ZLinkActorHandoffFrames
                     applicationMetadata: frame.BoundSessionSource is { } bound
                         ? ZLinkActorBoundSessionHandoffMetadata.Encode(bound)
                         : default,
-                    handoffArrivalIndex: frame.ArrivalIndex
+                    handoffArrivalIndex: frame.ArrivalIndex,
+                    acceptedSessionCompletion: frame.AcceptedSessionCompletion?.MarkRestored()
                 )
                 {
                     TargetAdmission = frame.TargetAdmission,
