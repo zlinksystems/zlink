@@ -604,7 +604,7 @@ test(
   'detached leaveActor from remote Join OnJoinedActor is rejected when Store read resumes after callback ends',
   { timeout: 60_000 },
   async () => {
-    const baseStore = new framework.ZLinkInMemoryLocationStore();
+    const locations = new ZLinkInMemoryProviderLocationStore();
     let holdCommitRead = false;
     let holdNormalizeWrite = false;
     let leaveReadCount = 0;
@@ -613,36 +613,31 @@ test(
     const normalizeWriteEntered = deferred();
     const releaseNormalizeWrite = deferred();
 
-    const locations = new Proxy(baseStore, {
-      get(target, prop, receiver) {
-        if (prop === 'readAuthority') {
-          return async (key, signal) => {
-            const result = await target.readAuthority(key, signal);
-            if (holdCommitRead && String(key?.value ?? key).includes('player')) {
-              leaveReadCount += 1;
-              if (leaveReadCount === 2) {
-                holdCommitRead = false;
-                commitReadEntered.resolve();
-                await releaseCommitRead.promise;
-              }
-            }
-            return result;
-          };
+    const originalRead = locations.read.bind(locations);
+    locations.read = async (key, signal) => {
+      const result = await originalRead(key, signal);
+      if (holdCommitRead && String(key?.value ?? key).includes('player')) {
+        leaveReadCount += 1;
+        if (leaveReadCount === 2) {
+          holdCommitRead = false;
+          commitReadEntered.resolve();
+          await releaseCommitRead.promise;
         }
-        if (prop === 'compareExchangeAuthority') {
-          return async (key, expectedVersion, mutation, signal) => {
-            if (holdNormalizeWrite && String(key?.value ?? key).includes('player')) {
-              holdNormalizeWrite = false;
-              normalizeWriteEntered.resolve();
-              await releaseNormalizeWrite.promise;
-            }
-            return await target.compareExchangeAuthority(key, expectedVersion, mutation, signal);
-          };
-        }
-        const value = Reflect.get(target, prop, receiver);
-        return typeof value === 'function' ? value.bind(target) : value;
       }
-    });
+      return result;
+    };
+    const originalWrite = locations.write.bind(locations);
+    locations.write = async (request, signal) => {
+      const touchesPlayer = request?.mutations?.some((m) =>
+        String(m?.key?.value ?? m?.key ?? '').includes('player')
+      );
+      if (holdNormalizeWrite && touchesPlayer) {
+        holdNormalizeWrite = false;
+        normalizeWriteEntered.resolve();
+        await releaseNormalizeWrite.promise;
+      }
+      return await originalWrite(request, signal);
+    };
 
     const events = [];
     const apps = [];
@@ -675,10 +670,14 @@ test(
       async onJoinedActor() {
         events.push('entry:joined');
       }
+      async onLeaveActor() {}
     }
     class Room {
       constructor(context) {
         this.context = context;
+      }
+      async onActorJoin() {
+        return { accepted: true };
       }
       async onJoinedActor(actor) {
         events.push('room:joined-start');

@@ -511,7 +511,6 @@ final class SpotLeaveAfterTransferIntegrationTest {
         var releaseNormalize = new CompletableFuture<Void>();
         var normalizeEntered = new CompletableFuture<Void>();
         store.releaseRoutedRead = releaseRead;
-        store.routedWrites = releaseNormalize;
         store.routedWriteEntered = normalizeEntered;
         var driver =
                 CompletableFuture.runAsync(
@@ -527,6 +526,7 @@ final class SpotLeaveAfterTransferIntegrationTest {
                             }
                         });
         try {
+            store.routedWritesAfterJoined = releaseNormalize;
             runInRoom(
                     List.of(ROUTED),
                     (runtime, room) -> {
@@ -708,6 +708,7 @@ final class SpotLeaveAfterTransferIntegrationTest {
         private volatile CompletableFuture<Void> routedWriteEntered = new CompletableFuture<>();
         private volatile CompletableFuture<Void> routedWrites =
                 CompletableFuture.completedFuture(null);
+        private volatile CompletableFuture<Void> routedWritesAfterJoined;
 
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
@@ -904,6 +905,9 @@ final class SpotLeaveAfterTransferIntegrationTest {
             }
             if (leaveDetachedInsideJoined) {
                 store.holdNextRoutedRead.set(true);
+                if (store.routedWritesAfterJoined != null) {
+                    store.routedWrites = store.routedWritesAfterJoined;
+                }
                 context.leaveActor(actor)
                         .handle(
                                 (ignored, failure) -> {
