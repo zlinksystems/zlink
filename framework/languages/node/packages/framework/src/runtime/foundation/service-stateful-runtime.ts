@@ -5043,7 +5043,6 @@ export class ServiceStatefulRuntime {
     if (kind !== ReceiveKind.ActorSend && kind !== ReceiveKind.ActorRequest) return false;
     const header = decodeMultipartParts(payload, (part) => part)[0];
     return (
-      header !== undefined &&
       decodeStreamHeader(header, false).name === ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET
     );
   }
