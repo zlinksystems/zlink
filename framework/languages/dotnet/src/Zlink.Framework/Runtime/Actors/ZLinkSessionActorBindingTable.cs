@@ -998,6 +998,7 @@ internal sealed class ZLinkSessionActorBindingTable
                 var actorId = ZLinkActorId.FromBoundary(tenure.ActorId, nameof(tenure.ActorId));
                 if (
                     TryGetCurrentEntry(actorId, out var entry)
+                    && !entry.ClosingAfterSealTimeout
                     && (
                         byPhysicalSession
                             ? MatchesOutboundTenure(entry, tenure)
@@ -1026,7 +1027,7 @@ internal sealed class ZLinkSessionActorBindingTable
                     return;
                 }
                 result = new ZLinkSessionOutboundAdmission(
-                    entry is null
+                    entry is null || entry.ClosingAfterSealTimeout
                         ? ZLinkSessionOutboundAdmissionKind.NoBinding
                         : ZLinkSessionOutboundAdmissionKind.WrongSession
                 );
@@ -1087,10 +1088,11 @@ internal sealed class ZLinkSessionActorBindingTable
             .RunAsync(() =>
             {
                 var key = ZLinkSessionBindingKey.FromBoundary(actorId, expected.BindingToken);
-                if (!TryGetEntry(key, out var entry))
+                if (!TryGetEntry(key, out var entry) || entry.ClosingAfterSealTimeout)
                 {
                     result = new ZLinkSessionOutboundAdmission(
-                        TryGetCurrentEntry(key.ActorId, out _)
+                        TryGetCurrentEntry(key.ActorId, out var current)
+                        && !current.ClosingAfterSealTimeout
                             ? ZLinkSessionOutboundAdmissionKind.WrongSession
                             : ZLinkSessionOutboundAdmissionKind.NoBinding
                     );
@@ -1163,6 +1165,7 @@ internal sealed class ZLinkSessionActorBindingTable
                 var key = ZLinkSessionBindingKey.FromBoundary(actorId, expected.BindingToken);
                 if (
                     !TryGetEntry(key, out var entry)
+                    || entry.ClosingAfterSealTimeout
                     || entry.ObjectGeneration != expected.ObjectGeneration
                     || entry.BindingGeneration != expected.BindingGeneration
                     || entry.Context.RoutingId != expected.Context.RoutingId
@@ -1525,7 +1528,7 @@ internal sealed class ZLinkSessionActorBindingTable
         _lane.RunAsync(() =>
         {
             var key = ZLinkSessionBindingKey.FromBoundary(actorId, bindingToken);
-            if (!TryGetEntry(key, out var entry))
+            if (!TryGetEntry(key, out var entry) || entry.ClosingAfterSealTimeout)
             {
                 //  두 거절 분기가 같은 문구로 나가면 어느 쪽인지 알 수 없다.
                 Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -1560,7 +1563,7 @@ internal sealed class ZLinkSessionActorBindingTable
         _lane.RunAsync(() =>
         {
             var key = ZLinkSessionBindingKey.FromBoundary(actorId, bindingToken);
-            if (!TryGetEntry(key, out var entry))
+            if (!TryGetEntry(key, out var entry) || entry.ClosingAfterSealTimeout)
                 return new ZLinkSessionOneWayAcceptance(false, false, 0);
 
             var sequence = checked(entry.AcceptedHighWater + 1);

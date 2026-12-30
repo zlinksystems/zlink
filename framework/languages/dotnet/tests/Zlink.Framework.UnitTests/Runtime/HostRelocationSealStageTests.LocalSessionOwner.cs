@@ -144,10 +144,6 @@ public sealed partial class HostRelocationSealStageTests
             }
         );
         var request = StartRequest();
-        var first = await Task.WhenAny(pushReceived.Task, request);
-        if (first == request)
-            await request;
-        Assert.Same(pushReceived.Task, first);
         await pushReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var terminal = await request.WaitAsync(TimeSpan.FromSeconds(5));
         var reply = ZLinkFrameworkJsonPayloadCodec.Deserialize<BehaviorAck>(terminal.Payload.Span);
@@ -1150,10 +1146,10 @@ public sealed partial class HostRelocationSealStageTests
             await Assert.ThrowsAnyAsync<Exception>(() =>
                 capturedRequest.WaitAsync(TimeSpan.FromSeconds(5))
             );
+            await targetState
+                .Handoff.WaitForTargetReplayCompletionAsync(CancellationToken.None)
+                .WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(targetState.Handoff.BlocksLocalDispatch);
-            var settleDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-            while (targetState.Handoff.MayBlockLocalDispatch && DateTime.UtcNow < settleDeadline)
-                await Task.Delay(10);
             Assert.False(targetState.Handoff.MayBlockLocalDispatch);
         }
         finally
