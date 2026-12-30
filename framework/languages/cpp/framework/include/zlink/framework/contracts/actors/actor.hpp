@@ -512,6 +512,7 @@ struct actor_join_reply_t
     zlink::message_t reply;
     // Internal relay-ready return boundary; carries no public Join outcome.
     std::function<task_t<void> ()> source_cleanup;
+    bool has_reply = false;
 };
 } // namespace detail
 

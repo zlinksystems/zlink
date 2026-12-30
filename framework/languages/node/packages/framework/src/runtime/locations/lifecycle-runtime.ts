@@ -106,6 +106,7 @@ export interface IZLinkLocationLifecycleRuntime {
   forgetExecution?(owner: object): void;
   discardExecution?(owner: object): void;
   discardSteadyExecution?(owner: object): boolean;
+  onOwnerLeaseEnded?(listener: () => void): () => void;
   readonly ownerId: string;
   readonly currentOwnerToken?: ZLinkLocationOwnerToken;
   reclaimOwnerAuthorities?(publication?: Promise<void>, signal?: AbortSignal): Promise<void>;

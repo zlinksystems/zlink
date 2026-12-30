@@ -724,10 +724,15 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::function<task_t<runtime::serial_execution_queue_t::ready_confirmation_t> (
         stateful::object_ref_t)> observer,
       std::function<object_creation_t ()> begin_creation = {});
+    std::stop_token relocation_stop_token () const noexcept;
     task_t<std::function<task_t<void> (std::optional<authority_snapshot_t>)>>
     prepare_store_ready (stateful::object_ref_t object);
     task_t<stateful::stateful_error_t>
     destroy_application_actor_async (std::string actor_id,
+                                     std::uint64_t object_generation,
+                                     std::optional<std::uint64_t> owner = std::nullopt);
+    task_t<stateful::stateful_error_t>
+    discard_application_actor_async (std::string actor_id,
                                      std::uint64_t object_generation,
                                      std::optional<std::uint64_t> owner = std::nullopt);
     task_t<stateful::stateful_error_t>

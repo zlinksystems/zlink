@@ -1192,9 +1192,11 @@ result_t<actor_join_reply_t> mesh_node_runtime_t::actor_join_reply_from_completi
             + std::to_string (record.failure_errno) + ")");
     }
     const auto &joined = record.join_completion->value ();
-    const auto reply = parts.empty () ? zlink::message_t{} : parts.front ();
+    const bool has_reply = !parts.empty ();
+    const auto reply = has_reply ? parts.front () : zlink::message_t{};
     if (joined.join_result == host::join_admission_t::rejected) {
-        return result_t<actor_join_reply_t>::success (actor_join_reply_t{1, actor, reply});
+        return result_t<actor_join_reply_t>::success (
+          actor_join_reply_t{1, actor, reply, {}, has_reply});
     }
     const auto &native = joined.current_actor;
     state->spot_state->lane
@@ -1209,6 +1211,8 @@ result_t<actor_join_reply_t> mesh_node_runtime_t::actor_join_reply_from_completi
         native.node_rid (),
         std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor)),
         std::string (native.actor_id ().value ()), native.object_generation ()),
-      reply});
+      reply,
+      {},
+      has_reply});
 }
 } // namespace zlink::framework::detail

@@ -27,6 +27,7 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
@@ -45,7 +46,11 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
+import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
+import systems.zlink.framework.spots.SpotHandle;
+import systems.zlink.framework.spots.SpotHandleResolver;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
@@ -60,6 +65,7 @@ import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotCreateResult;
 import systems.zlink.framework.spots.ZLinkSpotRelocationAdapter;
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
+import systems.zlink.framework.spots.ZLinkStoreSpotHandleResolver;
 import systems.zlink.framework.spots.ZLinkTimerOptions;
 import systems.zlink.framework.spots.ZLinkTimerOverrunPolicy;
 import systems.zlink.framework.spots.ZLinkTimerTick;
@@ -70,9 +76,12 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.*;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -516,8 +525,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                         || f.locations.hasLocalWaiter(key));
                 assertFalse(next.toCompletableFuture().isDone());
                 assertEquals(1, f.locations.localWaiterCount(key));
-                gate.release().complete(null);
                 assertFails(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, next);
+                gate.release().complete(null);
                 get(running.handle((reply, lost) -> null));
                 get(get(releasing));
                 f.awaitDiscardedRecord(id);
@@ -572,21 +581,22 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         try (var f = new RetainedHost("source", null, RetainedHost.store())) {
             f.create(id);
             var old = f.authorityOf(id);
-            var busy = f.holdNext(f.state.handling);
-            var processing = f.start(id, CompletableFuture.completedFuture(null));
+            var key = RetainedHost.key(id);
             int before = f.state.roomFactories.get();
+            var gate = new HeldAnswer();
             // Fence the target's deadline independently of the requester's timeout.
             try {
-                get(busy.started());
-                var ended = f.locations.currentOwnerToken();
-                f.endLease();
-                var renewal = f.locations.renewOwnerLeaseOnce();
-                RetainedHost.awaitCondition(
-                        "the old room did not start cleanup",
-                        () ->
-                                f.locations.isOwnerAdmissionOpen()
-                                        && !f.locations.currentOwnerToken().equals(ended)
-                                        && f.locations.localGenerationCount() == 1);
+                var releasing =
+                        CompletableFuture.supplyAsync(
+                                () ->
+                                        f.locations.discardAfterFenceForTest(
+                                                key,
+                                                () -> {
+                                                    gate.started().complete(null);
+                                                    gate.release().join();
+                                                }));
+                get(gate.started());
+                assertEquals(1, f.locations.localGenerationCount());
                 f.reserveHigherRoom(old);
                 var replies = new AtomicInteger();
                 var slot =
@@ -599,19 +609,29 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                         "the higher generation did not wait",
                         () ->
                                 slot.toCompletableFuture().isDone()
-                                        || f.locations.hasLocalWaiter(RetainedHost.key(id)));
+                                        || f.locations.hasLocalWaiter(key));
                 assertFalse(slot.toCompletableFuture().isDone());
-                if (expected == ZLinkFrameworkErrorKind.UNAVAILABLE) f.replaceLease();
+                CompletableFuture<Boolean> renewal = null;
+                if (expected == ZLinkFrameworkErrorKind.UNAVAILABLE) {
+                    var ended = f.locations.currentOwnerToken();
+                    f.endLease();
+                    renewal = f.locations.renewOwnerLeaseOnce().toCompletableFuture();
+                    RetainedHost.awaitCondition(
+                            "no lease was taken after the lost one",
+                            () ->
+                                    f.locations.isOwnerAdmissionOpen()
+                                            && !f.locations.currentOwnerToken().equals(ended));
+                }
                 if (expected == ZLinkFrameworkErrorKind.SHUTTING_DOWN) get(f.locations.stop());
                 assertFails(expected, slot);
                 assertEquals(1, replies.get());
                 f.awaitDiscardedRecord(id);
                 assertEquals(before, f.state.roomFactories.get());
-                busy.release().complete(null);
-                get(renewal);
-                get(processing.handle((value, failure) -> null));
+                gate.release().complete(null);
+                get(get(releasing));
+                if (renewal != null) get(renewal);
             } finally {
-                busy.release().complete(null);
+                gate.release().complete(null);
             }
             RetainedHost.awaitCondition(
                     "local work remained", () -> f.locations.localGenerationCount() == 0);
@@ -632,19 +652,20 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         try (var f = new RetainedHost("source", null, RetainedHost.store())) {
             f.create(id);
             var ready = f.authorityOf(id);
-            var busy = f.holdNext(f.state.handling);
-            var processing = f.start(id, CompletableFuture.completedFuture(null));
+            var key = RetainedHost.key(id);
+            var gate = new HeldAnswer();
             try {
-                get(busy.started());
-                var ended = f.locations.currentOwnerToken();
-                f.endLease();
-                var renewal = f.locations.renewOwnerLeaseOnce();
-                RetainedHost.awaitCondition(
-                        "the old room did not start cleanup",
-                        () ->
-                                f.locations.isOwnerAdmissionOpen()
-                                        && !f.locations.currentOwnerToken().equals(ended)
-                                        && f.locations.localGenerationCount() == 1);
+                var releasing =
+                        CompletableFuture.supplyAsync(
+                                () ->
+                                        f.locations.discardAfterFenceForTest(
+                                                key,
+                                                () -> {
+                                                    gate.started().complete(null);
+                                                    gate.release().join();
+                                                }));
+                get(gate.started());
+                assertEquals(1, f.locations.localGenerationCount());
                 f.reserveHigherRoom(ready);
                 int before = f.state.roomFactories.get();
                 for (int i = 0; i < 3; ++i) {
@@ -653,19 +674,18 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                             "the higher generation did not wait",
                             () ->
                                     next.toCompletableFuture().isDone()
-                                            || f.locations.hasLocalWaiter(RetainedHost.key(id)));
+                                            || f.locations.hasLocalWaiter(key));
                     assertFalse(next.toCompletableFuture().isDone());
                     assertFails(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, next);
                     f.assertRecordRemoved(id);
                     assertEquals(1, f.locations.localGenerationCount());
-                    assertEquals(0, f.locations.localWaiterCount(RetainedHost.key(id)));
+                    assertEquals(0, f.locations.localWaiterCount(key));
                     assertEquals(before, f.state.roomFactories.get());
                 }
-                busy.release().complete(null);
-                get(renewal);
-                get(processing.handle((value, failure) -> null));
+                gate.release().complete(null);
+                get(get(releasing));
             } finally {
-                busy.release().complete(null);
+                gate.release().complete(null);
             }
             RetainedHost.awaitCondition(
                     "the old work remained", () -> f.locations.localGenerationCount() == 0);
@@ -691,33 +711,17 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 f.endLease();
                 var renewal = f.locations.renewOwnerLeaseOnce();
                 RetainedHost.awaitCondition(
-                        "the old room did not start cleanup",
+                        "the old room did not detach",
                         () ->
                                 f.locations.isOwnerAdmissionOpen()
                                         && !f.locations.currentOwnerToken().equals(ended)
-                                        && f.locations.localGenerationCount() == 1);
+                                        && f.locations.localGenerationCount() == 0);
+                // Post-detach handler disposal failure does not block a higher reservation (§5.1).
                 f.reserveHigherRoom(old);
-                var replies = new AtomicInteger();
-                var next =
-                        f.roomTarget(Long.MAX_VALUE)
-                                .whenComplete((reply, failure) -> replies.incrementAndGet());
-                RetainedHost.awaitCondition(
-                        "the higher generation did not wait for cleanup",
-                        () ->
-                                next.toCompletableFuture().isDone()
-                                        || f.locations.hasLocalWaiter(RetainedHost.key(id)));
-                assertFalse(next.toCompletableFuture().isDone());
                 f.state.disposalFailure = cause;
                 busy.release().complete(null);
-                var failure =
-                        assertInstanceOf(
-                                ZLinkFrameworkException.class,
-                                assertThrows(ExecutionException.class, () -> get(next)).getCause());
-                assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind());
-                assertSame(cause, failure.getCause());
-                assertEquals(1, replies.get());
-                f.awaitDiscardedRecord(id);
-                assertEquals(factories, f.state.roomFactories.get());
+                get(f.roomTarget(Long.MAX_VALUE));
+                assertEquals(factories + 1, f.state.roomFactories.get());
                 get(processing.handle((reply, lost) -> null));
                 get(renewal.handle((renewed, failed) -> null));
                 assertEquals(0, f.locations.localGenerationCount());
@@ -725,8 +729,6 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 f.state.disposalFailure = null;
                 busy.release().complete(null);
             }
-            get(f.submitCreate(id));
-            assertEquals(factories + 1, f.state.roomFactories.get());
             assertEquals(0, f.locations.localGenerationCount());
         }
     }
@@ -886,6 +888,616 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     }
 
     /**
+     * Location runtime §5.1: local registration detaches on discard without waiting for a blocked
+     * app handler callback, so recreating the same ID succeeds while the old callback still runs.
+     */
+    @Test
+    void sameIdActorRecreatesWhileDiscardedHandlerStillBlocks() throws Exception {
+        String id = RetainedHost.LOBBY_ACTOR;
+        var storeTime = new MutableClock();
+        storeTime.now = Instant.now();
+        try (var f = new RetainedHost("source", null, new ZLinkInMemoryLocationStore(storeTime))) {
+            f.create(id);
+            var old = f.authorityOf(id);
+            var handling = f.holdNext(f.state.handling);
+            var running = f.start(id, CompletableFuture.completedFuture(null));
+            get(handling.started());
+            var ended = f.locations.currentOwnerToken();
+            f.endLease();
+            var withCleanup = f.locations.renewOwnerLeaseOnce().toCompletableFuture();
+            RetainedHost.awaitCondition(
+                    "no lease was taken after the lost one",
+                    () ->
+                            f.locations.isOwnerAdmissionOpen()
+                                    && !f.locations.currentOwnerToken().equals(ended));
+            RetainedHost.awaitCondition(
+                    "local discard did not detach while app handler was blocked",
+                    () -> f.locations.localGenerationCount() == 0);
+            assertFalse(withCleanup.isDone());
+
+            assertTrue(
+                    get(
+                            f.provider.cleanupDiscarded(
+                                    RetainedHost.key(id),
+                                    old,
+                                    f.locations.currentOwnerToken(),
+                                    () -> false)));
+            var target = f.node();
+            var status = target.status();
+            var payload =
+                    new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                            "zlink.actor-create",
+                            "application/json",
+                            "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var intent =
+                    new ZLinkInternalMeshNode.ActorCreateIntent(
+                            id,
+                            "player",
+                            status.routingId(),
+                            status.lifecycleGeneration(),
+                            payload,
+                            1L,
+                            2L,
+                            System.currentTimeMillis() + 5_000L);
+            var created =
+                    get(
+                            target.requestActorCreate(
+                                    status.routingId(), intent, RetainedHost.DEADLINE, null));
+            assertTrue(created.terminalEnvelope().length > 0);
+            assertTrue(f.authorityOf(id).objectGeneration() > old.objectGeneration());
+            assertEquals(1, get(f.start(id, CompletableFuture.completedFuture(null))).handled());
+            assertFalse(withCleanup.isDone());
+
+            handling.release().complete(null);
+            get(running.handle((reply, failure) -> null));
+            assertTrue(get(withCleanup), f.locations::lastError);
+            assertEquals(2, get(f.start(id, CompletableFuture.completedFuture(null))).handled());
+        }
+    }
+
+    /**
+     * Location runtime §5.1: recreating a User Spot with the same ID succeeds even while a
+     * discarded member Actor's handler callback is still blocked.
+     */
+    @Test
+    void sameIdUserSpotRecreatesWhileMemberActorHandlerBlocks() throws Exception {
+        String roomId = RetainedHost.ROOM;
+        String actorId = RetainedHost.LOBBY_ACTOR;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            f.create(roomId);
+            f.create(actorId);
+            var joined = new CompletableFuture<ZLinkActorJoinCompletion>();
+            f.state.joins.put(actorId, joined);
+            get(
+                    f.host.actorClient()
+                            .requestToActor(actorId, new RetainedMove(roomId))
+                            .timeout(RetainedHost.WAIT)
+                            .submit(String.class));
+            assertInstanceOf(ZLinkActorJoinCompletion.Accepted.class, get(joined));
+            var oldRoom = f.authorityOf(roomId);
+            var oldActor = f.authorityOf(actorId);
+
+            var handling = f.holdNext(f.state.handling);
+            var running = f.start(actorId, CompletableFuture.completedFuture(null));
+            try {
+                get(handling.started());
+                var ended = f.locations.currentOwnerToken();
+                f.endLease();
+                var withCleanup = f.locations.renewOwnerLeaseOnce().toCompletableFuture();
+                RetainedHost.awaitCondition(
+                        "no lease was taken after the lost one",
+                        () ->
+                                f.locations.isOwnerAdmissionOpen()
+                                        && !f.locations.currentOwnerToken().equals(ended));
+                RetainedHost.awaitCondition(
+                        "local discard did not detach while member Actor handler was blocked",
+                        () -> f.locations.localGenerationCount() == 0);
+                assertFalse(withCleanup.isDone());
+
+                // Store cleanup of the discarded Room and its member Actor is blocked behind the
+                // member Actor's handler, so clean up their expired records as a peer would.
+                assertTrue(
+                        get(
+                                f.provider.cleanupDiscarded(
+                                        RetainedHost.key(actorId),
+                                        oldActor,
+                                        f.locations.currentOwnerToken(),
+                                        () -> false)),
+                        () -> f.describe(actorId));
+                if (get(f.provider.read(RetainedHost.key(roomId), () -> false))
+                        instanceof ZLinkAuthoritySnapshot snapshot) {
+                    assertTrue(
+                            get(
+                                    f.provider.cleanupDiscarded(
+                                            RetainedHost.key(roomId),
+                                            snapshot,
+                                            f.locations.currentOwnerToken(),
+                                            () -> false)),
+                            () -> f.describe(roomId));
+                }
+                get(f.roomTarget(Long.MAX_VALUE));
+                assertTrue(f.authorityOf(roomId).objectGeneration() > oldRoom.objectGeneration());
+                assertEquals(
+                        1, get(f.start(roomId, CompletableFuture.completedFuture(null))).handled());
+                assertFalse(withCleanup.isDone());
+
+                handling.release().complete(null);
+                get(running.handle((reply, failure) -> null));
+                assertTrue(get(withCleanup), f.locations::lastError);
+                assertEquals(
+                        2, get(f.start(roomId, CompletableFuture.completedFuture(null))).handled());
+            } finally {
+                handling.release().complete(null);
+            }
+        }
+    }
+
+    /**
+     * Location runtime §5.1: recreating a User Spot with the same ID succeeds even while the
+     * discarded Spot's own message handler callback is still blocked.
+     */
+    @Test
+    void sameIdUserSpotRecreatesWhileSpotMessageHandlerBlocks() throws Exception {
+        String roomId = RetainedHost.ROOM;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            f.create(roomId);
+            var oldRoom = f.authorityOf(roomId);
+
+            var handling = f.holdNext(f.state.handling);
+            var running = f.start(roomId, CompletableFuture.completedFuture(null));
+            try {
+                get(handling.started());
+                var ended = f.locations.currentOwnerToken();
+                f.endLease();
+                var withCleanup = f.locations.renewOwnerLeaseOnce().toCompletableFuture();
+                RetainedHost.awaitCondition(
+                        "no lease was taken after the lost one",
+                        () ->
+                                f.locations.isOwnerAdmissionOpen()
+                                        && !f.locations.currentOwnerToken().equals(ended));
+                RetainedHost.awaitCondition(
+                        "local discard did not detach while Spot message handler was blocked",
+                        () -> f.locations.localGenerationCount() == 0);
+                assertFalse(withCleanup.isDone());
+
+                if (get(f.provider.read(RetainedHost.key(roomId), () -> false))
+                        instanceof ZLinkAuthoritySnapshot snapshot) {
+                    assertTrue(
+                            get(
+                                    f.provider.cleanupDiscarded(
+                                            RetainedHost.key(roomId),
+                                            snapshot,
+                                            f.locations.currentOwnerToken(),
+                                            () -> false)),
+                            () -> f.describe(roomId));
+                }
+                get(f.roomTarget(Long.MAX_VALUE));
+                assertTrue(f.authorityOf(roomId).objectGeneration() > oldRoom.objectGeneration());
+                assertEquals(
+                        1, get(f.start(roomId, CompletableFuture.completedFuture(null))).handled());
+                assertFalse(withCleanup.isDone());
+
+                handling.release().complete(null);
+                get(running.handle((reply, failure) -> null));
+                assertTrue(get(withCleanup), f.locations::lastError);
+                assertEquals(
+                        2, get(f.start(roomId, CompletableFuture.completedFuture(null))).handled());
+            } finally {
+                handling.release().complete(null);
+            }
+        }
+    }
+
+    /**
+     * Location runtime §5.1: recreating a User Spot with the same ID succeeds even while the
+     * discarded Spot's own timer handler callback is still blocked.
+     */
+    @Test
+    void sameIdUserSpotRecreatesWhileSpotTimerHandlerBlocks() throws Exception {
+        String roomId = RetainedHost.ROOM;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            f.state.enableRoomTimer = true;
+            var timerHandling = f.holdNext(f.state.timerHandling);
+            try {
+                f.create(roomId);
+                var oldRoom = f.authorityOf(roomId);
+                get(timerHandling.started());
+
+                var ended = f.locations.currentOwnerToken();
+                f.endLease();
+                var withCleanup = f.locations.renewOwnerLeaseOnce().toCompletableFuture();
+                RetainedHost.awaitCondition(
+                        "no lease was taken after the lost one",
+                        () ->
+                                f.locations.isOwnerAdmissionOpen()
+                                        && !f.locations.currentOwnerToken().equals(ended));
+                RetainedHost.awaitCondition(
+                        "local discard did not detach while Spot timer handler was blocked",
+                        () -> f.locations.localGenerationCount() == 0);
+                assertFalse(withCleanup.isDone());
+
+                if (get(f.provider.read(RetainedHost.key(roomId), () -> false))
+                        instanceof ZLinkAuthoritySnapshot snapshot) {
+                    assertTrue(
+                            get(
+                                    f.provider.cleanupDiscarded(
+                                            RetainedHost.key(roomId),
+                                            snapshot,
+                                            f.locations.currentOwnerToken(),
+                                            () -> false)),
+                            () -> f.describe(roomId));
+                }
+                get(f.roomTarget(Long.MAX_VALUE));
+                assertTrue(f.authorityOf(roomId).objectGeneration() > oldRoom.objectGeneration());
+                assertEquals(
+                        1, get(f.start(roomId, CompletableFuture.completedFuture(null))).handled());
+                assertFalse(withCleanup.isDone());
+
+                timerHandling.release().complete(null);
+                assertTrue(get(withCleanup), f.locations::lastError);
+                assertEquals(
+                        2, get(f.start(roomId, CompletableFuture.completedFuture(null))).handled());
+            } finally {
+                timerHandling.release().complete(null);
+            }
+        }
+    }
+
+    /**
+     * Location runtime §5.1: recreating an Instance Spot with the same ID succeeds even while the
+     * discarded Instance Spot's timer handler is still blocked, and detaching cancels its idle
+     * check.
+     */
+    @Test
+    void sameIdInstanceSpotRecreatesWhileTimerHandlerBlocksAndCancelsIdleCheck() throws Exception {
+        String instanceId = RetainedHost.INSTANCE;
+        Duration idleTimeout = Duration.ofMinutes(1);
+        long idleTimeoutNanos = idleTimeout.toNanos();
+        var backing = RetainedHost.store();
+        var backingTimerExecutor =
+                java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        var idleChecks =
+                new java.util.concurrent.CopyOnWriteArrayList<
+                        java.util.concurrent.ScheduledFuture<?>>();
+        var recordingTimerExecutor =
+                (java.util.concurrent.ScheduledExecutorService)
+                        Proxy.newProxyInstance(
+                                java.util.concurrent.ScheduledExecutorService.class
+                                        .getClassLoader(),
+                                new Class<?>[] {
+                                    java.util.concurrent.ScheduledExecutorService.class
+                                },
+                                (proxy, method, arguments) -> {
+                                    try {
+                                        Object result =
+                                                method.invoke(backingTimerExecutor, arguments);
+                                        if (method.getName().equals("schedule")
+                                                && arguments != null
+                                                && arguments.length == 3
+                                                && arguments[1] instanceof Long delay
+                                                && arguments[2] instanceof TimeUnit unit
+                                                && unit.toNanos(delay) == idleTimeoutNanos
+                                                && result
+                                                        instanceof
+                                                        java.util.concurrent.ScheduledFuture<?>
+                                                                future) {
+                                            idleChecks.add(future);
+                                        }
+                                        return result;
+                                    } catch (InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+        try (var f =
+                new RetainedHost("source", null, backing, idleTimeout, recordingTimerExecutor)) {
+            f.state.enableInstanceTimer = true;
+            var timerHandling = f.holdNext(f.state.timerHandling);
+            try {
+                f.create(instanceId);
+                var oldInstance = f.authorityOf(instanceId);
+                get(timerHandling.started());
+                RetainedHost.awaitCondition(
+                        "the Instance Spot did not schedule its idle check",
+                        () -> !idleChecks.isEmpty());
+                var gen1IdleCheck = idleChecks.get(0);
+                assertFalse(gen1IdleCheck.isCancelled());
+
+                var ended = f.locations.currentOwnerToken();
+                f.endLease();
+                var withCleanup = f.locations.renewOwnerLeaseOnce().toCompletableFuture();
+                RetainedHost.awaitCondition(
+                        "no lease was taken after the lost one",
+                        () ->
+                                f.locations.isOwnerAdmissionOpen()
+                                        && !f.locations.currentOwnerToken().equals(ended));
+                RetainedHost.awaitCondition(
+                        "local discard did not detach while Instance Spot timer handler blocked",
+                        () -> f.locations.localGenerationCount() == 0);
+                assertFalse(withCleanup.isDone());
+                assertTrue(gen1IdleCheck.isCancelled());
+
+                if (get(f.provider.read(RetainedHost.key(instanceId), () -> false))
+                        instanceof ZLinkAuthoritySnapshot snapshot) {
+                    assertTrue(
+                            get(
+                                    f.provider.cleanupDiscarded(
+                                            RetainedHost.key(instanceId),
+                                            snapshot,
+                                            f.locations.currentOwnerToken(),
+                                            () -> false)),
+                            () -> f.describe(instanceId));
+                }
+                assertEquals(
+                        1,
+                        get(f.start(instanceId, CompletableFuture.completedFuture(null)))
+                                .handled());
+                assertTrue(
+                        f.authorityOf(instanceId).objectGeneration()
+                                > oldInstance.objectGeneration());
+                assertFalse(withCleanup.isDone());
+                RetainedHost.awaitCondition(
+                        "the recreated Instance Spot did not schedule its own idle check",
+                        () -> idleChecks.size() >= 2);
+                assertFalse(idleChecks.get(idleChecks.size() - 1).isCancelled());
+
+                timerHandling.release().complete(null);
+                assertTrue(get(withCleanup), f.locations::lastError);
+                assertEquals(
+                        2,
+                        get(f.start(instanceId, CompletableFuture.completedFuture(null)))
+                                .handled());
+            } finally {
+                timerHandling.release().complete(null);
+            }
+        } finally {
+            backingTimerExecutor.shutdownNow();
+        }
+    }
+
+    /**
+     * A Join already in flight on a User Spot's lane that commits after the initial member discard
+     * pass must still be discarded by the post-drain discardLocalMembers pass when {@code
+     * onJoinCompleted} runs before the second discard pass.
+     */
+    @Test
+    void joinCallbackBeforeSecondDiscardOnDiscardedUserSpotDiscardsActor() throws Exception {
+        String roomId = RetainedHost.ROOM;
+        String actorId = RetainedHost.LOBBY_ACTOR;
+        String holderId = "player-holder";
+        String holderKey = RetainedHost.key(holderId);
+        var holderCommitting = new HeldAnswer();
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            f.create(roomId);
+            f.create(actorId);
+            f.create(holderId);
+            f.move(holderId, roomId);
+            var joined = new CompletableFuture<ZLinkActorJoinCompletion>();
+            var committing = new HeldAnswer();
+            var inFlight =
+                    holdLateCommittingJoinOnDiscardedUserSpot(
+                            f,
+                            roomId,
+                            actorId,
+                            joined,
+                            committing,
+                            (host, method, arguments, call) -> {
+                                if (method.equals("compareExchange")
+                                        && arguments.length > 0
+                                        && holderKey.equals(arguments[0])) {
+                                    holderCommitting.started().complete(null);
+                                    return holderCommitting
+                                            .release()
+                                            .thenCompose(ignored -> call.get());
+                                }
+                                return call.get();
+                            });
+            // Hold an existing member's move to Entry so the Spot's first discardLocalMembers pass
+            // waits on moveCompletion() while the Spot lane stays free for the committing Join and
+            // onJoinCompleted to finish first.
+            var holderMoving =
+                    f.host.actorClient()
+                            .requestToActor(holderId, new RetainedMove(RetainedHost.ENTRY))
+                            .timeout(RetainedHost.WAIT)
+                            .submit(String.class)
+                            .toCompletableFuture();
+            try {
+                get(holderCommitting.started());
+                var discarded = discardOnlyUserSpot(f, roomId);
+                committing.release().complete(null);
+
+                assertInstanceOf(ZLinkActorJoinCompletion.Failed.class, get(joined));
+                assertFalse(discarded.isDone());
+                assertTrue(f.isLocal(actorId));
+
+                holderCommitting.release().complete(null);
+                get(discarded);
+                get(holderMoving.handle((value, failure) -> null));
+                get(inFlight.handle((value, failure) -> null));
+                RetainedHost.awaitCondition(
+                        "the late-committing member Actor was left alive on the discarded Spot",
+                        () -> !f.isLocal(actorId));
+            } finally {
+                holderCommitting.release().complete(null);
+                committing.release().complete(null);
+            }
+        }
+    }
+
+    /**
+     * When the post-drain discardLocalMembers pass discards the late-committing Actor before its
+     * Join completion callback starts, the Actor is removed without invoking {@code
+     * onJoinCompleted} or logging a callback failure.
+     */
+    @Test
+    void secondDiscardBeforeJoinCallbackOnDiscardedUserSpotDiscardsActor() throws Exception {
+        String roomId = RetainedHost.ROOM;
+        String actorId = RetainedHost.LOBBY_ACTOR;
+        var joined = new CompletableFuture<ZLinkActorJoinCompletion>();
+        var actorLogger = Logger.getLogger(ZLinkActorRuntime.class.getName());
+        var callbackFailures = new CopyOnWriteArrayList<LogRecord>();
+        Handler failureObserver =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        if (record.getLevel().intValue() >= Level.WARNING.intValue()
+                                && String.valueOf(record.getMessage())
+                                        .contains("Actor Join completion callback failed")) {
+                            callbackFailures.add(record);
+                        }
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        actorLogger.addHandler(failureObserver);
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            f.create(roomId);
+            f.create(actorId);
+            var holdingCallback = new HeldAnswer();
+            var baseResolver =
+                    new ZLinkStoreSpotHandleResolver(
+                            new ZLinkStoreLocationResolvers.AddressResolvers(
+                                    List.of(OUTAGE_MESH),
+                                    ZLinkFrameworkRuntimeTestAccess.storeLocationResolvers(f.host)),
+                            f.provider);
+            ZLinkFrameworkRuntimeTestAccess.actors(f.host)
+                    .setRemoteAddressResolver(
+                            new HoldingJoinTerminalResolver(baseResolver, roomId, holdingCallback));
+            var committing = new HeldAnswer();
+            var inFlight =
+                    holdLateCommittingJoinOnDiscardedUserSpot(
+                            f, roomId, actorId, joined, committing, RetainedHost.PASS);
+            try {
+                var discarded = discardOnlyUserSpot(f, roomId);
+                committing.release().complete(null);
+
+                get(holdingCallback.started());
+                get(discarded);
+                assertFalse(f.isLocal(actorId));
+                assertFalse(joined.isDone());
+
+                holdingCallback.release().complete(null);
+                get(inFlight.handle((value, failure) -> null));
+                assertFalse(joined.isDone());
+                RetainedHost.awaitCondition(
+                        "the late-committing member Actor was left alive on the discarded Spot",
+                        () -> !f.isLocal(actorId));
+            } finally {
+                holdingCallback.release().complete(null);
+                committing.release().complete(null);
+            }
+        } finally {
+            actorLogger.removeHandler(failureObserver);
+        }
+        assertFalse(joined.isDone());
+        assertTrue(
+                callbackFailures.isEmpty(),
+                () -> "unexpected Join completion failure logs: " + callbackFailures);
+    }
+
+    private static CompletableFuture<String> holdLateCommittingJoinOnDiscardedUserSpot(
+            RetainedHost f,
+            String roomId,
+            String actorId,
+            CompletableFuture<ZLinkActorJoinCompletion> joined,
+            HeldAnswer committing,
+            StoreCalls extraCalls)
+            throws Exception {
+        f.state.joins.put(actorId, joined);
+        String actorKey = RetainedHost.key(actorId);
+        f.calls =
+                (host, method, arguments, call) -> {
+                    if (method.equals("compareExchange")
+                            && arguments.length > 0
+                            && actorKey.equals(arguments[0])) {
+                        committing.started().complete(null);
+                        return committing.release().thenCompose(ignored -> call.get());
+                    }
+                    return extraCalls.invoke(host, method, arguments, call);
+                };
+        var moving =
+                f.host.actorClient()
+                        .requestToActor(actorId, new RetainedMove(roomId))
+                        .timeout(RetainedHost.WAIT)
+                        .submit(String.class)
+                        .toCompletableFuture();
+        get(committing.started());
+        return moving;
+    }
+
+    private static CompletableFuture<Void> discardOnlyUserSpot(RetainedHost f, String roomId)
+            throws Exception {
+        // Discard ONLY the User Spot (lease stays valid), so the member Actor is discarded
+        // solely by the Spot's second discardLocalMembers pass after awaitAllLanes.
+        var discarded =
+                f.locations
+                        .discardAfterFenceForTest(RetainedHost.key(roomId), null)
+                        .toCompletableFuture();
+        RetainedHost.awaitCondition(
+                "the User Spot did not detach while Join commit was in flight",
+                () -> !f.isLocal(roomId) && f.locations.localGenerationCount() == 0);
+        assertFalse(discarded.isDone());
+        return discarded;
+    }
+
+    private static final class HoldingJoinTerminalResolver
+            implements SpotTransportAddressResolver, SpotHandleResolver {
+        private final ZLinkStoreSpotHandleResolver delegate;
+        private final String targetSpotId;
+        private final HeldAnswer hold;
+
+        HoldingJoinTerminalResolver(
+                ZLinkStoreSpotHandleResolver delegate, String targetSpotId, HeldAnswer hold) {
+            this.delegate = delegate;
+            this.targetSpotId = targetSpotId;
+            this.hold = hold;
+        }
+
+        @Override
+        public CompletionStage<Optional<SpotTransportAddress>> resolve(String spotId) {
+            return delegate.resolve(spotId);
+        }
+
+        @Override
+        public CompletionStage<Optional<SpotTransportAddress>> resolve(SpotHandle handle) {
+            return delegate.resolve(handle);
+        }
+
+        @Override
+        public CompletionStage<Optional<SpotHandle>> resolveSpotHandle(
+                String meshName, String spotId) {
+            return delegate.resolveSpotHandle(meshName, spotId);
+        }
+
+        @Override
+        public CompletionStage<Optional<SpotHandle>> resolveSpotHandle(String spotId) {
+            return delegate.resolveSpotHandle(spotId);
+        }
+
+        @Override
+        public <T> CompletionStage<T> observeTerminal(String spotId, CompletionStage<T> stage) {
+            CompletionStage<T> observed = delegate.observeTerminal(spotId, stage);
+            if (!targetSpotId.equals(spotId)) return observed;
+            return observed.handle(
+                            (value, failure) -> {
+                                hold.started().complete(null);
+                                return hold.release()
+                                        .handle(
+                                                (ignored, unused) -> {
+                                                    if (failure != null) {
+                                                        throw new CompletionException(failure);
+                                                    }
+                                                    return value;
+                                                });
+                            })
+                    .thenCompose(Function.identity());
+        }
+    }
+
+    /**
      * §3.5 step 3: while a handler of an isolated object runs, each renewal writes the lease and
      * leaves the acknowledgment of that ID to a renewal after the handler has ended.
      */
@@ -956,32 +1568,39 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                             f.locations.isOwnerAdmissionOpen()
                                     && !f.locations.currentOwnerToken().equals(ended));
             RetainedHost.awaitCondition(
-                    "the running discard was not tracked",
-                    () -> f.locations.localGenerationCount() == 1);
+                    "the running discard did not detach local registration",
+                    () -> !f.isLocal(id) && f.locations.localGenerationCount() == 0);
+            assertFalse(withCleanup.toCompletableFuture().isDone());
             var key = RetainedHost.key(id);
             assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, f.locations.settleEndedCreation(key));
             var prior = f.calls;
             try {
-                for (var unknown :
-                        java.util.List.of(
-                                CompletableFuture.failedFuture(
-                                        new IllegalStateException("read lost")),
-                                CompletableFuture.completedFuture(
-                                        new ZLinkAuthorityMissing(java.time.Instant.now())))) {
-                    var read = new CompletableFuture<Void>();
-                    f.calls =
-                            (host, method, arguments, call) -> {
-                                if (method.equals("read") && key.equals(arguments[0])) {
-                                    read.complete(null);
-                                    return unknown;
-                                }
-                                return call.get();
-                            };
-                    assertFails(
-                            ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            f.locations.settleEndedCreation(key));
-                    assertTrue(read.isDone());
-                }
+                var readFailed = new CompletableFuture<Void>();
+                f.calls =
+                        (host, method, arguments, call) -> {
+                            if (method.equals("read") && key.equals(arguments[0])) {
+                                readFailed.complete(null);
+                                return CompletableFuture.failedFuture(
+                                        new IllegalStateException("read lost"));
+                            }
+                            return call.get();
+                        };
+                assertFails(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE, f.locations.settleEndedCreation(key));
+                assertTrue(readFailed.isDone());
+
+                var readMissing = new CompletableFuture<Void>();
+                f.calls =
+                        (host, method, arguments, call) -> {
+                            if (method.equals("read") && key.equals(arguments[0])) {
+                                readMissing.complete(null);
+                                return CompletableFuture.completedFuture(
+                                        new ZLinkAuthorityMissing(java.time.Instant.now()));
+                            }
+                            return call.get();
+                        };
+                get(f.locations.settleEndedCreation(key));
+                assertTrue(readMissing.isDone());
             } finally {
                 f.calls = prior;
                 handling.release().complete(null);
@@ -1486,10 +2105,23 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
         RetainedHost(String name, String peer, ZLinkInMemoryLocationStore backing)
                 throws Exception {
+            this(name, peer, backing, null, null);
+        }
+
+        RetainedHost(
+                String name,
+                String peer,
+                ZLinkInMemoryLocationStore backing,
+                Duration instanceSpotIdleTimeout,
+                java.util.concurrent.ScheduledExecutorService spotTimerExecutor)
+                throws Exception {
             provider = new ZLinkProviderLocationRepository(backing, now::get, RELEASE_WAIT);
             store = new LeaseStore(provider);
             var options = outageOptions(backing);
             var mesh = options.addRouteMesh(OUTAGE_MESH).listen("tcp://127.0.0.1:0");
+            if (instanceSpotIdleTimeout != null) {
+                mesh.setInstanceSpotIdleTimeout(instanceSpotIdleTimeout);
+            }
             if (peer != null) mesh.peerConnections().connect(peer);
             var objects = mesh.objects().server();
             objects.addEntrySpot(RetainedLobby.class);
@@ -1553,15 +2185,20 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                             now::get,
                             new ZLinkLocationFirstHeartbeatTest.RecordingScheduler(),
                             new ZLinkStateLane(Runnable::run));
+            var construction =
+                    new ZLinkFrameworkRuntimeTestAccess.Construction()
+                            .locationRuntime(locations)
+                            .locationStores(registered);
+            if (spotTimerExecutor != null) {
+                construction.spotTimerExecutor(spotTimerExecutor);
+            }
             host =
                     ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
                             options,
                             new ZLinkJavaBackendAdapterFactory(),
                             ZLinkHandlerActivator.services().add(RetainedState.class, state),
                             null,
-                            new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                    .locationRuntime(locations)
-                                    .locationStores(registered));
+                            construction);
             try {
                 get(ZLinkFrameworkRuntimeTestAccess.startupCompletion(host));
                 assertTrue(host.isReady());
@@ -2151,6 +2788,12 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 new java.util.concurrent.atomic.AtomicReference<>();
         final java.util.concurrent.atomic.AtomicReference<HeldAnswer> handling =
                 new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<HeldAnswer> timerHandling =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        volatile boolean enableRoomTimer;
+        volatile boolean enableInstanceTimer;
+        final java.util.concurrent.atomic.AtomicReference<HeldAnswer> joining =
+                new java.util.concurrent.atomic.AtomicReference<>();
         final AtomicInteger roomFactories = new AtomicInteger();
         final AtomicInteger actorFactories = new AtomicInteger();
         volatile java.util.function.Supplier<CompletionStage<Void>> inProbe;
@@ -2311,13 +2954,23 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
         @Override
         public CompletionStage<Void> onInitialize() {
+            if (state.enableRoomTimer) {
+                return context.addTimer(
+                                "room-tick",
+                                Duration.ofMillis(10),
+                                RetainedRoomTick.class,
+                                new ZLinkTimerOptions(
+                                        ZLinkTimerOverrunPolicy.SKIP_LATE_TICKS, 1, false))
+                        .thenCompose(ignored -> state.initialize());
+            }
             return state.initialize();
         }
 
         @Override
         public CompletionStage<ZLinkSpotActorJoinResult> onActorJoin(
                 String actorId, ZLinkMessage request) {
-            return CompletableFuture.completedFuture(ZLinkSpotActorJoinResult.accept());
+            return RetainedState.step(state.joining)
+                    .thenApply(ignored -> ZLinkSpotActorJoinResult.accept());
         }
 
         @Override
@@ -2334,6 +2987,12 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         public CompletionStage<Void> onClosing(ZLinkSpotClosingContext closing) {
             state.closingStarted.complete(null);
             return state.closing == null ? CompletableFuture.completedFuture(null) : state.closing;
+        }
+    }
+
+    public static final class RetainedRoomTick {
+        public CompletionStage<Void> handle(RetainedRoom spot, ZLinkTimerTick tick) {
+            return RetainedState.step(spot.state.timerHandling);
         }
     }
 
@@ -2358,7 +3017,22 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
         @Override
         public CompletionStage<Void> onInitialize() {
+            if (state.enableInstanceTimer) {
+                return context.addTimer(
+                                "instance-tick",
+                                Duration.ofMillis(10),
+                                RetainedInstanceTick.class,
+                                new ZLinkTimerOptions(
+                                        ZLinkTimerOverrunPolicy.SKIP_LATE_TICKS, 1, false))
+                        .thenCompose(ignored -> state.initialize());
+            }
             return state.initialize();
+        }
+    }
+
+    public static final class RetainedInstanceTick {
+        public CompletionStage<Void> handle(RetainedInstance spot, ZLinkTimerTick tick) {
+            return RetainedState.step(spot.state.timerHandling);
         }
     }
 
@@ -2452,7 +3126,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
     }
 
-    public static final class RoomActorProbe
+    public record RoomActorProbe(RetainedState state)
             implements ZLinkSpotActorRequestHandler<
                     RetainedRoom, RetainedActor, RetainedProbe, String> {
         @Override
@@ -2461,7 +3135,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 RetainedActor actor,
                 ZLinkMessageContext context,
                 RetainedProbe request) {
-            return actor.reply();
+            return state.handle(actor);
         }
     }
 

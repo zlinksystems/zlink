@@ -584,8 +584,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
                                                                      : status_t::allowed;
     };
     const auto obsolete = [&] (const auto &spot) {
-        return spot && !spot->is_entry_spot () && object_generation != 0
-               && spot->object_generation != object_generation && spot->serial_queue
+        return spot && !spot->is_entry_spot () && spot->serial_queue
                && lost (*spot->serial_queue)
                     == runtime::serial_execution_queue_t::execution_status_t::ownership_lost;
     };
@@ -607,7 +606,6 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
             }
             const bool stale_closed_instance =
               existing_state && existing_state->is_instance_spot () && existing_state->closed
-              && object_generation != 0 && existing_state->object_generation != object_generation
               && (existing_state->closed == spot_close_reason_t::host_shutdown
                   || (existing_state->serial_queue
                       && (existing_state->serial_queue->closed ()

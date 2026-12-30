@@ -22,6 +22,7 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/sha256.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
@@ -106,6 +107,7 @@ struct discarded_actor_t
     actor_ref_t actor;
     status_t status;
     settlement_t settled = {};
+    std::shared_ptr<void> discard_slot = {};
 };
 
 framework_error_kind_t
@@ -442,13 +444,17 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
           std::function<task_t<void> (authority_key_t, authority_snapshot_t, task_t<void>)> cleanup,
           std::shared_ptr<const settlements_t> settlements,
           std::shared_ptr<std::vector<discarded_spot_t>> spots,
-          std::vector<spot_serial_executor_t::queue_ptr_t> member_queues)
+          std::vector<spot_serial_executor_t::queue_ptr_t> member_queues,
+          std::vector<std::shared_ptr<void>> member_discard_slots)
         {
             if (!native)
                 co_return;
             auto discarded =
               co_await native->objects ().discard_location_execution (std::move (allowed));
             member_queues.clear ();
+            // Local lane registration was erased on state->lane and native object discard just
+            // completed; release all member local discard slots now (RAII also releases on throw).
+            member_discard_slots.clear ();
             for (const auto &item : *spots)
                 if (auto &membership = item.spot->discarded_membership)
                     for (auto &member : membership->members) {
@@ -472,7 +478,8 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                                            discarded_actor_t discarded)
         {
             const auto result = co_await spot_node_runtime_t (state).discard_local_actor_async (
-              discarded.actor, discarded.status, discard_disposal (discarded.status));
+              discarded.actor, discarded.status, discard_disposal (discarded.status),
+              std::move (discarded.discard_slot));
             if (!result)
                 std::rethrow_exception (result.exception ());
         }
@@ -597,6 +604,7 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                       spots->push_back ({spot, std::move (completions), status, ended});
                   }
               }
+              std::vector<std::shared_ptr<void>> member_discard_slots;
               for (const auto &[id, type] : state->actor_types_by_id) {
                   const auto key = actor_key (type, id);
                   const auto member = state->actor_spot_ids.find (key);
@@ -617,6 +625,10 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                                                      ended->second);
                       if (spot->discarded_membership) {
                           const auto instance = state->actor_instances.find (key);
+                          if (state->location_lifecycle)
+                              member_discard_slots.push_back (
+                                state->location_lifecycle->execution_runtime ()
+                                  .begin_local_discard (runtime::actor_authority_key (id)));
                           spot->discarded_membership->members.push_back (
                             {::zlink::framework::detail::actor_ref_access_t::make (
                                spot->node_rid, type, id, state->actor_generations.at (key)),
@@ -639,38 +651,46 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                           }
                       }
                       executor->queue ()->cancel_pending (status);
-                      actors.push_back (
-                        {actor, status, settlement (runtime::actor_authority_key (id))});
+                      std::shared_ptr<void> discard_slot;
+                      if (state->location_lifecycle)
+                          discard_slot =
+                            state->location_lifecycle->execution_runtime ().begin_local_discard (
+                              runtime::actor_authority_key (id));
+                      actors.push_back ({actor, status,
+                                         settlement (runtime::actor_authority_key (id)),
+                                         std::move (discard_slot)});
                   }
               }
               // Location runtime §5.1. Retire the whole binding on its owner lane before
               // scheduling Close. Its callbacks keep their own instances through OnClosing.
-              for (const auto &discarded : *spots) {
-                  if (discarded.status != status_t::ownership_lost)
-                      continue;
-                  auto &spot = *discarded.spot;
-                  auto &retired = spot.discarded_membership;
-                  const auto id = std::string (spot.spot_id);
-                  for (const auto &member : retired->members)
-                      spot_node_runtime_t (state).erase_local_actor_on_lane (
-                        member.actor, discard_disposal (discarded.status));
-                  retired->native = spot.native_spot.lock ();
-                  if (const auto binding = state->native_spots_by_id.find (id);
-                      binding != state->native_spots_by_id.end ()
-                      && binding->second == retired->native)
-                      state->native_spots_by_id.erase (binding);
-                  state->spot_contexts_by_id.erase (id);
-                  state->spot_names_by_id.erase (id);
+              {
+                  for (const auto &discarded : *spots) {
+                      if (discarded.status != status_t::ownership_lost)
+                          continue;
+                      auto &spot = *discarded.spot;
+                      auto &retired = spot.discarded_membership;
+                      const auto id = std::string (spot.spot_id);
+                      for (const auto &member : retired->members)
+                          spot_node_runtime_t (state).erase_local_actor_on_lane (
+                            member.actor, discard_disposal (discarded.status));
+                      retired->native = spot.native_spot.lock ();
+                      if (const auto binding = state->native_spots_by_id.find (id);
+                          binding != state->native_spots_by_id.end ()
+                          && binding->second == retired->native)
+                          state->native_spots_by_id.erase (binding);
+                      state->spot_contexts_by_id.erase (id);
+                      state->spot_names_by_id.erase (id);
+                  }
+                  std::erase_if (state->spot_ids_by_name, [&] (const auto &item) {
+                      const auto found =
+                        settlements->find (runtime::spot_authority_key (item.second).value);
+                      return found != settlements->end ()
+                             && !state->spot_contexts_by_id.contains (std::string (item.second));
+                  });
               }
-              std::erase_if (state->spot_ids_by_name, [&] (const auto &item) {
-                  const auto found =
-                    settlements->find (runtime::spot_authority_key (item.second).value);
-                  return found != settlements->end ()
-                         && !state->spot_contexts_by_id.contains (std::string (item.second));
-              });
               auto prepared = std::make_shared<task_t<void>> (cleanup_t::prepare (
                 state->native_node.lock (), allowed, state->discarded_authority_cleanup,
-                settlements, spots, std::move (member_queues)));
+                settlements, spots, std::move (member_queues), std::move (member_discard_slots)));
               if (spots->empty () && actors.empty ()) {
                   settled->complete (result_t<void>::success ());
               } else {

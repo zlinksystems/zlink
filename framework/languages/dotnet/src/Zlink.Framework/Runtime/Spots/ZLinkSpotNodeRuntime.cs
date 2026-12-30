@@ -1351,8 +1351,15 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     internal ValueTask DiscardLocationExecutionAsync(
         ZLinkSpotActivation activation,
         Func<ValueTask> discardMembers,
-        CancellationToken generationShutdown
-    ) => _spots.DiscardLocationExecutionAsync(activation, discardMembers, generationShutdown);
+        CancellationToken generationShutdown,
+        Task? membersDetached = null
+    ) =>
+        _spots.DiscardLocationExecutionAsync(
+            activation,
+            discardMembers,
+            generationShutdown,
+            membersDetached
+        );
 
     public ValueTask<ZLinkSpotInfo?> GetAsync(string spotId, CancellationToken cancellationToken)
     {

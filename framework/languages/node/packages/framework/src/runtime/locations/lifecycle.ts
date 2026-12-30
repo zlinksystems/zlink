@@ -133,6 +133,10 @@ export class ZLinkLocationLifecycle {
     this.runtime.discardExecution?.(owner);
   }
 
+  onOwnerLeaseEnded(listener: () => void): () => void {
+    return this.runtime.onOwnerLeaseEnded?.(listener) ?? (() => {});
+  }
+
   dispose(): void {
     this.runtime.removeOwnershipLostHandler(this.ownershipLostHandler);
   }

@@ -179,6 +179,12 @@ final class ZLinkCreationGenerationExclusionTest {
                         ZLinkFrameworkRuntimeTestAccess.meshNode(target1.runtime, MESH)
                                 .status()
                                 .lifecycleGeneration();
+                awaitDiscovery(
+                        source.runtime,
+                        ZLinkPlacementObjectKind.ACTOR,
+                        "player",
+                        TARGET,
+                        firstGeneration);
                 var rejectedFirst = new CompletableFuture<Void>();
                 var rejectOnce = new AtomicBoolean();
                 var sourceRefreshedAfterReject = new CompletableFuture<Void>();
@@ -251,6 +257,12 @@ final class ZLinkCreationGenerationExclusionTest {
                         ZLinkFrameworkRuntimeTestAccess.meshNode(target1.runtime, MESH)
                                 .status()
                                 .lifecycleGeneration();
+                awaitDiscovery(
+                        source.runtime,
+                        ZLinkPlacementObjectKind.USER_SPOT,
+                        "room",
+                        TARGET,
+                        firstGeneration);
                 var rejectedFirst = new CompletableFuture<Void>();
                 var rejectOnce = new AtomicBoolean();
                 var sourceRefreshedAfterReject = new CompletableFuture<Void>();
@@ -376,6 +388,22 @@ final class ZLinkCreationGenerationExclusionTest {
             observe.run();
             await(ready);
         }
+    }
+
+    private static void awaitDiscovery(
+            ZLinkFrameworkRuntime runtime,
+            ZLinkPlacementObjectKind kind,
+            String stableType,
+            RoutingId expectedRid,
+            long expectedGeneration)
+            throws Exception {
+        var mesh = ZLinkFrameworkRuntimeTestAccess.meshNode(runtime, MESH);
+        var discovered =
+                await(
+                        ZLinkFrameworkRuntimeTestAccess.discovery(runtime)
+                                .selectPlacement(MESH, kind, stableType, mesh, Set.of(), null));
+        assertEquals(expectedRid, discovered.rid());
+        assertEquals(expectedGeneration, discovered.lifecycleGeneration());
     }
 
     private static <T> T await(CompletionStage<T> stage) throws Exception {

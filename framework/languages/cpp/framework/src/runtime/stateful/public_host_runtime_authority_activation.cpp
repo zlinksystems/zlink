@@ -845,8 +845,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             _options.mesh.runtime_failures->capture ([&] { discarded.value (); });
         co_return;
     }
+    const auto shutdown_stop = relocation_stop_token ();
     const auto commit_result = co_await await_result (store->commit (
-      {reserve.key, reservation->fence, ready_payload}, {}, reserve.operation_deadline));
+      {reserve.key, reservation->fence, ready_payload}, shutdown_stop, reserve.operation_deadline));
     std::optional<authority_snapshot_t> ready;
     const auto observe_ready = [&creating, &ready] (const authority_read_result_t &read) {
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read);

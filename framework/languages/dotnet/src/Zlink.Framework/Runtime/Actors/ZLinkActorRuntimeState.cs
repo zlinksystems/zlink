@@ -1853,6 +1853,28 @@ internal sealed class ZLinkActorRuntimeState(
         return new ZLinkActorCreationOperation(task, created);
     }
 
+    /// <summary>
+    /// Location runtime §5.1: detaches a discarded in-flight creation without waiting for its
+    /// application callback to finish. Comparing the exact task ensures a late callback cannot
+    /// touch a newer generation.
+    /// </summary>
+    public ValueTask<bool> DetachDiscardedCreationAsync(
+        Task<IZLinkActor> creationTask,
+        CancellationToken cancellationToken = default
+    ) =>
+        ExecuteLockedAsync(
+            () =>
+            {
+                if (!ReferenceEquals(_actorCreationTask, creationTask))
+                    return false;
+                _actorCreationTask = null;
+                if (Actor is null)
+                    ActorType = null;
+                return true;
+            },
+            cancellationToken
+        );
+
     public async ValueTask ExecuteLockedAsync(Action operation, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);

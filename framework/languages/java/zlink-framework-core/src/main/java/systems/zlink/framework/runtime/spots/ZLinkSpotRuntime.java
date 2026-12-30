@@ -1701,7 +1701,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             stableType,
                                             excludedTargets,
                                             refreshCapacity,
-                                            terminal)
+                                            terminal,
+                                            acceptedCreation == null
+                                                    ? null
+                                                    : acceptedCreation.placementRefreshBudget())
                                     .handle(
                                             (target, failure) -> {
                                                 if (failure == null) {
@@ -2250,7 +2253,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             String stableType,
             Set<ZLinkPlacementTarget> excludedTargets,
             boolean refreshCapacity,
-            CompletableFuture<?> terminal) {
+            CompletableFuture<?> terminal,
+            java.util.concurrent.atomic.AtomicBoolean refreshBudget) {
         return userSpotLocationResolvers.selectPlacement(
                 meshName,
                 ZLinkPlacementObjectKind.USER_SPOT,
@@ -2258,7 +2262,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 routeMeshNodesByName.get(meshName),
                 excludedTargets,
                 terminal,
-                refreshCapacity);
+                refreshCapacity,
+                refreshBudget);
     }
 
     private static ZLinkMeshNodeDescriptorKey descriptorKey(ZLinkMeshNodeDescriptor node) {
@@ -3642,7 +3647,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         var read =
                 settleEndedSpotCreation(envelope.targetSpotId())
                         .thenCompose(
-                                settled ->
+                                ignored ->
                                         store.read(
                                                 key,
                                                 envelope.request() ? cancellation : () -> false))
@@ -4595,30 +4600,63 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         creation.requireHeld();
         ensureOwnerAdmissionOpen();
         claimReadySubmission(readySubmission, deadlineUnixMs);
-        // The submitted record decides the activation, so the deadline no longer cancels it.
-        return store.commit(reservation, ready, () -> false)
-                .whenComplete(
+        // Host relocation §14: caller deadline does not cancel submitted Ready; only host shutdown
+        // stop deadline requests cancellation, and an indeterminate outcome is re-checked via §10.
+        ZLinkStoreCancellation shutdownStop =
+                creation.right() != null
+                        ? creation.right()::isHostShutdownStopReached
+                        : (userSpotLocationRuntime != null
+                                ? userSpotLocationRuntime.shutdownStopCancellation()
+                                : () -> false);
+        return store.commit(reservation, ready, shutdownStop)
+                .<CompletionStage<ZLinkAuthoritySnapshot>>handle(
                         (result, unanswered) -> {
-                            if (unanswered != null) {
-                                if (creation.right() != null) {
-                                    creation.right().abandonUnconfirmedReady();
+                            if (unanswered == null) {
+                                if (result == ZLinkObjectCommitResult.COMMITTED
+                                        || result == ZLinkObjectCommitResult.ALREADY_COMMITTED) {
+                                    unconfirmedReservationTracker()
+                                            .finishReservation(reservation.reservationVersion());
+                                    return CompletableFuture.completedFuture(
+                                            ZLinkAuthorityStored.created(creating, ready)
+                                                    .snapshot(reservation.authorityKey()));
                                 }
-                            } else if (result == ZLinkObjectCommitResult.COMMITTED
-                                    || result == ZLinkObjectCommitResult.ALREADY_COMMITTED) {
-                                unconfirmedReservationTracker()
-                                        .finishReservation(reservation.reservationVersion());
+                                return CompletableFuture.failedFuture(
+                                        new IllegalStateException(
+                                                "Instance Spot Ready commit lost its reservation"));
                             }
+                            return store.read(reservation.authorityKey(), () -> false)
+                                    .handle(
+                                            (read, readFailure) -> {
+                                                if (readFailure == null
+                                                        && read
+                                                                instanceof
+                                                                ZLinkAuthoritySnapshot snapshot
+                                                        && snapshot.allocation().state()
+                                                                == ZLinkPlacementAllocationState
+                                                                        .ACTIVE
+                                                        && snapshot.objectGeneration()
+                                                                == creating.objectGeneration()
+                                                        && snapshot.authorityOwnerGeneration()
+                                                                == creating
+                                                                        .authorityOwnerGeneration()) {
+                                                    unconfirmedReservationTracker()
+                                                            .finishReservation(
+                                                                    reservation
+                                                                            .reservationVersion());
+                                                    return snapshot;
+                                                }
+                                                if (creation.right() != null) {
+                                                    creation.right().abandonUnconfirmedReady();
+                                                }
+                                                Throwable cause =
+                                                        unanswered instanceof CompletionException ce
+                                                                        && ce.getCause() != null
+                                                                ? ce.getCause()
+                                                                : unanswered;
+                                                throw new CompletionException(cause);
+                                            });
                         })
-                .thenApply(
-                        result -> {
-                            if (result != ZLinkObjectCommitResult.COMMITTED
-                                    && result != ZLinkObjectCommitResult.ALREADY_COMMITTED) {
-                                throw new IllegalStateException(
-                                        "Instance Spot Ready commit lost its reservation");
-                            }
-                            return ZLinkAuthorityStored.created(creating, ready)
-                                    .snapshot(reservation.authorityKey());
-                        });
+                .thenCompose(stage -> stage);
     }
 
     private record InstanceTarget(
@@ -6588,61 +6626,110 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Execution execution(
             DefaultSpotContext context) {
         if (userSpotLocationRuntime == null) return null;
-        return userSpotLocationRuntime.executionAsync(
+        return userSpotLocationRuntime.executionAsyncWithDetach(
                 () ->
                         systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(
                                 context.spotId()),
                 context::steady,
                 () -> false,
                 () -> null,
-                // A failed step does not leave the members or the Spot itself behind.
-                () ->
+                // Detach local and native registration first and signal completion without waiting
+                // for member handlers, lane quiescence, or serials.closeAsync() (§5.1). Discard
+                // local members both before and after awaitAllLanes so a late-committing Join is
+                // not left behind on the discarded Spot.
+                markDetached ->
                         ZLinkHandlerStages.completeAll(
                                 List.of(
-                                        context.serials::discardApplications,
-                                        () -> actorAdmissions.discardTargetJoins(context.spot()),
                                         () ->
-                                                context.awaitAllLanes(
-                                                        ZLinkSerialExecutionQueue.Quiescence.ALL),
-                                        () -> actorAdmissions.discardLocalMembers(context.spot()),
-                                        () -> spotLifecycle.discardExecution(context))));
+                                                ZLinkHandlerStages.completeAll(
+                                                                List.of(
+                                                                        () ->
+                                                                                actorAdmissions
+                                                                                        .discardTargetJoins(
+                                                                                                context
+                                                                                                        .spot()),
+                                                                        () ->
+                                                                                spotLifecycle
+                                                                                        .detachExecution(
+                                                                                                context)))
+                                                        .whenComplete(
+                                                                (ignored, failure) ->
+                                                                        markDetached.accept(
+                                                                                failure)),
+                                        () ->
+                                                ZLinkHandlerStages.completeAll(
+                                                        List.of(
+                                                                context.serials
+                                                                        ::discardApplications,
+                                                                () ->
+                                                                        actorAdmissions
+                                                                                .discardLocalMembers(
+                                                                                        context
+                                                                                                .spot()),
+                                                                () ->
+                                                                        context.awaitAllLanes(
+                                                                                ZLinkSerialExecutionQueue
+                                                                                        .Quiescence
+                                                                                        .ALL),
+                                                                () ->
+                                                                        actorAdmissions
+                                                                                .discardLocalMembers(
+                                                                                        context
+                                                                                                .spot()),
+                                                                context::closeSerialsAsync)))));
     }
 
     @Override
     systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Execution execution(
             DefaultInstanceSpotContext context) {
         if (userSpotLocationRuntime == null) return null;
-        return userSpotLocationRuntime.executionAsync(
+        return userSpotLocationRuntime.executionAsyncWithDetach(
                 () ->
                         systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(
                                 context.spotId()),
                 context.ownerQueue()::steady,
                 () -> false,
                 () -> null,
-                () -> {
+                markDetached -> {
                     context.sealTimerAdmission();
                     return context.ownerQueue()
                             .discardApplications()
                             .thenCompose(
-                                    ignored -> {
-                                        ZLinkInstanceSpotActivation activation =
-                                                instanceSpotActivations.get(context.spotId());
-                                        CompletionStage<Void> closed =
-                                                activation != null && activation.context == context
-                                                        ? discardInstanceSpotActivation(activation)
-                                                        : context.closeResourcesAsync();
-                                        // The resources close at once. The object has ended only
-                                        // when the handler that already runs has ended as well.
-                                        return ZLinkHandlerStages.completeAll(
-                                                List.of(
-                                                        () -> closed,
-                                                        () ->
-                                                                context.ownerQueue()
-                                                                        .awaitQuiescence(
-                                                                                ZLinkSerialExecutionQueue
-                                                                                        .Quiescence
-                                                                                        .APPLICATION)));
-                                    });
+                                    ignored ->
+                                            ZLinkHandlerStages.completeAll(
+                                                    List.of(
+                                                            () -> {
+                                                                ZLinkInstanceSpotActivation
+                                                                        activation =
+                                                                                instanceSpotActivations
+                                                                                        .get(
+                                                                                                context
+                                                                                                        .spotId());
+                                                                return (activation != null
+                                                                                        && activation
+                                                                                                        .context
+                                                                                                == context
+                                                                                ? detachInstanceSpotActivation(
+                                                                                        activation)
+                                                                                : context
+                                                                                        .detachResourcesAsync())
+                                                                        .whenComplete(
+                                                                                (done, failure) ->
+                                                                                        markDetached
+                                                                                                .accept(
+                                                                                                        failure));
+                                                            },
+                                                            () ->
+                                                                    ZLinkHandlerStages.completeAll(
+                                                                            List.of(
+                                                                                    () ->
+                                                                                            context.ownerQueue()
+                                                                                                    .awaitQuiescence(
+                                                                                                            ZLinkSerialExecutionQueue
+                                                                                                                    .Quiescence
+                                                                                                                    .APPLICATION),
+                                                                                    context
+                                                                                            ::finishDetachedCloseAsync)))));
                 });
     }
 
@@ -7799,22 +7886,31 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         }
     }
 
-    CompletionStage<Void> discardInstanceSpotActivation(ZLinkInstanceSpotActivation activation) {
+    private CompletionStage<Void> retireInstanceSpotActivation(
+            ZLinkInstanceSpotActivation activation, boolean detachOnly) {
         if (instanceSpotActivations.remove(activation.context.spotId(), activation)) {
             recordInstanceCount(activation, -1);
             signalCountChanged();
         }
         activation.discardCloseCoordinator();
-        return activation
-                .closeResourcesAsync()
-                .whenComplete(
-                        (ignored, failure) -> {
-                            ZLinkInternalMeshNode routeNode =
-                                    routeMeshNodesByName.get(activation.context.meshName());
-                            if (routeNode != null && activation.hasExpectedNodeGeneration()) {
-                                routeNode.forgetInstanceIntent(activation.authorityRouteFence());
-                            }
-                        });
+        CompletionStage<Void> closed =
+                detachOnly ? activation.detachResourcesAsync() : activation.closeResourcesAsync();
+        return closed.whenComplete(
+                (ignored, failure) -> {
+                    ZLinkInternalMeshNode routeNode =
+                            routeMeshNodesByName.get(activation.context.meshName());
+                    if (routeNode != null && activation.hasExpectedNodeGeneration()) {
+                        routeNode.forgetInstanceIntent(activation.authorityRouteFence());
+                    }
+                });
+    }
+
+    CompletionStage<Void> detachInstanceSpotActivation(ZLinkInstanceSpotActivation activation) {
+        return retireInstanceSpotActivation(activation, true);
+    }
+
+    CompletionStage<Void> discardInstanceSpotActivation(ZLinkInstanceSpotActivation activation) {
+        return retireInstanceSpotActivation(activation, false);
     }
 
     private CompletionStage<Void> discardInstanceSpotActivation(

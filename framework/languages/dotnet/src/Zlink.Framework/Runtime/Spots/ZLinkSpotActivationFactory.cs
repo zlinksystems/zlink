@@ -19,7 +19,8 @@ internal sealed class ZLinkSpotActivationFactory(
         string spotId,
         ZLinkMessage request,
         CancellationToken cancellationToken,
-        bool durableCreation = false
+        bool durableCreation = false,
+        Action<ZLinkSpotActivation>? onActivationCreated = null
     ) =>
         await CreateUserSpotAsync(
                 spotType,
@@ -28,7 +29,8 @@ internal sealed class ZLinkSpotActivationFactory(
                 request,
                 invokeCreate: true,
                 cancellationToken,
-                durableCreation: durableCreation
+                durableCreation: durableCreation,
+                onActivationCreated: onActivationCreated
             )
             .ConfigureAwait(false);
 
@@ -37,7 +39,8 @@ internal sealed class ZLinkSpotActivationFactory(
         IZLinkBackendSpot nativeSpot,
         string spotId,
         CancellationToken cancellationToken,
-        IReadOnlyList<ZLinkRelocationLogicalTimer>? logicalTimers = null
+        IReadOnlyList<ZLinkRelocationLogicalTimer>? logicalTimers = null,
+        Action<ZLinkSpotActivation>? onActivationCreated = null
     )
     {
         var creationTerm = runtime.CurrentLocationExecutionTerm;
@@ -50,7 +53,8 @@ internal sealed class ZLinkSpotActivationFactory(
                     ZLinkMessage.Empty,
                     invokeCreate: false,
                     cancellationToken,
-                    logicalTimers
+                    logicalTimers,
+                    onActivationCreated: onActivationCreated
                 )
                 .ConfigureAwait(false)
         ).Activation;
@@ -66,17 +70,19 @@ internal sealed class ZLinkSpotActivationFactory(
         bool invokeCreate,
         CancellationToken cancellationToken,
         IReadOnlyList<ZLinkRelocationLogicalTimer>? logicalTimers = null,
-        bool durableCreation = false
+        bool durableCreation = false,
+        Action<ZLinkSpotActivation>? onActivationCreated = null
     )
     {
         AsyncServiceScope spotScope = default;
         var scopeCreated = false;
+        var ownsNativeSpot = onActivationCreated is null;
         ZLinkUserSpotActivation? activation = null;
         try
         {
             spotScope = services.CreateAsyncScope();
             scopeCreated = true;
-            activation = new ZLinkUserSpotActivation(
+            var created = new ZLinkUserSpotActivation(
                 runtime,
                 spotScope,
                 nativeSpot,
@@ -93,6 +99,9 @@ internal sealed class ZLinkSpotActivationFactory(
                 restoreLogicalTimers: !invokeCreate,
                 timerScheduler: timerScheduler
             );
+            onActivationCreated?.Invoke(created);
+            activation = created;
+            ownsNativeSpot = true;
 
             IZLinkSpot spot;
             try
@@ -154,7 +163,8 @@ internal sealed class ZLinkSpotActivationFactory(
             {
                 if (scopeCreated)
                     await failures.CaptureAsync(spotScope.DisposeAsync).ConfigureAwait(false);
-                await failures.CaptureAsync(nativeSpot.DisposeAsync).ConfigureAwait(false);
+                if (ownsNativeSpot)
+                    await failures.CaptureAsync(nativeSpot.DisposeAsync).ConfigureAwait(false);
             }
             else
             {
@@ -175,17 +185,19 @@ internal sealed class ZLinkSpotActivationFactory(
         CancellationToken cancellationToken,
         bool restoreLogicalTimers = false,
         IReadOnlyList<ZLinkRelocationLogicalTimer>? logicalTimers = null,
-        bool relocationTarget = false
+        bool relocationTarget = false,
+        Action<ZLinkSpotActivation>? onActivationCreated = null
     )
     {
         AsyncServiceScope spotScope = default;
         var scopeCreated = false;
+        var ownsNativeSpot = onActivationCreated is null;
         ZLinkInstanceSpotActivation? activation = null;
         try
         {
             spotScope = services.CreateAsyncScope();
             scopeCreated = true;
-            activation = new ZLinkInstanceSpotActivation(
+            var created = new ZLinkInstanceSpotActivation(
                 runtime,
                 spotScope,
                 nativeSpot,
@@ -197,6 +209,9 @@ internal sealed class ZLinkSpotActivationFactory(
                 restoreLogicalTimers: restoreLogicalTimers,
                 timerScheduler: timerScheduler
             );
+            onActivationCreated?.Invoke(created);
+            activation = created;
+            ownsNativeSpot = true;
             var spot = (IZLinkInstanceSpot)
                 ActivatorUtilities.CreateInstance(spotScope.ServiceProvider, spotType, activation);
             activation.AttachInstanceSpot(spot);
@@ -244,7 +259,8 @@ internal sealed class ZLinkSpotActivationFactory(
             {
                 if (scopeCreated)
                     await failures.CaptureAsync(spotScope.DisposeAsync).ConfigureAwait(false);
-                await failures.CaptureAsync(nativeSpot.DisposeAsync).ConfigureAwait(false);
+                if (ownsNativeSpot)
+                    await failures.CaptureAsync(nativeSpot.DisposeAsync).ConfigureAwait(false);
             }
             else
             {
