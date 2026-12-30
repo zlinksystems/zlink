@@ -843,7 +843,8 @@ make_app_host_test_client (std::string base_url,
                      .base_url (std::move (base_url))
                      .timeout (std::chrono::milliseconds (500));
     if (trust_certificate_file) {
-        builder.trust_certificate_file (std::move (*trust_certificate_file));
+        builder.timeout (std::chrono::seconds (5))
+          .trust_certificate_file (std::move (*trust_certificate_file));
     }
     return builder.build ();
 }
@@ -853,52 +854,72 @@ bool accepts_readiness (int status, std::string_view readiness)
     return status == 200 && (readiness == "healthy" || readiness == "degraded");
 }
 
-bool wait_for_ready (const zlink::http_client::client_t &client, std::string *last_error = nullptr)
+template <typename TAccept>
+bool wait_for_response (const zlink::http_client::client_t &client,
+                        const std::string &path,
+                        TAccept accept,
+                        std::string *last_error = nullptr)
 {
-    const auto started = std::chrono::steady_clock::now ();
+    using namespace std::chrono_literals;
+    using clock = std::chrono::steady_clock;
+    const auto started = clock::now ();
+    const auto deadline = started + 5s;
+    int attempts = 0;
     std::string first, last;
-    for (int attempt = 0; attempt < 100; ++attempt) {
-        auto result = client.get ("/ready").submit_raw ();
+    for (;;) {
+        const auto remaining =
+          std::chrono::duration_cast<std::chrono::milliseconds> (deadline - clock::now ());
+        if (remaining <= 0ms)
+            break;
+        ++attempts;
+        auto result = client.get (path).timeout (remaining).submit_raw ();
         if (result.has_value ()) {
             const auto &response = result.value ();
-            const auto body = nlohmann::json::parse (response.body, nullptr, false);
-            const auto readiness =
-              body.is_object () && body.contains ("readiness") && body["readiness"].is_string ()
-                ? body["readiness"].get<std::string> ()
-                : "invalid";
-            if (accepts_readiness (response.status, readiness)) {
+            last = "HTTP status=" + std::to_string (response.status);
+            if (accept (response, last))
                 return true;
-            }
-            last = "HTTP status=" + std::to_string (response.status) + " readiness=" + readiness;
         } else {
             last = "transport kind=" + std::to_string (static_cast<int> (result.error_kind ()))
                    + " message=" + (result.error () ? result.error ()->what () : "unknown");
         }
-        if (attempt == 0)
+        if (attempts == 1)
             first = last;
-        if (last_error != nullptr) {
-            *last_error = "elapsed_ms="
-                          + std::to_string (std::chrono::duration_cast<std::chrono::milliseconds> (
-                                              std::chrono::steady_clock::now () - started)
-                                              .count ())
-                          + " attempts=" + std::to_string (attempt + 1) + " first=[" + first
-                          + "] last=[" + last + "]";
-        }
-        std::this_thread::sleep_for (std::chrono::milliseconds (10));
+        std::this_thread::sleep_until (std::min (deadline, clock::now () + 10ms));
     }
+    const auto elapsed =
+      std::chrono::duration_cast<std::chrono::milliseconds> (clock::now () - started);
+    const auto detail = path + " elapsed_ms=" + std::to_string (elapsed.count ()) + " attempts="
+                        + std::to_string (attempts) + " first=[" + first + "] last=[" + last + "]";
+    if (last_error)
+        *last_error = detail;
+    else
+        std::cerr << detail << '\n';
     return false;
 }
 
-bool wait_for_raw_status (const zlink::http_client::client_t &client, std::string path, int status)
+bool wait_for_ready (const zlink::http_client::client_t &client, std::string *last_error = nullptr)
 {
-    for (int attempt = 0; attempt < 100; ++attempt) {
-        auto result = client.get (path).submit_raw ();
-        if (result.has_value () && result.value ().status == status) {
-            return true;
-        }
-        std::this_thread::sleep_for (std::chrono::milliseconds (10));
-    }
-    return false;
+    return wait_for_response (
+      client, "/ready",
+      [] (const auto &response, std::string &last) {
+          const nlohmann::json body = nlohmann::json::parse (response.body, nullptr, false);
+          const auto readiness =
+            body.is_object () && body.contains ("readiness") && body["readiness"].is_string ()
+              ? body["readiness"].get<std::string> ()
+              : "invalid";
+          last += " readiness=" + readiness;
+          return accepts_readiness (response.status, readiness);
+      },
+      last_error);
+}
+
+bool wait_for_raw_status (const zlink::http_client::client_t &client,
+                          const std::string &path,
+                          int status)
+{
+    return wait_for_response (client, path, [status] (const auto &response, std::string &) {
+        return response.status == status;
+    });
 }
 
 struct source_wait_probe_t
@@ -2719,16 +2740,19 @@ int main (int test_argc, char **test_argv)
     auto secure_client = make_app_host_test_client (
       https_client_base_url, zlink::framework::test::tls_certificate_file ());
     trace.phase = "secure app readiness contract";
-    const bool unhealthy_available = wait_for_raw_status (secure_client, "/ready", 503);
+    if (!wait_for_raw_status (secure_client, "/ready", 503)) {
+        secure_host.stop ();
+        secure_thread.join ();
+        return 77;
+    }
     const auto unhealthy_response = secure_client.get ("/ready").submit_raw ();
     const auto unhealthy_json =
       unhealthy_response.has_value ()
         ? nlohmann::json::parse (unhealthy_response.value ().body, nullptr, false)
         : nlohmann::json ();
-    const bool unhealthy_observed = unhealthy_available && unhealthy_response.has_value ()
-                                    && unhealthy_response.value ().status == 503
-                                    && unhealthy_json.is_object ()
-                                    && unhealthy_json.value ("readiness", "") == "unhealthy";
+    const bool unhealthy_observed =
+      unhealthy_response.has_value () && unhealthy_response.value ().status == 503
+      && unhealthy_json.is_object () && unhealthy_json.value ("readiness", "") == "unhealthy";
     const bool unhealthy_rejected = unhealthy_observed
                                     && !accepts_readiness (unhealthy_response.value ().status,
                                                            unhealthy_json.value ("readiness", ""));
