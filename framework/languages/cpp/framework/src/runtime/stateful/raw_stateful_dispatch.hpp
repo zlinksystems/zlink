@@ -137,6 +137,7 @@ class raw_stateful_dispatch_t
     using bound_session_reply_handler_t =
       std::function<bool (const object_ref_t &,
                           const protocol::frozen_record_t &,
+                          const runtime::admitted_bound_session_reply_target_t &,
                           mesh::service_mailbox_record_t,
                           std::optional<protocol::application_payload_t>)>;
     void set_bound_session_reply_handler (bound_session_reply_handler_t handler)
@@ -268,9 +269,11 @@ class raw_stateful_dispatch_t
                 std::function<void ()> *before_application_handler);
     accepted_mailbox_reservation_t take_claim_reservation (const object_ref_t &owner,
                                                            std::uint64_t sequence);
-    stateful_error_t complete_with_claim (const stateful_delivery_t &delivery,
-                                          std::optional<protocol::application_payload_t> reply,
-                                          const std::function<stateful_error_t ()> &release_claim);
+    stateful_error_t complete_with_claim (
+      const stateful_delivery_t &delivery,
+      std::optional<protocol::application_payload_t> reply,
+      const std::function<stateful_error_t ()> &release_claim,
+      const runtime::admitted_bound_session_reply_target_t *admitted_reply_target = nullptr);
     task_t<std::pair<stateful_error_t, std::optional<accepted_record_authority_t>>>
     resolve_accepted_authority (accepted_record_authority_query_t query,
                                 std::uint64_t target_owner_lease_generation,

@@ -662,40 +662,33 @@ actor_gateway_runtime_t::reserve_bound_session_reply (const std::string &actor_i
 
 bool actor_gateway_runtime_t::enqueue_bound_session_reply (
   const std::string &actor_id,
-  std::uint64_t object_generation,
+  const std::vector<std::uint8_t> &session_owner_rid,
   const zlink::routing_id_t &session_rid,
   std::uint64_t binding_generation,
+  std::uint64_t binding_token,
   std::function<task_t<result_t<void>> (std::vector<std::uint8_t>)> send_reply,
   std::function<void (result_t<void>)> on_complete) const
 {
     using key_t = actor_gateway_state_t::bound_session_send_queue_key_t;
-    std::optional<key_t> key;
-    std::optional<actor_bound_session_route_t> route;
-    std::vector<std::uint8_t> session_owner_rid;
-    _state->sync ([&] {
-        const auto found = _state->actors_by_id.find (actor_id);
-        if (found == _state->actors_by_id.end () || !found->second.bound
-            || found->second.disconnected
-            || found->second.ref.object_generation () != object_generation
-            || !found->second.bound_session_route || !found->second.bound_session_route->session_rid
-            || found->second.bound_session_route->binding_generation != binding_generation
-            || *found->second.bound_session_route->session_rid != session_rid)
-            return;
-        route = *found->second.bound_session_route;
-        key = bound_session_send_queue_key (actor_id, *route);
-        session_owner_rid = route->node_rid.to_bytes ();
-    });
-    if (!key || !route) {
+    if (session_owner_rid.empty ()) {
         if (on_complete)
-            on_complete (
-              result_t<void>::failure (framework_error_kind_t::unavailable,
-                                       "actor bound session route is no longer current"));
+            on_complete (result_t<void>::failure (framework_error_kind_t::unavailable,
+                                                  "bound Session reply owner route is missing"));
         return false;
     }
+    const key_t key{actor_id,
+                    zlink::routing_id_t::from (session_owner_rid).to_hex (),
+                    std::optional<std::string> (session_rid.to_hex ()),
+                    binding_generation,
+                    binding_token,
+                    false};
+    // Session-Actor binding §5: reply targets the Session owner confirmed at
+    // Request admission even if the Actor later rebound, disconnected, or was
+    // destroyed during handler execution.
     const auto admitted = enqueue_bound_session_send (
-      _state, *key, actor_id,
-      {[send_reply = std::move (send_reply), session_owner_rid = std::move (session_owner_rid)] (
-         auto) mutable -> task_t<result_t<void>> {
+      _state, key, actor_id,
+      {[send_reply = std::move (send_reply),
+        session_owner_rid] (auto) mutable -> task_t<result_t<void>> {
            try {
                co_return co_await send_reply (std::move (session_owner_rid));
            }
@@ -709,8 +702,9 @@ bool actor_gateway_runtime_t::enqueue_bound_session_reply (
        },
        std::move (on_complete),
        actor_gateway_state_t::pending_bound_session_send_t::dispatch_mode_t::blocking,
-       {}},
-      std::nullopt, {}, &*route);
+       {},
+       /*preserve_on_binding_change=*/true},
+      std::nullopt, {}, nullptr);
     return static_cast<bool> (admitted);
 }
 
@@ -1135,12 +1129,32 @@ void detail::actor_gateway_state_t::settle_bound_session_replacement (
         bindings.erase (attempt);
 
         auto &pending = state->pending_bound_session_sends;
+        const auto extract_cancellable = [&] (auto queue) {
+            auto &entries = queue->second.entries;
+            auto &cancelled_entries = cancelled[queue->first].entries;
+            std::deque<std::shared_ptr<actor_gateway_state_t::pending_bound_session_send_t>> kept;
+            for (auto &entry : entries) {
+                if (entry->preserve_on_binding_change)
+                    kept.push_back (std::move (entry));
+                else
+                    cancelled_entries.push_back (std::move (entry));
+            }
+            if (cancelled_entries.empty ())
+                cancelled.erase (queue->first);
+            if (kept.empty ()) {
+                pending.erase (queue);
+            } else {
+                entries = std::move (kept);
+                queue->second.suspended_by = 0;
+                resumed.push_back (queue->first);
+            }
+        };
         auto it = pending.lower_bound ({actor_id, {}, {}});
         while (it != pending.end () && it->first.actor_id == actor_id) {
             auto queue = it++;
             auto &owner = queue->second.suspended_by;
             if (!committed && queue->first.binding_token == binding_token) {
-                cancelled.insert (pending.extract (queue));
+                extract_cancellable (queue);
             } else if (owner == binding_token) {
                 if (transfer_to != 0) {
                     owner = transfer_to;
@@ -1148,11 +1162,11 @@ void detail::actor_gateway_state_t::settle_bound_session_replacement (
                     resumed.push_back (queue->first);
                     owner = 0;
                 } else {
-                    cancelled.insert (pending.extract (queue));
+                    extract_cancellable (queue);
                 }
             } else if (std::find (superseded.begin (), superseded.end (), owner)
                        != superseded.end ()) {
-                cancelled.insert (pending.extract (queue));
+                extract_cancellable (queue);
             }
         }
     });

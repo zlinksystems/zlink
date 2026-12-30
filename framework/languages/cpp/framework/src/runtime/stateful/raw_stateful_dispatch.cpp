@@ -1488,13 +1488,19 @@ stateful_error_t raw_stateful_dispatch_t::complete (
         accepted_record->release_native_claim ();
         return stateful_error_t::none;
     };
-    return complete_with_claim (delivery, std::move (reply), std::cref (release));
+    const auto *admitted_reply_target =
+      accepted_record && accepted_record->admitted_bound_session_reply_target
+        ? &*accepted_record->admitted_bound_session_reply_target
+        : nullptr;
+    return complete_with_claim (delivery, std::move (reply), std::cref (release),
+                                admitted_reply_target);
 }
 
 stateful_error_t raw_stateful_dispatch_t::complete_with_claim (
   const stateful_delivery_t &delivery,
   std::optional<protocol::application_payload_t> reply,
-  const std::function<stateful_error_t ()> &release_claim)
+  const std::function<stateful_error_t ()> &release_claim,
+  const runtime::admitted_bound_session_reply_target_t *admitted_reply_target)
 {
     pending_delivery_t pending;
     bound_session_reply_handler_t bound_session_reply_handler;
@@ -1513,12 +1519,14 @@ stateful_error_t raw_stateful_dispatch_t::complete_with_claim (
     if (pending.relocated_terminal) {
         completed = pending.relocated_terminal (reply);
     } else if (delivery.request) {
-        if (bound_session_reply_handler && pending.owner.kind == object_kind_t::actor
+        if (bound_session_reply_handler && admitted_reply_target
+            && pending.owner.kind == object_kind_t::actor
             && pending.frozen.source_session_routing_id
             && pending.frozen.source_binding_generation != 0
             && pending.frozen.source_session_sequence != 0 && pending.transport.reply_token ()) {
-            completed = bound_session_reply_handler (
-              pending.owner, pending.frozen, std::move (pending.transport), std::move (reply));
+            completed =
+              bound_session_reply_handler (pending.owner, pending.frozen, *admitted_reply_target,
+                                           std::move (pending.transport), std::move (reply));
         } else {
             completed =
               !reply
@@ -1632,13 +1640,19 @@ task_t<bool> raw_stateful_dispatch_t::complete_relocated_source_async (
         pending_key = found->first;
         relocated_terminal = found->second.relocated_terminal;
         relocated_failure = found->second.relocated_failure;
-        reply_source = found->second.transport.reply_source ();
+        if (found->second.transport.reply_token () && found->second.transport.correlation != 0)
+            reply_source = found->second.transport.reply_source ();
         found->second.relocated_completing = true;
     }
     bool delivered = false;
     try {
-        if (bound_session_replied && reply_source)
-            delivered = _transport->reply_bound_session_replied (*reply_source);
+        if (bound_session_replied)
+            // Target already sent BoundSessionReply(56) directly to the Session owner.
+            // Propagate bound_session_replied upstream when we have a wire reply_source;
+            // otherwise (staged relocation or local-source hop) retire cleanly without
+            // invoking relocated_terminal(nullopt), which would emit an error ReplyRelay(33).
+            delivered =
+              reply_source ? _transport->reply_bound_session_replied (*reply_source) : true;
         else if (relay.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
                  && relocated_failure)
             delivered = relocated_failure (relay.terminal_result,

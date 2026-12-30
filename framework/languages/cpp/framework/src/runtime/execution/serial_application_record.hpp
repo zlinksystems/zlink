@@ -146,6 +146,12 @@ struct serial_application_target_t
     }
 };
 
+struct admitted_bound_session_reply_target_t
+{
+    std::vector<std::uint8_t> session_owner_rid;
+    std::uint64_t binding_token = 0;
+};
+
 struct serial_application_record_t
 {
     using invocation_t = std::pair<zlink::message_t, spot_inbound_message_t>;
@@ -286,6 +292,9 @@ struct serial_application_record_t
     // Settles a remote Actor request reply before the Actor turn releases its
     // serial queue so a following turn cannot enqueue push/close ahead of it.
     std::function<void (const result_t<zlink::message_t> &)> settle_before_turn_end;
+    // Admission-time Session owner and binding queue token confirmed when this
+    // bound-session Request was accepted (Session-Actor binding §5).
+    std::optional<admitted_bound_session_reply_target_t> admitted_bound_session_reply_target;
     // Returning this claim does not complete the pending native reply.
     std::function<void ()> transferred;
 

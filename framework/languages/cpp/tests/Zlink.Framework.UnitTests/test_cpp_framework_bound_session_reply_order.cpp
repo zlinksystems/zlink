@@ -10,6 +10,8 @@
 #include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
+#include "runtime/stateful/raw_stateful_dispatch.hpp"
+#include "runtime/stateful/stateful_object_runtime.hpp"
 #include "runtime/stateful/stream_session_registry.hpp"
 #include "runtime/streams/stream_host_service_internal.hpp"
 #include <zlink/framework.hpp>
@@ -150,6 +152,11 @@ struct observation_t
     bool release_turn1 = false;
     bool joined_room = false;
     bool turn1_timed_out = false;
+    int relay_requests_entered = 0;
+    int bindings_completed = 0;
+    bool concurrent_relay = false;
+    std::shared_ptr<fw::task_t<void>> detached_close;
+    std::vector<std::shared_ptr<fw::task_t<void>>> concurrent_relays;
 
     void record (std::string kind, int seq, std::string tag)
     {
@@ -211,7 +218,10 @@ class member_factory_t final : public fw::actor_factory_t<member_actor_t>
 class relay_session_t final : public fw::packet_stream_session_t
 {
   public:
-    explicit relay_session_t (fw::actor_manager_t &actors) : _actors (actors) {}
+    relay_session_t (fw::actor_manager_t &actors, std::shared_ptr<observation_t> obs) :
+        _actors (actors), _obs (std::move (obs))
+    {
+    }
 
     fw::task_t<void> on_connected (fw::stream_t &) override { co_return; }
     fw::task_t<void> on_disconnected (fw::stream_t &) override { co_return; }
@@ -237,8 +247,39 @@ class relay_session_t final : public fw::packet_stream_session_t
               ensured);
             co_await stream.actors ().bind_or_get (ref).async ();
             bound = stream.actors ().bound ();
+            {
+                std::lock_guard lock (_obs->mutex);
+                ++_obs->bindings_completed;
+            }
+            _obs->changed.notify_all ();
         }
         if (dispatch.can_reply) {
+            {
+                std::lock_guard lock (_obs->mutex);
+                ++_obs->relay_requests_entered;
+            }
+            _obs->changed.notify_all ();
+            if (_obs->concurrent_relay) {
+                auto actor_ref = bound.front ();
+                auto packet_name = std::string (dispatch.packet_name);
+                auto payload_copy = payload;
+                auto task = std::make_shared<fw::task_t<void>> (
+                  [&stream, actor_ref = std::move (actor_ref),
+                   packet_name = std::move (packet_name),
+                   payload_copy = std::move (payload_copy)] () mutable -> fw::task_t<void> {
+                      try {
+                          const auto reply =
+                            co_await actor_ref.relay_request (packet_name, payload_copy).async ();
+                          co_await stream.reply_packet (reply).async ();
+                      }
+                      catch (...) {
+                      }
+                      co_return;
+                  }());
+                std::lock_guard lock (_obs->mutex);
+                _obs->concurrent_relays.push_back (std::move (task));
+                co_return;
+            }
             const auto reply = co_await bound.front ()
                                  .relay_request (std::string (dispatch.packet_name), payload)
                                  .async ();
@@ -250,6 +291,7 @@ class relay_session_t final : public fw::packet_stream_session_t
 
   private:
     fw::actor_manager_t &_actors;
+    std::shared_ptr<observation_t> _obs;
 };
 
 class entry_spot_impl_t final : public fw::entry_spot_t<member_actor_t>
@@ -279,6 +321,27 @@ class entry_spot_impl_t final : public fw::entry_spot_t<member_actor_t>
               .send (push_notice_t{req.seq, "in-turn-push"})
               .async ();
             co_return step_reply_t{req.seq, "in-turn-reply"};
+        }
+        if (req.mode == "disconnect_no_await_then_reply") {
+            auto close_task =
+              std::make_shared<fw::task_t<void>> (actor.context ().bound_session ().disconnect ());
+            {
+                std::lock_guard lock (_obs->mutex);
+                _obs->detached_close = close_task;
+            }
+            co_return step_reply_t{req.seq, "after-close-reply"};
+        }
+        if (req.mode == "wait_then_disconnect") {
+            {
+                std::unique_lock lock (_obs->mutex);
+                _obs->turn1_entered = true;
+                _obs->changed.notify_all ();
+                if (!_obs->changed.wait_for (lock, wait_budget,
+                                             [&] { return _obs->release_turn1; }))
+                    _obs->turn1_timed_out = true;
+            }
+            co_await actor.context ().bound_session ().disconnect ();
+            co_return step_reply_t{req.seq, "closed-reply"};
         }
         {
             std::unique_lock lock (_obs->mutex);
@@ -442,9 +505,9 @@ struct two_node_fixture_t
         }
         {
             session_host.app.advanced ().services ().add_factory<relay_session_t> (
-              [] (fw::service_provider_t &provider) {
+              [obs = obs] (fw::service_provider_t &provider) {
                   return std::make_unique<relay_session_t> (
-                    provider.get_required<fw::actor_manager_t> ());
+                    provider.get_required<fw::actor_manager_t> (), obs);
               },
               fw::service_lifetime_t::scoped);
             auto &options = session_host.app.add_zlink_framework ();
@@ -933,6 +996,44 @@ struct wire_pair_fixture_t
             return std::nullopt;
         return received;
     }
+
+    bool send_and_await_sentinel (std::string_view tag)
+    {
+        const rt::protocol::bound_session_send_t send{target_fence, 55, std::nullopt};
+        const auto submitted =
+          actor_node
+            ->send_bound_session_result (session_bytes, send, make_push_payload (std::string (tag)))
+            .result ();
+        EXPECT_TRUE (static_cast<bool> (submitted))
+          << (submitted.error () ? submitted.error ()->what () : "unknown error");
+        if (!submitted)
+            return false;
+        EXPECT_EQ (submitted.value (), zlink::submit_result_t::ok);
+        if (submitted.value () != zlink::submit_result_t::ok)
+            return false;
+        bool received = false;
+        const std::string expected_tag (tag);
+        return pump_both (5s, [&] {
+            if (received)
+                return true;
+            auto claim = session_node->mailbox ().try_claim_owner (
+              rt::mesh::service_mailbox_domain_t::application, "bound-session:wire-actor", 1,
+              1024 * 1024);
+            if (!claim || claim->records.empty ())
+                return false;
+            auto record = session_node->mailbox ().take ({claim, 0});
+            (void) session_node->mailbox ().release (*claim);
+            if (record) {
+                for (const auto &part : record->parts ()) {
+                    if (part.to_string ().find (expected_tag) != std::string::npos) {
+                        received = true;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        });
+    }
 };
 
 TEST (BoundSessionReplyOrderTest, WireBoundSessionReplyIgnoresRepliedTailInvalidAndDuplicate)
@@ -963,10 +1064,7 @@ TEST (BoundSessionReplyOrderTest, WireBoundSessionReplyIgnoresRepliedTailInvalid
 
     // 20 (bound_session_replied) alone leaves the request pending.
     ASSERT_TRUE (wire.actor_node->reply_bound_session_replied (*received_req));
-    (void) wire.pump_both (80ms, [&] {
-        std::lock_guard lock (mu);
-        return completions > 0;
-    });
+    ASSERT_TRUE (wire.send_and_await_sentinel (R"({"seq":901,"tag":"sentinel-after-20"})"));
     {
         std::lock_guard lock (mu);
         EXPECT_EQ (completions, 0);
@@ -991,10 +1089,7 @@ TEST (BoundSessionReplyOrderTest, WireBoundSessionReplyIgnoresRepliedTailInvalid
                  .result ()
                  .value (),
                zlink::submit_result_t::ok);
-    (void) wire.pump_both (80ms, [&] {
-        std::lock_guard lock (mu);
-        return completions > 0;
-    });
+    ASSERT_TRUE (wire.send_and_await_sentinel (R"({"seq":902,"tag":"sentinel-after-bad-56"})"));
     {
         std::lock_guard lock (mu);
         EXPECT_EQ (completions, 0);
@@ -1027,7 +1122,7 @@ TEST (BoundSessionReplyOrderTest, WireBoundSessionReplyIgnoresRepliedTailInvalid
                  .result ()
                  .value (),
                zlink::submit_result_t::ok);
-    (void) wire.pump_both (50ms, [] { return false; });
+    ASSERT_TRUE (wire.send_and_await_sentinel (R"({"seq":903,"tag":"sentinel-after-dup-56"})"));
     {
         std::lock_guard lock (mu);
         EXPECT_EQ (completions, 1);
@@ -1072,7 +1167,7 @@ TEST (BoundSessionReplyOrderTest, WireBoundSessionReplyBeforeRepliedTailComplete
     EXPECT_EQ (got_body, "reply-b");
 
     ASSERT_TRUE (wire.actor_node->reply_bound_session_replied (*received_req));
-    (void) wire.pump_both (80ms, [] { return false; });
+    ASSERT_TRUE (wire.send_and_await_sentinel (R"({"seq":904,"tag":"sentinel-after-late-20"})"));
     EXPECT_EQ (completions.load (std::memory_order_acquire), 1);
 }
 
@@ -1378,6 +1473,389 @@ TEST (BoundSessionReplyOrderTest, WireReplyRelayValidatesRouteAndReservesSlotAtR
     EXPECT_TRUE (push->outbound_ready->await_ready ());
     push->outbound_ticket.reset ();
     wire.session_node->set_bound_session_outbound_order ({});
+}
+
+TEST (BoundSessionReplyOrderTest, CloseWithoutAwaitInTurnDoesNotDeadlockReply)
+{
+    two_node_fixture_t fixture;
+    ASSERT_NO_FATAL_FAILURE (fixture.start ());
+
+    zlink::stream_connector::connector_options_t client_options;
+    client_options.endpoint = fixture.stream_endpoint ();
+    client_options.dispatch_mode = zlink::stream_connector::dispatch_mode_t::immediate;
+    client_options.reconnect.enabled = false;
+    auto connector = zlink::stream_connector::connector_factory_t::create (client_options);
+    auto obs = fixture.obs;
+    auto sub_disc = connector.on_disconnected ([obs] (auto) { obs->mark_disconnected (); });
+    ASSERT_TRUE (connector.connect ());
+
+    auto reply_promise =
+      std::make_shared<std::promise<zlink::stream_connector::result_t<step_reply_t>>> ();
+    auto reply_future = reply_promise->get_future ();
+    connector.request (step_request_t{1, "disconnect_no_await_then_reply"})
+      .timeout (wait_budget)
+      .submit<step_reply_t> ([reply_promise] (auto response) mutable {
+          reply_promise->set_value (std::move (response));
+      });
+
+    {
+        std::unique_lock lock (obs->mutex);
+        ASSERT_TRUE (obs->changed.wait_for (lock, 3s, [&] { return obs->disconnected; }));
+    }
+    ASSERT_EQ (reply_future.wait_for (3s), std::future_status::ready);
+    const auto reply = reply_future.get ();
+    if (reply)
+        EXPECT_EQ (reply.value ().tag, "after-close-reply");
+    else
+        EXPECT_NE (reply.error ()->code, zlink::stream_connector::error_code_t::request_timeout);
+    std::shared_ptr<fw::task_t<void>> detached_close;
+    {
+        std::lock_guard lock (obs->mutex);
+        detached_close = obs->detached_close;
+    }
+    ASSERT_NE (detached_close, nullptr);
+    EXPECT_TRUE (static_cast<bool> (detached_close->result ()));
+    (void) connector.close ();
+}
+
+TEST (BoundSessionReplyOrderTest, CloseWithQueuedSecondRequestDoesNotDeadlock)
+{
+    two_node_fixture_t fixture;
+    fixture.obs->concurrent_relay = true;
+    ASSERT_NO_FATAL_FAILURE (fixture.start ());
+
+    zlink::stream_connector::connector_options_t client_options;
+    client_options.endpoint = fixture.stream_endpoint ();
+    client_options.dispatch_mode = zlink::stream_connector::dispatch_mode_t::immediate;
+    client_options.reconnect.enabled = false;
+    auto connector = zlink::stream_connector::connector_factory_t::create (client_options);
+    auto obs = fixture.obs;
+    auto sub_disc = connector.on_disconnected ([obs] (auto) { obs->mark_disconnected (); });
+    ASSERT_TRUE (connector.connect ());
+
+    auto req1_promise =
+      std::make_shared<std::promise<zlink::stream_connector::result_t<step_reply_t>>> ();
+    auto req1_future = req1_promise->get_future ();
+    connector.request (step_request_t{1, "wait_then_disconnect"})
+      .timeout (wait_budget)
+      .submit<step_reply_t> (
+        [req1_promise] (auto response) mutable { req1_promise->set_value (std::move (response)); });
+
+    {
+        std::unique_lock lock (obs->mutex);
+        ASSERT_TRUE (obs->changed.wait_for (lock, wait_budget, [&] { return obs->turn1_entered; }));
+    }
+
+    // Queue a second request on the same bound Session so ingress_drain->active holds it.
+    auto req2_promise =
+      std::make_shared<std::promise<zlink::stream_connector::result_t<step_reply_t>>> ();
+    auto req2_future = req2_promise->get_future ();
+    connector.request (step_request_t{2, "push_then_reply"})
+      .timeout (wait_budget)
+      .submit<step_reply_t> (
+        [req2_promise] (auto response) mutable { req2_promise->set_value (std::move (response)); });
+
+    {
+        std::unique_lock lock (obs->mutex);
+        ASSERT_TRUE (obs->changed.wait_for (lock, wait_budget,
+                                            [&] { return obs->relay_requests_entered >= 2; }));
+        obs->release_turn1 = true;
+    }
+    obs->changed.notify_all ();
+
+    {
+        std::unique_lock lock (obs->mutex);
+        ASSERT_TRUE (obs->changed.wait_for (lock, 3s, [&] { return obs->disconnected; }));
+    }
+    ASSERT_EQ (req1_future.wait_for (3s), std::future_status::ready);
+    ASSERT_EQ (req2_future.wait_for (3s), std::future_status::ready);
+    const auto req1_reply = req1_future.get ();
+    const auto req2_reply = req2_future.get ();
+    if (!req1_reply)
+        EXPECT_NE (req1_reply.error ()->code,
+                   zlink::stream_connector::error_code_t::request_timeout);
+    if (!req2_reply)
+        EXPECT_NE (req2_reply.error ()->code,
+                   zlink::stream_connector::error_code_t::request_timeout);
+    std::vector<std::shared_ptr<fw::task_t<void>>> relays;
+    {
+        std::lock_guard lock (obs->mutex);
+        relays = std::move (obs->concurrent_relays);
+    }
+    for (auto &relay : relays)
+        (void) relay->result ();
+    (void) connector.close ();
+}
+
+TEST (BoundSessionReplyOrderTest, ReplyDuringRebindUsesAdmissionSessionOwner)
+{
+    two_node_fixture_t fixture;
+    ASSERT_NO_FATAL_FAILURE (fixture.start ());
+
+    auto make_client = [&] {
+        zlink::stream_connector::connector_options_t client_options;
+        client_options.endpoint = fixture.stream_endpoint ();
+        client_options.dispatch_mode = zlink::stream_connector::dispatch_mode_t::immediate;
+        client_options.reconnect.enabled = false;
+        return zlink::stream_connector::connector_factory_t::create (client_options);
+    };
+
+    auto client1 = make_client ();
+    auto client2 = make_client ();
+    auto obs = fixture.obs;
+    ASSERT_TRUE (client1.connect ());
+    ASSERT_TRUE (client2.connect ());
+
+    auto reply1_promise =
+      std::make_shared<std::promise<zlink::stream_connector::result_t<step_reply_t>>> ();
+    auto reply1_future = reply1_promise->get_future ();
+    client1.request (step_request_t{1, "wait_then_reply"})
+      .timeout (wait_budget)
+      .submit<step_reply_t> ([reply1_promise] (auto response) mutable {
+          reply1_promise->set_value (std::move (response));
+      });
+
+    {
+        std::unique_lock lock (obs->mutex);
+        ASSERT_TRUE (obs->changed.wait_for (lock, wait_budget, [&] { return obs->turn1_entered; }));
+    }
+
+    // Rebind the same Actor to client2 while client1's handler is still running.
+    auto reply2_promise =
+      std::make_shared<std::promise<zlink::stream_connector::result_t<step_reply_t>>> ();
+    auto reply2_future = reply2_promise->get_future ();
+    client2.request (step_request_t{2, "push_then_reply"})
+      .timeout (wait_budget)
+      .submit<step_reply_t> ([reply2_promise] (auto response) mutable {
+          reply2_promise->set_value (std::move (response));
+      });
+
+    {
+        std::unique_lock lock (obs->mutex);
+        ASSERT_TRUE (
+          obs->changed.wait_for (lock, wait_budget, [&] { return obs->bindings_completed >= 2; }));
+        obs->release_turn1 = true;
+    }
+    obs->changed.notify_all ();
+
+    // Client1 must still receive its admission-time reply even after the Actor rebound to client2.
+    ASSERT_EQ (reply1_future.wait_for (wait_budget), std::future_status::ready);
+    const auto response1 = reply1_future.get ();
+    ASSERT_TRUE (static_cast<bool> (response1));
+    EXPECT_EQ (response1.value ().seq, 1);
+    EXPECT_EQ (response1.value ().tag, "entry-reply");
+
+    ASSERT_EQ (reply2_future.wait_for (wait_budget), std::future_status::ready);
+    const auto response2 = reply2_future.get ();
+    ASSERT_TRUE (static_cast<bool> (response2));
+    EXPECT_EQ (response2.value ().seq, 2);
+
+    (void) client1.close ();
+    (void) client2.close ();
+}
+
+TEST (BoundSessionReplyOrderTest, DoubleRelocatedActorBoundSessionRepliedDoesNotEmitFailureRelay)
+{
+    namespace proto = zlink::framework::runtime::protocol;
+    namespace stateful = zlink::framework::runtime::stateful;
+    wire_pair_fixture_t wire;
+    ASSERT_NO_FATAL_FAILURE (wire.start ());
+
+    stateful::stateful_object_runtime_t objects;
+    objects.replace_placement_candidates ({{.mesh_name = "wire-bs-mesh",
+                                            .node_id = "wire-bs-actor",
+                                            .stable_types = {"actor"},
+                                            .weight = 100,
+                                            .active_capacity = 100,
+                                            .active_count = 0,
+                                            .pending_capacity = 100,
+                                            .pending_count = 0}});
+    const auto created = objects.begin_create ({.kind = stateful::object_kind_t::actor,
+                                                .key = "wire-actor",
+                                                .stable_type = "actor",
+                                                .mesh_name = std::string ("wire-bs-mesh"),
+                                                .creation_request = {},
+                                                .exclusive = true,
+                                                .instance_intent = false});
+    ASSERT_EQ (created.status, stateful::create_status_t::reserved);
+    ASSERT_EQ (objects.commit_create (created.attempt), stateful::stateful_error_t::none);
+    const auto actor = created.object;
+    stateful::raw_stateful_dispatch_t dispatch (
+      objects, *wire.actor_node,
+      [] (const stateful::accepted_record_authority_query_t &)
+        -> fw::task_t<std::optional<stateful::accepted_record_authority_t>> {
+          co_return std::nullopt;
+      });
+
+    const proto::wire_operation_id_t op{101, 2001};
+    proto::actor_message_header_t header;
+    header.operation = op;
+    header.correlation = 77;
+    header.target = wire.target_fence;
+    header.target.object_generation = actor.object_generation;
+    header.bound_session_source = proto::actor_message_header_t::bound_session_source_t{
+      zlink::routing_id_t::from ("client-a").to_bytes (), 55, 11};
+    proto::request_source_fence_t source{"wire-session-owner", 1, wire.session_bytes, 101};
+    stateful::turn_record_t turn;
+    turn.sequence = 1;
+    turn.application_record = stateful::accepted_actor_record (
+      header, source, wire_pair_fixture_t::make_req_payload ("double-reloc"), true);
+
+    std::atomic_int terminal_calls{0};
+    stateful::object_ref_t accepted_owner;
+    const auto staged = dispatch
+                          .stage_relocated (
+                            actor, std::move (turn),
+                            [&] (const std::optional<proto::application_payload_t> &) {
+                                terminal_calls.fetch_add (1, std::memory_order_release);
+                                return true;
+                            },
+                            nullptr, &accepted_owner)
+                          .result ()
+                          .value ();
+    ASSERT_EQ (staged, stateful::stateful_error_t::none);
+    ASSERT_EQ (objects.pending (accepted_owner, stateful::turn_domain_t::application), 1u);
+
+    proto::reply_relay_t relay{};
+    relay.operation = op;
+    relay.reply_route_id = 77;
+    relay.sequence = 1;
+    relay.terminal_result = proto::pb::REQUEST_TERMINAL_RESULT_OK;
+    relay.failure_code = proto::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED;
+
+    // Intermediate relocated node (staged record with relocated_terminal and no reply_source)
+    // receives 20(bound_session_replied) from the next target. It must retire cleanly without
+    // invoking relocated_terminal(nullopt), which would emit an internal_failure ReplyRelay(33).
+    const bool completed =
+      dispatch.complete_relocated_source_async (accepted_owner, 1, relay, std::nullopt, true)
+        .result ()
+        .value ();
+    EXPECT_TRUE (completed);
+    EXPECT_EQ (terminal_calls.load (std::memory_order_acquire), 0);
+    EXPECT_EQ (objects.pending (accepted_owner, stateful::turn_domain_t::application), 0u);
+    EXPECT_FALSE (
+      dispatch.complete_relocated_source_async (accepted_owner, 1, relay, std::nullopt, true)
+        .result ()
+        .value ());
+}
+
+TEST (BoundSessionReplyOrderTest, SameProcessActorRelocatedHopReceivesBoundSessionReply56)
+{
+    namespace proto = zlink::framework::runtime::protocol;
+    namespace foundation = zlink::framework::runtime::foundation;
+    wire_pair_fixture_t wire;
+    ASSERT_NO_FATAL_FAILURE (wire.start ());
+
+    const proto::wire_operation_id_t op{101, 2002};
+    const foundation::call_id_t call_id{op.high, op.low};
+
+    std::atomic_int local_completions{0};
+    std::string local_body;
+    auto local_registered = wire.session_node->operation_registry ()->register_operation (
+      call_id, foundation::operation_registry_t::clock_t::now () + 5s,
+      foundation::completion_sink_t::with_reply (
+        [&] (foundation::operation_terminal_t terminal, foundation::completion_payload_t payload) {
+            if (terminal == foundation::operation_terminal_t::completed) {
+                if (const auto *app = payload.application (); app && app->service_frame ())
+                    local_body = app->service_frame ()->to_string ();
+            }
+            local_completions.fetch_add (1, std::memory_order_release);
+        }),
+      {}, {}, {}, {}, nullptr, true);
+    ASSERT_TRUE (local_registered);
+
+    // Same-process Session registers its local bound-session request before relocation/hop.
+    wire.session_node->register_local_bound_session_request (
+      wire.session_node->operation_registry (), call_id, "wire-actor", 7, 55, 12, nullptr);
+
+    // Forward the request over a hop (hop=1 -> forwarded=true) to the relocated Actor node.
+    std::atomic_bool hop_replied_tail{false};
+    const proto::actor_message_header_t::bound_session_source_t bs_src{
+      zlink::routing_id_t::from ("client-a").to_bytes (), 55, 12};
+    ASSERT_TRUE (
+      wire.session_node
+        ->request_to_actor (wire.actor_bytes, std::nullopt, wire.target_fence,
+                            wire_pair_fixture_t::make_req_payload ("hop-req"), 5s,
+                            foundation::completion_sink_t::with_reply (
+                              [&] (foundation::operation_terminal_t terminal,
+                                   foundation::completion_payload_t payload) {
+                                  const auto *status = payload.reply_status ();
+                                  if (terminal == foundation::operation_terminal_t::completed
+                                      && status && status->bound_session_replied)
+                                      hop_replied_tail.store (true, std::memory_order_release);
+                              }),
+                            op, bs_src, std::nullopt, /*message_follow_hop_count=*/1)
+        .result ()
+        .value ());
+
+    std::optional<rt::mesh::service_mailbox_record_t> received_hop;
+    ASSERT_TRUE (wire.pump_both (5s, [&] {
+        if (!received_hop)
+            received_hop = wire.claim_actor_request ();
+        return received_hop.has_value ();
+    }));
+
+    // Target sends 56 directly to Session host and 20(bound_session_replied) to hop sender.
+    ASSERT_EQ (wire.actor_node
+                 ->send_bound_session_reply_result (
+                   wire.session_bytes,
+                   proto::bound_session_reply_t{op, 55, 12, proto::pb::REQUEST_TERMINAL_RESULT_OK,
+                                                proto::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                   wire_pair_fixture_t::make_rep_payload ("hop-reply-56"))
+                 .result ()
+                 .value (),
+               zlink::submit_result_t::ok);
+    ASSERT_TRUE (wire.actor_node->reply_bound_session_replied (*received_hop));
+
+    ASSERT_TRUE (wire.pump_both (5s, [&] {
+        return local_completions.load (std::memory_order_acquire) == 1
+               && hop_replied_tail.load (std::memory_order_acquire);
+    }));
+    EXPECT_EQ (local_body, "hop-reply-56");
+}
+
+TEST (BoundSessionReplyOrderTest, OutboundOrderTicketReleaseDrainsLongChainIteratively)
+{
+    namespace stateful = zlink::framework::runtime::stateful;
+    const auto owner_rid = zlink::routing_id_t::from ("iter-owner");
+    const auto client_rid = zlink::routing_id_t::from ("iter-client");
+    stateful::stream_session_registry_t registry (
+      [] (const std::string &) -> std::optional<stateful::object_ref_t> { return std::nullopt; });
+    const stateful::object_ref_t actor{
+      stateful::object_kind_t::actor, "iter-actor", 1, 1, "iter-mesh", "iter-node"};
+    const auto connection = registry.open (client_rid.to_hex (), {}, owner_rid, 1);
+    const auto [bind_error, binding] = registry.bind_remote (connection, actor, 2, 1, {}, 1);
+    ASSERT_EQ (bind_error, stateful::stateful_error_t::none);
+
+    constexpr int chain_length = 2000;
+    std::vector<std::shared_ptr<void>> tickets (chain_length);
+    int depth = 0;
+    int max_depth = 0;
+    int drained = 0;
+
+    auto [first_immediate, first_ticket] = registry.reserve_outbound_turn (
+      actor.key, actor.object_generation, binding.binding_generation, {});
+    ASSERT_TRUE (first_immediate);
+    tickets[0] = std::move (first_ticket);
+
+    for (int i = 1; i < chain_length; ++i) {
+        auto [immediate, ticket] = registry.reserve_outbound_turn (
+          actor.key, actor.object_generation, binding.binding_generation, [&, i] {
+              ++depth;
+              if (depth > max_depth)
+                  max_depth = depth;
+              EXPECT_EQ (drained, i - 1);
+              ++drained;
+              tickets[static_cast<std::size_t> (i)].reset ();
+              --depth;
+          });
+        ASSERT_FALSE (immediate);
+        tickets[static_cast<std::size_t> (i)] = std::move (ticket);
+    }
+
+    tickets[0].reset ();
+    EXPECT_EQ (drained, chain_length - 1);
+    EXPECT_EQ (max_depth, 1);
 }
 
 } // namespace

@@ -55,17 +55,21 @@ struct local_completion_sink_t
       std::shared_ptr<task_completion_source_t<operation_completion_t>> source,
       std::shared_ptr<operation_completion_t> result,
       spot_request_completion_t completion,
-      std::function<task_t<void> ()> incomplete) :
+      std::function<task_t<void> ()> incomplete,
+      std::function<void ()> on_settle = {}) :
         source (std::move (source)),
         result (std::move (result)),
         completion (std::move (completion)),
-        incomplete (std::move (incomplete))
+        incomplete (std::move (incomplete)),
+        on_settle (std::move (on_settle))
     {
     }
 
     void operator() (foundation::operation_terminal_t terminal,
                      foundation::completion_payload_t completion_payload)
     {
+        if (auto settle = std::exchange (on_settle, {}))
+            settle ();
         auto payload = completion_payload.frame ()
                          ? std::move (std::move (completion_payload).take_frame ().value ())
                          : zlink::message_t{};
@@ -154,6 +158,7 @@ struct local_completion_sink_t
     std::shared_ptr<operation_completion_t> result;
     spot_request_completion_t completion;
     std::function<task_t<void> ()> incomplete;
+    std::function<void ()> on_settle;
     std::function<void (const result_t<operation_completion_t> &)> receiver;
 };
 
@@ -165,8 +170,10 @@ task_t<zlink::submit_result_t> finish_local_enqueue (mesh::raw_mesh_node_owner_t
 {
     const auto finish = [&transport, operation] (result_t<zlink::submit_result_t> result) {
         if ((!result || result.value () != zlink::submit_result_t::ok) && operation
-            && !operation->registry)
+            && !operation->registry) {
+            transport.erase_local_bound_session_request (operation->id);
             transport.unregister_local_operation (operation->id);
+        }
         if (result && result.value () == zlink::submit_result_t::ok)
             transport.signal_activity ();
         return result;
@@ -1003,7 +1010,8 @@ std::chrono::steady_clock::time_point public_host_runtime_t::register_local_comp
   std::chrono::steady_clock::time_point deadline,
   spot_request_completion_t completion,
   std::function<task_t<void> ()> incomplete,
-  mesh_request_surface_t request_surface)
+  mesh_request_surface_t request_surface,
+  std::function<void ()> on_settle)
 {
     const auto source = operation.completion;
     const auto result = std::make_shared<operation_completion_t> ();
@@ -1019,7 +1027,7 @@ std::chrono::steady_clock::time_point public_host_runtime_t::register_local_comp
     local_completion_sink_t *receiver_owner = nullptr;
     try {
         auto sink = std::make_shared<local_completion_sink_t> (
-          source, result, std::move (completion), std::move (incomplete));
+          source, result, std::move (completion), std::move (incomplete), std::move (on_settle));
 #if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
         if (auto fault =
               ::zlink::framework::detail::test_creation_probe::local_completion_sink_fault
@@ -1388,13 +1396,40 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                             return local_enqueue_result (zlink::submit_result_t::terminated);
                         reply_token_t reply_token;
                         if (operation) {
-                            register_local_completion (
-                              *operation,
-                              reservation.value_or (
-                                mesh::raw_mesh_node_owner_t::local_operation_reservation_t{
-                                  operation->id, {}}),
-                              std::chrono::steady_clock::now () + timeout, {},
-                              local_request_wait_cleanup (waiter), mesh_request_surface_t::actor);
+                            const bool track_bound_session_reply = source_session_rid
+                                                                   && source_binding_generation != 0
+                                                                   && source_session_sequence != 0;
+                            const auto effective_op_id = operation->registry ? operation->id
+                                                         : reservation       ? reservation->first
+                                                                             : operation->id;
+                            std::function<void ()> on_settle;
+                            if (track_bound_session_reply) {
+                                auto transport = _transport;
+                                on_settle = [transport = std::move (transport), effective_op_id] {
+                                    transport->erase_local_bound_session_request (effective_op_id);
+                                };
+                                _transport->register_local_bound_session_request (
+                                  operation->registry ? operation->registry
+                                                      : _transport->operation_registry (),
+                                  effective_op_id, current.key, current.object_generation,
+                                  source_binding_generation, source_session_sequence,
+                                  stream_reply_submission);
+                            }
+                            try {
+                                register_local_completion (
+                                  *operation,
+                                  reservation.value_or (
+                                    mesh::raw_mesh_node_owner_t::local_operation_reservation_t{
+                                      operation->id, {}}),
+                                  std::chrono::steady_clock::now () + timeout, {},
+                                  local_request_wait_cleanup (waiter),
+                                  mesh_request_surface_t::actor, std::move (on_settle));
+                            }
+                            catch (...) {
+                                if (track_bound_session_reply)
+                                    _transport->erase_local_bound_session_request (effective_op_id);
+                                throw;
+                            }
                             operation_id = operation->id;
                             std::weak_ptr<public_host_runtime_t> weak = shared_from_this ();
                             reply_token.host = weak;
