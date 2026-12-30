@@ -208,8 +208,7 @@ internal sealed class ZLinkProcessExecutionPool
             source.Waiting = false;
         }
         _sources.Clear();
-        foreach (var application in _applications)
-            application.FailUnderLock();
+
         _registrations.Clear();
         _dirty.Clear();
         _resuming.Clear();
@@ -217,7 +216,7 @@ internal sealed class ZLinkProcessExecutionPool
         foreach (var source in _deadlines)
             source.DeadlineIndex = -1;
         _deadlines.Clear();
-        _ready.Clear();
+        DispatchApplicationsUnderLock();
         NotifyAllUnderLock();
         return continuations;
     }
@@ -309,8 +308,7 @@ internal sealed class ZLinkProcessExecutionPool
                 name
             );
             pool._applications.Add(source);
-            if (pool._failure is not null)
-                source.FailUnderLock();
+
             return source;
         }
     }
@@ -357,6 +355,14 @@ internal sealed class ZLinkProcessExecutionPool
 
     private void DispatchApplicationsUnderLock(Worker? currentWorker = null)
     {
+        // A failed generation no longer owns dedicated workers. Keep its source
+        // reservations and concurrency accounting until their owners dispose them.
+        if (_stopping && _failure is not null)
+        {
+            while (TakeApplicationUnderLock() is { } source)
+                ThreadPool.UnsafeQueueUserWorkItem(static app => app.RunFallback(), source, false);
+            return;
+        }
         while (!_stopping && _idle.First is { } entry)
         {
             var application = TakeApplicationUnderLock();
@@ -460,6 +466,7 @@ internal sealed class ZLinkProcessExecutionPool
                 {
                     _failure ??= failure;
                     _stopping = true;
+                    DispatchApplicationsUnderLock();
                     WakeUnderLock();
                     NotifyAllUnderLock();
                 }
@@ -479,6 +486,7 @@ internal sealed class ZLinkProcessExecutionPool
                 {
                     _failure ??= failure;
                     _stopping = true;
+                    DispatchApplicationsUnderLock();
                     WakeUnderLock();
                     NotifyAllUnderLock();
                 }
@@ -1260,12 +1268,20 @@ internal sealed class ZLinkProcessExecutionPool
             }
         }
 
-        internal void FailUnderLock()
+        internal Exception? PoolFailure => Volatile.Read(ref pool._failure);
+
+        internal void RunFallback()
         {
-            _closing = true;
-            if (ReadyEntry.List is not null)
-                pool._ready.Remove(ReadyEntry);
-            CompleteDrainedUnderLock();
+            using var worker = new ApplicationTurn { Source = this };
+            _currentTurn = worker;
+            try
+            {
+                Run(worker);
+            }
+            finally
+            {
+                _currentTurn = null;
+            }
         }
 
         internal void Signal()

@@ -1709,7 +1709,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 var result = await item.InvokeAsync(
                         mailbox._reportHandlerException,
                         mailbox.GetExecutionToken(item),
-                        turn
+                        turn,
+                        _drainSource?.PoolFailure
                     )
                     .ConfigureAwait(false);
                 if (result == ZLinkSerialWorkItemResult.Paused)
@@ -1857,7 +1858,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 var result = await item.InvokeAsync(
                         _reportHandlerException,
                         GetExecutionToken(item),
-                        turn
+                        turn,
+                        _drainSource?.PoolFailure
                     )
                     .ConfigureAwait(false);
                 if (result == ZLinkSerialWorkItemResult.Paused)
