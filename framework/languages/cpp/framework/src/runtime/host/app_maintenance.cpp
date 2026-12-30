@@ -1537,7 +1537,9 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
     }
 
     observation.stop ();
-    state.termination_operation.renewal_cancellation.request_stop ();
+    state.termination_operation.renewals->seal ();
+    state.termination_operation.renewals->drain (
+      state.termination_operation.cleanup_cancellation.get_token ());
     {
         try {
             auto provider = state.services.build_provider ();

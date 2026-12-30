@@ -555,6 +555,7 @@ void check_auto_connect_snapshot_order_and_late_completion (bool expire_first,
       [store, reader] (std::string rid) {
           // Observe the first reconcile before a peer request or a placement fallback can refresh it.
           const auto view = reader->mesh_observation ("ordered-mesh");
+          ASSERT_NE (view, nullptr);
           const auto local = zlink::routing_id_t::from ("local");
           const auto row = std::ranges::find_if (view->sources, [&] (const auto &source) {
               return source.descriptor.rid == local && source.available ();

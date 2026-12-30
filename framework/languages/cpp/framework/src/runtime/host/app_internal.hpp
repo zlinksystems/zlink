@@ -7,6 +7,7 @@
 #include "runtime/diagnostics/dispatch_events.hpp"
 #include "runtime/diagnostics/host_state_metric.hpp"
 #include "runtime/host/host_teardown.hpp"
+#include "runtime/locations/renewal_gate.hpp"
 #include "runtime/timers/async_delay.hpp"
 #include <atomic>
 #include <chrono>
@@ -166,7 +167,7 @@ class app_state_t
         std::vector<std::shared_ptr<termination_waiter_t>> waiters;
         std::thread worker;
         std::stop_source cleanup_cancellation;
-        std::stop_source renewal_cancellation;
+        std::shared_ptr<runtime::renewal_gate_t> renewals = std::make_shared<runtime::renewal_gate_t> ();
         std::shared_ptr<std::atomic_bool> store_calls_handed_off =
           std::make_shared<std::atomic_bool> (false);
 
