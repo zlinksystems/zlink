@@ -45,6 +45,11 @@ namespace zlink::framework::runtime::host
 class public_host_runtime_t;
 }
 
+namespace zlink::framework::runtime
+{
+struct admitted_bound_session_reply_target_t;
+}
+
 namespace zlink::framework::detail
 {
 
@@ -367,6 +372,7 @@ class actor_gateway_state_t
         };
         dispatch_mode_t mode = dispatch_mode_t::blocking;
         std::shared_ptr<task_t<result_t<void>>> running;
+        bool preserve_on_binding_change = false;
     };
 
     struct bound_session_send_queue_key_t
@@ -597,9 +603,10 @@ class actor_gateway_runtime_t
                               std::function<void ()> on_admission = {}) const;
     bool enqueue_bound_session_reply (
       const std::string &actor_id,
-      std::uint64_t object_generation,
+      const std::vector<std::uint8_t> &session_owner_rid,
       const zlink::routing_id_t &session_rid,
       std::uint64_t binding_generation,
+      std::uint64_t binding_token,
       std::function<task_t<result_t<void>> (std::vector<std::uint8_t>)> send_reply,
       std::function<void (result_t<void>)> on_complete) const;
     result_t<void> record_session_relay_source (const actor_ref_t &actor_ref,
@@ -610,13 +617,14 @@ class actor_gateway_runtime_t
                                         const zlink::routing_id_t &session_rid,
                                         std::uint64_t binding_generation,
                                         std::uint64_t session_sequence);
-    result_t<actor_context_t>
-    admit_session_relay_context (const actor_ref_t &actor_ref,
-                                 const zlink::routing_id_t *direct_source_node_rid,
-                                 const zlink::routing_id_t &session_rid,
-                                 std::uint64_t binding_generation,
-                                 std::uint64_t session_sequence,
-                                 const runtime::protocol::actor_route_fence_t *target = nullptr);
+    result_t<actor_context_t> admit_session_relay_context (
+      const actor_ref_t &actor_ref,
+      const zlink::routing_id_t *direct_source_node_rid,
+      const zlink::routing_id_t &session_rid,
+      std::uint64_t binding_generation,
+      std::uint64_t session_sequence,
+      const runtime::protocol::actor_route_fence_t *target = nullptr,
+      runtime::admitted_bound_session_reply_target_t *reply_target = nullptr);
     result_t<void> retire_bound_session_route (const actor_ref_t &actor_ref,
                                                const zlink::routing_id_t &session_owner_node,
                                                std::uint64_t session_owner_generation,

@@ -318,6 +318,15 @@ class raw_mesh_node_owner_t
     bool complete_relocated_request (const protocol::reply_relay_t &relay,
                                      const std::optional<protocol::application_payload_t> &reply,
                                      std::shared_ptr<void> pre_reserved_ticket = nullptr);
+    void register_local_bound_session_request (
+      std::shared_ptr<foundation::operation_registry_t> operations,
+      foundation::call_id_t operation,
+      std::string actor_id,
+      std::uint64_t object_generation,
+      std::uint64_t binding_generation,
+      std::uint64_t session_sequence,
+      std::shared_ptr<detail::stream_reply_submission_t> reply_submission);
+    void erase_local_bound_session_request (foundation::call_id_t operation) noexcept;
     std::shared_ptr<foundation::operation_registry_t> operation_registry () const
     {
         return _operations;

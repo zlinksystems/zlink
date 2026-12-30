@@ -66,6 +66,9 @@ struct stream_outbound_order_state_t
     std::deque<stream_outbound_order_entry_t> queue;
     std::uint64_t next_token = 1;
     bool retired = false;
+    bool draining = false;
+    std::deque<std::pair<std::shared_ptr<task_completion_source_t<void>>, std::function<void ()>>>
+      ready_notifications;
 };
 
 struct stream_ingress_drain_t
@@ -155,7 +158,8 @@ class stream_session_registry_t
       protocol::retired_bound_session_route_fence_t owner,
       std::function<bool ()> request_pending = [] { return true; },
       std::optional<task_t<void>> outbound_ready = std::nullopt,
-      std::shared_ptr<void> outbound_ticket = nullptr);
+      std::shared_ptr<void> outbound_ticket = nullptr,
+      bool wait_for_active_ingress = true);
 
     std::vector<stream_binding_t> bindings (const stream_connection_t &connection) const;
     std::pair<stateful_error_t, stream_binding_t> bind (const stream_connection_t &connection,
@@ -354,18 +358,21 @@ class stream_session_registry_t
                    std::uint64_t binding_generation = 0);
     session_binding_aggregate_t *current_aggregate_unlocked (const std::string &actor_id);
     close_step_t close_step_unlocked (const protocol::bound_session_close_t &request,
-                                      const protocol::retired_bound_session_route_fence_t &owner);
+                                      const protocol::retired_bound_session_route_fence_t &owner,
+                                      bool wait_for_active_ingress);
     task_t<close_step_t> request_close_step (protocol::bound_session_close_t request,
                                              protocol::retired_bound_session_route_fence_t owner,
                                              std::string session_rid,
-                                             std::function<bool ()> request_pending);
+                                             std::function<bool ()> request_pending,
+                                             bool wait_for_active_ingress);
     task_t<void> finish_close_current (protocol::bound_session_close_t request,
                                        protocol::retired_bound_session_route_fence_t owner,
                                        std::string session_rid,
                                        std::function<bool ()> request_pending,
                                        close_step_t step,
                                        std::optional<task_t<void>> outbound_ready,
-                                       std::shared_ptr<void> outbound_ticket);
+                                       std::shared_ptr<void> outbound_ticket,
+                                       bool wait_for_active_ingress);
     const session_binding_aggregate_t *
     current_aggregate_unlocked (const std::string &actor_id) const;
     static std::vector<stream_held_relay_t>

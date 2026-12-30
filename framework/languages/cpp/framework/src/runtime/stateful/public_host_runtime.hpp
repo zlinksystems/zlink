@@ -413,8 +413,9 @@ struct bound_session_operations_t
                                           std::function<void ()>)>
       reserve_relocation_reply = {};
     std::function<bool (const std::string &,
-                        std::uint64_t,
+                        const std::vector<std::uint8_t> &,
                         const zlink::routing_id_t &,
+                        std::uint64_t,
                         std::uint64_t,
                         std::function<task_t<result_t<void>> (std::vector<std::uint8_t>)>,
                         std::function<void (result_t<void>)>)>
@@ -1179,7 +1180,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::chrono::steady_clock::time_point deadline,
       spot_request_completion_t completion = {},
       std::function<task_t<void> ()> incomplete = {},
-      mesh_request_surface_t request_surface = mesh_request_surface_t::none);
+      mesh_request_surface_t request_surface = mesh_request_surface_t::none,
+      std::function<void ()> on_settle = {});
     bool enqueue_completion (const pending_operation_t &operation,
                              receive_record_t record,
                              std::vector<zlink::message_t> parts);

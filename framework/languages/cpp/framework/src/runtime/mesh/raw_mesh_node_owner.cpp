@@ -1973,6 +1973,38 @@ void raw_mesh_node_owner_t::set_bound_session_outbound_order (bound_session_outb
     _bound_session_outbound_order = std::move (order);
 }
 
+void raw_mesh_node_owner_t::register_local_bound_session_request (
+  std::shared_ptr<foundation::operation_registry_t> operations,
+  foundation::call_id_t operation,
+  std::string actor_id,
+  std::uint64_t object_generation,
+  std::uint64_t binding_generation,
+  std::uint64_t session_sequence,
+  std::shared_ptr<detail::stream_reply_submission_t> reply_submission)
+{
+    if (!operations || binding_generation == 0 || session_sequence == 0)
+        return;
+    std::lock_guard lock (*_bound_session_requests_mutex);
+    _bound_session_requests->insert_or_assign (
+      std::make_pair (operation.high, operation.low),
+      pending_bound_session_request_t{std::move (operations),
+                                      operation,
+                                      operation.low,
+                                      std::move (actor_id),
+                                      object_generation,
+                                      binding_generation,
+                                      session_sequence,
+                                      {},
+                                      std::move (reply_submission)});
+}
+
+void raw_mesh_node_owner_t::erase_local_bound_session_request (
+  foundation::call_id_t operation) noexcept
+{
+    std::lock_guard lock (*_bound_session_requests_mutex);
+    _bound_session_requests->erase (std::make_pair (operation.high, operation.low));
+}
+
 bool raw_mesh_node_owner_t::deliver_bound_session_reply (
   pending_bound_session_request_t pending,
   foundation::operation_terminal_t terminal,

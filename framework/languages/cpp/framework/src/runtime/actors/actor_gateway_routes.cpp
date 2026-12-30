@@ -8,6 +8,7 @@
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
+#include "runtime/execution/serial_application_record.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
@@ -1049,14 +1050,15 @@ result_t<actor_context_t> actor_gateway_runtime_t::admit_session_relay_context (
   const zlink::routing_id_t &session_rid,
   std::uint64_t binding_generation,
   std::uint64_t session_sequence,
-  const runtime::protocol::actor_route_fence_t *target)
+  const runtime::protocol::actor_route_fence_t *target,
+  runtime::admitted_bound_session_reply_target_t *reply_target)
 {
     if (binding_generation == 0 || session_sequence == 0) {
         return result_t<actor_context_t>::failure (framework_error_kind_t::protocol_error,
                                                    "bound Session relay sequence fence is invalid");
     }
     return _state->sync ([this, &actor_ref, direct_source_node_rid, &session_rid,
-                          binding_generation, session_sequence, target] {
+                          binding_generation, session_sequence, target, reply_target] {
         const auto admitted =
           admit_session_relay_unlocked (*_state, actor_ref, direct_source_node_rid, session_rid,
                                         binding_generation, session_sequence, target);
@@ -1068,6 +1070,11 @@ result_t<actor_context_t> actor_gateway_runtime_t::admit_session_relay_context (
         if (found == _state->actors_by_id.end ()) {
             return result_t<actor_context_t>::failure (framework_error_kind_t::not_found,
                                                        "bound Session relay actor is not current");
+        }
+        if (reply_target && found->second.bound_session_route) {
+            reply_target->session_owner_rid =
+              found->second.bound_session_route->node_rid.to_bytes ();
+            reply_target->binding_token = found->second.bound_session_route->binding_token;
         }
         found->second.source_binding_generation = binding_generation;
         return result_t<actor_context_t>::success (
@@ -1232,8 +1239,28 @@ void actor_gateway_state_t::take_bound_session_sends_on_lane (
     auto it = pending_bound_session_sends.lower_bound ({actor_id, {}, {}});
     while (it != pending_bound_session_sends.end () && it->first.actor_id == actor_id) {
         auto queue = it++;
-        if (!keep_suspended || queue->second.suspended_by == 0)
+        if (keep_suspended && queue->second.suspended_by != 0)
+            continue;
+        auto &entries = queue->second.entries;
+        const bool has_preserved =
+          std::any_of (entries.begin (), entries.end (), [] (const auto &entry) {
+              return entry && entry->preserve_on_binding_change;
+          });
+        if (!has_preserved) {
             cancelled.insert (pending_bound_session_sends.extract (queue));
+            continue;
+        }
+        auto &cancelled_entries = cancelled[queue->first].entries;
+        std::deque<std::shared_ptr<pending_bound_session_send_t>> kept;
+        for (auto &entry : entries) {
+            if (entry && entry->preserve_on_binding_change)
+                kept.push_back (std::move (entry));
+            else
+                cancelled_entries.push_back (std::move (entry));
+        }
+        if (cancelled_entries.empty ())
+            cancelled.erase (queue->first);
+        entries = std::move (kept);
     }
 }
 

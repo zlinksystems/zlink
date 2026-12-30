@@ -504,10 +504,11 @@ stateful::raw_stateful_dispatch_t::bound_session_reply_handler_t make_bound_sess
 {
     return [transport = std::move (transport), enqueue = std::move (enqueue)] (
              const stateful::object_ref_t &actor, const protocol::frozen_record_t &frozen,
+             const runtime::admitted_bound_session_reply_target_t &target,
              mesh::service_mailbox_record_t mailbox_record,
              std::optional<protocol::application_payload_t> reply) -> bool {
         if (!frozen.source_session_routing_id || frozen.source_binding_generation == 0
-            || frozen.source_session_sequence == 0)
+            || frozen.source_session_sequence == 0 || target.session_owner_rid.empty ())
             return false;
         const auto session_rid = zlink::routing_id_t::from (*frozen.source_session_routing_id);
         auto retained_transport =
@@ -523,8 +524,12 @@ stateful::raw_stateful_dispatch_t::bound_session_reply_handler_t make_bound_sess
             : static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED)};
         auto shared_reply =
           std::make_shared<std::optional<protocol::application_payload_t>> (std::move (reply));
-        return enqueue (
-          actor.key, actor.object_generation, session_rid, frozen.source_binding_generation,
+        // enqueue guarantees on_complete settles retained_transport whether
+        // accepted or rejected (e.g., host shutting down), so ownership of the
+        // wire reply is always consumed here.
+        (void) enqueue (
+          actor.key, target.session_owner_rid, session_rid, frozen.source_binding_generation,
+          target.binding_token,
           [transport, wire_reply,
            shared_reply] (std::vector<std::uint8_t> session_owner_rid) -> task_t<result_t<void>> {
               const auto result = co_await transport->send_bound_session_reply_result (
@@ -550,6 +555,7 @@ stateful::raw_stateful_dispatch_t::bound_session_reply_handler_t make_bound_sess
                                 protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED));
               }
           });
+        return true;
     };
 }
 } // namespace
