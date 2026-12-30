@@ -15,7 +15,11 @@ public sealed class CreationReservationDeadlineTests
     {
         const string objectId = "cancel-after-reserve";
         var store = new SpotCloseFaultStore(new ZLinkInMemoryProviderLocationStore());
-        await using var host = await SpotCloseHost.StartAsync(store);
+        await using var host = await SpotCloseHost.StartAsync(
+            store,
+            configureLocations: locations =>
+                locations.OwnerLeaseRenewInterval = TimeSpan.FromMilliseconds(100)
+        );
         using var caller = new CancellationTokenSource();
         store.CancelCallerAfterAuthorityPutFor = objectId;
         store.CancelCallerAfterAuthorityPut = caller;
@@ -54,7 +58,11 @@ public sealed class CreationReservationDeadlineTests
     {
         const string objectId = "deadline-object";
         var store = new SpotCloseFaultStore(new ZLinkInMemoryProviderLocationStore());
-        await using var host = await SpotCloseHost.StartAsync(store);
+        await using var host = await SpotCloseHost.StartAsync(
+            store,
+            configureLocations: locations =>
+                locations.OwnerLeaseRenewInterval = TimeSpan.FromMilliseconds(100)
+        );
         using var caller = new CancellationTokenSource();
         store.HoldNextPutFor = objectId;
         var timeout = expire ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(30);

@@ -539,9 +539,22 @@ internal sealed class ZLinkUserSpotOperationTarget(
         }
         catch
         {
-            await DiscardPreparedSafelyAsync(prepared).ConfigureAwait(false);
-            await AbortReservationAsync(reservation, operationId, IsTargetLive, cancellationToken)
-                .ConfigureAwait(false);
+            try
+            {
+                await DiscardPreparedSafelyAsync(prepared with { Admission = null })
+                    .ConfigureAwait(false);
+                await AbortReservationAsync(
+                        reservation,
+                        operationId,
+                        IsTargetLive,
+                        CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                prepared.Admission?.Release();
+            }
             throw;
         }
         var concluded = 0;

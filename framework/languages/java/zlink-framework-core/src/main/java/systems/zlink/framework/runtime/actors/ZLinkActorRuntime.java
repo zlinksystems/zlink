@@ -3394,19 +3394,20 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         // This method runs at STREAM admission while the referenced Actor is registered.
         // Capture its owner once here; the accepted record is consumed after dispatch and may
         // outlive the registry entry when the handler destroys its Actor.
-        String meshName = actorRegistry.currentContext(actor.actorId()).meshName();
-        return ownerNode(meshName)
-                .encodeLocalSessionActorAccepted(
-                        actor,
-                        sourceNodeRid,
-                        sourceSessionRid,
-                        bindingGeneration,
-                        acceptedSessionSequence,
-                        header.requestSequence().orElse(0L),
-                        header.packetName(),
-                        contentType,
-                        header.metadata(),
-                        payload.toByteArray());
+        DefaultActorContext context = actorRegistry.currentContext(actor.actorId());
+        ZLinkInternalSpotNode owner =
+                context != null ? ownerNode(context.meshName()) : ownerNodeForActor(actor);
+        return owner.encodeLocalSessionActorAccepted(
+                actor,
+                sourceNodeRid,
+                sourceSessionRid,
+                bindingGeneration,
+                acceptedSessionSequence,
+                header.requestSequence().orElse(0L),
+                header.packetName(),
+                contentType,
+                header.metadata(),
+                payload.toByteArray());
     }
 
     public WireRecord encodeLocalActorAccepted(
@@ -5292,6 +5293,14 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         if (mesh != null) return mesh.node().spotNode();
         if (creationMeshes.isEmpty()) return primarySpotNode;
         throw new ZLinkConfigurationException("Actor Mesh SpotNode is not configured: " + name);
+    }
+
+    private ZLinkInternalSpotNode ownerNodeForActor(ZLinkBackendActorRef actor) {
+        for (var mesh : creationMeshes.values()) {
+            var spotNode = mesh.node().spotNode();
+            if (spotNode.routingId().equals(actor.nodeRid())) return spotNode;
+        }
+        return ownerNode(null);
     }
 
     ZLinkInternalSpotNode actorSpotNode(String name) {

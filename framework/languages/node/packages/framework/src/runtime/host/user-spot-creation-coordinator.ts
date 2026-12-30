@@ -670,7 +670,7 @@ export class ZLinkUserSpotCreationCoordinator {
     let invokingApplication = false;
     const encodeReply = this.options.encodeRemoteReply;
     let materializing: Promise<ZLinkLocalSpotCreateResult> | undefined;
-    let materializingSettled = false;
+    const materializeState = { settled: false };
     const abortReservation = (recordFailure: boolean) =>
       settleTargetCreationWithKey({
         store: this.options.store,
@@ -721,11 +721,11 @@ export class ZLinkUserSpotCreationCoordinator {
       const observed = materializing.then(
         (materialized) => {
           local = materialized;
-          materializingSettled = true;
+          materializeState.settled = true;
           return materialized;
         },
         (err) => {
-          materializingSettled = true;
+          materializeState.settled = true;
           throw err;
         }
       );
@@ -743,7 +743,7 @@ export class ZLinkUserSpotCreationCoordinator {
         );
       }
     } catch (error) {
-      if (materializing !== undefined && !materializingSettled) {
+      if (materializing !== undefined && !materializeState.settled) {
         // Detached settlement: wait for in-flight materialize and local publication disposal
         // BEFORE aborting the Store reservation so a subsequent creation of the same ID never
         // observes a leftover local object.

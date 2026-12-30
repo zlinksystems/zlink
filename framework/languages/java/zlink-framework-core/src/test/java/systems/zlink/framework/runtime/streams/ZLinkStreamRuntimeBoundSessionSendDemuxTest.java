@@ -55,7 +55,7 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
             var index = new ZLinkStreamBindingIndex(lane);
             var session = RoutingId.from("incoming");
             var stream = new ZLinkStreamRuntimeIngressTest.FakeStream();
-            var owner = new ZLinkSessionActorsRuntime(stream, session, null, null, null);
+            var owner = new ZLinkSessionActorsRuntime(stream, session, null, null, ignored -> {});
             var routes = index.forSession(owner, () -> true, stream, session);
             var attempt = routes.attempt();
             attempt.prepare(COMMAND.actor().actor(), 37).toCompletableFuture().join();

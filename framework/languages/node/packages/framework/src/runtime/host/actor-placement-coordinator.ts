@@ -730,7 +730,7 @@ export class ZLinkActorPlacementCoordinator {
     let local: Awaited<ReturnType<typeof materialize>> | undefined;
     let localDiscarded = false;
     let materializing: Promise<Awaited<ReturnType<typeof materialize>>> | undefined;
-    let materializingSettled = false;
+    const materializeState = { settled: false };
     const discardOnce = async (
       candidate?: Awaited<ReturnType<typeof materialize>>
     ): Promise<void> => {
@@ -771,11 +771,11 @@ export class ZLinkActorPlacementCoordinator {
       const observed = materializing.then(
         (materialized) => {
           local = materialized;
-          materializingSettled = true;
+          materializeState.settled = true;
           return materialized;
         },
         (err) => {
-          materializingSettled = true;
+          materializeState.settled = true;
           throw err;
         }
       );
@@ -789,7 +789,7 @@ export class ZLinkActorPlacementCoordinator {
         );
       }
     } catch (error) {
-      if (materializing !== undefined && !materializingSettled) {
+      if (materializing !== undefined && !materializeState.settled) {
         // Detached settlement: wait for in-flight materialize and local discard BEFORE
         // aborting the Store reservation so a subsequent creation of the same ID never
         // observes a leftover local object.
