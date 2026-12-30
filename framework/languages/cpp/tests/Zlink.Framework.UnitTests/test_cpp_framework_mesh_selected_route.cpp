@@ -159,7 +159,24 @@ TEST (CppFrameworkMeshSelectedRoute, PeerIntentLifetime)
             else
                 node.disconnect_peer_intent (other.endpoint ());
             if (remove_selected) {
+                // MeshNode §7.1: run the first HELLO retry on the promoted routes
+                // without changing the real-time deadline or the other handshake tests.
+                bool ticked = false;
+                auto promoted = [&] {
+                    const auto a = left.peer_route (r).first;
+                    const auto b = right.peer_route (l).first;
+                    return a && b && !backend::is_route_connection (selected, a)
+                           && !backend::is_route_connection (opposite, b);
+                };
                 ASSERT_TRUE (pump_until ({&left, &right}, [&] {
+                    if (!ticked && promoted ()) {
+                        using liveness = mesh::service_liveness_registry_t;
+                        const auto now =
+                          liveness::clock_t::now () + liveness::default_probe_interval;
+                        (void) left.tick_liveness (now).result ().value ();
+                        (void) right.tick_liveness (now).result ().value ();
+                        ticked = true;
+                    }
                     return ready () && left.topology ().peer (r)->connection_id != selected
                            && right.topology ().peer (l)->connection_id != opposite;
                 }));

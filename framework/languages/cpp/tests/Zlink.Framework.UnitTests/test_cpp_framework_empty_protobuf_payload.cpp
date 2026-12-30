@@ -5,6 +5,8 @@
 #include "../support/owner_lease_options.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/diagnostics/process_telemetry_delivery.hpp"
+#include "runtime/diagnostics/telemetry_record.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/protocol/actor_join_recovery_record.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
@@ -15,9 +17,9 @@
 #include <nlohmann/json.hpp>
 #include <zlink/framework.hpp>
 #include <zlink/stream_connector.hpp>
-#include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <future>
 #include <mutex>
 #include <optional>
 #include <ostream>
@@ -89,6 +91,7 @@ struct evidence_t
     std::mutex mutex;
     std::condition_variable changed;
     std::deque<std::string> received;
+    std::size_t admission_routes = 0;
     std::optional<fw::message_t> fallback_request;
     bool accept = true;
     reply_t reply = reply_t::none;
@@ -105,6 +108,15 @@ struct evidence_t
         auto request = std::move (fallback_request);
         fallback_request.reset ();
         return request;
+    }
+
+    void record_admission ()
+    {
+        {
+            std::lock_guard lock (mutex);
+            ++admission_routes;
+        }
+        changed.notify_all ();
     }
 
     void record (std::string value)
@@ -530,9 +542,33 @@ class EmptyProtobufPayload : public testing::Test
         }
     }
 
+    void expect_admission_routes (std::size_t expected)
+    {
+        if (expected != 0) {
+            std::unique_lock lock (evidence->mutex);
+            ASSERT_TRUE (evidence->changed.wait_for (
+              lock, wait_budget, [&] { return evidence->admission_routes >= expected; }));
+        }
+
+        caller.app.request_stop ();
+        caller.thread.join ();
+        owner.app.request_stop ();
+        owner.thread.join ();
+
+        // Host shutdown closes admission. A marker on the process telemetry FIFO
+        // waits for every previously accepted observer, including any extra route.
+        const auto registration = fw::detail::register_process_telemetry ();
+        auto drained = std::make_shared<std::promise<void>> ();
+        auto done = drained->get_future ();
+        fw::detail::telemetry_record_t marker{};
+        marker.observer = [drained] (const void *) { drained->set_value (); };
+        fw::detail::submit_process_telemetry (registration->id, std::move (marker));
+        ASSERT_EQ (std::future_status::ready, done.wait_for (wait_budget));
+        std::lock_guard lock (evidence->mutex);
+        EXPECT_EQ (expected, evidence->admission_routes);
+    }
+
     std::shared_ptr<evidence_t> evidence = std::make_shared<evidence_t> ();
-    std::shared_ptr<std::atomic<std::size_t>> admission_routes =
-      std::make_shared<std::atomic<std::size_t>> (0);
     std::shared_ptr<fw::location_store_t> locations =
       std::make_shared<fw::runtime::in_memory_location_store_t> ();
     std::shared_ptr<fw::relocation_store_t> relocations =
@@ -553,12 +589,12 @@ class EmptyProtobufPayload : public testing::Test
         if (rid == second_rid) {
             fw::detail::dispatch_options_access_t::set_observer_for_tests (
               options.configure_dispatch (),
-              [admission_routes = admission_routes] (const fw::message_flow_event_t &event) {
+              [evidence = evidence] (const fw::message_flow_event_t &event) {
                   if (event.outcome == fw::message_flow_outcome_t::received
                       && event.surface == fw::dispatch_error_surface_t::spot_route
                       && event.packet_name
                            == fw::detail::spot_actor_admission_route_request_t::packet_name) {
-                      admission_routes->fetch_add (1, std::memory_order_relaxed);
+                      evidence->record_admission ();
                   }
               });
         }
@@ -700,7 +736,7 @@ TEST_F (EmptyProtobufPayload, SameNodeJoinKeepsEmptyReplyApartFromNoReply)
     place_on_owner ();
     create_join_room ();
     expect_join_replies (owner_services, second_rid);
-    EXPECT_EQ (0u, admission_routes->load (std::memory_order_relaxed));
+    expect_admission_routes (0);
 }
 
 TEST_F (EmptyProtobufPayload, OtherNodeJoinKeepsEmptyReplyApartFromNoReply)
@@ -711,7 +747,7 @@ TEST_F (EmptyProtobufPayload, OtherNodeJoinKeepsEmptyReplyApartFromNoReply)
     ASSERT_TRUE (set_published_placement_weight (caller_services, 100, &caller_services));
     ASSERT_TRUE (set_published_placement_weight (owner_services, 0, &caller_services));
     expect_join_replies (caller_services, first_rid);
-    EXPECT_EQ (0u, admission_routes->load (std::memory_order_relaxed));
+    expect_admission_routes (0);
 }
 
 TEST_F (EmptyProtobufPayload, OtherNodeFallbackJoinKeepsEmptyReplyApartFromNoReply)
@@ -723,7 +759,7 @@ TEST_F (EmptyProtobufPayload, OtherNodeFallbackJoinKeepsEmptyReplyApartFromNoRep
     ASSERT_TRUE (set_published_placement_weight (owner_services, 0, &caller_services));
     // Non-empty untyped raw bytes deterministically select the Spot-route fallback path.
     expect_join_replies (caller_services, first_rid, "fallback");
-    EXPECT_EQ (6u, admission_routes->load (std::memory_order_relaxed));
+    expect_admission_routes (6);
 }
 
 TEST (EmptyProtobufAdmissionCodec, SpotRouteAdmissionReplyPreservesPresenceAndLegacyPayloads)

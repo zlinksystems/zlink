@@ -1037,9 +1037,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                         .ConfigureAwait(false);
                 await Task.WhenAll(
                         members.Select(member =>
-                            _actorSessionManager
-                                .DiscardLocationExecutionAsync(member, generationShutdown)
-                                .AsTask()
+                            _actorSessionManager.DiscardLocationExecutionAsync(member).AsTask()
                         )
                     )
                     .ConfigureAwait(false);
@@ -1060,11 +1058,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             );
         }
         foreach (var actor in independent)
-            completions.Add(
-                _actorSessionManager
-                    .DiscardLocationExecutionAsync(actor, generationShutdown)
-                    .AsTask()
-            );
+            completions.Add(_actorSessionManager.DiscardLocationExecutionAsync(actor).AsTask());
         await Task.WhenAll(completions).ConfigureAwait(false);
     }
 

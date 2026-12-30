@@ -1,5 +1,6 @@
 const { prepareZLinkRequestReply, identityRequestReply } = require('../../packages/framework/dist/runtime/messaging/request-result');
 const assert = require('node:assert/strict');
+const deferred = require('./helpers/deferred.cjs');
 const test = require('node:test');
 
 const telemetry = require('./helpers/telemetry-log-capture');
@@ -5024,9 +5025,9 @@ test.beforeEach(async () => telemetry.observed());
 test.after(() => telemetry.close());
 
 test('Host relocation section 14 closing order', { timeout: 10000 }, async () => {
-  const entered = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  const other = Promise.withResolvers();
+  const entered = deferred();
+  const release = deferred();
+  const other = deferred();
   const deadline = new AbortController();
   let calls = 0;
   class First {
