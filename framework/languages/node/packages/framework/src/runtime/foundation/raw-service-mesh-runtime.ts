@@ -511,47 +511,39 @@ export class RawServiceMeshRuntime {
       this.requireStarted().disconnect(endpoint);
     } catch (error) {
       if (!isAlreadyDisconnectedError(error)) throw error;
-    } finally {
-      this.endpointOnlyPeers.delete(endpoint);
-      this.topology.forgetEndedAdmissionsAtEndpoint(endpoint, intentRid, intentLifecycle);
-      const removed = new Set<string>();
-      const readmit: string[] = [];
-      for (const [nodeRoutingId, expected] of this.expectedPeers) {
-        if (
-          expected.endpoint === endpoint &&
-          matchesIntent(nodeRoutingId, expected.lifecycleGeneration)
-        ) {
-          this.expectedPeers.delete(nodeRoutingId);
-          removed.add(nodeRoutingId);
-        }
-      }
-      for (const peer of this.topology.peers()) {
-        if (
-          peer.descriptor.advertisedEndpoint === endpoint &&
-          matchesIntent(peer.descriptor.nodeRoutingId, peer.descriptor.lifecycleGeneration)
-        ) {
-          // Read before the removal: a HELLO still awaiting ADMIT keeps its exchange and cadence.
-          if (this.topology.hasRemoteAdmit(peer.descriptor.nodeRoutingId))
-            readmit.push(peer.descriptor.nodeRoutingId);
-          this.removePeer(peer);
-          removed.add(peer.descriptor.nodeRoutingId);
-        }
-      }
-      if (intentRid !== undefined) {
-        const admission = this.topology.routeAdmission(intentRid)?.descriptor;
-        if (
-          admission?.advertisedEndpoint === endpoint &&
-          matchesIntent(intentRid, admission.lifecycleGeneration)
-        ) {
-          this.topology.forgetNotRequired(intentRid);
-        }
-        removed.add(intentRid);
-      }
-      for (const nodeRoutingId of removed) this.notifyPeerConnectionIntentRemoved(nodeRoutingId);
-      // The peer's own connection can keep the selected route. Admission on that
-      // route starts again here, not at the next management deadline (MeshNode §7.1).
-      for (const nodeRoutingId of readmit) this.announcePeer(nodeRoutingId);
     }
+    this.endpointOnlyPeers.delete(endpoint);
+    this.topology.forgetEndedAdmissionsAtEndpoint(endpoint, intentRid, intentLifecycle);
+    const removed = new Set<string>();
+    for (const [nodeRoutingId, expected] of this.expectedPeers) {
+      if (
+        expected.endpoint === endpoint &&
+        matchesIntent(nodeRoutingId, expected.lifecycleGeneration)
+      ) {
+        this.expectedPeers.delete(nodeRoutingId);
+        removed.add(nodeRoutingId);
+      }
+    }
+    for (const peer of this.topology.peers()) {
+      if (
+        peer.descriptor.advertisedEndpoint === endpoint &&
+        matchesIntent(peer.descriptor.nodeRoutingId, peer.descriptor.lifecycleGeneration)
+      ) {
+        // Only the selected-route observer can end this admission (MeshNode §7.1).
+        removed.add(peer.descriptor.nodeRoutingId);
+      }
+    }
+    if (intentRid !== undefined) {
+      const admission = this.topology.routeAdmission(intentRid)?.descriptor;
+      if (
+        admission?.advertisedEndpoint === endpoint &&
+        matchesIntent(intentRid, admission.lifecycleGeneration)
+      ) {
+        this.topology.forgetNotRequired(intentRid);
+      }
+      removed.add(intentRid);
+    }
+    for (const nodeRoutingId of removed) this.notifyPeerConnectionIntentRemoved(nodeRoutingId);
   }
 
   observePeerConnectionIntentRemoved(listener: (nodeRoutingId: string) => void): () => void {

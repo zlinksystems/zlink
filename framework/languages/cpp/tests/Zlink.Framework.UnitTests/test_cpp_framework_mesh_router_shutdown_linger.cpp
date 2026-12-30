@@ -4,6 +4,7 @@
 #include "../support/raw_mesh_node_owner_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/host/hosted_service_lifecycle.hpp"
+#include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/location_auto_connect_host_service.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -256,8 +257,11 @@ make_auto_connect_target (const fw::mesh_node_descriptor_t &descriptor)
     return target;
 }
 
-reconcile_probe_result_t run_auto_connect_reconcile (
-  std::optional<std::chrono::steady_clock::time_point> deadline, bool force, bool replace)
+reconcile_probe_result_t
+run_auto_connect_reconcile (std::optional<std::chrono::steady_clock::time_point> deadline,
+                            bool force,
+                            bool replace,
+                            bool retry = false)
 {
     auto builder = fw::test::runtime_failure_builder ();
     fw::handler_registry_t handlers;
@@ -268,7 +272,11 @@ reconcile_probe_result_t run_auto_connect_reconcile (
       serializers, [] { return fw::framework_runtime_state_t::serving; });
     std::size_t disconnects = 0;
     rt::location_auto_connect_test_access_t::add_test_loop (
-      service, [] (std::string) {}, [&disconnects] { ++disconnects; });
+      service, [] (std::string) {},
+      [&disconnects, retry] {
+          if (++disconnects == 1 && retry)
+              throw std::runtime_error ("disconnect");
+      });
     auto &loop = rt::location_auto_connect_test_access_t::first_loop (service);
     const auto initial = make_auto_connect_descriptor ("remote", 1);
     loop.active.emplace (initial.rid.to_hex (), make_auto_connect_target (initial));
@@ -280,6 +288,13 @@ reconcile_probe_result_t run_auto_connect_reconcile (
     if (replace)
         sources->push_back (
           {make_auto_connect_descriptor ("remote", 2), std::chrono::steady_clock::now () + 60s});
+    if (retry) {
+        rt::location_auto_connect_test_access_t::reconcile (service, loop, sources)
+          .result ()
+          .value ();
+        EXPECT_EQ (1u, loop.active.size ());
+        EXPECT_FALSE (loop.recovering_from_store_failure);
+    }
     rt::location_auto_connect_test_access_t::reconcile (service, loop, sources).result ().value ();
     return {disconnects, loop.active.size ()};
 }
@@ -562,6 +577,48 @@ TEST (MeshRouterShutdownLinger, ApplyShutdownLingerFloorsSubMillisecondAndCapsAt
     EXPECT_EQ (0ms, router.options ().linger ());
 }
 
+TEST (MeshRouterShutdownLinger, AutomaticEndpointOwnershipAcrossReconciliation)
+{
+    using access = rt::location_auto_connect_test_access_t;
+    auto builder = fw::test::runtime_failure_builder ();
+    fw::handler_registry_t handlers;
+    fw::serializer_registry_t serializers;
+    rt::in_memory_location_repository_t store;
+    rt::location_runtime_t runtime (store, {}, "local");
+    auto failures = std::make_shared<rt::runtime_failure_collector_t> ();
+    rt::location_auto_connect_host_service_t service (
+      failures, builder.message_bus (), {}, handlers, serializers,
+      [] { return fw::framework_runtime_state_t::serving; });
+    access::bind_runtime (service, runtime);
+    int connects = 0;
+    int disconnects = 0;
+    access::add_test_loop (
+      service, [&] (std::string) { ++connects; },
+      [&] {
+          if (++disconnects == 1)
+              throw std::runtime_error ("disconnect");
+      });
+    auto &loop = access::first_loop (service);
+    const auto first = make_auto_connect_descriptor ("first", 1);
+    const auto next = make_auto_connect_descriptor ("next", 2);
+    loop.active.emplace (first.rid.to_hex (), make_auto_connect_target (first));
+    auto rows = std::make_shared<access::mesh_sources_t> ();
+    rows->push_back ({next, std::chrono::steady_clock::now () + 60s});
+    access::reconcile (service, loop, rows).result ().value ();
+    ASSERT_EQ (1, disconnects);
+    ASSERT_TRUE (loop.active.contains (first.rid.to_hex ()));
+    loop.failure_started_at = std::chrono::steady_clock::now ();
+    access::reconcile (service, loop, rows, false).result ().value ();
+    EXPECT_EQ (0, connects);
+    EXPECT_EQ (1u, loop.active.size ());
+    access::reconcile (service, loop, rows).result ().value ();
+    EXPECT_EQ (2, disconnects);
+    EXPECT_TRUE (loop.active.empty ());
+    access::reconcile (service, loop, rows).result ().value ();
+    EXPECT_EQ (1, connects);
+    EXPECT_TRUE (loop.active.contains (next.rid.to_hex ()));
+}
+
 TEST (MeshRouterShutdownLinger, GracefulAutoConnectStopSkipsPerPeerDisconnect)
 {
     const auto now = std::chrono::steady_clock::now ();
@@ -575,6 +632,10 @@ TEST (MeshRouterShutdownLinger, GracefulAutoConnectStopSkipsPerPeerDisconnect)
         const auto running = run_auto_connect_reconcile (std::nullopt, false, replace);
         EXPECT_EQ (1u, running.disconnects);
         EXPECT_EQ (0u, running.active_count);
+
+        const auto retried = run_auto_connect_reconcile (std::nullopt, false, replace, true);
+        EXPECT_EQ (2u, retried.disconnects);
+        EXPECT_EQ (0u, retried.active_count);
 
         const auto draining =
           run_auto_connect_reconcile (std::chrono::steady_clock::now () + 60s, false, replace);

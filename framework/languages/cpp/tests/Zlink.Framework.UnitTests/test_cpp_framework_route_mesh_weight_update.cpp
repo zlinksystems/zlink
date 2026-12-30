@@ -333,6 +333,14 @@ TEST (CppFrameworkTopologyNotifications, DisconnectSurfacesKeepTheirCallbackFail
                 source.disconnect_peer_intent (zlink::routing_id_t::from (remote.node_routing_id),
                                                remote.advertised_endpoint, false);
         });
+        if (surface == "intent" || surface == "intent-rid") {
+            EXPECT_EQ (0, calls);
+            EXPECT_TRUE (source.topology ().peer (remote.node_routing_id));
+            EXPECT_FALSE (before.changed.await_ready ());
+            source.topology ().set_change_handler ({});
+            source.close ();
+            continue;
+        }
         if (surface == "raw" || surface == "endpoint")
             EXPECT_FALSE (retained);
         EXPECT_EQ (1, calls);
