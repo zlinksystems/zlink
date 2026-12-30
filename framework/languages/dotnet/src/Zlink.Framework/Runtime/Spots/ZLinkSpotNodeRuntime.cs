@@ -247,13 +247,13 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 canonicalStartup.Descriptor.LifecycleGeneration,
                 runtime.DrainAdmission,
                 runtime.TargetPreparations,
+                ZLinkFrameworkRuntime.ResolveSpotNodeMeshName(this),
                 targetRuntime: services.GetRequiredService<ZLinkSpotRetireTargetRuntime>(),
                 standaloneActorRuntime: runtime.StandaloneActorRelocationRuntime,
                 submitSourceMembershipLeave: sessions.SubmitSourceMembershipLeaveAsync,
                 retireSourceMembershipNotices: sessions
                     ._actorSessions
                     .RetireSourceMembershipNotices,
-                localMeshName: ZLinkFrameworkRuntime.ResolveSpotNodeMeshName(this),
                 targetOwnerAdmissionOpen: () =>
                     autoConnect?.LocalSpotDescriptorState(spotChannelName)
                         == ZLinkFrameworkRuntimeState.Serving

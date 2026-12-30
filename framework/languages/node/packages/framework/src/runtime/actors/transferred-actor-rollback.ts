@@ -31,7 +31,7 @@ export class ZLinkTransferredActorRollbackCoordinator {
 
     const actorRef = state.nativeActorRef;
     const node =
-      this.options.nativeActorNode ?? this.options.nativeActorNodeProvider?.(state.meshName);
+      this.options.nativeActorNode ?? this.options.nativeActorNodeProvider?.(state.meshName ?? '');
     if (node !== undefined && actorRef !== undefined) {
       await this.destroyNativeActor(node, actorRef, state.meshName, signal);
     }
@@ -44,7 +44,7 @@ export class ZLinkTransferredActorRollbackCoordinator {
     meshName: string | undefined,
     signal?: AbortSignal
   ): Promise<void> {
-    const completions = this.options.nativeActorCompletionTableProvider?.(meshName);
+    const completions = this.options.nativeActorCompletionTableProvider?.(meshName ?? '');
     if (completions === undefined) {
       throw new Error('Actor rollback requires a running MeshNode completion table.');
     }

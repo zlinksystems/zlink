@@ -214,7 +214,8 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
       );
     }
     const meshName = state.meshName ?? actor.meshName;
-    const node = this.options.nativeActorNodeProvider?.(meshName) ?? this.options.nativeActorNode;
+    const node =
+      this.options.nativeActorNodeProvider?.(meshName ?? '') ?? this.options.nativeActorNode;
     const completions = this.options.nativeActorCompletionTableProvider?.(meshName);
     if (node === undefined || completions === undefined) return false;
     await this.destroyLocal(
@@ -450,7 +451,8 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
       throw new Error(`Actor '${actorId}' already exists on the relocation target.`);
     }
     const meshName = this.options.actorMeshNameProvider?.(actorType);
-    const node = this.options.nativeActorNodeProvider?.(meshName) ?? this.options.nativeActorNode;
+    const node =
+      this.options.nativeActorNodeProvider?.(meshName ?? '') ?? this.options.nativeActorNode;
     const restore = node?.restoreActorAuthority;
     if (node === undefined || restore === undefined) {
       throw new Error('Actor relocation requires native authority restore support.');
@@ -573,7 +575,8 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     meshName?: string
   ): void {
     if (nativeActorRef === undefined) return;
-    const node = this.options.nativeActorNodeProvider?.(meshName) ?? this.options.nativeActorNode;
+    const node =
+      this.options.nativeActorNodeProvider?.(meshName ?? '') ?? this.options.nativeActorNode;
     node?.discardRelocatedActor?.(nativeActorRef);
   }
 

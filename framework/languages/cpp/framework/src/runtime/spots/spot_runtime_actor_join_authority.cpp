@@ -152,7 +152,7 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
       node_rid_t::from_string (plan.node_rid),
       std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref)),
       std::string (actor_ref.actor_id ().value ()), actor_ref.object_generation (),
-      actor_ref.mesh_name ().empty () ? mesh_name () : std::string (actor_ref.mesh_name ()));
+      std::string (actor_ref.mesh_name ()));
     if (!plan.context_reserved) {
         fail_handoff_backlog (_state,
                               _state->actor_transfer_coordinator->fail_commit (transfer_id, false));
@@ -593,7 +593,7 @@ spot_node_runtime_t::completed_remote_actor_commit (const std::string &transfer_
       node_rid (),
       std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (source_actor)),
       std::string (source_actor.actor_id ().value ()), source_actor.object_generation (),
-      source_actor.mesh_name ().empty () ? mesh_name () : std::string (source_actor.mesh_name ()));
+      std::string (source_actor.mesh_name ()));
     return actor_join_reply_t{0, target_actor, zlink::message_t{}};
 }
 

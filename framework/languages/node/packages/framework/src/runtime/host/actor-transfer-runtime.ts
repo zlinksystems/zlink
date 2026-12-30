@@ -1,5 +1,4 @@
 import type { ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
-import { ZLinkConfigurationException } from '../configuration';
 import {
   createInternalFrameworkException,
   ZLinkFrameworkInternalErrorKind
@@ -199,8 +198,7 @@ export interface ZLinkActorTransferRuntimeOptions {
   readonly flowCreationEnabled?: () => boolean;
   readonly spotManager: () => DefaultZLinkSpotManager | undefined;
   readonly actorManager: () => ZLinkActorTransferRuntimeActorManager | undefined;
-  readonly primaryMeshNode: () => ZLinkBackendMeshNode;
-  readonly meshNode?: (meshName: string) => ZLinkBackendMeshNode | undefined;
+  readonly requireMeshNode: (meshName: string | undefined) => ZLinkBackendMeshNode;
   readonly notifyEntrySpotActorLeft: (actor: ZLinkActor, signal?: AbortSignal) => Promise<void>;
   readonly locationLifecycle: () => ZLinkLocationLifecycle | undefined;
   /** Resolves the authoritative Ready route for a target User/Instance Spot. */
@@ -1320,17 +1318,7 @@ export class ZLinkActorTransferRuntime {
   }
 
   private resolveMeshNode(meshName: string | undefined): ZLinkBackendMeshNode {
-    const trimmed = meshName?.trim();
-    if (trimmed !== undefined && trimmed.length > 0 && this.options.meshNode !== undefined) {
-      const node = this.options.meshNode(trimmed);
-      if (node === undefined) {
-        throw new ZLinkConfigurationException(
-          `MeshNode '${trimmed}' is not registered on this host.`
-        );
-      }
-      return node;
-    }
-    return this.options.primaryMeshNode();
+    return this.options.requireMeshNode(meshName);
   }
 }
 

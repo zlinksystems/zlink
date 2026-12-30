@@ -148,11 +148,6 @@ export interface ZLinkStreamBindingRuntimeOptions {
     signal?: AbortSignal,
     bindTarget?: ActorRef
   ) => Promise<ZLinkActorSessionAuthorityFence | undefined>;
-  readonly nativeActorNodeProvider?: () =>
-    | {
-        status(): { readonly routingId: unknown };
-      }
-    | undefined;
   readonly confirmRemoteActorSessionBinding?: (
     actor: ActorRef,
     signal?: AbortSignal,

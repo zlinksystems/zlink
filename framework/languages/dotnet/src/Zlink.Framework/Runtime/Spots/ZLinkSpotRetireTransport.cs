@@ -648,6 +648,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     }
 
     internal async ValueTask StageCanonicalInboundAsync(
+        string targetMeshName,
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationEnvelope envelope,
         RoutingId sourceNodeRid,
@@ -655,7 +656,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     )
     {
         var context = await ReadStageContextAsync(
-                null,
+                targetMeshName,
                 prepare,
                 envelope,
                 cancellationToken
@@ -666,12 +667,14 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
     }
 
     internal async ValueTask<ZLinkCanonicalSpotStageContext> ReadStageContextAsync(
-        string? targetMeshName,
+        string targetMeshName,
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationEnvelope envelope,
         CancellationToken cancellationToken
     )
     {
+        if (string.IsNullOrWhiteSpace(targetMeshName))
+            throw new ArgumentException("Target MeshName is required.", nameof(targetMeshName));
         if (prepare.Object.Kind == 1)
             throw new InvalidOperationException(
                 "Standalone Actor relocation must be handled by the Actor maintenance owner."
@@ -681,18 +684,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         var stableType = await ResolveCanonicalSpotStableTypeAsync(prepare, cancellationToken)
             .ConfigureAwait(false);
         var isInstance = prepare.Object.Kind == (byte)ZLinkPlacementObjectKind.InstanceSpot;
-        var resolvedMeshName =
-            targetMeshName
-            ?? registration
-                .SpotNodes.Values.Single(node =>
-                    node.EffectiveRoutingId == prepare.Target.NodeRid
-                )
-                .SpotMeshChannelName
-            ?? registration
-                .SpotNodes.Values.Single(node =>
-                    node.EffectiveRoutingId == prepare.Target.NodeRid
-                )
-                .SpotNodeName;
+        var resolvedMeshName = targetMeshName;
         var isShell =
             isInstance
             || registration.SpotNodes.Values.Any(node =>

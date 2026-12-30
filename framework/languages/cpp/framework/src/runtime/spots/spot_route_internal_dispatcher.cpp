@@ -47,7 +47,7 @@ task_t<void> admit_remote_actor_task (spot_node_runtime_t runtime,
 {
     const auto result =
       co_await ::zlink::framework::runtime::await_result (runtime.admit_remote_actor_to_spot (
-        request.transfer_id, actor_ref_from_spot_route (request),
+        request.transfer_id, actor_ref_from_spot_route (request, runtime.mesh_name ()),
         spot_id_t (request.source_spot_id), spot_id_t (request.target_spot_id),
         zlink::message_t::from (request.payload), request.completion_operation_id_high,
         request.completion_operation_id_low, request.actor_authority_owner_generation,
@@ -147,7 +147,7 @@ task_t<result_t<void>> spot_route_internal_dispatcher_t::dispatch_send (
         }
         auto request = _serializers->get<actor_bound_session_route_request_t> ().deserialize (
           detail::encoded_payload_from_raw (body.value ()));
-        auto actor_ref = actor_ref_from_bound_session_route (request);
+        auto actor_ref = actor_ref_from_bound_session_route (request, _runtime.mesh_name ());
         auto actor_gateway = _actor_gateway;
         auto updated = actor_gateway.update_actor_ref (actor_ref);
         if (!updated) {
@@ -222,7 +222,7 @@ bool spot_route_internal_dispatcher_t::dispatch_request_async (
             auto request = _serializers->get<spot_actor_packet_route_request_t> ().deserialize (
               detail::encoded_payload_from_raw (body.value ()));
             auto runtime = _runtime;
-            auto actor_ref = actor_ref_from_spot_route (request);
+            auto actor_ref = actor_ref_from_spot_route (request, runtime.mesh_name ());
             spot_inbound_message_t metadata{.received_at = received.received_at};
             metadata.content_type = request.content_type;
             metadata.values = request.metadata;
@@ -375,7 +375,7 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
     };
 
     try {
-        auto actor_ref = actor_ref_from_spot_route (request);
+        auto actor_ref = actor_ref_from_spot_route (request, _runtime.mesh_name ());
         auto runtime = _runtime;
         std::optional<runtime::protocol::session_relocation_route_t> session_relocation_route;
         if (!request.session_relocation_route.empty ()) {
@@ -717,7 +717,7 @@ result_t<zlink::message_t> spot_route_internal_dispatcher_t::dispatch_request (
             auto request =
               _serializers->get<actor_bound_session_bind_route_request_t> ().deserialize (
                 detail::encoded_payload_from_raw (body.value ()));
-            auto actor_ref = actor_ref_from_bound_session_route (request);
+            auto actor_ref = actor_ref_from_bound_session_route (request, _runtime.mesh_name ());
             auto actor_gateway = _actor_gateway;
             auto bound = bind_actor_session_route (
               actor_gateway, actor_ref,
@@ -758,7 +758,7 @@ result_t<zlink::message_t> spot_route_internal_dispatcher_t::dispatch_request (
         if (header.message_name == actor_bound_session_route_request_t::packet_name) {
             auto request = _serializers->get<actor_bound_session_route_request_t> ().deserialize (
               detail::encoded_payload_from_raw (body.value ()));
-            auto actor_ref = actor_ref_from_bound_session_route (request);
+            auto actor_ref = actor_ref_from_bound_session_route (request, _runtime.mesh_name ());
             auto actor_gateway = _actor_gateway;
             auto updated = actor_gateway.update_actor_ref (actor_ref);
             if (!updated) {

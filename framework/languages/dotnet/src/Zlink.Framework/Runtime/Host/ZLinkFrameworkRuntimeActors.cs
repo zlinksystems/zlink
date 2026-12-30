@@ -1872,8 +1872,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         return await AdmitRoutedActorJoinAsync(
                 spotId,
                 admission,
-                cancellationToken,
-                sourceAuthority.MeshName
+                sourceAuthority.MeshName,
+                cancellationToken
             )
             .ConfigureAwait(false);
     }
@@ -1881,8 +1881,8 @@ internal sealed partial class ZLinkFrameworkRuntime
     internal async ValueTask<ZLinkRemoteActorAdmissionReply> AdmitRoutedActorJoinAsync(
         string spotId,
         ZLinkRemoteActorAdmissionRequest request,
-        CancellationToken cancellationToken = default,
-        string? meshName = null
+        string meshName,
+        CancellationToken cancellationToken = default
     )
     {
         //  Entry point for the target side of a relocation. Without this a
@@ -2179,7 +2179,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         return _actorHandoffAdmissions.AbortReservationAsync(request, spotId, cancellationToken);
     }
 
-    internal ActorHandoffTarget ResolveActorHandoffTarget(string spotId, string? meshName = null)
+    internal ActorHandoffTarget ResolveActorHandoffTarget(string spotId, string meshName)
     {
         var state =
             _state
@@ -2189,23 +2189,13 @@ internal sealed partial class ZLinkFrameworkRuntime
         // Node registration and Entry activation are initialized before Running;
         // resolving a target does not require a state-lane turn.
         ZLinkSpotNodeRuntime? entryNode = null;
-        if (!string.IsNullOrWhiteSpace(meshName))
+        if (
+            TryFindMeshNodeRuntime(meshName) is { } namedNode
+            && namedNode.EntrySpotActivation is { } namedEntry
+            && string.Equals(namedEntry.SpotId, spotId, StringComparison.Ordinal)
+        )
         {
-            if (
-                state.SpotNodes.TryGetValue(meshName, out var namedNode)
-                && namedNode.EntrySpotActivation is { } namedEntry
-                && string.Equals(namedEntry.SpotId, spotId, StringComparison.Ordinal)
-            )
-            {
-                entryNode = namedNode;
-            }
-        }
-        else
-        {
-            entryNode = state.SpotNodes.Values.FirstOrDefault(node =>
-                node.EntrySpotActivation is { } entrySpot
-                && string.Equals(entrySpot.SpotId, spotId, StringComparison.Ordinal)
-            );
+            entryNode = namedNode;
         }
         if (entryNode?.EntrySpotActivation is { } entrySpot)
             return new ActorHandoffTarget(
@@ -3971,9 +3961,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken
     )
     {
-        var node = (
-            meshName is null ? GetActorClientSpotNodeRuntime() : GetMeshNodeRuntime(meshName)
-        ).Node;
+        var node = FindMeshNodeRuntime(meshName).Node;
         ValidateRemoteActorFrameSource(
             actor.ActorId,
             routeContext,
@@ -4481,9 +4469,9 @@ internal sealed partial class ZLinkFrameworkRuntime
                     : null
             );
         var nodeRuntime =
-            actor.NodeRid.IsEmpty || string.IsNullOrEmpty(resolvedMesh)
-                ? GetActorClientSpotNodeRuntime()
-                : GetSpotNodeRuntime(resolvedMesh, actor.NodeRid);
+            !actor.NodeRid.IsEmpty && !string.IsNullOrWhiteSpace(resolvedMesh)
+                ? GetSpotNodeRuntime(resolvedMesh, actor.NodeRid)
+                : FindMeshNodeRuntime(resolvedMesh);
         var replyDeadlineUnixMs = 0UL;
         var preservedReplyNodeRid = default(RoutingId);
         var capabilityResolved =

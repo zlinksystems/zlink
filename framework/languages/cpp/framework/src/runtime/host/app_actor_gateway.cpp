@@ -197,14 +197,17 @@ void configure_app_actor_gateway (
   const std::vector<std::shared_ptr<mesh_node_builder_state_t>> &mesh_node_registrations,
   const std::chrono::seconds request_timeout)
 {
+    const auto weak_mesh_lookup =
+      mesh_node_service ? mesh_node_service->weak_lookup ()
+                        : std::weak_ptr<const runtime::mesh_node_host_service_t::mesh_lookup_t>{};
     actor_gateway_runtime.on_join_entry_spot (
-      [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (),
+      [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (), weak_mesh_lookup,
        mesh_node_service] (actor_ref_t actor, zlink::message_t request, std::string content_type,
                            std::chrono::steady_clock::time_point deadline,
                            bool completion_requested) -> task_t<detail::actor_join_reply_t> {
-          auto *const placement = mesh_node_service;
-          const auto mesh =
-            mesh_node_service ? mesh_node_service->find_mesh_node (actor.mesh_name ()) : nullptr;
+          const auto lookup = weak_mesh_lookup.lock ();
+          auto *const placement = lookup ? mesh_node_service : nullptr;
+          const auto mesh = lookup ? lookup->find_mesh_node (actor.mesh_name ()) : nullptr;
           if (!mesh)
               throw framework_exception_t (framework_error_kind_t::not_found,
                                            "Actor MeshNode was not found");
@@ -228,7 +231,7 @@ void configure_app_actor_gateway (
             bound_session ? bound_session->session_rid : std::nullopt);
       });
     actor_gateway_runtime.on_join_spot (
-      [mesh_node_service, weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (),
+      [weak_mesh_lookup, weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (),
        spot_locations =
          [&] {
              auto provider = _state->services.build_provider ();
@@ -239,8 +242,8 @@ void configure_app_actor_gateway (
         std::string content_type,
         std::chrono::steady_clock::time_point deadline) -> task_t<detail::actor_join_reply_t> {
           const auto resolver = spot_locations;
-          const auto mesh =
-            mesh_node_service ? mesh_node_service->find_mesh_node (actor.mesh_name ()) : nullptr;
+          const auto lookup = weak_mesh_lookup.lock ();
+          const auto mesh = lookup ? lookup->find_mesh_node (actor.mesh_name ()) : nullptr;
           if (!mesh)
               throw framework_exception_t (framework_error_kind_t::not_found,
                                            "Actor MeshNode was not found");
@@ -256,9 +259,9 @@ void configure_app_actor_gateway (
             bound_session ? std::make_optional (bound_session->node_rid) : std::nullopt,
             bound_session ? bound_session->session_rid : std::nullopt, std::move (content_type));
       });
-    actor_gateway_runtime.on_join_barrier ([mesh_node_service] (const actor_ref_t &actor) {
-        const auto mesh =
-          mesh_node_service ? mesh_node_service->find_mesh_node (actor.mesh_name ()) : nullptr;
+    actor_gateway_runtime.on_join_barrier ([weak_mesh_lookup] (const actor_ref_t &actor) {
+        const auto lookup = weak_mesh_lookup.lock ();
+        const auto mesh = lookup ? lookup->find_mesh_node (actor.mesh_name ()) : nullptr;
         if (!mesh)
             throw framework_exception_t (framework_error_kind_t::not_found,
                                          "Actor MeshNode was not found");
@@ -301,18 +304,18 @@ void configure_app_actor_gateway (
       });
     wire_bound_session_sender (actor_gateway_runtime);
     auto deliver_relay =
-      [mesh_node_service] (
+      [weak_mesh_lookup] (
         actor_ref_t actor, detail::stream_header_t header, zlink::message_t payload,
         std::optional<detail::bound_session_relay_source_t> bound_session_source,
         std::optional<runtime::stateful::stream_dispatch_t> dispatch,
         std::chrono::milliseconds request_timeout,
         std::shared_ptr<runtime::host::public_host_runtime_t> session_owner_runtime) mutable
       -> request_task_t<std::optional<zlink::message_t>> {
+        const auto lookup = weak_mesh_lookup.lock ();
         const auto relay_mesh =
           bound_session_source
             ? bound_session_source->mesh_node
-            : (mesh_node_service ? mesh_node_service->find_mesh_node (actor.mesh_name ())
-                                 : nullptr);
+            : (lookup ? lookup->find_mesh_node (actor.mesh_name ()) : nullptr);
         if (!relay_mesh) {
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Bound Session relay MeshNode is unavailable");
@@ -378,7 +381,7 @@ void configure_app_actor_gateway (
     struct relay_bound_session_t
     {
         static request_task_t<std::optional<zlink::message_t>>
-        run (runtime::mesh_node_host_service_t *mesh_node_service,
+        run (std::weak_ptr<const runtime::mesh_node_host_service_t::mesh_lookup_t> weak_mesh_lookup,
              std::decay_t<decltype (deliver_relay)> deliver_relay,
              std::decay_t<decltype (options.configure_dispatch ())> dispatch_options,
              std::decay_t<decltype (request_timeout)> request_timeout,
@@ -388,11 +391,11 @@ void configure_app_actor_gateway (
              std::optional<detail::bound_session_relay_source_t> source,
              std::chrono::milliseconds timeout)
         {
+            const auto lookup = weak_mesh_lookup.lock ();
             const auto relay_mesh =
               source
                 ? source->mesh_node
-                : (mesh_node_service ? mesh_node_service->find_mesh_node (actor.mesh_name ())
-                                     : nullptr);
+                : (lookup ? lookup->find_mesh_node (actor.mesh_name ()) : nullptr);
             if (!relay_mesh) {
                 throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "Bound Session relay MeshNode is unavailable");
@@ -554,28 +557,27 @@ void configure_app_actor_gateway (
         }
     };
     actor_gateway_runtime.on_relay (
-      [mesh_node_service, deliver_relay, dispatch_options = options.configure_dispatch (),
+      [weak_mesh_lookup, deliver_relay, dispatch_options = options.configure_dispatch (),
        request_timeout] (const actor_ref_t &actor, actor_context_t,
                          const detail::stream_header_t &header, const zlink::message_t &payload,
                          std::optional<detail::bound_session_relay_source_t> source,
                          std::chrono::milliseconds timeout) mutable
       -> request_task_t<std::optional<zlink::message_t>> {
-          return relay_bound_session_t::run (mesh_node_service, deliver_relay, dispatch_options,
+          return relay_bound_session_t::run (weak_mesh_lookup, deliver_relay, dispatch_options,
                                              request_timeout, actor, header, payload,
                                              std::move (source), timeout);
       });
     actor_gateway_runtime.offload_session_relay ();
     actor_gateway_runtime.on_disconnect (
-      [mesh_node_service, request_timeout, draining = _state->draining] (
+      [weak_mesh_lookup, request_timeout, draining = _state->draining] (
         const actor_ref_t &actor,
         const std::optional<runtime::stateful::stream_binding_t> &binding) -> task_t<void> {
           if (!binding)
               co_return;
           const auto timeout = request_timeout;
           const bool is_draining = draining && draining->load (std::memory_order_acquire);
-          const auto owner =
-            mesh_node_service ? mesh_node_service->find_mesh_node (binding->actor.mesh_name)
-                              : nullptr;
+          const auto lookup = weak_mesh_lookup.lock ();
+          const auto owner = lookup ? lookup->find_mesh_node (binding->actor.mesh_name) : nullptr;
           if (!owner)
               throw framework_exception_t (framework_error_kind_t::not_found,
                                            "Actor disconnect RouteMesh was not found");

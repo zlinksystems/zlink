@@ -73,10 +73,26 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     actor_manager_t actor_manager ();
     task_t<mesh_node_descriptor_t>
     select_actor_entry_spot (actor_ref_t actor, std::chrono::steady_clock::time_point deadline);
+    struct mesh_lookup_t
+    {
+        std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> nodes;
+        std::map<std::string, std::shared_ptr<detail::mesh_node_runtime_t>, std::less<>>
+          nodes_by_mesh;
+        std::vector<std::shared_ptr<detail::spot_node_builder_state_t>> spot_states;
+        std::map<std::string, std::shared_ptr<detail::spot_node_builder_state_t>, std::less<>>
+          spot_states_by_mesh;
+
+        std::shared_ptr<detail::mesh_node_runtime_t>
+        find_mesh_node (std::string_view mesh_name) const noexcept;
+        std::shared_ptr<detail::spot_node_builder_state_t>
+        find_spot_state (std::string_view mesh_name) const noexcept;
+    };
+
     std::shared_ptr<detail::mesh_node_runtime_t>
     find_mesh_node (std::string_view mesh_name) const noexcept;
     std::shared_ptr<detail::spot_node_builder_state_t>
     find_spot_state (std::string_view mesh_name) const noexcept;
+    std::weak_ptr<const mesh_lookup_t> weak_lookup () const noexcept { return _lookup; }
     task_t<zlink::submit_result_t>
     submit_local_node_send (std::shared_ptr<detail::mesh_node_runtime_t> node,
                             std::vector<zlink::message_t> parts);
@@ -194,9 +210,7 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
                              offload_executor_t *executor);
 
     std::vector<std::shared_ptr<detail::mesh_node_builder_state_t>> _registrations;
-    std::map<std::string, std::shared_ptr<detail::mesh_node_runtime_t>, std::less<>> _nodes_by_mesh;
-    std::map<std::string, std::shared_ptr<detail::spot_node_builder_state_t>, std::less<>>
-      _spot_states_by_mesh;
+    std::shared_ptr<mesh_lookup_t> _lookup;
     serializer_registry_t *_serializers;
     handler_registry_t *_filters;
     detail::retained_dispatch_options_t _dispatch_options;

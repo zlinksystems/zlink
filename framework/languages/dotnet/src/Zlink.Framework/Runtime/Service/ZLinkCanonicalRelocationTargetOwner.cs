@@ -14,13 +14,13 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     ulong localNodeGeneration,
     ZLinkDrainAdmissionGate drainAdmission,
     ZLinkTargetPreparationRegistry preparations,
+    string localMeshName,
     ZLinkSpotRetireTargetRuntime? targetRuntime = null,
     ZLinkStandaloneActorRelocationRuntime? standaloneActorRuntime = null,
     Func<ZLinkRelocationEnvelope, CancellationToken, ValueTask>? awaitTargetReady = null,
     Func<bool>? targetOwnerAdmissionOpen = null,
     Func<RoutingId, ulong, Pb.ActorLeft, Task>? submitSourceMembershipLeave = null,
-    Action<RoutingId, ulong>? retireSourceMembershipNotices = null,
-    string? localMeshName = null
+    Action<RoutingId, ulong>? retireSourceMembershipNotices = null
 ) : ICanonicalRelocationTarget
 {
     private readonly Func<ZLinkRelocationEnvelope, CancellationToken, ValueTask> _awaitTargetReady =

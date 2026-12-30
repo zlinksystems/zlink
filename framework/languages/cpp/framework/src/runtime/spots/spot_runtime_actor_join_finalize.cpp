@@ -467,8 +467,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
       node_rid_t::from_string (plan.node_rid),
       std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref)),
       std::string (actor_ref.actor_id ().value ()), actor_ref.object_generation (),
-      actor_ref.mesh_name ().empty () && plan.target_state ? plan.target_state->mesh_name
-                                                           : std::string (actor_ref.mesh_name ()));
+      std::string (actor_ref.mesh_name ()));
     const auto actor_instance = plan.actor_instance;
     const auto target_state = plan.target_state;
     const auto executor = plan.executor;

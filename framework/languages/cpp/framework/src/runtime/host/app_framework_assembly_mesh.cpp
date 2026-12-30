@@ -140,8 +140,15 @@ void app_state_t::framework_assembly_t::register_spot_services (const mesh_assem
     auto &mesh_node_registrations = mesh.mesh_node_registrations;
     if (!mesh_node_registrations.empty ()
         && !_state->services.contains (std::type_index (typeid (spot_manager_t)))) {
+        auto default_spot_registration =
+          std::find_if (mesh_node_registrations.begin (), mesh_node_registrations.end (),
+                        [] (const auto &registration) {
+                            return registration->spot_state->snapshot.entry_spot_name.has_value ();
+                        });
+        if (default_spot_registration == mesh_node_registrations.end ())
+            default_spot_registration = mesh_node_registrations.begin ();
         _state->services.add_singleton<spot_manager_t> (std::make_unique<spot_manager_t> (
-          detail::spot_node_runtime_t (mesh_node_registrations.front ()->spot_state).manager ()));
+          detail::spot_node_runtime_t ((*default_spot_registration)->spot_state).manager ()));
     }
     if (!mesh_node_registrations.empty ()
         && !_state->services.contains (std::type_index (typeid (spot_publisher_client_t)))) {
@@ -261,15 +268,18 @@ void app_state_t::framework_assembly_t::bind_mesh_membership (
   const mesh_assembly_t &assembly, runtime::mesh_node_host_service_t *mesh_node_service)
 {
     auto &actor_gateway_runtime = assembly.actor_gateway_runtime;
-    actor_gateway_runtime.on_membership ([mesh_node_service] (const actor_ref_t &actor) {
-        const auto owner =
-          mesh_node_service ? mesh_node_service->find_spot_state (actor.mesh_name ()) : nullptr;
+    const auto weak_lookup =
+      mesh_node_service ? mesh_node_service->weak_lookup ()
+                        : std::weak_ptr<const runtime::mesh_node_host_service_t::mesh_lookup_t>{};
+    actor_gateway_runtime.on_membership ([weak_lookup] (const actor_ref_t &actor) {
+        const auto lookup = weak_lookup.lock ();
+        const auto owner = lookup ? lookup->find_spot_state (actor.mesh_name ()) : nullptr;
         return owner ? detail::spot_node_runtime_t (owner).actor_spot (actor) : std::nullopt;
     });
     actor_gateway_runtime.bind_bound_session_cleanup_query (
-      [mesh_node_service] (const actor_ref_t &actor) {
-          const auto owner =
-            mesh_node_service ? mesh_node_service->find_spot_state (actor.mesh_name ()) : nullptr;
+      [weak_lookup] (const actor_ref_t &actor) {
+          const auto lookup = weak_lookup.lock ();
+          const auto owner = lookup ? lookup->find_spot_state (actor.mesh_name ()) : nullptr;
           return owner ? detail::spot_node_runtime_t (owner).bound_session_cleanup_failure (actor)
                        : std::nullopt;
       });

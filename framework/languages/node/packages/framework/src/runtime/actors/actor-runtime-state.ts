@@ -217,7 +217,7 @@ export class ZLinkActorRuntimeState {
       actor: ZLinkBackendActorRef,
       meshName: string | undefined
     ) => ZLinkRemoteBoundSessionTarget | null | undefined,
-    private readonly sessionBindingNode?: (meshName?: string) => ZLinkBackendMeshNode | undefined
+    private readonly sessionBindingNode?: (meshName: string) => ZLinkBackendMeshNode | undefined
   ) {
     if (isStructuralGuardEnabled()) {
       guardBoundSessionTargetWrites(this);
@@ -607,7 +607,8 @@ export class ZLinkActorRuntimeState {
     identity: import('./session-disconnected-wire').SessionDisconnectedIdentity
   ): (() => void) | false {
     const actor = this.nativeActorRefValue;
-    const node = actor === undefined ? undefined : this.sessionBindingNode?.(this.meshName);
+    const node =
+      actor === undefined ? undefined : this.sessionBindingNode?.(this.meshName ?? '');
     const binding = actor === undefined ? undefined : node?.actorSessionBinding?.(actor);
     const current =
       binding === undefined

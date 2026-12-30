@@ -26,8 +26,10 @@ test('RemoteActorPacketTargetStore checks locality using the actor MeshName with
   const store = new ZLinkRemoteActorPacketTargetStore({
     actorManager: () => undefined,
     meshRouters: {} as MeshRouterResolver,
-    primaryNodeRid: () => 'rid-alpha',
-    nodeRidForMesh: (meshName) => meshNodes.get(meshName),
+    nodeRidForMesh: (meshName) => {
+      const trimmed = meshName.trim();
+      return trimmed.length > 0 ? meshNodes.get(trimmed) : undefined;
+    },
     spotRouterChannelIdForMesh: (meshName) => meshName
   });
 
@@ -37,11 +39,13 @@ test('RemoteActorPacketTargetStore checks locality using the actor MeshName with
   assert.equal(store.isLocalActorRef(makeActorRef('mesh-beta', 'rid-alpha')), false);
   // Unknown mesh must NOT fall back to primaryNodeRid even if RID matches primary.
   assert.equal(store.isLocalActorRef(makeActorRef('mesh-missing', 'rid-alpha')), false);
+  // Empty meshName on a multi-MeshNode host must NOT fall back to primary.
+  assert.equal(store.isLocalActorRef(makeActorRef('', 'rid-alpha')), false);
   // Explicit primary mesh with matching RID is local.
   assert.equal(store.isLocalActorRef(makeActorRef('mesh-alpha', 'rid-alpha')), true);
 });
 
-test('ActorTransferRuntime rejects an unregistered MeshName without falling back to primaryMeshNode', () => {
+test('ActorTransferRuntime rejects an unregistered or omitted MeshName on a multi-mesh host', () => {
   const alphaNode = {
     status: () => ({ routingId: 'rid-alpha', lifecycleGeneration: 1n })
   } as unknown as ZLinkBackendMeshNode;
@@ -57,8 +61,14 @@ test('ActorTransferRuntime rejects an unregistered MeshName without falling back
     routeTransport: {} as never,
     spotManager: () => undefined,
     actorManager: () => undefined,
-    primaryMeshNode: () => alphaNode,
-    meshNode: (meshName) => nodes.get(meshName),
+    requireMeshNode: (meshName) => {
+      const trimmed = meshName?.trim();
+      const node = trimmed !== undefined && trimmed.length > 0 ? nodes.get(trimmed) : undefined;
+      if (node === undefined) {
+        throw new ZLinkConfigurationException(`MeshNode '${meshName ?? ''}' is not registered.`);
+      }
+      return node;
+    },
     notifyEntrySpotActorLeft: async (_actor: ZLinkActor) => {},
     locationLifecycle: () => undefined,
     actorHandoff: {} as never,
@@ -74,4 +84,6 @@ test('ActorTransferRuntime rejects an unregistered MeshName without falling back
   assert.equal(resolveMeshNode('mesh-alpha'), alphaNode);
   assert.equal(resolveMeshNode('mesh-beta'), betaNode);
   assert.throws(() => resolveMeshNode('mesh-missing'), ZLinkConfigurationException);
+  assert.throws(() => resolveMeshNode(''), ZLinkConfigurationException);
+  assert.throws(() => resolveMeshNode(undefined), ZLinkConfigurationException);
 });

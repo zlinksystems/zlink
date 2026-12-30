@@ -549,7 +549,6 @@ export class ZLinkFrameworkRuntimeHost
       metrics: this.metrics,
       flowCreationEnabled: () => this.flowCreationEnabled(),
       errorSink: () => this.errorSink ?? this.preStartErrorSink,
-      nativeActorNodeProvider: () => this.spotNodeRuntime?.primaryMeshNode,
       nativeActorMeshNameProvider: () => this.meshRouters.primaryMeshName(),
       actorAuthorityFenceResolver: async (actorId, signal, bindTarget) => {
         const resolver = this.createActorLocationResolver();
@@ -572,10 +571,7 @@ export class ZLinkFrameworkRuntimeHost
         };
       },
       confirmRemoteActorSessionBinding: (actor, signal, options) => {
-        const sessionNode =
-          actor.meshName.length > 0
-            ? this.spotNodeRuntime?.meshNode(actor.meshName)
-            : this.spotNodeRuntime?.primaryMeshNode;
+        const sessionNode = this.spotNodeRuntime?.resolveMeshNode(actor.meshName);
         return sessionNode === undefined
           ? Promise.resolve()
           : this.boundSessionRelay.actorPackets.confirmRemoteSessionBinding(actor, signal, options);
@@ -808,18 +804,10 @@ export class ZLinkFrameworkRuntimeHost
             ? undefined
             : this.meshRouters.actorMeshName(state.actorType));
         const runtime = this.spotNodeRuntime;
-        const node =
-          meshName === undefined || typeof runtime?.meshNode !== 'function'
-            ? runtime?.primaryMeshNode
-            : runtime.meshNode(meshName);
+        const node = runtime?.resolveMeshNode(meshName);
         return node === undefined
           ? undefined
-          : meshActorSessionNodeAdapter(
-              node,
-              meshName === undefined || typeof runtime?.meshCompletionTable !== 'function'
-                ? runtime?.primaryMeshCompletions
-                : runtime.meshCompletionTable(meshName)
-            );
+          : meshActorSessionNodeAdapter(node, runtime?.resolveMeshCompletionTable(meshName));
       },
       authorityStore: () => this.locationOwner.currentStores?.locationStore,
       destroyedActorRefs: this.destroyedActorRefs,
@@ -845,10 +833,9 @@ export class ZLinkFrameworkRuntimeHost
       messageSerializers: options.registration.messageSerializers,
       spotManager: () => this.spotManager,
       actorManager: () => this.actorManager,
-      primaryMeshNode: () => this.requirePrimaryMeshNode(),
-      meshNode: (meshName) => this.spotNodeRuntime?.meshNode(meshName),
+      requireMeshNode: (meshName) => this.requireMeshNode(meshName),
       notifyEntrySpotActorLeft: (actor, signal) =>
-        this.spotNodeRuntime?.notifyPrimaryEntrySpotActorLeft(actor, signal) ?? Promise.resolve(),
+        this.spotNodeRuntime?.notifyEntrySpotActorLeft(actor, signal) ?? Promise.resolve(),
       locationLifecycle: () => this.locationOwner.currentLifecycle,
       spotRouteResolver: () => this.createLocationSpotRouteResolver(),
       actorHandoff: this.actorHandoff,
@@ -3666,13 +3653,12 @@ export class ZLinkFrameworkRuntimeHost
       streamBindingRuntime: this.streamBindingRuntime,
       spotManager: () => this.spotManager,
       actorManager: () => this.actorManager,
-      primaryMeshNode: () => this.requirePrimaryMeshNode(),
-      primaryMeshNodeOrUndefined: () => this.spotNodeRuntime?.primaryMeshNode,
-      primaryMeshCompletions: () => this.spotNodeRuntime?.primaryMeshCompletions,
-      meshNode: (meshName) => this.spotNodeRuntime?.meshNode(meshName),
+      resolveMeshNode: (meshName) => this.spotNodeRuntime?.resolveMeshNode(meshName),
+      requireMeshNode: (meshName) => this.requireMeshNode(meshName),
       boundSessionRoute: (sessionNodeRid, previousRoute) =>
         this.meshRouters.remoteBoundSessionTargetForSource(sessionNodeRid, previousRoute),
-      meshCompletions: (meshName) => this.spotNodeRuntime?.meshCompletionTable(meshName),
+      resolveMeshCompletions: (meshName) =>
+        this.spotNodeRuntime?.resolveMeshCompletionTable(meshName),
       notifyEntrySpotActorCreated: (meshName, nodeRid, actor, createRequest, signal) =>
         this.spotNodeRuntime?.notifyEntrySpotActorCreated(
           meshName,
@@ -3682,9 +3668,9 @@ export class ZLinkFrameworkRuntimeHost
           signal
         ) ?? Promise.resolve(undefined),
       notifyEntrySpotActorJoined: (actor, signal) =>
-        this.spotNodeRuntime?.notifyPrimaryEntrySpotActorJoined(actor, signal) ?? Promise.resolve(),
+        this.spotNodeRuntime?.notifyEntrySpotActorJoined(actor, signal) ?? Promise.resolve(),
       notifyEntrySpotActorLeft: (actor, signal) =>
-        this.spotNodeRuntime?.notifyPrimaryEntrySpotActorLeft(actor, signal) ?? Promise.resolve(),
+        this.spotNodeRuntime?.notifyEntrySpotActorLeft(actor, signal) ?? Promise.resolve(),
       locationLifecycle: () => this.locationOwner.currentLifecycle,
       primaryMeshName: () => this.meshRouters.primaryMeshName(),
       actorMeshName: (actorType) => this.meshRouters.actorMeshName(actorType),
@@ -4431,12 +4417,11 @@ export class ZLinkFrameworkRuntimeHost
     return runWithFlow(flow, operation);
   }
 
-  requirePrimaryMeshNode() {
-    const node = this.spotNodeRuntime?.primaryMeshNode;
-    if (node === undefined) {
-      throw new Error('Primary Entry Spot node is not started.');
+  requireMeshNode(meshName: string | undefined) {
+    if (this.spotNodeRuntime === undefined) {
+      throw new Error('SPOT node runtime is not started.');
     }
-    return node;
+    return this.spotNodeRuntime.requireMeshNode(meshName);
   }
 
   private ensureLocationRuntime(): ZLinkLocationRuntime | undefined {

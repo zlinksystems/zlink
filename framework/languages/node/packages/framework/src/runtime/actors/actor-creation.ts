@@ -143,7 +143,7 @@ export class ZLinkActorCreationCoordinator {
       throw error;
     }
     const nativeActorNode =
-      this.options.nativeActorNode ?? this.options.nativeActorNodeProvider?.(state.meshName);
+      this.options.nativeActorNode ?? this.options.nativeActorNodeProvider?.(state.meshName ?? '');
     if (nativeActorNode !== undefined) {
       state.ensureNativeActorRef(nativeActorNode);
     }
@@ -159,7 +159,7 @@ export class ZLinkActorCreationCoordinator {
     signal?: AbortSignal
   ): Promise<ZLinkActorCreationAttemptResult> {
     const nativeActorNode =
-      this.options.nativeActorNode ?? this.options.nativeActorNodeProvider?.(state.meshName);
+      this.options.nativeActorNode ?? this.options.nativeActorNodeProvider?.(state.meshName ?? '');
     let factory: ZLinkActorFactory;
     try {
       await this.options.admission?.waitForExecutionTerm(state.createdInTerm, signal);
@@ -302,10 +302,10 @@ export class ZLinkActorCreationCoordinator {
 
   private resolveLocationNodeRid(meshName?: string): RoutingId {
     const nativeActorNode =
-      this.options.nativeActorNode ?? this.options.nativeActorNodeProvider?.(meshName);
+      this.options.nativeActorNode ?? this.options.nativeActorNodeProvider?.(meshName ?? '');
     const nodeRid =
       nativeActorNode === undefined
-        ? this.options.actorCreatedNodeRidProvider?.(meshName)
+        ? this.options.actorCreatedNodeRidProvider?.(meshName ?? '')
         : toFrameworkRoutingId(nativeActorNode.status().routingId as never);
     if (nodeRid === undefined) {
       throw new ZLinkConfigurationException('Location actor claim requires a node routing id.');

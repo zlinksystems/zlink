@@ -49,16 +49,16 @@ export interface ZLinkActorManagerOptions {
   ) => Promise<void>;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly nativeActorNode?: ZLinkBackendMeshNode;
-  readonly nativeActorNodeProvider?: (meshName?: string) => ZLinkBackendMeshNode | undefined;
-  readonly sessionBindingNode?: (meshName?: string) => ZLinkBackendMeshNode | undefined;
+  readonly nativeActorNodeProvider?: (meshName: string) => ZLinkBackendMeshNode | undefined;
+  readonly sessionBindingNode?: (meshName: string) => ZLinkBackendMeshNode | undefined;
   readonly projectBoundSession?: (
     actor: ZLinkBackendActorRef,
     meshName: string | undefined
   ) => ZLinkRemoteBoundSessionTarget | null | undefined;
   readonly nativeActorCompletionTableProvider?: (
-    meshName?: string
+    meshName: string
   ) => ZLinkMeshCompletionTable | undefined;
-  readonly actorCreatedNodeRidProvider?: (meshName?: string) => RoutingId | undefined;
+  readonly actorCreatedNodeRidProvider?: (meshName: string) => RoutingId | undefined;
   readonly actorRefResolver?: ZLinkActorRuntimeLocationLookup;
   readonly actorCreatedNotifier?: (
     nodeRid: RoutingId,

@@ -12211,7 +12211,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     1,
                     entry.ObjectGeneration,
                     node.MeshStatus().LifecycleGeneration
-                )
+                ),
+                "entry"
             );
             var actorRef = new ZLinkBackendActorRef(node.RoutingId, actorId, actorGeneration);
             if (mode == 3)

@@ -973,6 +973,47 @@ export class ZLinkSpotNodeRuntimeManager {
     return this.meshCompletions.get(meshName);
   }
 
+  resolveMeshNode(meshName: string | undefined): ZLinkBackendMeshNode | undefined {
+    const trimmed = meshName?.trim();
+    if (trimmed !== undefined && trimmed.length > 0) {
+      return this.meshNodes.get(trimmed);
+    }
+    return this.meshNodes.size === 1 ? this.meshNodes.values().next().value : undefined;
+  }
+
+  requireMeshNode(meshName: string | undefined): ZLinkBackendMeshNode {
+    const node = this.resolveMeshNode(meshName);
+    if (node !== undefined) return node;
+    const trimmed = meshName?.trim();
+    throw new ZLinkConfigurationException(
+      trimmed !== undefined && trimmed.length > 0
+        ? `MeshNode '${trimmed}' is not registered on this host.`
+        : this.meshNodes.size === 0
+          ? 'No MeshNode is registered on this host.'
+          : 'MeshName is required when multiple MeshNodes are registered on this host.'
+    );
+  }
+
+  resolveMeshCompletionTable(meshName: string | undefined): ZLinkMeshCompletionTable | undefined {
+    const trimmed = meshName?.trim();
+    if (trimmed !== undefined && trimmed.length > 0) {
+      return this.meshCompletions.get(trimmed);
+    }
+    if (this.meshNodes.size !== 1) return undefined;
+    const soleMeshName = this.meshNodes.keys().next().value;
+    return soleMeshName === undefined ? undefined : this.meshCompletions.get(soleMeshName);
+  }
+
+  resolveEntryActivation(meshName: string | undefined): ZLinkEntrySpotActivation | undefined {
+    const trimmed = meshName?.trim();
+    if (trimmed !== undefined && trimmed.length > 0) {
+      return this.entryActivations.get(trimmed);
+    }
+    if (this.meshNodes.size !== 1) return undefined;
+    const soleMeshName = this.meshNodes.keys().next().value;
+    return soleMeshName === undefined ? undefined : this.entryActivations.get(soleMeshName);
+  }
+
   get primaryMeshNode(): ZLinkBackendMeshNode | undefined {
     return this.options.primaryMeshName === undefined
       ? this.meshNodes.values().next().value
@@ -1056,11 +1097,8 @@ export class ZLinkSpotNodeRuntimeManager {
     return activation?.notifyCreateActor(actor, createRequest, signal);
   }
 
-  notifyPrimaryEntrySpotActorJoined(actor: ZLinkActor, signal?: AbortSignal): Promise<void> {
-    const activation =
-      actor.context.meshName.length > 0
-        ? this.entryActivations.get(actor.context.meshName)
-        : this.primaryEntryActivation();
+  notifyEntrySpotActorJoined(actor: ZLinkActor, signal?: AbortSignal): Promise<void> {
+    const activation = this.resolveEntryActivation(actor.context.meshName);
     if (activation === undefined) return Promise.resolve();
     return activation.notifyJoinActor(actor, signal, (error) =>
       reportActorJoinCallbackFailure(
@@ -1093,24 +1131,16 @@ export class ZLinkSpotNodeRuntimeManager {
     return this.entryActivations.get(actor.context.meshName)?.spotSerialExecutor.currentSpotTurn;
   }
 
-  notifyPrimaryEntrySpotActorLeft(
+  notifyEntrySpotActorLeft(
     actor: ZLinkActor,
     signal?: AbortSignal,
     actorRef?: ActorRef,
     membershipEpoch?: bigint
   ): Promise<void> {
-    const activation =
-      actor.context.meshName.length > 0
-        ? this.entryActivations.get(actor.context.meshName)
-        : this.primaryEntryActivation();
+    const activation = this.resolveEntryActivation(actor.context.meshName);
     return (
       activation?.notifyLeaveActor(actor, signal, actorRef, membershipEpoch) ?? Promise.resolve()
     );
-  }
-
-  notifyPrimaryEntrySpotActorDisconnected(actor: ZLinkActor, signal?: AbortSignal): Promise<void> {
-    const activation = this.primaryEntryActivation();
-    return activation?.notifyDisconnectActor(actor, signal) ?? Promise.resolve();
   }
 
   async notifyEntrySpotActorDisconnected(
@@ -1410,10 +1440,6 @@ export class ZLinkSpotNodeRuntimeManager {
     }
   }
 
-  private primaryEntryActivation(): ZLinkEntrySpotActivation | undefined {
-    return this.entryActivations.values().next().value;
-  }
-
   dispatchEntryActorPacket(
     origin: ApplicationJobOrigin,
     actorId: string,
@@ -1448,29 +1474,21 @@ export class ZLinkSpotNodeRuntimeManager {
     preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation,
     workOptions?: import('../execution/serial-execution-queue').ZLinkSerialWorkOptions
   ): Promise<unknown> {
-    let activation = this.primaryEntryActivation();
+    const meshName = delivery.fallbackActorRef?.meshName?.trim();
+    let activation = this.resolveEntryActivation(meshName);
     if (activation === undefined) {
-      const candidates =
-        this.options.primaryMeshName === undefined
-          ? this.options.registration.spotNodes
-          : new Map([
-              [
-                this.options.primaryMeshName,
-                this.options.registration.spotNodes.get(this.options.primaryMeshName)
-              ]
-            ]);
-      for (const [spotNodeName, spotNode] of candidates) {
-        if (spotNode === undefined) {
-          continue;
-        }
-        if (spotNode.entrySpotType === undefined) {
-          continue;
-        }
-        await this.ensureEntryActivation(spotNodeName);
-        activation = this.entryActivations.get(spotNodeName);
-        if (activation !== undefined) {
-          break;
-        }
+      const targetMeshName =
+        meshName !== undefined && meshName.length > 0
+          ? meshName
+          : this.options.registration.spotNodes.size === 1
+            ? this.options.registration.spotNodes.keys().next().value
+            : undefined;
+      if (
+        targetMeshName !== undefined &&
+        this.options.registration.spotNodes.get(targetMeshName)?.entrySpotType !== undefined
+      ) {
+        await this.ensureEntryActivation(targetMeshName);
+        activation = this.entryActivations.get(targetMeshName);
       }
     }
     if (activation === undefined) {
