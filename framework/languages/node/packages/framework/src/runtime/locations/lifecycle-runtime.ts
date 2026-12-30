@@ -106,6 +106,14 @@ export interface IZLinkLocationLifecycleRuntime {
   forgetExecution?(owner: object): void;
   discardExecution?(owner: object): void;
   discardSteadyExecution?(owner: object): boolean;
+  beginLocalDiscard?(
+    authorityKey: import('./internal-location-contracts').ZLinkAuthorityKey | string
+  ): () => void;
+  awaitLocalDiscard?(
+    authorityKey: import('./internal-location-contracts').ZLinkAuthorityKey | string,
+    signal?: AbortSignal
+  ): Promise<void> | undefined;
+  onOwnerLeaseEnded?(listener: () => void): () => void;
   readonly ownerId: string;
   readonly currentOwnerToken?: ZLinkLocationOwnerToken;
   reclaimOwnerAuthorities?(publication?: Promise<void>, signal?: AbortSignal): Promise<void>;

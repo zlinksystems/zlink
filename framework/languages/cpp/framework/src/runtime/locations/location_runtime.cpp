@@ -890,6 +890,8 @@ void location_runtime_t::update_execution_on_lane ()
         update_owner_lease_on_lane ([] (auto &lease) { ++lease.observation; });
         heartbeat->notify ();
     }
+    if (discarded || opened)
+        _execution_open_waiters->notify_all ();
     if (discarded) {
         notify_owner_lease_ended ();
         discard_executions_on_lane ();
@@ -945,7 +947,67 @@ object_creation_t location_runtime_t::begin_creation () const
     return {{_execution, &_execution->right},
             creations->term,
             creations->discard.get_token (),
-            discarded_authority_cleanup ()};
+            discarded_authority_cleanup (),
+            _execution_open_waiters};
+}
+
+std::shared_ptr<void> location_runtime_t::begin_local_discard (const authority_key_t &key) const
+{
+    auto registry = _local_discards;
+    auto slot = std::make_shared<task_completion_source_t<void>> ();
+    auto key_value = key.value;
+    {
+        std::lock_guard lock (registry->mutex);
+        registry->slots[key_value].push_back (slot);
+    }
+    auto *raw = slot.get ();
+    return std::shared_ptr<void> (raw, [registry = std::move (registry), slot = std::move (slot),
+                                        key_value = std::move (key_value)] (void *) {
+        {
+            std::lock_guard lock (registry->mutex);
+            if (const auto it = registry->slots.find (key_value); it != registry->slots.end ()) {
+                auto &entries = it->second;
+                std::erase (entries, slot);
+                if (entries.empty ())
+                    registry->slots.erase (it);
+            }
+        }
+        slot->complete (result_t<void>::success ());
+    });
+}
+
+task_t<void>
+location_runtime_t::await_local_discard (const authority_key_t &key,
+                                         std::chrono::steady_clock::time_point deadline,
+                                         std::stop_token cancellation) const
+{
+    std::vector<task_t<void>> pending;
+    {
+        std::lock_guard lock (_local_discards->mutex);
+        if (const auto it = _local_discards->slots.find (key.value);
+            it != _local_discards->slots.end ()) {
+            pending.reserve (it->second.size ());
+            for (const auto &slot : it->second)
+                pending.push_back (slot->task ());
+        }
+    }
+    for (auto &wait : pending) {
+        if (deadline == std::chrono::steady_clock::time_point::max ()
+            && !cancellation.stop_possible ()) {
+            co_await wait;
+        } else {
+            const auto waited = co_await observe_until (std::move (wait), deadline, cancellation);
+            if (!waited)
+                waited.value ();
+        }
+    }
+    co_return;
+}
+
+std::size_t location_runtime_t::local_discard_slot_count () const
+{
+    std::lock_guard lock (_local_discards->mutex);
+    return _local_discards->slots.size ();
 }
 
 void location_runtime_t::discard_executions_on_lane ()
@@ -1256,6 +1318,7 @@ void location_runtime_t::stop () noexcept
     if (previous == lifecycle_t::idle || previous == lifecycle_t::stopped)
         return;
 
+    _execution_open_waiters->stop ();
     notify_owner_lease_ended ();
     stop_heartbeat ();
     infrastructure_result ([this] { return drain_repository_operations (); }).value ();

@@ -1701,7 +1701,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             stableType,
                                             excludedTargets,
                                             refreshCapacity,
-                                            terminal)
+                                            terminal,
+                                            acceptedCreation == null
+                                                    ? null
+                                                    : acceptedCreation.placementRefreshBudget())
                                     .handle(
                                             (target, failure) -> {
                                                 if (failure == null) {
@@ -2250,7 +2253,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             String stableType,
             Set<ZLinkPlacementTarget> excludedTargets,
             boolean refreshCapacity,
-            CompletableFuture<?> terminal) {
+            CompletableFuture<?> terminal,
+            java.util.concurrent.atomic.AtomicBoolean refreshBudget) {
         return userSpotLocationResolvers.selectPlacement(
                 meshName,
                 ZLinkPlacementObjectKind.USER_SPOT,
@@ -2258,7 +2262,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 routeMeshNodesByName.get(meshName),
                 excludedTargets,
                 terminal,
-                refreshCapacity);
+                refreshCapacity,
+                refreshBudget);
     }
 
     private static ZLinkMeshNodeDescriptorKey descriptorKey(ZLinkMeshNodeDescriptor node) {
@@ -4595,30 +4600,63 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         creation.requireHeld();
         ensureOwnerAdmissionOpen();
         claimReadySubmission(readySubmission, deadlineUnixMs);
-        // The submitted record decides the activation, so the deadline no longer cancels it.
-        return store.commit(reservation, ready, () -> false)
-                .whenComplete(
+        // Host relocation §14: caller deadline does not cancel submitted Ready; only host shutdown
+        // stop deadline requests cancellation, and an indeterminate outcome is re-checked via §10.
+        ZLinkStoreCancellation shutdownStop =
+                creation.right() != null
+                        ? creation.right()::isHostShutdownStopReached
+                        : (userSpotLocationRuntime != null
+                                ? userSpotLocationRuntime.shutdownStopCancellation()
+                                : () -> false);
+        return store.commit(reservation, ready, shutdownStop)
+                .<CompletionStage<ZLinkAuthoritySnapshot>>handle(
                         (result, unanswered) -> {
-                            if (unanswered != null) {
-                                if (creation.right() != null) {
-                                    creation.right().abandonUnconfirmedReady();
+                            if (unanswered == null) {
+                                if (result == ZLinkObjectCommitResult.COMMITTED
+                                        || result == ZLinkObjectCommitResult.ALREADY_COMMITTED) {
+                                    unconfirmedReservationTracker()
+                                            .finishReservation(reservation.reservationVersion());
+                                    return CompletableFuture.completedFuture(
+                                            ZLinkAuthorityStored.created(creating, ready)
+                                                    .snapshot(reservation.authorityKey()));
                                 }
-                            } else if (result == ZLinkObjectCommitResult.COMMITTED
-                                    || result == ZLinkObjectCommitResult.ALREADY_COMMITTED) {
-                                unconfirmedReservationTracker()
-                                        .finishReservation(reservation.reservationVersion());
+                                return CompletableFuture.failedFuture(
+                                        new IllegalStateException(
+                                                "Instance Spot Ready commit lost its reservation"));
                             }
+                            return store.read(reservation.authorityKey(), () -> false)
+                                    .handle(
+                                            (read, readFailure) -> {
+                                                if (readFailure == null
+                                                        && read
+                                                                instanceof
+                                                                ZLinkAuthoritySnapshot snapshot
+                                                        && snapshot.allocation().state()
+                                                                == ZLinkPlacementAllocationState
+                                                                        .ACTIVE
+                                                        && snapshot.objectGeneration()
+                                                                == creating.objectGeneration()
+                                                        && snapshot.authorityOwnerGeneration()
+                                                                == creating
+                                                                        .authorityOwnerGeneration()) {
+                                                    unconfirmedReservationTracker()
+                                                            .finishReservation(
+                                                                    reservation
+                                                                            .reservationVersion());
+                                                    return snapshot;
+                                                }
+                                                if (creation.right() != null) {
+                                                    creation.right().abandonUnconfirmedReady();
+                                                }
+                                                Throwable cause =
+                                                        unanswered instanceof CompletionException ce
+                                                                        && ce.getCause() != null
+                                                                ? ce.getCause()
+                                                                : unanswered;
+                                                throw new CompletionException(cause);
+                                            });
                         })
-                .thenApply(
-                        result -> {
-                            if (result != ZLinkObjectCommitResult.COMMITTED
-                                    && result != ZLinkObjectCommitResult.ALREADY_COMMITTED) {
-                                throw new IllegalStateException(
-                                        "Instance Spot Ready commit lost its reservation");
-                            }
-                            return ZLinkAuthorityStored.created(creating, ready)
-                                    .snapshot(reservation.authorityKey());
-                        });
+                .thenCompose(stage -> stage);
     }
 
     private record InstanceTarget(

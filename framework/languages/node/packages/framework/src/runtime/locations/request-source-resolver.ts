@@ -587,9 +587,11 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
         excluded
       );
       if (candidates.length === 0) {
-        if (!refreshAvailable) return undefined;
+        if (!refreshAvailable || (excluded !== undefined && !excluded.consumeRefresh())) {
+          return undefined;
+        }
         await this.refreshLiveDescriptors(meshName, signal);
-        refreshAvailable = current !== this.state;
+        refreshAvailable = excluded === undefined && current !== this.state;
         continue;
       }
       const status = node?.status();

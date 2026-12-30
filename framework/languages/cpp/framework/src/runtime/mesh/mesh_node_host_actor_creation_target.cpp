@@ -408,7 +408,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
         prepared_terminal = {creation_failed_envelope (key.kind), false, true};
     else
         try {
-            if (!joined.value ().reply.is_empty ())
+            if (joined.value ().has_reply || !joined.value ().reply.is_empty ())
                 application_reply.emplace (request.stable_type, "application/octet-stream",
                                            joined.value ().reply.to_bytes ());
             // 01-location-runtime §7: check reply encoding AND serialized terminal result <=

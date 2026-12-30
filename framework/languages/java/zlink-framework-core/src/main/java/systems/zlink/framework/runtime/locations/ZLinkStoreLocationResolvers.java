@@ -508,7 +508,7 @@ public final class ZLinkStoreLocationResolvers
             ZLinkInternalMeshNode source,
             Set<ZLinkPlacementTarget> excluded,
             CompletableFuture<?> terminal) {
-        return selectPlacement(meshName, kind, stableType, source, excluded, terminal, false);
+        return selectPlacement(meshName, kind, stableType, source, excluded, terminal, false, null);
     }
 
     public CompletionStage<ZLinkMeshNodeDescriptor> selectPlacement(
@@ -520,13 +520,28 @@ public final class ZLinkStoreLocationResolvers
             CompletableFuture<?> terminal,
             boolean refreshCapacity) {
         return selectPlacement(
-                meshName,
-                kind,
-                stableType,
-                source,
-                excluded,
-                terminal,
-                refreshCapacity ? PlacementRefresh.REQUIRED : PlacementRefresh.AVAILABLE);
+                meshName, kind, stableType, source, excluded, terminal, refreshCapacity, null);
+    }
+
+    public CompletionStage<ZLinkMeshNodeDescriptor> selectPlacement(
+            String meshName,
+            ZLinkPlacementObjectKind kind,
+            String stableType,
+            ZLinkInternalMeshNode source,
+            Set<ZLinkPlacementTarget> excluded,
+            CompletableFuture<?> terminal,
+            boolean refreshCapacity,
+            java.util.concurrent.atomic.AtomicBoolean refreshBudget) {
+        PlacementRefresh initial =
+                refreshCapacity
+                        ? (refreshBudget == null || refreshBudget.get()
+                                ? PlacementRefresh.REQUIRED
+                                : PlacementRefresh.USED)
+                        : (refreshBudget == null || refreshBudget.get()
+                                ? PlacementRefresh.AVAILABLE
+                                : PlacementRefresh.USED);
+        return selectPlacement(
+                meshName, kind, stableType, source, excluded, terminal, initial, refreshBudget);
     }
 
     private enum PlacementRefresh {
@@ -542,7 +557,8 @@ public final class ZLinkStoreLocationResolvers
             ZLinkInternalMeshNode source,
             Set<ZLinkPlacementTarget> excluded,
             CompletableFuture<?> terminal,
-            PlacementRefresh refresh) {
+            PlacementRefresh refresh,
+            java.util.concurrent.atomic.AtomicBoolean refreshBudget) {
         if (placementEnded(terminal)) return stoppedPlacement();
         PlacementObservation observation;
         synchronized (placement) {
@@ -565,12 +581,21 @@ public final class ZLinkStoreLocationResolvers
             }
             if (changed)
                 return selectPlacement(
-                        meshName, kind, stableType, source, excluded, terminal, refresh);
+                        meshName,
+                        kind,
+                        stableType,
+                        source,
+                        excluded,
+                        terminal,
+                        refresh,
+                        refreshBudget);
             if (!decision.candidates().isEmpty()) {
                 return CompletableFuture.completedFuture(weightedPlacement(decision.candidates()));
             }
             waitForDiscovery = decision.waitForDiscovery();
-            if (!waitForDiscovery && refresh == PlacementRefresh.USED) {
+            if (!waitForDiscovery
+                    && (refresh == PlacementRefresh.USED
+                            || (refreshBudget != null && !refreshBudget.get()))) {
                 return CompletableFuture.failedFuture(
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE, "Placement is unavailable"));
@@ -578,6 +603,13 @@ public final class ZLinkStoreLocationResolvers
         }
 
         if (placementEnded(terminal)) return stoppedPlacement();
+        if (!waitForDiscovery
+                && refreshBudget != null
+                && !refreshBudget.compareAndSet(true, false)) {
+            return CompletableFuture.failedFuture(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE, "Placement is unavailable"));
+        }
         CompletionStage<?> discovery =
                 waitForDiscovery ? observation.changed() : refreshPlacement(meshName, terminal);
         var nextRefresh = waitForDiscovery ? refresh : PlacementRefresh.USED;
@@ -591,7 +623,8 @@ public final class ZLinkStoreLocationResolvers
                                         source,
                                         excluded,
                                         terminal,
-                                        nextRefresh));
+                                        nextRefresh,
+                                        refreshBudget));
     }
 
     private CompletionStage<List<ZLinkMeshNodeDescriptor>> refreshPlacement(

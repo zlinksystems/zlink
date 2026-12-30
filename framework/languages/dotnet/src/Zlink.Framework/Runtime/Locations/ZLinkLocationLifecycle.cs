@@ -145,6 +145,14 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable, IDisposable
     internal void EnsureSpotAvailable(string id) =>
         _runtime.EnsureAuthorityAvailable(ZLinkAuthorityKeyKind.Spot, id);
 
+    internal IDisposable BeginLocalDiscard(ZLinkAuthorityKey key) =>
+        _runtime.BeginLocalDiscard(key);
+
+    internal ValueTask AwaitLocalDiscardAsync(
+        ZLinkAuthorityKey key,
+        CancellationToken cancellationToken = default
+    ) => _runtime.AwaitLocalDiscardAsync(key, cancellationToken);
+
     internal long CurrentIsolationRenewalSequence() => _runtime.CurrentIsolationRenewalSequence();
 
     internal void EnsureRelocationAdmissionOpen() => _runtime.EnsureRelocationAdmissionOpen();

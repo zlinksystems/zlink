@@ -137,6 +137,63 @@ public sealed class ActorRecreateAfterLeaseLossTests
     }
 
     [Fact]
+    public async Task Blocked_creation_callback_does_not_prevent_recreation_after_lease_loss_and_late_accept_does_not_touch_new_generation()
+    {
+        await using var host = await RecreateHost.StartAsync(createActor: false);
+        var firstEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseFirst = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var calls = 0;
+        host.Factory.OnFactoryCreate = async () =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                firstEntered.TrySetResult();
+                await releaseFirst.Task;
+            }
+        };
+
+        try
+        {
+            var firstCreate = host.GetOrCreateAsync();
+            await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            await host.LoseLeaseAndReclaimAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+            // While the first generation's factory is still blocked, the second generation succeeds.
+            var secondCreate = Assert.IsType<ZLinkActorCreateResult.Created>(
+                await host.GetOrCreateAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            );
+            Assert.Equal(2UL, secondCreate.Actor.ObjectGeneration);
+            // The first factory is still blocked before constructing an instance, so the second
+            // generation constructs instance #1.
+            Assert.Equal(
+                new RecreateReply(1, 1),
+                await host.RequestAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            );
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+
+            // Late completion of the blocked first factory must not touch the second generation.
+            releaseFirst.TrySetResult();
+            _ = await Record.ExceptionAsync(async () =>
+                await firstCreate.AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            );
+            Assert.Equal(
+                new RecreateReply(1, 2),
+                await host.RequestAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
+            );
+            Assert.Equal(0, host.LocalDiscardSlotCount);
+        }
+        finally
+        {
+            releaseFirst.TrySetResult();
+        }
+    }
+
+    [Fact]
     public async Task Actor_created_with_a_lost_store_response_serves_requests()
     {
         await using var host = await RecreateHost.StartAsync(createActor: false);
@@ -185,6 +242,8 @@ internal sealed class RecreateHost : IAsyncDisposable
             .TryGetActorState(ActorId, out var state) && state.Actor is not null;
 
     internal bool IsAdmissionOpen => _locations.IsOwnerAdmissionOpen;
+
+    internal int LocalDiscardSlotCount => _locations.LocalDiscardSlotCount;
 
     internal static async Task<RecreateHost> StartAsync(bool createActor = true)
     {
@@ -412,6 +471,9 @@ public sealed class RecreateProbe
 
     /// <summary>Decides the next creation only.</summary>
     internal Func<Task<bool>>? OnCreate;
+
+    /// <summary>Optional hook run inside the Actor factory before returning the Actor.</summary>
+    internal Func<Task>? OnFactoryCreate;
 }
 
 public sealed class RecreateActor(IZLinkActorContext context, int instance) : IZLinkActor
@@ -423,10 +485,15 @@ public sealed class RecreateActor(IZLinkActorContext context, int instance) : IZ
 
 public sealed class RecreateActorFactory(RecreateProbe probe) : IZLinkActorFactory<RecreateActor>
 {
-    public ValueTask<RecreateActor> CreateAsync(
+    public async ValueTask<RecreateActor> CreateAsync(
         IZLinkActorContext context,
         CancellationToken ct = default
-    ) => ValueTask.FromResult(new RecreateActor(context, Interlocked.Increment(ref probe.Created)));
+    )
+    {
+        if (probe.OnFactoryCreate is { } hook)
+            await hook();
+        return new RecreateActor(context, Interlocked.Increment(ref probe.Created));
+    }
 }
 
 public sealed class RecreateEntry(IZLinkEntrySpotContext context, RecreateProbe probe)

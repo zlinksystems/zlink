@@ -470,6 +470,17 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         mesh.exchangeStoreNews(right);
     }
 
+    public boolean isHostShutdownStopReached() {
+        var lc = startupLifecycle;
+        if (lc == null) return false;
+        Long deadline = lc.stopDeadline().getNow(null);
+        return deadline != null && deadline - monotonicNow.getAsLong() <= 0L;
+    }
+
+    public ZLinkStoreCancellation shutdownStopCancellation() {
+        return this::isHostShutdownStopReached;
+    }
+
     /**
      * The creation of one object. §5.1: when the right it started under ends, the creation ends at
      * once with {@code UNAVAILABLE}. A factory or callback that already runs may finish, but it can
@@ -479,6 +490,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         private final long term;
         private final CompletableFuture<Void> lost = new CompletableFuture<>();
         private final CompletableFuture<Void> finalWriteLost = new CompletableFuture<>();
+        private final java.util.concurrent.atomic.AtomicBoolean placementRefreshAvailable =
+                new java.util.concurrent.atomic.AtomicBoolean(true);
         // Guarded by this creation.
         private boolean finalWriteEntered;
         private volatile ZLinkObjectReservation reservation;
@@ -623,17 +636,25 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     .whenComplete((ignored, failure) -> done.complete(null));
         }
 
+        /** Per-creation MeshNode §5.2 discovery refresh budget (at most one refresh). */
+        public java.util.concurrent.atomic.AtomicBoolean placementRefreshBudget() {
+            return placementRefreshAvailable;
+        }
+
+        /** Host relocation §14: true once the host shutdown stop deadline has been reached. */
+        public boolean isHostShutdownStopReached() {
+            return ZLinkLocationRuntime.this.isHostShutdownStopReached();
+        }
+
         /**
-         * Only an older local generation can delay this reservation. Check the owner's term before
-         * taking a place and re-read the Store after it is released (Location runtime §5.1).
-         * Returns null when no local work precedes this generation.
+         * Any preceding local generation that has not yet detached delays this reservation. Check
+         * the owner's term before taking a place and re-read the Store after it is released
+         * (Location runtime §5.1). Returns null when no local work precedes this generation.
          */
         public CompletionStage<Void> precedingLocalGeneration(
                 ZLinkObjectReservation held, long deadlineUnixMs) {
             var previous = localGenerations.get(held.authorityKey());
-            if (previous == null
-                    || previous.generation() >= held.objectGeneration()
-                    || previous.settled().isDone()) return null;
+            if (previous == null || previous.settled().isDone()) return null;
             return awaitOpen(deadlineUnixMs)
                     .thenCompose(ignored -> awaitLocalRelease(previous, deadlineUnixMs))
                     .thenCompose(ignored -> awaitOpen(deadlineUnixMs));

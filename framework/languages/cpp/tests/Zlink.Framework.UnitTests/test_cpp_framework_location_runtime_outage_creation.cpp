@@ -732,13 +732,14 @@ TEST_F (LocalPlacementOwner, UsesTheOwnerLeaseHeldByThisHost)
     ASSERT_NE (previous->front ().descriptor.lease_generation, owner_token->lease_generation);
     auto *host = fw::detail::app_test_access_t::mesh_host (owner.app);
     ASSERT_NE (host, nullptr);
-    const auto candidates =
-      rt::mesh_node_host_service_detail::placement_candidates (
-        discovery, creation_mesh, fw::placement_object_kind_t::actor, actor_type,
-        host->nodes ().front ()->pin_creation_node (), owner_token,
-        std::chrono::steady_clock::now () + wait_budget, [] (const auto &) { return false; })
-        .result ()
-        .value ();
+    bool refresh_available = true;
+    const auto candidates = rt::mesh_node_host_service_detail::placement_candidates (
+                              discovery, creation_mesh, fw::placement_object_kind_t::actor,
+                              actor_type, host->nodes ().front ()->pin_creation_node (),
+                              owner_token, std::chrono::steady_clock::now () + wait_budget,
+                              [] (const auto &) { return false; }, refresh_available)
+                              .result ()
+                              .value ();
     ASSERT_EQ (1u, candidates.size ());
     EXPECT_EQ (owner_token->owner_id, candidates.front ().owner_id);
     EXPECT_EQ (owner_token->lease_generation, candidates.front ().lease_generation);
@@ -1473,6 +1474,59 @@ TEST_P (LocationOutageCleanup, RecordOfTheFormerOwnerIdIsRemoved)
     ASSERT_TRUE (removed) << (removed.error () ? removed.error ()->what () : "");
     EXPECT_TRUE (removed.value ());
     EXPECT_FALSE (read (key));
+}
+
+TEST_F (LocalPlacementOwner, LocalDiscardSlotsOrderSameGenerationAndLeaveZeroSlots)
+{
+    ASSERT_NO_FATAL_FAILURE (start_hosts (false));
+    auto &loc = runtime ();
+    EXPECT_EQ (0u, loc.local_discard_slot_count ());
+    for (int i = 0; i < 64; ++i) {
+        const auto key = rt::actor_authority_key ("slot-actor-" + std::to_string (i));
+        auto handle = loc.begin_local_discard (key);
+        ASSERT_NE (handle, nullptr);
+        EXPECT_EQ (1u, loc.local_discard_slot_count ());
+
+        auto waiter =
+          loc.await_local_discard (key, std::chrono::steady_clock::now () + wait_budget);
+        EXPECT_FALSE (waiter.await_ready ());
+
+        handle.reset ();
+        const auto waited = waiter.result ();
+        ASSERT_TRUE (waited) << (waited.error () ? waited.error ()->what () : "");
+        EXPECT_EQ (0u, loc.local_discard_slot_count ());
+    }
+}
+
+TEST_F (LocalPlacementOwner, PlacementCandidatesRefreshesDiscoveryAtMostOncePerCreation)
+{
+    ASSERT_NO_FATAL_FAILURE (start_hosts (false));
+    rt::live_location_reader_t discovery (repository);
+    const auto owner_token = runtime ().current_owner_token ();
+    ASSERT_TRUE (owner_token);
+    auto *host = fw::detail::app_test_access_t::mesh_host (owner.app);
+    ASSERT_NE (host, nullptr);
+
+    bool refresh_available = true;
+    const auto first = rt::mesh_node_host_service_detail::placement_candidates (
+                         discovery, creation_mesh, fw::placement_object_kind_t::actor, actor_type,
+                         host->nodes ().front ()->pin_creation_node (), owner_token,
+                         std::chrono::steady_clock::now () + wait_budget,
+                         [] (const auto &) { return true; }, refresh_available)
+                         .result ()
+                         .value ();
+    EXPECT_TRUE (first.empty ());
+    EXPECT_FALSE (refresh_available);
+
+    const auto second = rt::mesh_node_host_service_detail::placement_candidates (
+                          discovery, creation_mesh, fw::placement_object_kind_t::actor, actor_type,
+                          host->nodes ().front ()->pin_creation_node (), owner_token,
+                          std::chrono::steady_clock::now () + wait_budget,
+                          [] (const auto &) { return true; }, refresh_available)
+                          .result ()
+                          .value ();
+    EXPECT_TRUE (second.empty ());
+    EXPECT_FALSE (refresh_available);
 }
 } // namespace
 } // namespace zlink::framework::test::actor_maintenance_join

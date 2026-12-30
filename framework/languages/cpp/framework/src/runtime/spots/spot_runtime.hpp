@@ -1508,7 +1508,8 @@ class spot_node_runtime_t
     task_t<result_t<bool>>
     discard_local_actor_async (actor_ref_t actor,
                                runtime::serial_execution_queue_t::execution_status_t status,
-                               framework_error_kind_t disposal);
+                               framework_error_kind_t disposal,
+                               std::shared_ptr<void> discard_slot = {});
     task_t<runtime::serial_execution_queue_t::ready_confirmation_t>
     prepare_store_ready (runtime::stateful::object_ref_t object);
     void bind_spot_location_resolver (std::shared_ptr<runtime::spot_address_resolver_t> resolver);

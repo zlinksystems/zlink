@@ -133,6 +133,21 @@ export class ZLinkLocationLifecycle {
     this.runtime.discardExecution?.(owner);
   }
 
+  beginLocalDiscard(authorityKey: ZLinkAuthorityKey | string): () => void {
+    return this.runtime.beginLocalDiscard?.(authorityKey) ?? (() => {});
+  }
+
+  awaitLocalDiscard(
+    authorityKey: ZLinkAuthorityKey | string,
+    signal?: AbortSignal
+  ): Promise<void> | undefined {
+    return this.runtime.awaitLocalDiscard?.(authorityKey, signal);
+  }
+
+  onOwnerLeaseEnded(listener: () => void): () => void {
+    return this.runtime.onOwnerLeaseEnded?.(listener) ?? (() => {});
+  }
+
   dispose(): void {
     this.runtime.removeOwnershipLostHandler(this.ownershipLostHandler);
   }

@@ -387,6 +387,15 @@ class location_runtime_t
     // One creation of an object on this host starts.
     object_creation_t begin_creation () const;
 
+    // Location runtime §5.1: orders a new creation of the same ID after the previous discarded
+    // generation has been detached from local registration (never waiting for app callbacks).
+    std::shared_ptr<void> begin_local_discard (const authority_key_t &key) const;
+    task_t<void> await_local_discard (const authority_key_t &key,
+                                      std::chrono::steady_clock::time_point deadline =
+                                        std::chrono::steady_clock::time_point::max (),
+                                      std::stop_token cancellation = {}) const;
+    std::size_t local_discard_slot_count () const;
+
     // What a mesh node tells the execution right. The returned value may outlive this runtime.
     std::shared_ptr<execution_right_t> execution_right () const
     {
@@ -1023,6 +1032,18 @@ class location_runtime_t
     std::shared_ptr<object_host_scan_t> _object_host_scan;
     std::vector<std::function<void (const peer_connection_t &, std::uint64_t)>> _peer_probes;
     std::vector<std::function<void ()>> _store_replaced;
+
+    struct local_discard_registry_t
+    {
+        mutable std::mutex mutex;
+        std::unordered_map<std::string,
+                           std::vector<std::shared_ptr<task_completion_source_t<void>>>>
+          slots;
+    };
+    std::shared_ptr<local_discard_registry_t> _local_discards =
+      std::make_shared<local_discard_registry_t> ();
+    std::shared_ptr<execution_open_waiters_t> _execution_open_waiters =
+      std::make_shared<execution_open_waiters_t> ();
 };
 
 } // namespace zlink::framework::runtime

@@ -987,6 +987,17 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 spot.FenceLocationExecution();
     }
 
+    internal IDisposable? BeginLocalDiscard(ZLinkAuthorityKey key) =>
+        _locationRuntime?.BeginLocalDiscard(key);
+
+    internal ValueTask AwaitLocalDiscardAsync(
+        ZLinkAuthorityKey key,
+        CancellationToken cancellationToken = default
+    ) =>
+        _locationRuntime is { } locations
+            ? locations.AwaitLocalDiscardAsync(key, cancellationToken)
+            : ValueTask.CompletedTask;
+
     internal ValueTask DiscardLocationExecutionAsync(object execution) =>
         _locationRuntime is { } locations
             ? locations.DiscardExecutionsAndWaitAsync(new HashSet<object> { execution })

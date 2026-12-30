@@ -38,8 +38,83 @@ internal sealed partial class ZLinkLocationRuntime
     private long _isolationRenewalSequence;
     private ActiveIsolationRenewal? _activeIsolationRenewal;
     private readonly Dictionary<object, DiscardedExecution> _discardedExecutions = [];
+    private readonly object _localDiscardLock = new();
+    private readonly Dictionary<string, List<TaskCompletionSource>> _localDiscards = new(
+        StringComparer.Ordinal
+    );
     private volatile IsolationState? _isolatedAuthorities;
     internal Func<IReadOnlySet<ZLinkAuthorityKey>, bool>? HasPendingIsolatedCreation { get; set; }
+
+    internal int LocalDiscardSlotCount
+    {
+        get
+        {
+            lock (_localDiscardLock)
+                return _localDiscards.Count;
+        }
+    }
+
+    internal IDisposable BeginLocalDiscard(ZLinkAuthorityKey key)
+    {
+        var slot = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var keyValue = key.Value;
+        lock (_localDiscardLock)
+        {
+            if (!_localDiscards.TryGetValue(keyValue, out var entries))
+            {
+                entries = [];
+                _localDiscards.Add(keyValue, entries);
+            }
+            entries.Add(slot);
+        }
+        return new LocalDiscardHandle(this, keyValue, slot);
+    }
+
+    internal async ValueTask AwaitLocalDiscardAsync(
+        ZLinkAuthorityKey key,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Task[]? pending = null;
+        lock (_localDiscardLock)
+        {
+            if (_localDiscards.TryGetValue(key.Value, out var entries) && entries.Count > 0)
+            {
+                pending = new Task[entries.Count];
+                for (var i = 0; i < entries.Count; i++)
+                    pending[i] = entries[i].Task;
+            }
+        }
+        if (pending is null)
+            return;
+        for (var i = 0; i < pending.Length; i++)
+            await pending[i].WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private sealed class LocalDiscardHandle(
+        ZLinkLocationRuntime runtime,
+        string key,
+        TaskCompletionSource slot
+    ) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+            lock (runtime._localDiscardLock)
+            {
+                if (runtime._localDiscards.TryGetValue(key, out var entries))
+                {
+                    entries.Remove(slot);
+                    if (entries.Count == 0)
+                        runtime._localDiscards.Remove(key);
+                }
+            }
+            slot.TrySetResult();
+        }
+    }
 
     internal long CurrentIsolationRenewalSequence() => Volatile.Read(ref _isolationRenewalSequence);
 

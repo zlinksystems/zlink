@@ -1149,6 +1149,11 @@ internal sealed class ZLinkSpotNodeCatalog(
         var pending = new PendingSpotCreation(spotType);
         ZLinkActivationConcurrencyAdmission.Lease? admission = null;
         cancellationToken.ThrowIfCancellationRequested();
+        var authorityKey = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(requestedSpotId);
+        if (lifecycle is not null)
+            await lifecycle
+                .AwaitLocalDiscardAsync(authorityKey, cancellationToken)
+                .ConfigureAwait(false);
         var existingPrepared = await _lane
             .RunAsync(() =>
             {
@@ -1157,9 +1162,16 @@ internal sealed class ZLinkSpotNodeCatalog(
                 lifecycle?.EnsureSpotAvailable(requestedSpotId);
                 if (_spots.TryGetValue(requestedSpotId, out var existing))
                 {
-                    ThrowIfClosingLocked(requestedSpotId);
-                    ThrowIfSpotTypeMismatch(existing.Spot.GetType(), spotType, requestedSpotId);
-                    return new PreparedReservedSpot(existing, true, null);
+                    if (existing.ExecutionStatus == ZLinkObjectExecutionStatus.OwnershipLost)
+                    {
+                        _spots.Remove(requestedSpotId);
+                    }
+                    else
+                    {
+                        ThrowIfClosingLocked(requestedSpotId);
+                        ThrowIfSpotTypeMismatch(existing.Spot.GetType(), spotType, requestedSpotId);
+                        return new PreparedReservedSpot(existing, true, null);
+                    }
                 }
                 if (_pending.ContainsKey(requestedSpotId))
                     throw new ZLinkFrameworkException(
@@ -1179,6 +1191,26 @@ internal sealed class ZLinkSpotNodeCatalog(
 
         IZLinkBackendSpot? unclaimedSpot = null;
         ZLinkSpotActivation? activation = null;
+        using var cancelPendingRegistration = cancellationToken.Register(() =>
+        {
+            var discardSlot = lifecycle?.BeginLocalDiscard(authorityKey);
+            _ = _lane
+                .RunAsync(() =>
+                {
+                    if (
+                        _pending.TryGetValue(requestedSpotId, out var currentPending)
+                        && ReferenceEquals(currentPending, pending)
+                    )
+                        _pending.Remove(requestedSpotId);
+                })
+                .AsTask()
+                .ContinueWith(
+                    _ => discardSlot?.Dispose(),
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+        });
         try
         {
             unclaimedSpot = node.GetOrCreateReservedSpot(
@@ -1227,7 +1259,11 @@ internal sealed class ZLinkSpotNodeCatalog(
             await _lane
                 .RunAsync(() =>
                 {
-                    _pending.Remove(requestedSpotId);
+                    if (
+                        _pending.TryGetValue(requestedSpotId, out var currentPending)
+                        && ReferenceEquals(currentPending, pending)
+                    )
+                        _pending.Remove(requestedSpotId);
                     _preparedSpotTypes.Add(requestedSpotId, activation!.Spot.GetType());
                 })
                 .ConfigureAwait(false);
@@ -1240,7 +1276,11 @@ internal sealed class ZLinkSpotNodeCatalog(
             await _lane
                 .RunAsync(() =>
                 {
-                    _pending.Remove(requestedSpotId);
+                    if (
+                        _pending.TryGetValue(requestedSpotId, out var currentPending)
+                        && ReferenceEquals(currentPending, pending)
+                    )
+                        _pending.Remove(requestedSpotId);
                     _preparedSpotTypes.Remove(requestedSpotId);
                 })
                 .ConfigureAwait(false);
@@ -3030,11 +3070,21 @@ internal sealed class ZLinkSpotNodeCatalog(
         CancellationToken generationShutdown
     )
     {
+        var discardSlot = lifecycle?.BeginLocalDiscard(
+            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(activation.SpotId)
+        );
         var completion = activation.DiscardLocationExecutionAsync(
             discardMembers,
             generationShutdown
         );
-        await _lane.RunAsync(() => RemoveActivationLocked(activation)).ConfigureAwait(false);
+        try
+        {
+            await _lane.RunAsync(() => RemoveActivationLocked(activation)).ConfigureAwait(false);
+        }
+        finally
+        {
+            discardSlot?.Dispose();
+        }
         await completion.ConfigureAwait(false);
     }
 

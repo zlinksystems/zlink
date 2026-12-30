@@ -2,6 +2,8 @@
 
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/execution/task_result.hpp"
+#include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
@@ -141,10 +143,15 @@ void mesh_node_runtime_t::settle_application_actor_creation (const actor_ref_t &
 {
     spot_node_runtime_t spots (_state->spot_state);
     if (!ready) {
+        std::shared_ptr<void> discard_slot;
+        if (_state->spot_state && _state->spot_state->location_lifecycle)
+            discard_slot =
+              _state->spot_state->location_lifecycle->execution_runtime ().begin_local_discard (
+                runtime::actor_authority_key (actor.actor_id ().value ()));
         spots.cancel_local_actor_handoff (actor);
         auto discarded = spots.discard_local_actor_async (
           actor, runtime::serial_execution_queue_t::execution_status_t::stopped,
-          framework_error_kind_t::not_found);
+          framework_error_kind_t::not_found, std::move (discard_slot));
         detail::observe_task_completion (
           discarded, [state = _state->spot_state] (const result_t<result_t<bool>> &completion) {
               if (auto failure =

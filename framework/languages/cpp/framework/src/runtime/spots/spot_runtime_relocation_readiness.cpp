@@ -22,6 +22,7 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/sha256.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
@@ -477,7 +478,8 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                 std::rethrow_exception (result.exception ());
         }
 
-        static task_t<void> discard_spot (discarded_spot_t discarded)
+        static task_t<void> discard_spot (std::shared_ptr<spot_node_builder_state_t> state,
+                                          discarded_spot_t discarded)
         {
             for (auto &completion : discarded.completions)
                 co_await completion;
@@ -538,7 +540,7 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
             for (auto &spot : *spots) {
                 const auto settled = spot.settled;
                 auto spot_id = std::string (spot.spot->spot_id);
-                settle (state, discard_spot (std::move (spot)), settled, std::move (spot_id),
+                settle (state, discard_spot (state, std::move (spot)), settled, std::move (spot_id),
                         "location_discard_failed");
             }
             // Ordinary cleanup waits for terminal drain, including failed Close callbacks.
@@ -645,29 +647,41 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
               }
               // Location runtime §5.1. Retire the whole binding on its owner lane before
               // scheduling Close. Its callbacks keep their own instances through OnClosing.
-              for (const auto &discarded : *spots) {
-                  if (discarded.status != status_t::ownership_lost)
-                      continue;
-                  auto &spot = *discarded.spot;
-                  auto &retired = spot.discarded_membership;
-                  const auto id = std::string (spot.spot_id);
-                  for (const auto &member : retired->members)
-                      spot_node_runtime_t (state).erase_local_actor_on_lane (
-                        member.actor, discard_disposal (discarded.status));
-                  retired->native = spot.native_spot.lock ();
-                  if (const auto binding = state->native_spots_by_id.find (id);
-                      binding != state->native_spots_by_id.end ()
-                      && binding->second == retired->native)
-                      state->native_spots_by_id.erase (binding);
-                  state->spot_contexts_by_id.erase (id);
-                  state->spot_names_by_id.erase (id);
+              {
+                  std::vector<std::shared_ptr<void>> spot_discard_slots;
+                  if (state->location_lifecycle) {
+                      for (const auto &discarded : *spots) {
+                          if (discarded.status != status_t::ownership_lost || !discarded.spot)
+                              continue;
+                          spot_discard_slots.push_back (
+                            state->location_lifecycle->execution_runtime ().begin_local_discard (
+                              runtime::spot_authority_key (discarded.spot->spot_id)));
+                      }
+                  }
+                  for (const auto &discarded : *spots) {
+                      if (discarded.status != status_t::ownership_lost)
+                          continue;
+                      auto &spot = *discarded.spot;
+                      auto &retired = spot.discarded_membership;
+                      const auto id = std::string (spot.spot_id);
+                      for (const auto &member : retired->members)
+                          spot_node_runtime_t (state).erase_local_actor_on_lane (
+                            member.actor, discard_disposal (discarded.status));
+                      retired->native = spot.native_spot.lock ();
+                      if (const auto binding = state->native_spots_by_id.find (id);
+                          binding != state->native_spots_by_id.end ()
+                          && binding->second == retired->native)
+                          state->native_spots_by_id.erase (binding);
+                      state->spot_contexts_by_id.erase (id);
+                      state->spot_names_by_id.erase (id);
+                  }
+                  std::erase_if (state->spot_ids_by_name, [&] (const auto &item) {
+                      const auto found =
+                        settlements->find (runtime::spot_authority_key (item.second).value);
+                      return found != settlements->end ()
+                             && !state->spot_contexts_by_id.contains (std::string (item.second));
+                  });
               }
-              std::erase_if (state->spot_ids_by_name, [&] (const auto &item) {
-                  const auto found =
-                    settlements->find (runtime::spot_authority_key (item.second).value);
-                  return found != settlements->end ()
-                         && !state->spot_contexts_by_id.contains (std::string (item.second));
-              });
               auto prepared = std::make_shared<task_t<void>> (cleanup_t::prepare (
                 state->native_node.lock (), allowed, state->discarded_authority_cleanup,
                 settlements, spots, std::move (member_queues)));
