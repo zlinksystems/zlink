@@ -469,7 +469,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadyCacheMissReadsOwnerLeaseOnce)
         .store_version = "1",
         .payload = zlink::framework::runtime::encode_actor_authority_payload (
           zlink::framework::detail::actor_ref_access_t::make (
-            zlink::framework::node_rid_t::from_string ("node-a"), "player", "actor-once", 1),
+            zlink::framework::node_rid_t::from_string ("node-a"), "player", "actor-once", 1, {}),
           "spot-once", 1),
         .object_generation = 1,
         .authority_owner_generation = 1,
@@ -642,7 +642,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadySpotMissCountsRawProviderReadsB
     ASSERT_NE (actor_reservation, nullptr);
     const auto actor_ref = fw::detail::actor_ref_access_t::make (
       fw::node_rid_t::from_string ("node-raw"), "player", "actor-raw",
-      actor_reservation->fence.object_generation);
+      actor_reservation->fence.object_generation, {});
     ASSERT_TRUE (std::holds_alternative<fw::object_committed_t> (
       repository
         .commit ({actor_request.key, actor_reservation->fence,
@@ -746,7 +746,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, InvalidatedInFlightReadyReadCannotRe
                              .target = {"mesh-cache", node, 1, owner}}};
             if (actor)
                 authority.payload = encode_actor_authority_payload (
-                  zlink::framework::detail::actor_ref_access_t::make (node, "player", id, 1),
+                  zlink::framework::detail::actor_ref_access_t::make (node, "player", id, 1, {}),
                   "spot-cache", 1);
             else if (kind == placement_object_kind_t::instance_spot)
                 authority.payload = encode_instance_spot_authority_payload (

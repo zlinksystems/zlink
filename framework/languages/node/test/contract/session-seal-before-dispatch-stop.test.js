@@ -44,7 +44,7 @@ function boundSource(actorId) {
     sessionOwnerLeaseGeneration: 4n,
     bindingGeneration: 6n
   });
-  return { actor: { context: { actorId } }, state, sourceNode, sessionNode };
+  return { actor: { context: { actorId, meshName: 'play' } }, state, sourceNode, sessionNode };
 }
 
 function sourceRuntime(source, events, options = {}) {
@@ -60,7 +60,7 @@ function sourceRuntime(source, events, options = {}) {
             async cancelActorTransfer() {}
           },
     actorManager: () => ({ getState: () => source.state }),
-    primaryMeshNode: () => ({
+    requireMeshNode: () => ({
       status: () => ({ routingId: source.sourceNode, lifecycleGeneration: 2n })
     }),
     async notifyEntrySpotActorLeft() {},

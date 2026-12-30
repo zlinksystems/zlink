@@ -1109,7 +1109,7 @@ auto test_actor_route (const protocol::actor_route_fence_t &fence)
     return detail::actor_ref_access_t::make (
       node_rid_t::from_string (
         zlink::routing_id_t::from (fence.target_node_routing_id).to_string ()),
-      "late-result", fence.actor_id, fence.object_generation);
+      "late-result", fence.actor_id, fence.object_generation, {});
 }
 }
 

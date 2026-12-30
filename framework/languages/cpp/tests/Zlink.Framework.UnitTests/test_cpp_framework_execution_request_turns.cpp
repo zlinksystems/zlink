@@ -436,7 +436,7 @@ bool verify_spot_wide_yield_blocks_idle_eviction_until_handler_terminal ()
     factory.configure_instance = [] (void *, const actor_ref_t &, void *) {};
     node->actor_factories.emplace ("player", std::move (factory));
     const auto actor = actor_ref_access_t::make (
-      node_rid_t::from_string ("yield-idle-eviction-node"), "player", "yield-actor", 5);
+      node_rid_t::from_string ("yield-idle-eviction-node"), "player", "yield-actor", 5, {});
     const auto actor_key = std::string ("player:yield-actor");
     node->actor_types_by_id.emplace ("yield-actor", "player");
     node->actor_instances.emplace (actor_key, std::make_shared<int> (7));

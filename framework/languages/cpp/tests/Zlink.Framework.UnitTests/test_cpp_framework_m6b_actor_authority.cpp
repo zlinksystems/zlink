@@ -390,7 +390,7 @@ void verify_actor_calls_keep_selected_route_until_follow_notice ()
                                            .capacity_bundle = {.actor_slots = 1}};
     const auto reserved = std::get<object_reserved_t> (store->reserve (reserve).result ().value ());
     const auto old_actor = detail::actor_ref_access_t::make (
-      old_placement.node_rid, "route-probe", key.global_id, reserved.fence.object_generation);
+      old_placement.node_rid, "route-probe", key.global_id, reserved.fence.object_generation, {});
     const auto old_payload =
       runtime::encode_actor_authority_payload (runtime::actor_authority_payload_t{
         .stable_type = "route-probe",
@@ -458,7 +458,7 @@ void verify_actor_calls_keep_selected_route_until_follow_notice ()
       runtime::make_actor_client (live_locations, serializers, {source}, {}, location_options);
 
     const auto new_actor = detail::actor_ref_access_t::make (
-      new_placement.node_rid, "route-probe", key.global_id, committed.ready.object_generation);
+      new_placement.node_rid, "route-probe", key.global_id, committed.ready.object_generation, {});
     const auto new_payload =
       runtime::encode_actor_authority_payload (runtime::actor_authority_payload_t{
         .stable_type = "route-probe",

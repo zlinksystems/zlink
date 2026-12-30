@@ -32,6 +32,7 @@
 #include <limits>
 #include <span>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -78,60 +79,165 @@ class delayed_renew_write_store_t final : public location_store_t
     std::optional<store_write_request_t> pending_request;
 };
 
+struct renewal_fixture_t
+{
+    std::shared_ptr<delayed_renew_write_store_t> store =
+      std::make_shared<delayed_renew_write_store_t> ();
+    std::stop_source deadline;
+    std::shared_ptr<renewal_gate_t> gate = std::make_shared<renewal_gate_t> ();
+    std::shared_ptr<std::atomic_bool> handed_off = std::make_shared<std::atomic_bool> (false);
+    store_call_boundary_t<location_store_t> boundary{store, deadline.get_token (), handed_off,
+                                                     gate};
+
+    std::future<void> close_renewals ()
+    {
+        auto closing =
+          std::async (std::launch::async,
+                      [gate = gate, token = deadline.get_token ()] { gate->close (token); });
+        // A rejected admission proves that close reached the same gate as the provider.
+        while (gate->admit ()) {
+            gate->finish ();
+            std::this_thread::yield ();
+        }
+        return closing;
+    }
+};
+
+struct owner_renewal_fixture_t : renewal_fixture_t
+{
+    provider_location_repository_t repository{boundary, {}};
+    const location_owner_token_t owner =
+      std::get<owner_lease_claimed_t> (
+        repository.claim_owner_lease ("owner", 30s).result ().value ())
+        .token;
+};
+
+TEST (ZLinkFrameworkOpaqueStoreProviders, SubmittedRenewalDrainsBeforeOwnerCleanup)
+{
+    owner_renewal_fixture_t fixture;
+    auto entered = fixture.store->write_called.get_future ();
+    fixture.store->delay_write = true;
+    auto pending = fixture.repository.renew_owner_lease (fixture.owner, 30s);
+    ASSERT_EQ (std::future_status::ready, entered.wait_for (3s));
+    auto stopping = fixture.close_renewals ();
+    EXPECT_EQ (std::future_status::timeout, stopping.wait_for (20ms));
+    EXPECT_FALSE (fixture.repository.renew_owner_lease (fixture.owner, 30s).result ());
+    fixture.store->delay_write = false;
+    fixture.store->finish_write ();
+    stopping.get ();
+    EXPECT_TRUE (pending.result ());
+    EXPECT_FALSE (fixture.handed_off->load ());
+    EXPECT_TRUE (fixture.repository.release_owner_lease (fixture.owner).result ());
+}
+
+TEST (ZLinkFrameworkOpaqueStoreProviders, RenewalSealWaitsForBothRepliesAndRejectsNewCalls)
+{
+    renewal_fixture_t fixture;
+    auto renewals = fixture.boundary.for_renewal ();
+    task_completion_source_t<void> first;
+    task_completion_source_t<void> second;
+    std::atomic<int> submitted{0};
+    auto send = [&] (task_completion_source_t<void> &response) {
+        return renewals.invoke<void> ([&response, &submitted] (location_store_t &) {
+            ++submitted;
+            return response.task ();
+        });
+    };
+    auto a = send (first);
+    auto b = send (second);
+    auto closing = fixture.close_renewals ();
+    EXPECT_EQ (std::future_status::timeout, closing.wait_for (20ms));
+    EXPECT_FALSE (send (first).result ());
+    EXPECT_EQ (2, submitted.load ());
+    first.complete (result_t<void>::success ());
+    EXPECT_TRUE (a.result ());
+    EXPECT_FALSE (b.await_ready ());
+    EXPECT_EQ (std::future_status::timeout, closing.wait_for (20ms));
+    second.complete (result_t<void>::success ());
+    closing.get ();
+    EXPECT_TRUE (b.result ());
+    EXPECT_FALSE (fixture.handed_off->load ());
+}
+
 TEST (ZLinkFrameworkOpaqueStoreProviders, HostRelocationSection14)
 {
-    auto store = std::make_shared<delayed_renew_write_store_t> ();
-    std::stop_source deadline;
-    std::stop_source cleanup;
-    auto handed_off = std::make_shared<std::atomic_bool> (false);
-    provider_location_repository_t repository (
-      store_call_boundary_t<location_store_t> (store, deadline.get_token (), handed_off,
-                                               cleanup.get_token ()),
-      {});
-    const auto claimed = repository.claim_owner_lease ("owner", 30s).result ().value ();
-    const auto owner = std::get<owner_lease_claimed_t> (claimed).token;
-    auto entered = store->write_called.get_future ();
-    store->delay_write = true;
-    auto active = repository.renew_owner_lease (owner, 30s);
+    owner_renewal_fixture_t fixture;
+    auto entered = fixture.store->write_called.get_future ();
+    fixture.store->delay_write = true;
+    auto active = fixture.repository.renew_owner_lease (fixture.owner, 30s);
     ASSERT_EQ (std::future_status::ready, entered.wait_for (3s));
-    deadline.request_stop ();
-    EXPECT_FALSE (handed_off->load ());
+    fixture.deadline.request_stop ();
+    EXPECT_FALSE (fixture.handed_off->load ());
     EXPECT_FALSE (active.await_ready ());
-    store->delay_write = false;
-    store->finish_write ();
+    fixture.store->delay_write = false;
+    fixture.store->finish_write ();
     ASSERT_TRUE (active.result ());
-    EXPECT_FALSE (repository.release_owner_lease (owner).result ());
-    const auto renewal = repository.renew_owner_lease (owner, 30s).result ();
+    EXPECT_FALSE (fixture.repository.release_owner_lease (fixture.owner).result ());
+    const auto renewal = fixture.repository.renew_owner_lease (fixture.owner, 30s).result ();
     ASSERT_TRUE (renewal);
     EXPECT_TRUE (std::holds_alternative<owner_lease_renewed_t> (renewal.value ()));
-    cleanup.request_stop ();
-    EXPECT_FALSE (repository.renew_owner_lease (owner, 30s).result ());
-    EXPECT_FALSE (handed_off->load ());
+    fixture.gate->close (fixture.deadline.get_token ());
+    EXPECT_FALSE (fixture.repository.renew_owner_lease (fixture.owner, 30s).result ());
+    EXPECT_FALSE (fixture.handed_off->load ());
+}
+
+TEST (ZLinkFrameworkOpaqueStoreProviders, LostRenewalReplyCanBeConfirmedAfterHostDeadline)
+{
+    owner_renewal_fixture_t fixture;
+    fixture.deadline.request_stop ();
+    auto entered = fixture.store->write_called.get_future ();
+    fixture.store->delay_write = true;
+    auto pending = fixture.repository.renew_owner_lease (fixture.owner, 30s);
+    ASSERT_EQ (std::future_status::ready, entered.wait_for (3s));
+    ASSERT_TRUE (
+      fixture.store->inner.write (std::move (*fixture.store->pending_request)).result ());
+    fixture.store->pending.complete (
+      result_t<store_write_result_t>::failure (framework_error_kind_t::unavailable, "reply lost"));
+    EXPECT_FALSE (pending.result ());
+    // A missing renewal reply is confirmed through the renewal boundary while
+    // the ordinary Store deadline is already closed (Host relocation §14).
+    EXPECT_FALSE (fixture.repository.read_owner_lease ("owner").result ());
+    const auto confirmed = fixture.repository.confirm_owner_lease ("owner").result ();
+    ASSERT_TRUE (confirmed);
+    const auto &found = std::get<owner_lease_found_t> (confirmed.value ()).token;
+    EXPECT_EQ (fixture.owner.owner_id, found.owner_id);
+    EXPECT_EQ (fixture.owner.lease_generation, found.lease_generation);
+    fixture.gate->close (fixture.deadline.get_token ());
+    EXPECT_FALSE (fixture.repository.confirm_owner_lease ("owner").result ());
+    EXPECT_FALSE (fixture.handed_off->load ());
 }
 
 TEST (ZLinkFrameworkOpaqueStoreProviders, HostRelocationSection14StoreCleanup)
 {
-    auto store = std::make_shared<delayed_renew_write_store_t> ();
-    std::stop_source deadline;
-    std::stop_source cleanup;
-    auto handed_off = std::make_shared<std::atomic_bool> (false);
-    provider_location_repository_t repository (
-      store_call_boundary_t<location_store_t> (store, deadline.get_token (), handed_off,
-                                               cleanup.get_token ()),
-      {});
-    const auto claimed = repository.claim_owner_lease ("owner", 30s).result ().value ();
-    const auto owner = std::get<owner_lease_claimed_t> (claimed).token;
-    auto entered = store->write_called.get_future ();
-    store->delay_write = true;
-    auto active = repository.renew_owner_lease (owner, 30s);
+    owner_renewal_fixture_t fixture;
+    auto entered = fixture.store->write_called.get_future ();
+    fixture.store->delay_write = true;
+    auto active = fixture.repository.renew_owner_lease (fixture.owner, 30s);
     ASSERT_EQ (std::future_status::ready, entered.wait_for (3s));
-    deadline.request_stop ();
-    EXPECT_FALSE (handed_off->load ());
+    fixture.deadline.request_stop ();
+    EXPECT_FALSE (fixture.handed_off->load ());
     EXPECT_FALSE (active.await_ready ());
-    cleanup.request_stop ();
+    fixture.gate->close (fixture.deadline.get_token ());
     EXPECT_FALSE (active.result ());
-    EXPECT_TRUE (handed_off->load ());
-    store->finish_write ();
+    EXPECT_TRUE (fixture.handed_off->load ());
+    fixture.store->finish_write ();
+}
+
+TEST (ZLinkFrameworkOpaqueStoreProviders, DeadlineDuringRenewalDrainHandsOffOnce)
+{
+    renewal_fixture_t fixture;
+    auto renewals = fixture.boundary.for_renewal ();
+    task_completion_source_t<void> reply;
+    auto pending = renewals.invoke<void> ([&] (location_store_t &) { return reply.task (); });
+    auto closing = fixture.close_renewals ();
+    EXPECT_EQ (std::future_status::timeout, closing.wait_for (20ms));
+    EXPECT_FALSE (fixture.handed_off->load ());
+    fixture.deadline.request_stop ();
+    closing.get ();
+    EXPECT_TRUE (fixture.handed_off->load ());
+    EXPECT_FALSE (pending.result ());
+    reply.complete (result_t<void>::success ());
+    EXPECT_FALSE (pending.result ());
 }
 
 TEST (ZLinkFrameworkOpaqueStoreProviders, RenewReturnsBeforeDelayedProviderWriteCompletes)

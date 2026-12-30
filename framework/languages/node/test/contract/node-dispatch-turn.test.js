@@ -132,7 +132,7 @@ async function startPair(behavior, onWaitTurn) {
   // activated without a per-message scope, which is the dispatch path measured here.
   const target = new framework.ZLinkFrameworkRuntimeHost({ registration: targetRegistration });
   await target.start();
-  const endpoint = target.requirePrimaryMeshNode().status().localEndpoint;
+  const endpoint = target.requireMeshNode(undefined).status().localEndpoint;
   const options = framework.createFrameworkOptions((builder) => {
     builder
       .addRouteMesh('mesh')

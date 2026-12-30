@@ -427,14 +427,16 @@ export class ZLinkEntrySpotActivation {
     onCallbackFailure?: (error: unknown) => void
   ): Promise<void> {
     throwIfAborted(signal);
-    const joined = this.serial.execute(async () => {
-      try {
-        await notifyEntryActorJoined(this.entrySpot, actor);
-      } catch (error) {
-        if (onCallbackFailure === undefined) throw error;
-        onCallbackFailure(error);
-      }
-    });
+    const joined = this.serial.executeLifecycleOperation(() =>
+      this.serial.execute(async () => {
+        try {
+          await notifyEntryActorJoined(this.entrySpot, actor);
+        } catch (error) {
+          if (onCallbackFailure === undefined) throw error;
+          onCallbackFailure(error);
+        }
+      })
+    );
     // The Entry Spot and its Actor have separate gates. Put the same callback
     // ahead of the Actor's next dispatch and teardown without taking its gate
     // from the Join that is still running.
@@ -535,7 +537,7 @@ export class ZLinkEntrySpotActivation {
     _membershipEpoch?: bigint
   ): Promise<void> {
     throwIfAborted(signal);
-    return this.serial.execute(() => this.entrySpot.onLeaveActor(actor));
+    return this.serial.executeDeparture(() => this.entrySpot.onLeaveActor(actor));
   }
 
   notifyDisconnectActor(actor: ZLinkActor, signal?: AbortSignal): Promise<void> {

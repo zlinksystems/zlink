@@ -7,6 +7,7 @@
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
+#include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/route_mesh_runtime_options_service.hpp"
 #include "runtime/mesh/route_mesh_runtime_service.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
@@ -21,12 +22,11 @@ namespace zlink::framework::detail
 {
 
 void app_state_t::framework_assembly_t::bind_mesh_callbacks (
-  const mesh_assembly_t &assembly,
+  runtime::mesh_node_host_service_t *mesh_node_service,
   const mesh_nodes_t &mesh_nodes,
   const registrations_t &callback_registrations,
   weak_mesh_nodes_t &weak_mesh_nodes)
 {
-    const auto &application_mesh_name = assembly.application_mesh_name;
     for (const auto &mesh : mesh_nodes) {
         mesh->configure_operation_owner_resolver (
           [weak_mesh_nodes] (runtime::foundation::call_id_t operation, std::uint64_t reply_route_id)
@@ -38,37 +38,34 @@ void app_state_t::framework_assembly_t::bind_mesh_callbacks (
               return std::nullopt;
           });
     }
-    if (!mesh_nodes.empty ()) {
-        const auto application_mesh_it =
-          std::find_if (mesh_nodes.begin (), mesh_nodes.end (), [&] (const auto &mesh) {
-              return mesh->mesh_name () == application_mesh_name;
-          });
-        const auto application_mesh =
-          application_mesh_it != mesh_nodes.end () ? *application_mesh_it : mesh_nodes.front ();
+    if (mesh_node_service && !mesh_nodes.empty ()) {
         for (const auto &registration : callback_registrations) {
+            const auto mesh = mesh_node_service->find_mesh_node (registration->mesh_name);
+            if (!mesh)
+                continue;
             detail::spot_node_runtime_t spot_runtime (registration->spot_state);
             spot_runtime.on_actor_message_follow (
-              [weak_application_mesh = std::weak_ptr (application_mesh)] (
+              [weak_mesh = std::weak_ptr (mesh)] (
                 const actor_ref_t &actor, const runtime::messaging::envelope_header_t &header,
                 const zlink::message_t &payload, std::chrono::milliseconds timeout,
                 const zlink::routing_id_t &source_node,
                 const runtime::protocol::actor_route_fence_t &stale_route, std::uint8_t hop_count,
                 const runtime::protocol::wire_operation_id_t &operation,
                 std::uint64_t reply_route_id) -> task_t<std::optional<zlink::message_t>> {
-                  const auto application_mesh = detail::lock_runtime_owner (weak_application_mesh);
-                  co_return co_await application_mesh->relay_application_actor (
+                  const auto target_mesh = detail::lock_runtime_owner (weak_mesh);
+                  co_return co_await target_mesh->relay_application_actor (
                     actor, header, payload, timeout, source_node, stale_route, hop_count, operation,
                     reply_route_id);
               });
             spot_runtime.on_actor_handoff_terminal (
-              [weak_application_mesh = std::weak_ptr (application_mesh)] (
+              [weak_mesh = std::weak_ptr (mesh)] (
                 const zlink::routing_id_t &source_node,
                 const zlink::routing_id_t &source_owner_node,
                 const runtime::protocol::wire_operation_id_t &operation,
                 std::uint64_t reply_route_id,
                 const runtime::protocol::actor_route_fence_t &source_fence,
                 const result_t<zlink::message_t> &terminal) -> task_t<bool> {
-                  const auto application_mesh = detail::lock_runtime_owner (weak_application_mesh);
+                  const auto target_mesh = detail::lock_runtime_owner (weak_mesh);
                   runtime::messaging::client_call_codec_t codec;
                   auto header = codec.create_envelope (runtime::messaging::message_kind_t::command,
                                                        "node", "__zlink.actorHandoffTerminal",
@@ -78,19 +75,19 @@ void app_state_t::framework_assembly_t::bind_mesh_callbacks (
                     {source_owner_node, source_node,
                      detail::handoff_identity_t::request_t{operation, reply_route_id}, true},
                     source_fence, terminal);
-                  co_return co_await application_mesh->native_node ().send_to_node (
+                  co_return co_await target_mesh->native_node ().send_to_node (
                     source_node, std::move (parts).take_items ())
                     == zlink::submit_result_t::ok;
               });
             spot_runtime.on_actor_leave_notification (
-              [weak_application_mesh = std::weak_ptr (application_mesh)] (
+              [weak_mesh = std::weak_ptr (mesh)] (
                 const zlink::routing_id_t &target_node,
                 std::vector<zlink::message_t> parts) -> task_t<zlink::submit_result_t> {
-                  const auto application_mesh = detail::lock_runtime_owner (weak_application_mesh);
+                  const auto target_mesh = detail::lock_runtime_owner (weak_mesh);
                   if (parts.size () != 1)
                       co_return zlink::submit_result_t::invalid_argument;
                   const auto submitted =
-                    co_await application_mesh->native_node ().transport ().send_actor_left (
+                    co_await target_mesh->native_node ().transport ().send_actor_left (
                       target_node.to_bytes (), parts.front ().to_bytes ());
                   co_return submitted ? zlink::submit_result_t::ok
                                       : zlink::submit_result_t::not_connected;

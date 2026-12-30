@@ -58,12 +58,12 @@ function fixture({ sourceLeave = async () => {}, storeFailure = false } = {}) {
       defaultSpotRouterChannelId: () => 'game',
       defaultRouterChannelId: () => 'game'
     },
-    spotNodeRuntime: () => ({ primaryMeshNode: node })
+    spotNodeRuntime: () => ({ primaryMeshNode: node, resolveMeshNode: () => node })
   });
   const entryRuntime = new ZLinkEntryActorRuntimeService({
     actorManager: () => ({ getState: () => state }),
     spotManager: () => ({ actorIngressMembership: { resolveOwner: () => ({ nativeActorRef: actorRef, meshName: 'game', spotId: state.spotId }) } }),
-    spotNodeRuntime: () => ({ primaryMeshNode: node }),
+    spotNodeRuntime: () => ({ primaryMeshNode: node, resolveMeshNode: () => node }),
     streamBindingRuntime: { async refreshActor() {} },
     boundSessionRelay: {
       clearRemoteActorPacketTarget(actorId) {

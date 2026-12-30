@@ -221,7 +221,8 @@ for (const [changedVersion, departed] of [
       boundSessionRelay: {},
       spotNodeRuntime: () => ({
         entrySpotIdForMesh: () => undefined,
-        meshNode: () => ({ status: () => ({ routingId: 'target', lifecycleGeneration: 1n }) })
+        meshNode: () => ({ status: () => ({ routingId: 'target', lifecycleGeneration: 1n }) }),
+        resolveMeshNode: () => ({ status: () => ({ routingId: 'target', lifecycleGeneration: 1n }) })
       }),
       dispatchErrorReporter: () => undefined
     }).create(undefined);

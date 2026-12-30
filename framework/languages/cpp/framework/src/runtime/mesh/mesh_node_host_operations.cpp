@@ -72,7 +72,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         const auto identity = co_await _nodes.front ()->identity_async ();
         selected_mesh = identity.first;
     }
-    const auto source_node = co_await find_local_actor_node_async (operation.source_node_rid);
+    const auto source_node =
+      co_await find_local_actor_node_async (selected_mesh, operation.source_node_rid);
     if (!source_node)
         co_return result_t<actor_create_result_t>::failure (
           framework_error_kind_t::unavailable, "Actor creation source MeshNode is not available");
@@ -100,7 +101,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         return result_t<actor_create_result_t>::success (
           actor_create_existing_t{::zlink::framework::detail::actor_ref_access_t::make (
             current.allocation.target.node_rid, current.allocation.stable_type,
-            std::string (actor_id.value ()), current.object_generation)});
+            std::string (actor_id.value ()), current.object_generation,
+            current.allocation.target.mesh_name)});
     };
     // The terminal lookup below also serves submitted work, so it has no admission check of its own.
     _location_store->require_admission ();
@@ -111,8 +113,9 @@ mesh_node_host_service_t::create_actor (bool exclusive,
     const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
     if (terminal)
         co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
-          *terminal, snapshot ? snapshot->allocation.target.node_rid : node_rid_t{}, stable_type,
-          [this] (zlink::message_t raw) {
+          *terminal, snapshot ? snapshot->allocation.target.node_rid : node_rid_t{},
+          snapshot ? snapshot->allocation.target.mesh_name : mesh_name.value_or (std::string{}),
+          stable_type, [this] (zlink::message_t raw) {
               return message_t::from_raw (std::move (raw), _serializers);
           }));
     if (snapshot) {
@@ -360,8 +363,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         }
         if (const auto terminal = co_await _location_store->read_creation_terminal (operation))
             co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
-              *terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
-              [this] (zlink::message_t raw) {
+              *terminal, node_rid_t::from_string (target.rid.to_string ()), target.mesh_name,
+              stable_type, [this] (zlink::message_t raw) {
                   return message_t::from_raw (std::move (raw), _serializers);
               }));
         co_await detail::delay (_services->get_required<detail::delay_owner_t> (),

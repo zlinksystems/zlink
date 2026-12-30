@@ -172,7 +172,7 @@ for (const backend of ['InMemory', 'provider repository']) {
         sessionRid: 'client',
         bindingGeneration: 1n
       };
-      const actor = { context: { actorId } };
+      const actor = { context: { actorId, meshName: source.meshName } };
       const actorState =
         actorAuthority === undefined
           ? undefined
@@ -208,7 +208,7 @@ for (const backend of ['InMemory', 'provider repository']) {
       const transfer = new ZLinkActorTransferRuntime({
         authorityStore: () => store,
         currentOwner: () => source.owner,
-        primaryMeshNode: () => ({ status: meshStatus }),
+        requireMeshNode: () => ({ status: meshStatus }),
         spotManager: () => undefined,
         actorHandoff: {
           begin() {},

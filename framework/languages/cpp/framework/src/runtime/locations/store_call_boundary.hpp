@@ -3,6 +3,7 @@
 
 #include <zlink/framework/contracts/dispatch/task.hpp>
 
+#include "renewal_gate.hpp"
 #include <atomic>
 #include <memory>
 #include <optional>
@@ -22,10 +23,10 @@ template <typename Provider> class store_call_boundary_t
     store_call_boundary_t (std::shared_ptr<Provider> provider,
                            std::stop_token shutdown,
                            std::shared_ptr<std::atomic_bool> handed_off,
-                           std::stop_token renewal = {}) :
+                           std::shared_ptr<renewal_gate_t> renewal = {}) :
         _provider (std::move (provider)),
         _shutdown (shutdown),
-        _renewal (renewal),
+        _renewal (std::move (renewal)),
         _handed_off (std::move (handed_off))
     {
     }
@@ -33,20 +34,22 @@ template <typename Provider> class store_call_boundary_t
     store_call_boundary_t for_renewal () const
     {
         auto result = *this;
-        result._shutdown = _renewal;
+        result._is_renewal = true;
         return result;
     }
 
     template <typename T, typename Start> task_t<T> invoke (Start start)
     {
-        if (_shutdown.stop_requested ())
+        if (!_is_renewal && _shutdown.stop_requested ())
             return task_t<T> (expired<T> ());
         auto provider = _provider.lock ();
         if (!provider && _borrowed)
             provider = std::shared_ptr<Provider> (std::shared_ptr<Provider>{}, _borrowed);
         if (!provider)
             return task_t<T> (expired<T> ());
-        return invoke_owned<T> (std::move (provider), _shutdown, _handed_off, std::move (start));
+        const auto gate = _is_renewal ? _renewal : nullptr;
+        return invoke_owned<T> (std::move (provider), gate ? gate->cutoff () : _shutdown,
+                                _handed_off, std::move (start), gate);
     }
 
   private:
@@ -121,8 +124,13 @@ template <typename Provider> class store_call_boundary_t
     static task_t<T> invoke_owned (std::shared_ptr<Provider> provider,
                                    std::stop_token shutdown,
                                    std::shared_ptr<std::atomic_bool> handed_off,
-                                   Start start)
+                                   Start start,
+                                   std::shared_ptr<renewal_gate_t> gate)
     {
+        if (gate && !gate->admit ())
+            return task_t<T> (expired<T> ());
+        auto finish = [gate] (renewal_gate_t *) { gate->finish (); };
+        std::unique_ptr<renewal_gate_t, decltype (finish)> admission (gate.get (), finish);
         auto input = std::make_shared<Start> (std::move (start));
         auto call = std::make_shared<call_t<T>> ();
         auto observer = std::make_shared<observer_t<T>> (call);
@@ -133,12 +141,18 @@ template <typename Provider> class store_call_boundary_t
             const auto ambient = detail::enter_ambient_context ({}, false);
             auto pending = start_provider<T> (*provider, *input);
             detail::observe_task_terminal (
-              pending, [provider = std::move (provider), input = std::move (input),
-                        call = std::move (call)] (const result_t<T> &terminal) {
-                  if (call->phase.exchange (call_phase_t::terminal) != call_phase_t::submitted)
-                      return;
-                  if (auto result = call->result.lock ())
-                      result->complete (provider_terminal (terminal));
+              pending,
+              [provider = std::move (provider), input = std::move (input), call = std::move (call),
+               admission = std::move (admission)] (const result_t<T> &terminal) mutable {
+                  if (call->phase.exchange (call_phase_t::terminal) == call_phase_t::submitted) {
+                      if (auto result = call->result.lock ())
+                          result->complete (provider_terminal (terminal));
+                  }
+                  if (admission) {
+                      input.reset ();
+                      provider.reset ();
+                      admission.reset ();
+                  }
               });
         }
         return detail::task_result_access_t::from_application_state<T> (std::move (observer));
@@ -147,7 +161,8 @@ template <typename Provider> class store_call_boundary_t
     std::weak_ptr<Provider> _provider;
     Provider *_borrowed = nullptr;
     std::stop_token _shutdown;
-    std::stop_token _renewal;
+    std::shared_ptr<renewal_gate_t> _renewal;
+    bool _is_renewal = false;
     std::shared_ptr<std::atomic_bool> _handed_off;
 };
 

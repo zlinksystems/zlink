@@ -162,7 +162,7 @@ async function startTarget() {
     locationLifecycle: () => undefined,
     currentOwner: () => ({ ownerId: authority.ownerId, leaseGeneration: authority.ownerLeaseGeneration }),
     routeTransport: {},
-    primaryMeshNode: () => ({
+    requireMeshNode: () => ({
       status: () => ({ routingId: 'source', lifecycleGeneration: 2n })
     }),
     notifyEntrySpotActorLeft: async () => {},

@@ -22,7 +22,7 @@ internal sealed class ZLinkActorContext(
     internal ZLinkLocationOwnerToken? SourceOwnerToken => runtime.LocationLifecycle?.OwnerToken;
 
     internal ulong SourceNodeLifecycleGeneration(RoutingId nodeRid) =>
-        runtime.GetSpotNodeRuntime(nodeRid).Node.MeshStatus().LifecycleGeneration;
+        runtime.GetSpotNodeRuntime(MeshName, nodeRid).Node.MeshStatus().LifecycleGeneration;
 
     public string? SpotId => Volatile.Read(ref _spotId);
 
