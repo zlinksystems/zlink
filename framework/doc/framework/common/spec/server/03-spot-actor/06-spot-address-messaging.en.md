@@ -478,8 +478,8 @@ finished keeps its completion result, and the failure is recorded in the existin
 A target that loses `Reserve` does not select the current owner again or forward the first
 operation. That target preserves the original operation ID, payload, absolute deadline, reply
 correlation, and reply route and answers once with `Unavailable` and the failure code `spotMoving`. The source of a request
-treats this answer as a pre-admission stale route and reads the current authority again through the procedure in §9. First
-requests sent at once therefore run in turn on the Spot of the target that obtained creation authority. If the deadline has
+treats this answer as a pre-admission stale route and reads the current authority again through the procedure in §9. Once the
+target that obtained creation authority becomes `Ready`, that request runs on its Spot too. If the deadline has
 passed, the existing timeout terminal remains. For a one-way send
 whose source-local outbound admission has already completed, it records the failure in diagnostics. An Instance-intent call whose source
 resolver observes `Creating` follows the activation wait in
@@ -750,7 +750,8 @@ an owner-fence mismatch or a stale route error such as `SpotMoving`, the Framewo
 within the original deadline, preserving the same logical request and terminal entry. `Missing`
 starts cold activation; `Ready` sends to the current owner; `Creating` and `Closing` follow their
 respective target selection and waiting rules. Another pre-admission stale-route refusal repeats
-this procedure. There is no attempt limit: the original deadline bounds the procedure. On expiry,
+this procedure. [Location runtime §7.1](../05-location-relocation/01-location-runtime.en.md#instance-first-request-refusal) defines
+the wait before sending again to the same target for the same authority. There is no attempt limit: the original deadline bounds the procedure. On expiry,
 the request completes with `DeadlineExceeded` or the language's existing typed timeout result.
 When the target of a cold activation answers that this node can't create the Spot, the source excludes that host and picks
 again under [Location runtime §7.1](../05-location-relocation/01-location-runtime.en.md#instance-first-request-refusal).
@@ -816,7 +817,8 @@ item maps to one contract test.
   and runs the factory, and the first message of cold activation is
   always processed first among the messages that Spot handles.
 - When first requests that two sources send at once to a missing Instance Spot reach different targets, the factory runs only
-  once, and within the deadline both requests run once each on that Spot and succeed.
+  once. If the target that obtained creation authority becomes `Ready` within the deadline, both requests run once each on that
+  Spot, and both succeed when the handler replies normally.
 - Over one connection, send one-way messages A and B to the same `Ready` Spot and then C to another Spot,
   and hold the Store read for A. With no close or relocation and with room to accept messages, C runs
   meanwhile and B doesn't start. If the read for A succeeds in time, the handlers of A and B start in that

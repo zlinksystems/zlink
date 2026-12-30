@@ -52,7 +52,7 @@ Remote node가 보낸 Framework 실패의 failure code([service wire `.proto`](.
 필드가 없다) 하나는 `ErrorKind` 하나를 정한다. Terminal result와 함께 온 code(`typedFrameworkFailure`)든,
 relocation 실패(command 53)처럼 code만 온 것이든 수신자는 command나 경로와 관계없이 아래 표로 분류한다.
 `ErrorKind`를 wire로 보낼 때 원인을 나타내는 failure code가 그 kind의 행에 있으면 그 code를 쓰고, 없으면
-대표 code를 쓴다. Instance intent가 있는 Spot request에서 application이 돌려준 실패는 failure code 없이 `ErrorKind`만 보낸다
+대표 code를 쓴다. Instance intent가 있는 Spot request에서 application이 돌려준 실패는 failure code 없이 channel envelope의 오류 reply로 보낸다
 ([Location runtime §7.1](../05-location-relocation/01-location-runtime.ko.md#instance-first-request-refusal)). Terminal result를 담는 reply에서 `ShuttingDown`은 `terminated`, `InvalidOperation`의 대표는
 `invalidState`로 failure code 없이 보내며, 그 조합은 생성된 validator의 `terminal-failure-integrity` 규칙을 따른다.
 `NotConfigured`는 wire 표현이 없어 `requestFailed`로 보낸다. Relocation 실패(command 53)처럼 terminal result 없이

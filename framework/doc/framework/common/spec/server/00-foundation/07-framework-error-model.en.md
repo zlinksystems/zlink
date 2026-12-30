@@ -55,8 +55,8 @@ Each failure code of a Framework failure a remote node sends (a `FrameworkErrorC
 result (`typedFrameworkFailure`) or alone, as in a relocation failure (command 53), the receiver classifies it
 with the table below, regardless of the command or path it arrived on. To send an `ErrorKind` on the
 wire, use the failure code in that kind's row that names the cause; if there is none, use the
-representative code. For a Spot request with Instance intent, a failure the application returned is sent with only its
-`ErrorKind` and no failure code ([Location runtime §7.1](../05-location-relocation/01-location-runtime.en.md#instance-first-request-refusal)).
+representative code. For a Spot request with Instance intent, a failure the application returned is sent as a
+channel-envelope error reply with no failure code ([Location runtime §7.1](../05-location-relocation/01-location-runtime.en.md#instance-first-request-refusal)).
 In a reply that carries a terminal result, `ShuttingDown` is sent as `terminated` and
 the representative of `InvalidOperation` as `invalidState`, both with no failure code, and the combination
 follows the generated validator's `terminal-failure-integrity` rule. `NotConfigured` has no wire form and is sent as `requestFailed`.

@@ -410,8 +410,7 @@ target에서 같은 Spot의 유효한 activation이 진행 중일 때 도착한 
 `Reserve`에서 진 target은 current owner를 다시 선택하거나 최초 operation을 전달하지 않는다.
 그 target이 원래 operation ID, payload, absolute deadline, reply correlation과 reply route를
 보존해 `Unavailable`과 failure code `spotMoving`으로 한 번 답한다. Request의 source는 이 답을 admission 전 stale route로
-보고 §9의 절차로 현재 authority를 다시 읽는다. 그래서 동시에 보낸 최초 request는 생성 권한을 얻은 target의 Spot에서
-차례로 실행된다. Deadline이 끝났으면 기존 timeout terminal을 유지한다. 이미 source-local outbound admission이 끝난 one-way send에는
+보고 §9의 절차로 현재 authority를 다시 읽는다. 생성 권한을 얻은 target이 `Ready`가 되면 그 request도 그 Spot에서 실행된다. Deadline이 끝났으면 기존 timeout terminal을 유지한다. 이미 source-local outbound admission이 끝난 one-way send에는
 실패를 diagnostics에 기록한다.
 `Creating` authority를 source resolver가 본 Instance-intent call은
 [Object lifecycle §3](09-object-lifecycle.ko.md#3-없는-객체를-언제-만드는가)의 activation 대기를 따른다. 기존 authority가 User Spot이거나 builder에 명시한 stable type과 다르면
@@ -629,7 +628,8 @@ Instance intent가 있는 Spot direct request가 target queue admission 전에 o
 `SpotMoving` 같은 stale route 오류로 거부되면, Framework는 같은 logical request와 terminal entry를
 유지하고 원래 deadline 안에서 authority를 다시 조회한다. `Missing`이면 cold activation하고,
 `Ready`이면 현재 owner로 보내며, `Creating`·`Closing`이면 각 상태의 대상 선택·대기 규칙을 따른다.
-다시 admission 전 stale route로 거부되면 같은 절차를 반복한다. 횟수 상한은 두지 않으며 원래
+다시 admission 전 stale route로 거부되면 같은 절차를 반복한다. 같은 authority와 같은 target으로 다시 보내기 전의 기다림은
+[Location runtime §7.1](../05-location-relocation/01-location-runtime.ko.md#instance-first-request-refusal)이 정한다. 횟수 상한은 두지 않으며 원래
 deadline이 지나면 `DeadlineExceeded` 또는 해당 언어의 기존 timeout typed 결과로 완료한다.
 Cold activation의 target이 이 node에는 만들 수 없다고 답했으면
 [Location runtime §7.1](../05-location-relocation/01-location-runtime.ko.md#instance-first-request-refusal)에 따라 그 host를
@@ -680,8 +680,9 @@ Instance intent·`InMesh`, `SpotRef`, command 47·20·48의 wire tail, 반환값
   target에 제출한다.
 - 생성 권한을 얻은 target만 자신을 owner로 기록하고 factory를 실행하며, 그 Spot이 처리하는
   message 중 cold activation의 최초 message가 항상 먼저 처리된다.
-- 없는 Instance Spot에 두 source가 동시에 보낸 최초 request가 서로 다른 target에 도착해도 factory는 한 번만 실행되고,
-  deadline 안에서 두 request가 모두 그 Spot에서 한 번씩 실행되어 성공한다.
+- 없는 Instance Spot에 두 source가 동시에 보낸 최초 request가 서로 다른 target에 도착해도 factory는 한 번만 실행된다. 생성
+  권한을 얻은 target이 deadline 안에 `Ready`가 되면 두 request가 그 Spot에서 한 번씩 실행되고, handler가 정상으로 답하면 둘 다
+  성공한다.
 - 한 연결로 one-way message A와 B를 같은 `Ready` Spot에, 이어서 C를 다른 Spot에 보내고 A를 위한 Store 읽기를 붙잡아 둔다.
   Close와 relocation이 없고 수용 여력이 있을 때, 그동안 C는 실행되고 B는 시작하지 않는다. A의 읽기가 시한 안에 성공하면
   A와 B의 handler가 차례로 시작한다. A의 읽기가 실패하거나 시한을 넘기면 B의 handler만 시작한다. B를 위한 읽기는 성공한다.
