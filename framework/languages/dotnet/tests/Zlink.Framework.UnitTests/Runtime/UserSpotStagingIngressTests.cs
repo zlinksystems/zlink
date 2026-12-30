@@ -1816,11 +1816,7 @@ public sealed class UserSpotStagingIngressTests
     [InlineData(true)]
     public async Task Selected_source_route_after_commit_runs_once_at_target(bool request)
     {
-        var roots = new SynchronizedRelocationStore();
-        await using var source = await StartRelocatableUserSpotHostAsync(
-            relocationStore: roots,
-            preserveState: true
-        );
+        await using var source = await StartRelocatableUserSpotHostAsync(preserveState: true);
         var spotRef = (
             await source
                 .Manager.Create(RelocatableUserSpotType)
@@ -1830,13 +1826,11 @@ public sealed class UserSpotStagingIngressTests
         var spotId = spotRef.SpotId;
         await using var target = await StartRelocatableUserSpotHostAsync(
             source.Store,
-            relocationStore: roots,
             separateStore: true,
             preserveState: true
         );
         await using var caller = await StartRelocatableUserSpotHostAsync(
             source.Store,
-            relocationStore: roots,
             clientOnly: true
         );
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
