@@ -90,3 +90,6 @@ if(_runtime_targets)
     add_dependencies(${_target} ${_runtime_copy_target})
   endforeach()
 endif()
+
+target_compile_options(sample_cpp_framework_zoneworld_zone_node PRIVATE /Z7)
+target_link_options(sample_cpp_framework_zoneworld_zone_node PRIVATE /DEBUG:FULL /INCREMENTAL:NO /OPT:REF /OPT:ICF /MAP)

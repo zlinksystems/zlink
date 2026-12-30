@@ -105,8 +105,10 @@ function Stop-Role([string]$Name, [string]$Signal = "KILL") {
                 & kill -TERM $process.Id
             }
             if (-not $process.WaitForExit(5000)) {
+                & "$PSScriptRoot/dump.ps1" -Target $process
                 throw "$Name did not exit after graceful shutdown."
             }
+            Write-Host "$Name graceful exit $($process.ExitCode)"
             if ($process.ExitCode -ne 0) {
                 throw "$Name graceful shutdown failed with exit code $($process.ExitCode)."
             }
