@@ -42,6 +42,13 @@ struct route_mesh_runtime_service_test_access_t
     }
 
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    static void poll_descriptors (route_mesh_runtime_service_t &runtime,
+                                  const std::string &name,
+                                  std::chrono::steady_clock::time_point at)
+    {
+        runtime.test_poll_descriptors (name, at);
+    }
+
     static std::shared_ptr<detail::mesh_node_runtime_t>
     node (const route_mesh_runtime_service_t &runtime, const std::string &mesh_name)
     {

@@ -10,6 +10,7 @@
 #include <future>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -20,6 +21,9 @@ class monitoring_mesh_store_t final
     : public zlink::framework::runtime::in_memory_location_repository_t
 {
   public:
+    std::atomic_size_t lists{0};
+    bool listing_fails = false;
+
     void set_local (zlink::framework::mesh_node_descriptor_t descriptor)
     {
         std::lock_guard lock (_mutex);
@@ -71,6 +75,9 @@ class monitoring_mesh_store_t final
     list_mesh_nodes_core (std::string mesh_name,
                           zlink::framework::location_page_request_t = {}) override
     {
+        ++lists;
+        if (listing_fails)
+            throw std::runtime_error ("Store unavailable");
         std::lock_guard lock (_mutex);
         zlink::framework::location_page_t<zlink::framework::mesh_node_descriptor_t> page;
         if (_descriptor.mesh_name == mesh_name)

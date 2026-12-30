@@ -24,6 +24,16 @@ namespace zlink::framework::detail
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__ ((visibility ("default")))
 #endif
+std::size_t &
+deadline_scheduler_t::retired_count () noexcept
+{
+    static std::size_t count = 0;
+    return count;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__ ((visibility ("default")))
+#endif
 deadline_scheduler_t &
 deadline_scheduler_t::instance ()
 {
