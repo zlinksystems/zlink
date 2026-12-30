@@ -456,7 +456,7 @@ TEST (RelocationTargetDelivery, SessionDisconnectFollowsActorToCommittedTarget)
     auto &gateway = provider.get_required<actor_gateway_runtime_t> ();
 
     ASSERT_TRUE (gateway.record_bound_session_route (
-      actor, session_owner, zlink::routing_id_t::from ("session"), 2, 1, 1, 7));
+      actor, session_owner, {}, zlink::routing_id_t::from ("session"), 2, 1, 1, 7));
     EXPECT_EQ (callbacks, 0);
     ASSERT_EQ (objects.reconcile_relocation_restore_authority (staged, committed, identity),
                sf::stateful_error_t::none);

@@ -51,7 +51,7 @@ class host_fixture_t
                     return websocket_session;
                 }}},
               1s,
-              nullptr,
+              {},
               {},
               listeners)
     {

@@ -483,7 +483,7 @@ void verify_durable_reply_relay_single_winner ()
       }));
     const auto client = zlink::routing_id_t::from ("client");
     assert (gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
-                                                client, 11, 13, 17, 19, 0, 0));
+                                                {}, client, 11, 13, 17, 19, 0, 0));
     auto session = gateway.actor_context (actor).bound_session ();
     auto first_push = session.send (std::string ("before-reply")).async ();
     assert (started.wait_for (2s) == std::future_status::ready);
@@ -717,7 +717,7 @@ void verify_durable_reply_relay_single_winner ()
                                                                "player", "other-player", 8);
     const auto other_client = zlink::routing_id_t::from ("other-client");
     assert (gateway.record_bound_session_route (other_actor,
-                                                zlink::routing_id_t::from ("session-owner"),
+                                                zlink::routing_id_t::from ("session-owner"), {},
                                                 other_client, 11, 13, 17, 23, 0, 0));
     for (const bool acknowledged : {false, true}) {
         stateful::raw_relocation_replay_coordinator_t batch (target, 1ms);
@@ -1257,7 +1257,7 @@ static void verify_unsent_reply_releases_expired_writer ()
       }));
     const auto client = zlink::routing_id_t::from ("client");
     assert (gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
-                                                client, 11, 13, 17, 19, 0, 0));
+                                                {}, client, 11, 13, 17, 19, 0, 0));
     auto session = gateway.actor_context (actor).bound_session ();
     auto turn = gateway.reserve_relocation_reply ("replay-player", 7, client, 19);
     assert (turn);

@@ -302,7 +302,7 @@ void run_wire_rejection (const json &scenario, wire_transport_t transport)
     rt::stream_host_service_t host (
       std::make_shared<rt::runtime_failure_collector_t> (), runtime, runtime.snapshots (),
       {{first_session, factory}, {second_session, factory}},
-      options.session_replacement_callback_timeout (), mesh, {}, listeners, jobs, capacity);
+      options.session_replacement_callback_timeout (), {mesh}, {}, listeners, jobs, capacity);
     host.bind_monitoring (monitoring);
     struct unblock_t
     {

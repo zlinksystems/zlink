@@ -312,7 +312,13 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
     const queue = new RuntimeEventQueue<ZLinkRouteMeshStatus>(capacity, signal);
     state.observers.add(queue);
     this.startPlacementObserver();
+    const unsubscribeMonitoring = this.options
+      .meshNode(meshName)
+      ?.onMonitoringStateChanged?.(() => {
+        this.publishCurrentStatus(meshName, state);
+      });
     queue.onClose(() => {
+      unsubscribeMonitoring?.();
       state.observers.delete(queue);
       this.stopPlacementObserverIfIdle();
     });

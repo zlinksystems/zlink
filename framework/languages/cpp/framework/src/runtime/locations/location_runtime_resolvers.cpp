@@ -29,30 +29,19 @@ bool actor_location_observer_t::accepts (const actor_location_t &row)
 store_location_resolvers_t::store_location_resolvers_t (
   location_repository_t &store,
   location_options_t options,
-  std::shared_ptr<actor_location_observer_t> actor_locations,
-  std::string actor_mesh_name) :
+  std::shared_ptr<actor_location_observer_t> actor_locations) :
     _owned_reader (std::make_unique<live_location_reader_t> (store, options)),
     _store (_owned_reader.get ()),
     _options (std::move (options)),
-    _actor_locations (std::move (actor_locations)),
-    _actor_mesh_name (std::move (actor_mesh_name))
+    _actor_locations (std::move (actor_locations))
 {
-}
-
-void store_location_resolvers_t::set_actor_mesh_name (std::string mesh_name)
-{
-    _lane.run ([&] { _actor_mesh_name = std::move (mesh_name); }).get ();
 }
 
 store_location_resolvers_t::store_location_resolvers_t (
   live_location_reader_t &store,
   location_options_t options,
-  std::shared_ptr<actor_location_observer_t> actor_locations,
-  std::string actor_mesh_name) :
-    _store (&store),
-    _options (std::move (options)),
-    _actor_locations (std::move (actor_locations)),
-    _actor_mesh_name (std::move (actor_mesh_name))
+  std::shared_ptr<actor_location_observer_t> actor_locations) :
+    _store (&store), _options (std::move (options)), _actor_locations (std::move (actor_locations))
 {
 }
 

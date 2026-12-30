@@ -513,7 +513,7 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
       });
 
     ASSERT_TRUE (actor_owner.record_bound_session_route (
-      actor, session_owner->status ().routing_id (),
+      actor, session_owner->status ().routing_id (), {},
       zlink::routing_id_t::from (connection.connection_id),
       session_owner->status ().lifecycle_generation (), actor_authority_generation,
       session_owner_lease_generation, binding.binding_generation));
@@ -546,7 +546,7 @@ TEST (FrameworkRelocationSealContract, failed_publication_keeps_owner_binding_an
     ASSERT_EQ (bound, stateful::stateful_error_t::none);
     actor_gateway_runtime_t gateway (std::make_shared<actor_gateway_state_t> ());
     ASSERT_TRUE (gateway.record_bound_session_route (
-      actor, owner->status ().routing_id (),
+      actor, owner->status ().routing_id (), {},
       zlink::routing_id_t::from (old_connection.connection_id), 1, 11, 17, 19));
     ASSERT_TRUE (gateway.record_session_relay_source (
       actor, zlink::routing_id_t::from (old_connection.connection_id), 19));
@@ -593,7 +593,7 @@ TEST (FrameworkRelocationSealContract, failed_publication_keeps_owner_binding_an
         return transition ? stateful::stateful_error_t::none : stateful::stateful_error_t::conflict;
     };
     ASSERT_TRUE (gateway.record_bound_session_route (
-      actor, owner->status ().routing_id (),
+      actor, owner->status ().routing_id (), {},
       zlink::routing_id_t::from (old_connection.connection_id), 1, 11, 17, 29));
     auto authoritative =
       owner->sessions ().bind_remote (next_connection, object, 1, 17, publish_current, 23);
@@ -610,7 +610,7 @@ TEST (FrameworkRelocationSealContract, failed_publication_keeps_owner_binding_an
                31u);
     EXPECT_EQ (bound_frames, 1);
     ASSERT_TRUE (gateway.record_bound_session_route (
-      actor, owner->status ().routing_id (),
+      actor, owner->status ().routing_id (), {},
       zlink::routing_id_t::from (next_connection.connection_id), 1, 11, 17, 45));
     authoritative =
       owner->sessions ().bind_remote (next_connection, object, 1, 17, publish_current, 37);

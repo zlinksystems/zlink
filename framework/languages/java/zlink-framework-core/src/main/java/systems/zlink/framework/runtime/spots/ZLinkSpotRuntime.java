@@ -5607,8 +5607,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         })
                 .handle(
                         (ignored, failure) -> {
-                            if (joined != null) joined.complete(null);
-                            if (failure != null) reportSpotLifecycleFailure(targetSpotId, failure);
+                            try {
+                                if (failure != null)
+                                    reportSpotLifecycleFailure(targetSpotId, failure);
+                            } finally {
+                                if (joined != null) joined.complete(null);
+                            }
                             if (joined == null)
                                 submitSourceLeaveAfterLocalMove(actor, sourceSurface, null);
                             return result;

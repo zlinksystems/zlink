@@ -77,8 +77,7 @@ void app_t::_apply_zlink_framework ()
       _state->services.contains (std::type_index (typeid (location_store_t)));
     detail::configure_app_store_repositories (_state.get ());
     const auto actor_location_observer = std::make_shared<runtime::actor_location_observer_t> ();
-    const auto actor_mesh_name = std::make_shared<std::string> ();
-    assembly.register_location_services (actor_location_observer, actor_mesh_name);
+    assembly.register_location_services (actor_location_observer);
     detail::bind_zlink_monitoring (_state->zlink, _state->monitoring);
     detail::bind_stream_serializers (_state->zlink, _state->serializers);
     auto &actor_gateway_runtime =
@@ -120,7 +119,6 @@ void app_t::_apply_zlink_framework ()
       application_mesh_registration != mesh_node_registrations.end ()
         ? (*application_mesh_registration)->mesh_name
         : std::string{};
-    *actor_mesh_name = application_mesh_name;
     const detail::app_state_t::framework_assembly_t::mesh_assembly_t mesh{
       actor_gateway_runtime,         location_runtime,     channel_runtime, mesh_node_registrations,
       application_mesh_registration, application_mesh_name};

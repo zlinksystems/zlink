@@ -388,7 +388,7 @@ try {
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (), runtime,
       runtime.snapshots (),
       {{"game", [&] (service_provider_t &) -> packet_stream_session_t & { return session; }}}, 1s,
-      nullptr, {}, statuses);
+      {}, {}, statuses);
     host.bind_monitoring (zlink::framework::test::runtime_failure_monitoring ());
     host.start (provider).result ().value ();
     const auto actual = statuses->find (listener_kind_t::stream, "game").value ().endpoint;

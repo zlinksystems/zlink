@@ -426,7 +426,7 @@ export class ZLinkBoundSessionService {
     expected: ZLinkSessionBindingIdentity,
     signal?: AbortSignal
   ): Promise<void> {
-    const route = await this.routes.routeForSessionBinding(
+    const route = await this.routes.routeForSessionClose(
       actorId,
       expected.sessionRid,
       expected.bindingGeneration

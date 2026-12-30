@@ -200,7 +200,7 @@ int session_disconnect_resolves_context_without_ingress_metadata (bool replay)
     node->actor_spot_ids.emplace ("player:context-player", spot->spot_id);
     node->actor_generations.emplace ("player:context-player", 1);
     (void) gateway.actor_context (actor);
-    if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
+    if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"), {},
                                              zlink::routing_id_t::from ("session"), 2, 1, 1, 7))
         return 1;
     const auto body = zlink::message_t::from (rt::protocol::encode_session_disconnected (
