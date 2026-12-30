@@ -2,6 +2,7 @@
 
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/telemetry_observation.hpp"
 #include "../support/execution_cases.hpp"
 #include "../support/execution_actor_join_fixture.hpp"
 
@@ -380,12 +381,15 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
     auto authority = std::make_shared<stateful::public_authority_store_adapter_t> (*locations);
     auto source_state = make_state ("actor-cutover-source", false);
     auto target_state = make_state ("actor-cutover-target", true);
-    const auto relocation_failure = make_task_completion_source<std::exception_ptr> ();
+    auto join_diagnostics =
+      std::make_shared<test::telemetry_observations_t<message_flow_event_t>> ();
     if (unknown_at_teardown) {
-        source_state->spot_state->runtime_failures ()->bind_runtime_reporter (
-          [relocation_failure] (std::exception_ptr failure) {
-              relocation_failure->complete (
-                result_t<std::exception_ptr>::success (std::move (failure)));
+        dispatch_options_access_t::set_observer_for_tests (
+          source_state->spot_state->dispatch,
+          [join_diagnostics] (const message_flow_event_t &event) {
+              if (event.packet_name == "JoinSpot"
+                  && event.outcome == message_flow_outcome_t::dropped)
+                  join_diagnostics->record (event);
           });
     }
     std::mutex delay_mutex;
@@ -1012,14 +1016,18 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
         bool backlog_retained = false;
         bool relocation_failure_recorded = false;
         if (unknown_at_teardown) {
-            const auto reported = relocation_failure->task ().result_for (join_timeout);
-            // Coroutine exception capture may copy the exception.
+            test::acknowledge_delivery (std::chrono::steady_clock::now () + join_timeout);
+            const auto events = join_diagnostics->snapshot ();
+            const auto operation = std::to_string (source_high) + ":" + std::to_string (source_low);
             const auto diagnostic =
-              reported && *reported ? detail::framework_error (reported->value ()) : nullptr;
-            const auto *join_error = joined_result.error ();
+              events.size () == 1 ? detail::framework_error (events.front ().exception) : nullptr;
             relocation_failure_recorded =
-              diagnostic && join_error && diagnostic->kind () == join_error->kind ()
-              && std::string_view (diagnostic->what ()) == join_error->what ();
+              diagnostic && diagnostic->kind () == framework_error_kind_t::unavailable
+              && events.front ().reason == message_flow_reason_t::shutdown
+              && events.front ().actor_id == "actor-cutover-probe"
+              && events.front ().correlation_id == operation
+              && actor_cutover_probe_t::source_completions.load () == 0
+              && actor_cutover_probe_t::failed_completions.load () == captured_completions;
             const auto backlog = source_transfers->take_backlog (actor_key);
             backlog_retained =
               backlog_staged && std::ranges::any_of (backlog, [&] (const auto &packet) {
