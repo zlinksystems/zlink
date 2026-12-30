@@ -23,7 +23,8 @@ namespace
 {
 using timer_clock_t = std::chrono::steady_clock;
 
-class periodic_deadline_t : public std::enable_shared_from_this<periodic_deadline_t>
+class periodic_deadline_t final : public periodic_wakeup_t::target_t,
+                                  public std::enable_shared_from_this<periodic_deadline_t>
 {
   public:
     periodic_deadline_t (const std::shared_ptr<timer_state_t> &timer,
@@ -34,14 +35,14 @@ class periodic_deadline_t : public std::enable_shared_from_this<periodic_deadlin
 
     void arm (timer_clock_t::time_point at)
     {
+        if (at == timer_clock_t::time_point::max ())
+            return;
         auto pending = std::make_shared<deadline_state_t> ();
         std::lock_guard lock (_mutex);
         if (_stopped)
             return;
-        deadline_scheduler_t::instance ().schedule (at, pending, [weak = weak_from_this (), at] {
-            if (const auto self = weak.lock ())
-                self->fire (at);
-        });
+        deadline_scheduler_t::instance ().schedule (at, pending,
+                                                    periodic_wakeup_t{weak_from_this (), at});
         _pending = std::move (pending);
     }
 
@@ -58,6 +59,28 @@ class periodic_deadline_t : public std::enable_shared_from_this<periodic_deadlin
     }
 
   private:
+    void submit (timer_clock_t::time_point at) noexcept override
+    {
+        try {
+            // Never acquire application admission on the process deadline worker.
+            // One owner turn accounts for all elapsed periods before rearming.
+            const auto timer = _timer.lock ();
+            if (!timer || timer->disposed)
+                return;
+            const auto context = timer->spot_context.lock ();
+            const auto owner = context ? context->state_lane_owner () : nullptr;
+            if (!owner)
+                return;
+            (void) owner->lane.try_post ([weak = weak_from_this (), at] {
+                if (const auto self = weak.lock ())
+                    self->fire (at);
+            });
+        }
+        catch (...) {
+            _failures->report (std::current_exception ());
+        }
+    }
+
     void fire (timer_clock_t::time_point at) noexcept
     {
         try {
@@ -71,8 +94,9 @@ class periodic_deadline_t : public std::enable_shared_from_this<periodic_deadlin
             const auto late = now - at;
             const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (late);
             const auto count = 1 + elapsed / timer->period;
-            arm (next (at, timer->period, count));
             timer_runtime_t::post_fire_count (context, timer, timer->serial_queue, count);
+            if (!timer->disposed)
+                arm (next (at, timer->period, count));
         }
         catch (...) {
             _failures->report (std::current_exception ());

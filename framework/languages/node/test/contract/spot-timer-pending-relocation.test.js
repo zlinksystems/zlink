@@ -562,7 +562,8 @@ test('Spot timer §4 shared deadline order', async () => {
       () => true,
       clock
     );
-  const last = add('last', 300);
+  const longPeriod = 2_147_483_648;
+  const last = add('last', longPeriod);
   const first = add('first', 100);
   const cancelled = add('cancelled', 200);
   const second = add('second', 100);
@@ -572,7 +573,7 @@ test('Spot timer §4 shared deadline order', async () => {
   await settle();
   assert.deepEqual(deliveries, ['first', 'second']);
   await Promise.all([first.cancel(), second.cancel()]);
-  clock.advance(200);
+  clock.advance(longPeriod - 100);
   clock.fireNext();
   await settle();
   assert.deepEqual(deliveries, ['first', 'second', 'last']);

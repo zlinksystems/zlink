@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#if defined(__linux__)
+#include "../support/linux_thread_counts.hpp"
+#endif
 #include "manual_deadlines.hpp"
 #include "manual_internal_scheduler.hpp"
 #include "runtime/spots/spot_runtime.hpp"
@@ -329,11 +332,19 @@ TEST_F (SpotTimerGeneration, SharedSchedulerSection4)
     const auto before = deadlines.scheduled_count ();
     auto first = context.add_timer<old_handler_t> ("first", 12h);
     ASSERT_EQ (deadlines.scheduled_count (), before + 1);
+#if defined(__linux__)
+    const auto one = fw::test::thread_counts ();
+#endif
     for (int round = 0; round < 3; ++round) {
         std::vector<fw::timer_t> timers;
         for (int i = 0; i < 10000; ++i)
             timers.push_back (context.add_timer<old_handler_t> (std::to_string (i), 24h));
         ASSERT_EQ (deadlines.scheduled_count (), before + 1 + (round + 1) * 10000);
+#if defined(__linux__)
+        const auto registered = fw::test::thread_counts ();
+        EXPECT_LE (registered.threads, one.threads);
+        EXPECT_LE (registered.contexts, one.contexts);
+#endif
         const auto weak = std::weak_ptr (state->timers.snapshot ().back ());
         for (auto &timer : timers)
             ASSERT_TRUE (timer.cancel ().result ());
@@ -355,6 +366,7 @@ TEST_F (SpotTimerGeneration, SharedSchedulerSection4Delivery)
     const auto first = access::find_pending (origin + 24h, clock::now () + 24h, before);
     ASSERT_TRUE (first);
     access::advance_to (first->at);
+    state->node->lane.run ([] {}).get ();
     EXPECT_EQ (spot->old_calls, 0);
     EXPECT_TRUE (access::find_pending (first->at + 24h, first->at + 24h, before + 1));
     this->scheduler.run_all ();
@@ -365,4 +377,84 @@ TEST_F (SpotTimerGeneration, SharedSchedulerSection4Delivery)
         callback ();
     this->scheduler.run_all ();
     EXPECT_EQ (spot->old_calls, 1);
+}
+
+TEST_F (SpotTimerGeneration, SharedSchedulerSection4Hosts)
+{
+    using access = fw::detail::deadline_scheduler_test_access_t;
+    using clock = std::chrono::steady_clock;
+    auto other = std::make_shared<fw::detail::spot_context_state_t> ();
+    other->channel_runtime = state->channel_runtime;
+    other->node =
+      fw::test::runtime_failure_fixture<fw::detail::spot_node_builder_state_t> ("other");
+    other->spot_instance = spot;
+    other->serial_queue = std::make_shared<fw::runtime::serial_execution_queue_t> (scheduler);
+    auto peer = fw::detail::spot_context_access_t::create (other);
+    auto blocked = context.add_timer<old_handler_t> ("first", 24h);
+    auto independent = peer.add_timer<new_handler_t> ("second", 25h);
+    std::promise<void> entered;
+    std::promise<void> resume;
+    const auto gate = resume.get_future ().share ();
+    ASSERT_TRUE (state->node->lane.try_post ([&entered, gate] {
+        entered.set_value ();
+        gate.wait ();
+    }));
+    entered.get_future ().wait ();
+    std::promise<void> request;
+    auto delivered = request.get_future ();
+    const auto at = clock::now () + 26h;
+    fw::detail::deadline_scheduler_t::instance ().schedule (
+      at, std::make_shared<fw::detail::deadline_state_t> (), [&request] { request.set_value (); });
+    auto advance = std::async (std::launch::async, [at] { access::advance_to (at); });
+    const auto ready = delivered.wait_for (5s);
+    const auto posted = scheduler.wait_for_pending_work (1, 5s);
+    if (posted)
+        scheduler.run_all ();
+    const auto other_calls = spot->new_calls;
+    resume.set_value ();
+    advance.get ();
+    EXPECT_EQ (ready, std::future_status::ready);
+    EXPECT_EQ (other_calls, 1);
+    ASSERT_TRUE (blocked.cancel ().result ());
+    ASSERT_TRUE (independent.cancel ().result ());
+}
+
+TEST_F (SpotTimerGeneration, SharedSchedulerSection4Order)
+{
+    using clock = std::chrono::steady_clock;
+    using access = fw::detail::deadline_scheduler_test_access_t;
+    std::vector<int> order;
+    spot->on_first_old_callback = [&] { order.push_back (spot->new_calls); };
+    auto later = context.add_timer<old_handler_t> ("later", 48h);
+    auto earlier = context.add_timer<new_handler_t> ("earlier", 24h);
+    access::advance_to (clock::now () + 49h);
+    state->node->lane.run ([] {}).get ();
+    scheduler.run_all ();
+    EXPECT_EQ (order, std::vector<int>{1});
+    ASSERT_TRUE (spot->new_tick);
+    EXPECT_EQ (spot->new_tick->scheduled_index, 1u);
+    ASSERT_TRUE (earlier.cancel ().result ());
+    ASSERT_TRUE (later.cancel ().result ());
+}
+
+TEST_F (SpotTimerGeneration, SharedSchedulerSection4Overrun)
+{
+    using clock = std::chrono::steady_clock;
+    using access = fw::detail::deadline_scheduler_test_access_t;
+    auto &deadlines = fw::detail::deadline_scheduler_t::instance ();
+    const auto before = deadlines.scheduled_count ();
+    auto timer = context.add_timer<new_handler_t> ("pulse", 24h);
+    for (int day = 1; day <= 3; ++day) {
+        access::advance_to (clock::now () + day * 24h);
+        state->node->lane.run ([] {}).get ();
+    }
+    EXPECT_EQ (spot->new_calls, 0);
+    scheduler.run_all ();
+    ASSERT_TRUE (spot->new_tick);
+    EXPECT_EQ (spot->new_tick->scheduled_index, 3u);
+    EXPECT_EQ (spot->new_tick->skipped_ticks, 2u);
+    ASSERT_TRUE (timer.cancel ().result ());
+    auto distant = context.add_timer<old_handler_t> ("distant", std::chrono::milliseconds::max ());
+    EXPECT_EQ (deadlines.scheduled_count (), before + 4);
+    ASSERT_TRUE (distant.cancel ().result ());
 }

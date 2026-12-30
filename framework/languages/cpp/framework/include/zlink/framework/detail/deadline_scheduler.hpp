@@ -20,7 +20,25 @@ namespace zlink::framework::detail
 struct deadline_state_t
 {
     std::atomic_bool cancelled{false};
-    bool retired_periodic = false; // Scheduler mutex.
+};
+
+// Only periodic registrations can be discarded under the scheduler lock:
+// their wakeups hold neither the application owner nor its callback.
+struct periodic_wakeup_t
+{
+    struct target_t
+    {
+        virtual ~target_t () = default;
+        virtual void submit (std::chrono::steady_clock::time_point at) noexcept = 0;
+    };
+    std::weak_ptr<target_t> target;
+    std::chrono::steady_clock::time_point at;
+
+    void operator() () const noexcept
+    {
+        if (const auto owner = target.lock ())
+            owner->submit (at);
+    }
 };
 
 class deadline_scheduler_t
@@ -56,7 +74,6 @@ class deadline_scheduler_t
             std::lock_guard lock (_mutex);
             if (state->cancelled.exchange (true, std::memory_order_acq_rel))
                 return;
-            state->retired_periodic = true;
             if (++_retired >= 64 && _retired >= _deadlines.size () / 2) {
                 _deadlines.compact ();
                 _retired = 0;
@@ -74,6 +91,12 @@ class deadline_scheduler_t
         std::uint64_t sequence;
         std::shared_ptr<deadline_state_t> state;
         std::function<void ()> callback;
+
+        bool retired_periodic () const noexcept
+        {
+            return state->cancelled.load (std::memory_order_acquire)
+                   && callback.target<periodic_wakeup_t> () != nullptr;
+        }
     };
 
     struct later_deadline_t
@@ -101,6 +124,8 @@ class deadline_scheduler_t
         while (!stop.stop_requested ()) {
             while (!_deadlines.empty ()
                    && _deadlines.top ().state->cancelled.load (std::memory_order_acquire)) {
+                if (_deadlines.top ().retired_periodic ())
+                    --_retired;
                 _deadlines.pop ();
             }
             if (_deadlines.empty ()) {
@@ -122,6 +147,8 @@ class deadline_scheduler_t
         while (!_deadlines.empty () && _deadlines.top ().at <= now) {
             auto deadline = std::move (const_cast<deadline_t &> (_deadlines.top ()));
             _deadlines.pop ();
+            if (deadline.retired_periodic ())
+                --_retired;
             if (deadline.state->cancelled.exchange (true, std::memory_order_acq_rel))
                 continue;
             lock.unlock ();
@@ -137,12 +164,14 @@ class deadline_scheduler_t
     {
         void compact ()
         {
-            std::erase_if (c, [] (const auto &item) { return item.state->retired_periodic; });
+            std::erase_if (c, [] (const auto &item) { return item.retired_periodic (); });
             std::make_heap (c.begin (), c.end (), comp);
         }
     };
     deadline_queue_t _deadlines;
-    std::size_t _retired = 0;
+    // The process singleton owns the count under _mutex. The inline worker
+    // contract keeps the layout of the scheduler and its deadline tokens.
+    static inline std::size_t _retired = 0;
     std::uint64_t _next_sequence = 1;
     std::jthread _worker;
 };

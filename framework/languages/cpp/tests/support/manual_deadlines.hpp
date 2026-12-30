@@ -24,6 +24,8 @@ struct deadline_scheduler_test_access_t
             auto deadline = std::move (
               const_cast<deadline_scheduler_t::deadline_t &> (scheduler._deadlines.top ()));
             scheduler._deadlines.pop ();
+            if (deadline.retired_periodic ())
+                --scheduler._retired;
             if (!deadline.state->cancelled.exchange (true, std::memory_order_acq_rel))
                 callbacks.push_back (std::move (deadline.callback));
         }
