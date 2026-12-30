@@ -686,8 +686,8 @@ test(
         this.context
           .leaveActor(actor)
           .then(
-            () => detachedLeaveResult.resolve('left'),
-            () => detachedLeaveResult.resolve('failed')
+            () => detachedLeaveResult.resolve({ status: 'left' }),
+            (error) => detachedLeaveResult.resolve({ status: 'failed', error })
           );
         await commitReadEntered.promise;
         events.push('room:joined-end');
@@ -778,7 +778,10 @@ test(
       await normalizeWriteEntered.promise;
       releaseCommitRead.resolve();
       const outcome = await detachedLeaveResult.promise;
-      assert.equal(outcome, 'failed', `detached leave must fail: ${JSON.stringify(events)}`);
+      assert.equal(outcome.status, 'failed', `detached leave must fail: ${JSON.stringify(events)}`);
+      assert.ok(outcome.error instanceof framework.ZLinkFrameworkException);
+      assert.equal(outcome.error.kind, framework.ZLinkFrameworkErrorKind.Unavailable);
+      assert.match(outcome.error.message, /relocation has not finished/);
       releaseNormalizeWrite.resolve();
 
       assert.ok(

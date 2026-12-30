@@ -25,6 +25,8 @@ import systems.zlink.framework.actors.ZLinkActorRelocationAdapter;
 import systems.zlink.framework.actors.ZLinkRelocationCancellation;
 import systems.zlink.framework.channels.ZLinkRequestHandler;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
@@ -64,6 +66,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -97,7 +100,7 @@ final class SpotLeaveAfterTransferIntegrationTest {
     private static volatile boolean leaveDetachedInsideJoined;
     private static CompletableFuture<String> leaveInsideJoinedResult;
     private static CompletableFuture<String> leaveOutsideJoinedResult;
-    private static CompletableFuture<String> leaveDetachedInsideJoinedResult;
+    private static CompletableFuture<Throwable> leaveDetachedInsideJoinedResult;
     private static List<String> joinedLeaveTimeline;
     private static CompletableFuture<String> completionSpot;
     private static volatile boolean entryFails;
@@ -519,7 +522,8 @@ final class SpotLeaveAfterTransferIntegrationTest {
                                 normalizeEntered.get(WAIT_SECONDS, TimeUnit.SECONDS);
                                 releaseRead.complete(null);
                                 leaveDetachedInsideJoinedResult.get(WAIT_SECONDS, TimeUnit.SECONDS);
-                            } catch (Exception ignored) {
+                            } catch (Exception e) {
+                                throw new CompletionException(e);
                             } finally {
                                 releaseRead.complete(null);
                                 releaseNormalize.complete(null);
@@ -530,17 +534,25 @@ final class SpotLeaveAfterTransferIntegrationTest {
             runInRoom(
                     List.of(ROUTED),
                     (runtime, room) -> {
-                        assertEquals(
-                                "failed",
-                                leaveDetachedInsideJoinedResult.get(
-                                        WAIT_SECONDS, TimeUnit.SECONDS));
+                        driver.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                        assertTrue(normalizeEntered.isDone());
+                        var failure =
+                                leaveDetachedInsideJoinedResult.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                        var frameworkError =
+                                assertInstanceOf(ZLinkFrameworkException.class, failure);
+                        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, frameworkError.kind());
+                        assertTrue(
+                                frameworkError
+                                        .getMessage()
+                                        .contains("Actor relocation publication is incomplete"),
+                                frameworkError.getMessage());
                         assertEquals(ROOM, request(runtime, new Probe()));
                         assertEquals(List.of(), leaveCallbacks);
                     });
         } finally {
             releaseRead.complete(null);
             releaseNormalize.complete(null);
-            driver.join();
+            driver.handle((ignored, error) -> null).join();
         }
     }
 
@@ -911,8 +923,12 @@ final class SpotLeaveAfterTransferIntegrationTest {
                 context.leaveActor(actor)
                         .handle(
                                 (ignored, failure) -> {
-                                    leaveDetachedInsideJoinedResult.complete(
-                                            failure == null ? "left" : "failed");
+                                    Throwable cause =
+                                            failure instanceof CompletionException
+                                                            && failure.getCause() != null
+                                                    ? failure.getCause()
+                                                    : failure;
+                                    leaveDetachedInsideJoinedResult.complete(cause);
                                     return null;
                                 });
                 return store.routedReadEntered.copy().orTimeout(WAIT_SECONDS, TimeUnit.SECONDS);
