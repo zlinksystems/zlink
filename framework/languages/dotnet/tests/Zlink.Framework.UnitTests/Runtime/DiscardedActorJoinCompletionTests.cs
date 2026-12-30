@@ -445,10 +445,12 @@ public sealed class DiscardedActorJoinCompletionTests
     private sealed class JoinCommitGateStore(IZLinkLocationStore inner, string actorAuthorityKey)
         : IZLinkLocationStore
     {
-        private (Action OnApplied, Func<Task> WaitRelease)? _gate;
+        private sealed record CommitGate(Action OnApplied, Func<Task> WaitRelease);
+
+        private CommitGate? _gate;
 
         internal void HoldNextActorAuthorityCommit(Action onApplied, Func<Task> waitRelease) =>
-            Volatile.Write(ref _gate, (onApplied, waitRelease));
+            Volatile.Write(ref _gate, new CommitGate(onApplied, waitRelease));
 
         public ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,
