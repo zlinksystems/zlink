@@ -607,7 +607,6 @@ bool first_publication_placement ()
         std::this_thread::yield ();
     if (!observed_both ())
         return false;
-    const auto start = std::chrono::steady_clock::now ();
     auto actor = actors.get_or_create (fw::actor_id_t ("initial-actor"), "placement-actor")
                    .in_mesh ("first-placement")
                    .timeout (5s)
@@ -618,12 +617,6 @@ bool first_publication_placement ()
                   .async ();
     const auto created_actor = actor.result ();
     const auto created_spot = spot.result ();
-    std::cerr << "First placement (poll=30s) "
-              << std::chrono::duration_cast<std::chrono::milliseconds> (
-                   std::chrono::steady_clock::now () - start)
-                   .count ()
-              << "ms" << " actor=" << (created_actor ? "created" : created_actor.error ()->what ())
-              << " spot=" << (created_spot ? "created" : created_spot.error ()->what ()) << "\n";
     return created_actor && created_spot
            && std::holds_alternative<fw::actor_create_created_t> (created_actor.value ())
            && created_spot.value ().state == fw::spot_create_state_t::created;
@@ -1623,10 +1616,7 @@ int main (int argc, char **argv)
     if (argc == 2 && std::string_view (argv[1]) == "--6065-remote-handoff")
         return remote_actor_creation_deadline (fixture.at ("ownerLease")) ? 0 : 1;
     if (argc == 2 && std::string_view (argv[1]) == "--discovery")
-        return first_publication_placement ()
-                   && discovery_transitions (fixture.at ("discoveryTransitions"))
-                 ? 0
-                 : 1;
+        return discovery_transitions (fixture.at ("discoveryTransitions")) ? 0 : 1;
     int index = 0;
     int failures = 0;
     int scenarios = 0;

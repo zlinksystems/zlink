@@ -507,16 +507,30 @@ class ordered_coordinator_store_t final : public in_memory_location_repository_t
     }
 };
 
-void check_auto_connect_snapshot_order_and_late_completion (bool expire_first,
-                                                            bool fail_refresh = false)
+enum class first_publication_t
+{
+    refreshed,
+    refresh_failed,
+    timed_out
+};
+
+struct expected_reconcile_t
+{
+    std::vector<std::string> before_stop;
+    std::vector<std::string> after_stop;
+    unsigned reads;
+};
+
+void check_publication_cycle (first_publication_t publication, const expected_reconcile_t &expected)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::runtime;
     auto store = std::make_shared<ordered_coordinator_store_t> ();
-    store->fail_refresh = fail_refresh;
+    store->fail_refresh = publication == first_publication_t::refresh_failed;
     location_options_t options;
-    options.owner_lease_renew_timeout =
-      expire_first ? std::chrono::milliseconds (200) : std::chrono::milliseconds (2000);
+    options.owner_lease_renew_timeout = publication == first_publication_t::timed_out
+                                          ? std::chrono::milliseconds (200)
+                                          : std::chrono::milliseconds (2000);
     options.owner_lease_renew_interval = std::chrono::hours (1);
     options.owner_lease_ttl = std::chrono::hours (3);
     options.polling_interval = std::chrono::hours (1);
@@ -580,7 +594,7 @@ void check_auto_connect_snapshot_order_and_late_completion (bool expire_first,
     const auto request = runtime->peer_reconcile_requester ();
     request ({});
     const auto before_completion = store->observed ();
-    if (!expire_first)
+    if (publication != first_publication_t::timed_out)
         store->release (0);
     const auto second = store->entered[1].task ().result_for (std::chrono::seconds (5));
     const auto before_stop = store->observed ();
@@ -594,37 +608,42 @@ void check_auto_connect_snapshot_order_and_late_completion (bool expire_first,
     EXPECT_TRUE (first.has_value ());
     EXPECT_TRUE (second.has_value ());
     EXPECT_EQ ((std::vector<std::string>{"snapshot-1", "publish-1"}), before_completion);
-    std::vector<std::string> ordered{"snapshot-1", "publish-1"};
-    ordered.push_back ("snapshot-2");
-    if (!expire_first) {
-        ordered.push_back (fail_refresh ? "connect-peer-1" : "connect-peer-2");
-        ordered.push_back ("snapshot-3");
-    }
-    ordered.push_back ("publish-2");
-    EXPECT_EQ (ordered, before_stop);
+    EXPECT_EQ (expected.before_stop, before_stop);
     EXPECT_EQ (std::future_status::ready, stop_status);
-    EXPECT_EQ (expire_first ? 2u : 3u, store->reads.load ());
+    EXPECT_EQ (expected.reads, store->reads.load ());
     EXPECT_EQ (2u, store->publications.load ());
-    auto expected = before_stop;
-    if (!expire_first)
-        expected.push_back ("disconnect");
-    EXPECT_EQ (expected, store->observed ());
+    EXPECT_EQ (expected.after_stop, store->observed ());
     runtime->stop ();
 }
 
 TEST (ZLinkFrameworkLocationRuntime, AutoConnectOrdersSnapshotsAndIgnoresLateStoreCompletion)
 {
-    check_auto_connect_snapshot_order_and_late_completion (false);
+    check_publication_cycle (
+      first_publication_t::refreshed,
+      {.before_stop = {"snapshot-1", "publish-1", "snapshot-2", "connect-peer-2", "snapshot-3",
+                       "publish-2"},
+       .after_stop = {"snapshot-1", "publish-1", "snapshot-2", "connect-peer-2", "snapshot-3",
+                      "publish-2", "disconnect"},
+       .reads = 3u});
 }
 
-TEST (ZLinkFrameworkLocationRuntime, AutoConnectUsesCompleteSnapshot)
+TEST (ZLinkFrameworkLocationRuntime, AutoConnectKeepsFirstSnapshotWhenRefreshFails)
 {
-    check_auto_connect_snapshot_order_and_late_completion (false, true);
+    check_publication_cycle (
+      first_publication_t::refresh_failed,
+      {.before_stop = {"snapshot-1", "publish-1", "snapshot-2", "connect-peer-1", "snapshot-3",
+                       "publish-2"},
+       .after_stop = {"snapshot-1", "publish-1", "snapshot-2", "connect-peer-1", "snapshot-3",
+                      "publish-2", "disconnect"},
+       .reads = 3u});
 }
 
 TEST (ZLinkFrameworkLocationRuntime, AutoConnectPublicationTimeoutAllowsNextRenewal)
 {
-    check_auto_connect_snapshot_order_and_late_completion (true);
+    check_publication_cycle (first_publication_t::timed_out,
+                             {.before_stop = {"snapshot-1", "publish-1", "snapshot-2", "publish-2"},
+                              .after_stop = {"snapshot-1", "publish-1", "snapshot-2", "publish-2"},
+                              .reads = 2u});
 }
 
 TEST (ZLinkFrameworkLocationRuntime,
