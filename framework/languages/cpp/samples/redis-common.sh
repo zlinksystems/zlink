@@ -286,7 +286,7 @@ zlink_redis_wait_ready() {
 zlink_redis_start_scoped() {
   local scope="$1"
   local image="${2:-redis:7-alpine}"
-  local docker_timeout_seconds="${ZLINK_CONTAINER_SETUP_SECONDS}"
+  local -n docker_timeout_seconds=ZLINK_CONTAINER_SETUP_SECONDS
   local run_id="${3:-$$}"
   local range_size=$((zlink_cpp_sample_redis_port_max - zlink_cpp_sample_redis_port_min + 1))
   local start_offset=$(((BASHPID + RANDOM) % range_size))
