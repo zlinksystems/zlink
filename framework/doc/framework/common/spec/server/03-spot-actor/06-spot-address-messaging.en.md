@@ -411,8 +411,8 @@ performs resolve and activation in the following order.
     authority and active capacity. The target keeps the first message at the head of
     the local queue, publishes `Ready`, and then opens the queue. A subsequent message can't
     overtake the first message, and the source doesn't resend the same message
-    after readiness is confirmed. The handling of the same operation arriving again and of a `Reserve`
-    whose response isn't received is defined by
+    after readiness is confirmed. The handling of a first request the target couldn't start, of the same
+    operation arriving again, and of a `Reserve` whose response isn't received is defined by
     [Location runtime §7.1](../05-location-relocation/01-location-runtime.en.md#71-first-creating-an-instance-spot-on-the-node-that-received-the-message).
 
 ```mermaid
@@ -439,7 +439,7 @@ This diagram shows the normal flow of a request where the Location Store has
 no owner and the selected target obtains creation authority. If a Ready
 owner with a valid owner lease already exists, the factory isn't run — the request is put on the
 existing Spot queue. If another target acquired creation authority first, the current target does not create a Spot
-and completes the original operation with the `Unavailable` result in §4.2.
+and sends the answer in §4.2.
 
 ### 4.1.1 If the Target Process Terminates During Activation
 
@@ -477,8 +477,10 @@ finished keeps its completion result, and the failure is recorded in the existin
 
 A target that loses `Reserve` does not select the current owner again or forward the first
 operation. That target preserves the original operation ID, payload, absolute deadline, reply
-correlation, and reply route and produces one `Unavailable` terminal. For a request still within its original deadline it returns the error on the original reply
-route; if the deadline has passed, the existing timeout terminal remains. For a one-way send
+correlation, and reply route and answers once with `Unavailable` and the failure code `spotMoving`. The source of a request
+treats this answer as a pre-admission stale route and reads the current authority again through the procedure in §9. First
+requests sent at once therefore run in turn on the Spot of the target that obtained creation authority. If the deadline has
+passed, the existing timeout terminal remains. For a one-way send
 whose source-local outbound admission has already completed, it records the failure in diagnostics. An Instance-intent call whose source
 resolver observes `Creating` follows the activation wait in
 [Object lifecycle §3](09-object-lifecycle.en.md#3-when-to-build-a-missing-object). If the existing authority is a User Spot or
@@ -750,6 +752,8 @@ starts cold activation; `Ready` sends to the current owner; `Creating` and `Clos
 respective target selection and waiting rules. Another pre-admission stale-route refusal repeats
 this procedure. There is no attempt limit: the original deadline bounds the procedure. On expiry,
 the request completes with `DeadlineExceeded` or the language's existing typed timeout result.
+When the target of a cold activation answers that this node can't create the Spot, the source excludes that host and picks
+again under [Location runtime §7.1](../05-location-relocation/01-location-runtime.en.md#instance-first-request-refusal).
 Other failures complete with their corresponding typed result.
 
 This is a delivery procedure that follows current authority after a pre-admission stale-route
@@ -811,6 +815,8 @@ item maps to one contract test.
 - Only the target that obtained creation authority records itself as owner
   and runs the factory, and the first message of cold activation is
   always processed first among the messages that Spot handles.
+- When first requests that two sources send at once to a missing Instance Spot reach different targets, the factory runs only
+  once, and within the deadline both requests run once each on that Spot and succeed.
 - Over one connection, send one-way messages A and B to the same `Ready` Spot and then C to another Spot,
   and hold the Store read for A. With no close or relocation and with room to accept messages, C runs
   meanwhile and B doesn't start. If the read for A succeeds in time, the handlers of A and B start in that

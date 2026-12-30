@@ -52,7 +52,8 @@ Remote node가 보낸 Framework 실패의 failure code([service wire `.proto`](.
 필드가 없다) 하나는 `ErrorKind` 하나를 정한다. Terminal result와 함께 온 code(`typedFrameworkFailure`)든,
 relocation 실패(command 53)처럼 code만 온 것이든 수신자는 command나 경로와 관계없이 아래 표로 분류한다.
 `ErrorKind`를 wire로 보낼 때 원인을 나타내는 failure code가 그 kind의 행에 있으면 그 code를 쓰고, 없으면
-대표 code를 쓴다. Terminal result를 담는 reply에서 `ShuttingDown`은 `terminated`, `InvalidOperation`의 대표는
+대표 code를 쓴다. Instance intent가 있는 Spot request에서 application이 돌려준 실패는 failure code 없이 `ErrorKind`만 보낸다
+([Location runtime §7.1](../05-location-relocation/01-location-runtime.ko.md#instance-first-request-refusal)). Terminal result를 담는 reply에서 `ShuttingDown`은 `terminated`, `InvalidOperation`의 대표는
 `invalidState`로 failure code 없이 보내며, 그 조합은 생성된 validator의 `terminal-failure-integrity` 규칙을 따른다.
 `NotConfigured`는 wire 표현이 없어 `requestFailed`로 보낸다. Relocation 실패(command 53)처럼 terminal result 없이
 code만 담는 실패에서 `ShuttingDown`은 `routeNotConnected`로 보내고(받는 쪽에서 그 node를 이 operation에 쓸 수 없는
@@ -105,7 +106,8 @@ metric과 [message flow tracing §4](../06-observability/03-message-flow-tracing
 
 - 대상이나 handler가 없으면 `NotFound`다.
 - Route, connection 또는 current owner를 사용할 수 없으면 `Unavailable`이다. 최초 message의
-  `Reserve`에서 진 경우에도 선택된 receiver가 그 operation을 수락할 수 없으므로 `Unavailable`이다.
+  `Reserve`에서 진 receiver도 `Unavailable`로 답하며, request의 source는
+  [Spot 주소 메시징 §4.2](../03-spot-actor/06-spot-address-messaging.ko.md#42-여러-node가-동시에-첫-message를-받는-경우)에 따라 현재 owner를 다시 찾는다.
   Request가 연결 준비를 기다리는 경우와 그 결과는 [Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)가 정한다.
 - Reply를 deadline 안에 받지 못하면 `DeadlineExceeded`다.
 - Wire, payload 또는 reply type을 처리할 수 없으면 `ProtocolError`다.

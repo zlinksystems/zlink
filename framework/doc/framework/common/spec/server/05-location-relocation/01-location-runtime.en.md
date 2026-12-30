@@ -1638,7 +1638,30 @@ the one that succeeds runs the factory.
 **The first message isn't stored.** When the factory and initialization finish, the target records `Ready` with that
 message at the head of a queue that isn't open yet. It puts the messages that arrived meanwhile behind the first message
 in arrival order, and then opens the queue. Even if the first message's call ends early through cancellation or its
-deadline, no other message runs before `Ready`. The source doesn't resend the first message.
+deadline, no other message runs before `Ready`. The source doesn't resend the first message, except for a request that the target
+answered as not started in the table below.
+
+<a id="instance-first-request-refusal"></a>
+**A target that couldn't start the first request answers why, and the source resends it only when it certainly wasn't
+started.** Each request that joined the activation gets the same answer.
+
+| What the target confirmed | Answer | What the source does |
+|---|---|---|
+| This node can't create it: no room left, not `Serving`, the type isn't registered on this node, a different run generation, or the release of an invalid owner wasn't committed. | `Unavailable`, `routeNotConnected` | Excludes that host run generation and reads the authority again. If it is `Missing`, or `Ready` with an invalid owner lease, it sends to a remaining candidate. |
+| There is an authority record of an Instance Spot of the same type that isn't its own reservation, or it reserved and could no longer continue that reservation, and the handler wasn't started. | `Unavailable`, `spotMoving` | Excludes no candidate and reads the authority again through the procedure in [Spot address messaging §9](../03-spot-actor/06-spot-address-messaging.en.md#9-failure-and-observability). |
+| The factory, initialization, or handler failed. | Only the `ErrorKind` of that failure | Ends. |
+
+- `routeNotConnected` is used only when the target confirmed that the Store holds no reservation of this activation.
+- A resend keeps the operation ID, payload, original deadline, and reply correlation. With no candidate left, the call ends
+  with the last `Unavailable` it received. Once the deadline passes, it ends with the existing timeout result.
+- When the request certainly wasn't submitted to the connection, the source picks another candidate as in the first row. When
+  the answer didn't arrive, the connection ended, or the call was canceled, it doesn't resend, because the handler may already
+  have started.
+- A one-way send isn't resent. The result of a send that was already submitted doesn't change, and the failure is recorded in
+  the existing diagnostics.
+- **A failure the application returned is no reason to resend.** The answer in the third row carries no failure code even when
+  its `ErrorKind` is `Unavailable`. The source decides only by the failure codes of the first two rows, not by `ErrorKind`. The
+  same holds for an answer to a failed handler of a Spot that is already `Ready`.
 
 **The same operation arriving again during activation runs only once.** Until the queue opens or the
 activation ends in failure, the target keeps in memory the source node RID, the source's execution generation, and the
@@ -2791,6 +2814,11 @@ store record golden fixture. Each item maps to one test.
   object generation. Command 20's result is returned exactly once.
 - The `Creating` record and securing/using/returning space are each handled as one Store
   request, and the same space info isn't duplicated in Framework-internal bytes.
+- When a host with no room left or with closed admission receives the first request of an Instance Spot, another candidate runs
+  that request once and the call succeeds. With no candidate that can take it, the call ends with `Unavailable`.
+- When the factory, initialization, or handler throws an `Unavailable` Framework exception on the first request of an Instance
+  Spot, the call ends with `Unavailable` and no host runs that request again. The same holds when the connection ends before
+  the answer arrives.
 - During the initial creation of an Instance Spot, the source doesn't pre-create an owner, only
   one target runs the factory. The first message isn't written to the store and runs first in the new Spot (§7.1).
 - A message that arrives after the first request was cancelled or passed its deadline also doesn't run before `Ready` (§7.1).

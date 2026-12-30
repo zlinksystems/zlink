@@ -350,7 +350,7 @@ Terminal call은 별도 check와 send로 나누지 않고 다음 순서로 resol
 11. 이 예약에 성공한 target만 factory와 initialize를 실행한다. 같은 reservation의 `Commit`은 `Ready` authority와
     active capacity를 게시한다. Target은 최초 message를 local queue 선두에 둔 채 `Ready`를 게시한 뒤 queue를 연다.
     후속 message는 최초 message를 추월할 수 없으며, Source는 준비 완료 뒤 같은 message를 다시 보내지 않는다.
-    같은 operation이 다시 도착했을 때와 `Reserve`의 응답을 받지 못했을 때의 처리는
+    Target이 최초 request를 시작하지 못했을 때, 같은 operation이 다시 도착했을 때와 `Reserve`의 응답을 받지 못했을 때의 처리는
     [Location runtime §7.1](../05-location-relocation/01-location-runtime.ko.md#71-message를-받은-node에서-instance-spot을-처음-만든다)이 정한다.
 
 ```mermaid
@@ -376,7 +376,7 @@ sequenceDiagram
 이 다이어그램은 Location Store에 owner가 없고 선택된 target이 생성 권한을 얻은 request의 정상
 흐름을 보여준다. 이미 owner lease가 유효한 Ready owner가 있으면 factory를 실행하지 않고 기존 Spot
 queue에 request를 넣는다. 다른 target이 먼저 생성 권한을 얻었다면 현재 target은 Spot을 만들지 않고 §4.2의
-`Unavailable` 결과를 원래 operation에 확정한다.
+답을 보낸다.
 
 ### 4.1.1 Target process가 activation 도중 종료된 경우
 
@@ -409,8 +409,9 @@ target에서 같은 Spot의 유효한 activation이 진행 중일 때 도착한 
 
 `Reserve`에서 진 target은 current owner를 다시 선택하거나 최초 operation을 전달하지 않는다.
 그 target이 원래 operation ID, payload, absolute deadline, reply correlation과 reply route를
-보존해 `Unavailable` terminal을 한 번 만든다. Request가 원래 deadline 안에 있으면 원래 reply route로 오류를 반환하고, deadline이 끝났으면
-기존 timeout terminal을 유지한다. 이미 source-local outbound admission이 끝난 one-way send에는
+보존해 `Unavailable`과 failure code `spotMoving`으로 한 번 답한다. Request의 source는 이 답을 admission 전 stale route로
+보고 §9의 절차로 현재 authority를 다시 읽는다. 그래서 동시에 보낸 최초 request는 생성 권한을 얻은 target의 Spot에서
+차례로 실행된다. Deadline이 끝났으면 기존 timeout terminal을 유지한다. 이미 source-local outbound admission이 끝난 one-way send에는
 실패를 diagnostics에 기록한다.
 `Creating` authority를 source resolver가 본 Instance-intent call은
 [Object lifecycle §3](09-object-lifecycle.ko.md#3-없는-객체를-언제-만드는가)의 activation 대기를 따른다. 기존 authority가 User Spot이거나 builder에 명시한 stable type과 다르면
@@ -630,7 +631,9 @@ Instance intent가 있는 Spot direct request가 target queue admission 전에 o
 `Ready`이면 현재 owner로 보내며, `Creating`·`Closing`이면 각 상태의 대상 선택·대기 규칙을 따른다.
 다시 admission 전 stale route로 거부되면 같은 절차를 반복한다. 횟수 상한은 두지 않으며 원래
 deadline이 지나면 `DeadlineExceeded` 또는 해당 언어의 기존 timeout typed 결과로 완료한다.
-다른 실패는 해당 typed 결과로 완료한다.
+Cold activation의 target이 이 node에는 만들 수 없다고 답했으면
+[Location runtime §7.1](../05-location-relocation/01-location-runtime.ko.md#instance-first-request-refusal)에 따라 그 host를
+제외하고 다시 고른다. 다른 실패는 해당 typed 결과로 완료한다.
 
 이 절차는 admission 전 stale route에 대해 현재 authority를 따르는 전달 절차이며, 표의
 “Request가 실패했다” 이후 다른 owner로 우회하는 동작이 아니다. Binding operation 자체를
@@ -677,6 +680,8 @@ Instance intent·`InMesh`, `SpotRef`, command 47·20·48의 wire tail, 반환값
   target에 제출한다.
 - 생성 권한을 얻은 target만 자신을 owner로 기록하고 factory를 실행하며, 그 Spot이 처리하는
   message 중 cold activation의 최초 message가 항상 먼저 처리된다.
+- 없는 Instance Spot에 두 source가 동시에 보낸 최초 request가 서로 다른 target에 도착해도 factory는 한 번만 실행되고,
+  deadline 안에서 두 request가 모두 그 Spot에서 한 번씩 실행되어 성공한다.
 - 한 연결로 one-way message A와 B를 같은 `Ready` Spot에, 이어서 C를 다른 Spot에 보내고 A를 위한 Store 읽기를 붙잡아 둔다.
   Close와 relocation이 없고 수용 여력이 있을 때, 그동안 C는 실행되고 B는 시작하지 않는다. A의 읽기가 시한 안에 성공하면
   A와 B의 handler가 차례로 시작한다. A의 읽기가 실패하거나 시한을 넘기면 B의 handler만 시작한다. B를 위한 읽기는 성공한다.
