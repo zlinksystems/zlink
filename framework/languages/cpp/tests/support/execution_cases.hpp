@@ -30,6 +30,7 @@ bool verify_idle_timer_closes_before_executor_releases_last_node_reference ();
 
 bool verify_spot_close_waits_for_earlier_lifecycle_join ();
 bool verify_suspended_lifecycle_keeps_fifo_and_allows_application ();
+bool verify_lifecycle_resume_delivery ();
 bool verify_suspended_lifecycle_resumes_at_original_fifo_head ();
 bool verify_ready_lifecycle_continuation_pays_burst_debt ();
 bool verify_suspended_lifecycle_cancellation_releases_fifo ();
