@@ -996,6 +996,11 @@ export class ZLinkFrameworkRuntimeHost
         this.performMeshDrain(meshName, signal, stopStartingSignal),
       awaitSentRequests: (signal) =>
         awaitWithDrainSignal(this.requests.registry.sentRequests.answered(), signal),
+      drainUnscopedStreams: (signal, deadline) =>
+        this.streamRuntime?.notifyUnscopedServerDrain(signal, {
+          wallTime: deadline,
+          signal
+        }) ?? Promise.resolve(),
       shutdownResources: (meshName, signal) => this.performMeshShutdown(meshName, signal),
       cleanupHostResources: (signal) => this.cleanupOwnerForDrain(signal),
       forceStopResources: (meshName, reason, signal) =>
@@ -1536,20 +1541,9 @@ export class ZLinkFrameworkRuntimeHost
               // Seal application admission before the public status reports that the
               // host no longer accepts work. This prevents status polling from racing
               // with the coordinator's synchronous seal step.
-              const streams = this.streamRuntime;
-              const unscopedStreamDrain =
-                streams === undefined
-                  ? undefined
-                  : step('host.unscoped_stream_drain', () =>
-                      streams.notifyUnscopedServerDrain(shutdownSignal, {
-                        wallTime: deadline,
-                        signal: shutdownSignal
-                      })
-                    );
               drain = await step('host.route_mesh_drain', () =>
                 this.routeMeshCoordinator.shutdownHost(deadline, shutdownSignal)
               );
-              await unscopedStreamDrain;
               if (drain.kind === 'forceStopped') {
                 this.shutdownForced = true;
                 if (drain.error !== undefined) {

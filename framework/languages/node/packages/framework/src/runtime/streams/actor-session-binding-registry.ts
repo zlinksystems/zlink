@@ -160,6 +160,7 @@ export class ZLinkActorSessionBindingRegistry<
   readonly lane = new ZLinkStateLane();
   private readonly routes = new Map<string, ZLinkActorSessionRoute<TContext, TActor>>();
   private readonly closingAfterSealTimeoutContexts = new WeakSet<TContext>();
+  private readonly activeActorSlotsByContext = new WeakMap<TContext, Set<number>>();
   readonly nextActorSlots = new WeakMap<TContext, number>();
   private readonly sealWaiters = new Map<
     string,
@@ -311,6 +312,9 @@ export class ZLinkActorSessionBindingRegistry<
     }
 
     const bindingState = sameBinding ? previous : undefined;
+    if (bindingState !== undefined) {
+      this.untrackActiveActorSlot(bindingState.context, bindingState.actorSlot);
+    }
     this.routes.set(actor.actorId, {
       context,
       actor,
@@ -325,6 +329,27 @@ export class ZLinkActorSessionBindingRegistry<
       sessionRelocationResult: bindingState?.sessionRelocationResult,
       authorityFence: authorityFence ?? bindingState?.authorityFence
     });
+    this.trackActiveActorSlot(context, actorSlot);
+  }
+
+  private trackActiveActorSlot(context: TContext, actorSlot: number | undefined): void {
+    if (actorSlot === undefined) return;
+    let slots = this.activeActorSlotsByContext.get(context);
+    if (slots === undefined) {
+      slots = new Set<number>();
+      this.activeActorSlotsByContext.set(context, slots);
+    }
+    slots.add(actorSlot);
+  }
+
+  private untrackActiveActorSlot(context: TContext, actorSlot: number | undefined): void {
+    if (actorSlot === undefined) return;
+    const slots = this.activeActorSlotsByContext.get(context);
+    if (slots === undefined) return;
+    slots.delete(actorSlot);
+    if (slots.size === 0) {
+      this.activeActorSlotsByContext.delete(context);
+    }
   }
 
   private issueActorSlot(context: TContext): number {
@@ -447,13 +472,6 @@ export class ZLinkActorSessionBindingRegistry<
     return await this.lane.run(() => this.closingAfterSealTimeoutContexts.has(context));
   }
 
-  /** Selects the exact physical route even while closing after a seal timeout (§8.1). */
-  async routeForPhysicalDisconnect(
-    actorId: string
-  ): Promise<ZLinkActorSessionRoute<TContext, TActor> | undefined> {
-    return await this.lane.run(() => this.routes.get(actorId));
-  }
-
   /** Selects the exact binding for physical Session close after relocation failure (§8.1). */
   async routeForSessionClose(
     actorId: string,
@@ -478,12 +496,7 @@ export class ZLinkActorSessionBindingRegistry<
     const { submission } = await this.lane.run(() => {
       let current = header.actorSlot === undefined;
       if (!current && !this.closingAfterSealTimeoutContexts.has(context)) {
-        for (const route of this.routes.values()) {
-          if (route.context === context && route.actorSlot === header.actorSlot) {
-            current = true;
-            break;
-          }
-        }
+        current = this.activeActorSlotsByContext.get(context)?.has(header.actorSlot!) === true;
       }
       return {
         submission: submit(
@@ -591,6 +604,7 @@ export class ZLinkActorSessionBindingRegistry<
       return;
     }
     this.routes.delete(actorId);
+    this.untrackActiveActorSlot(route.context, route.actorSlot);
     context.unbindLocal(actorId, bindingToken);
     this.rejectSealWaiters(
       actorId,
