@@ -414,6 +414,9 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
           leaseExpiresAt: new Date(60_000)
         };
       },
+      async storeAggregateInventory() {
+        return Buffer.alloc(32);
+      },
       async compareExchangeAuthority(_key, _expectedVersion, mutation) {
         return {
           kind: 'stored',
