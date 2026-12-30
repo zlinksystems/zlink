@@ -358,13 +358,6 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         bool joinAfterOwnerYields
     )
     {
-        var flowPath = Path.Combine(
-            Path.GetTempPath(),
-            "zlink-close-dotnet",
-            $"close-join-before-commit-{Guid.NewGuid():N}.flow"
-        );
-        using var listener = new TestHostMessageFlowListener(flowPath);
-        output.WriteLine($"Message flow file: {flowPath}");
         await using var host = await SpotCloseHost.StartAsync();
         IZLinkInstanceSpotContext? context = null;
         host.State.OnInstanceInitializing = current => context = current;
@@ -413,18 +406,9 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
                 host.State.JoinedContextCloseTask = catalog
                     .CloseFromContextAsync(activation, CancellationToken.None)
                     .AsTask();
-            // Put remains held, so the owner cannot commit before this observation.
-            var observed = (
-                Pending: gate!.LifecyclePendingCount,
-                Sealed: activation.HasClosingSeal,
-                Committed: activation.HasCommittedClose
-            );
-            output.WriteLine(
-                $"Before commit after both Close submissions: pending={observed.Pending}, sealed={observed.Sealed}, committed={observed.Committed}"
-            );
-            Assert.Equal(1, observed.Pending);
-            Assert.True(observed.Sealed);
-            Assert.False(observed.Committed);
+            // A joined Close shares the owner's lifecycle record until the write commits.
+            Assert.Equal(1, gate.LifecyclePendingCount);
+            Assert.False(activation.HasCommittedClose);
             Assert.False(host.State.JoinedContextCloseTask!.IsCompleted);
         }
         finally

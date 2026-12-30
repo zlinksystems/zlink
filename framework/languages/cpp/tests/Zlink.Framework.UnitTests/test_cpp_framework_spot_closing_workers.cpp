@@ -32,45 +32,34 @@ using fw::test::spot_host_relocation::wait_budget;
 constexpr auto mesh_name = "closing-workers";
 constexpr auto stable_type = "worker-instance";
 
-TEST (SpotClosingWorkers, HostShutdownClosingSignal)
+TEST (SpotClosingWorkersSingle, HostShutdownClosingSignal)
 {
+    // Start Host shutdown without a scheduled timer so the test controls when
+    // the host requests cancellation independently of its steady deadline.
     auto owner = std::make_shared<fw::detail::spot_node_builder_state_t> ("closing");
-    auto spot = std::make_shared<fw::detail::spot_context_state_t> ();
-    spot->lane_owner = owner;
-    std::stop_source source;
-    const auto now = std::chrono::steady_clock::now ();
-    const fw::detail::spot_shutdown_deadline_t deadline{std::chrono::system_clock::now (), now,
-                                                        source.get_token ()};
-    EXPECT_EQ (source.get_token (), deadline.signal_at (now - 1ms));
-    owner->host_lifecycle = [deadline] {
-        fw::detail::host_lifecycle_snapshot_t snapshot;
-        snapshot.shutdown_deadline = deadline.wall_time;
-        snapshot.shutdown_at = deadline.monotonic_time;
-        snapshot.cleanup_cancellation = deadline.signal;
-        return snapshot;
-    };
+    std::stop_source host;
+    const auto wall = std::chrono::system_clock::now ();
+    ASSERT_TRUE (fw::detail::spot_node_runtime_t (owner).close_all_spots (
+      std::chrono::steady_clock::now (), wall, host));
+
     for (auto reason :
          {fw::spot_close_reason_t::explicit_close, fw::spot_close_reason_t::host_shutdown}) {
-        if (reason == fw::spot_close_reason_t::host_shutdown) {
-            owner->shutdown_closing_deadline = deadline;
-            owner->shutdown_closing_active.store (true);
-        }
-        bool invoked = false;
-        spot
-          ->invoke_spot_closing (
-            [&] (void *, const fw::spot_closing_context_t &context,
-                 std::stop_token signal) -> fw::task_t<void> {
-                invoked = true;
-                EXPECT_EQ (reason, context.reason);
-                EXPECT_EQ (deadline.wall_time, context.deadline);
-                EXPECT_TRUE (signal.stop_requested ());
-                EXPECT_FALSE (source.stop_requested ());
-                co_return;
-            },
-            spot.get (), fw::spot_closing_context_t{reason, {}}, source.get_token ())
+        auto spot = std::make_shared<fw::detail::spot_context_state_t> ();
+        spot->lane_owner = owner;
+        std::optional<std::stop_token> received;
+        auto on_closing = [&] (void *, const fw::spot_closing_context_t &context,
+                               std::stop_token signal) -> fw::task_t<void> {
+            EXPECT_EQ (reason, context.reason);
+            EXPECT_EQ (wall, context.deadline);
+            received = signal;
+            co_return;
+        };
+        spot->invoke_spot_closing (on_closing, spot.get (), {reason, wall}, host.get_token ())
           .result ()
           .value ();
-        EXPECT_TRUE (invoked);
+        ASSERT_TRUE (received.has_value ());
+        EXPECT_TRUE (received->stop_requested ());
+        EXPECT_FALSE (host.stop_requested ());
     }
 }
 

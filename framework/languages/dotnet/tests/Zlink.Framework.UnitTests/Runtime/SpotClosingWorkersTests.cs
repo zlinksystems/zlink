@@ -232,44 +232,33 @@ public sealed class SpotClosingWorkersTests
         }
     }
 
-    private sealed class ClosingClock : TimeProvider
-    {
-        private long _ticks;
-
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-
-        public override long GetTimestamp() => _ticks;
-
-        public void Advance(TimeSpan duration) => _ticks += duration.Ticks;
-    }
-
     [Fact]
-    public async Task Closing_signal_follows_the_Spot_model()
+    public async Task HostShutdown_supplies_the_closing_signal_at_callback_entry()
     {
-        var clock = new ClosingClock();
+        var clock = new ManualTimeProvider();
         using var host = new CancellationTokenSource();
-        var deadline = ZLinkSpotClosingDeadline.After(TimeSpan.FromSeconds(1), clock) with
+        var budget = TimeSpan.FromSeconds(1);
+        var deadline = ZLinkSpotClosingDeadline.After(budget, clock) with
         {
             HostSignal = host.Token,
         };
-        await deadline.RunAsync(
-            clock,
-            token =>
-            {
-                Assert.Equal(host.Token, token);
-                return ValueTask.CompletedTask;
-            }
+        var received = new List<CancellationToken>();
+        ValueTask OnClosing(CancellationToken signal)
+        {
+            received.Add(signal);
+            return ValueTask.CompletedTask;
+        }
+
+        await deadline.RunAsync(clock, OnClosing);
+        clock.Advance(budget);
+        await deadline.RunAsync(clock, OnClosing);
+
+        Assert.Collection(
+            received,
+            active => Assert.Equal(host.Token, active),
+            expired => Assert.True(expired.IsCancellationRequested)
         );
-        clock.Advance(TimeSpan.FromSeconds(1));
-        await deadline.RunAsync(
-            clock,
-            token =>
-            {
-                Assert.True(token.IsCancellationRequested);
-                Assert.False(host.IsCancellationRequested);
-                return ValueTask.CompletedTask;
-            }
-        );
+        Assert.False(host.IsCancellationRequested);
     }
 
     [Fact]
@@ -291,6 +280,7 @@ public sealed class SpotClosingWorkersTests
             using var worker = StartHeldWorker(probe.Contexts["mid-wait-spot"], io: true);
             await worker.WaitStartedAsync();
 
+            // Explicit Close must own the operation before Shutdown can join it.
             var framework = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
             var activation = Assert.Single(framework.GetSpotNodeRuntime(Mesh).Catalog.Spots);
             var closeTask = manager.CloseAsync(spot.Spot).AsTask();
