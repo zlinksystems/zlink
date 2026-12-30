@@ -7,22 +7,40 @@ permissions:
 jobs:
   test:
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          run-id: 52647914612
+          run-id: 52666881439
           github-token: ${{ github.token }}
-          name: framework-cpp-0.36.0-windows-x64
+          name: framework-cpp-check-windows-x64
           path: framework/languages/cpp/samples/.zlink/downloads
+      - run: ./scripts/tutorial/start-linux-docker.ps1
       - working-directory: framework/languages/cpp/samples
         run: |
+          if (!(Test-Path .zlink/downloads/zlink-framework-cpp-0.36.0-windows-x64.tar.gz)) { throw "archive" }
           cmake -P bootstrap.cmake
           if ($LASTEXITCODE) { throw 'bootstrap' }
           cmake --build build --config Release --target test_cpp_framework_process_executor --parallel 2
           if ($LASTEXITCODE) { throw 'build' }
           $env:PATH = "$PWD/.zlink/install/bin;$env:PATH"
           ctest --test-dir build -C Release -R '^test_cpp_framework_process_executor_' --no-tests=error --output-on-failure
+
+          if ($LASTEXITCODE) { throw 'C++ process lifetime' }
+          $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path "$env:GITHUB_WORKSPACE/sample-run").FullName
+          $failures = @()
+          foreach ($i in 1..10) {
+            Write-Host "ZoneWorld $i"
+            pwsh -NoProfile -File ./ZoneWorld/run_sample.ps1
+            if ($LASTEXITCODE) { $failures += $i }
+          }
+          if ($failures.Count) { throw "ZoneWorld $failures" }
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: ZoneWorld
+          retention-days: 2
+          path: sample-run
