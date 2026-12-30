@@ -6,17 +6,21 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class ObjectCreationOrderingContractTests
 {
+    private static ZLinkLocationRuntime CreateRuntime() =>
+        new(
+            new ZLinkLocationOptions
+            {
+                OwnerLeaseRenewInterval = TimeSpan.FromMilliseconds(20),
+                OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(2),
+                OwnerLeaseFencingMargin = TimeSpan.FromMilliseconds(40),
+            },
+            new ZLinkInMemoryLocationStore()
+        );
+
     [Fact]
     public async Task Local_discard_slots_order_next_creation_and_leave_zero_slots_after_many_ids()
     {
-        var store = new ZLinkInMemoryLocationStore();
-        var options = new ZLinkLocationOptions
-        {
-            OwnerLeaseRenewInterval = TimeSpan.FromMilliseconds(20),
-            OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(2),
-            OwnerLeaseFencingMargin = TimeSpan.FromMilliseconds(40),
-        };
-        await using var runtime = new ZLinkLocationRuntime(options, store);
+        await using var runtime = CreateRuntime();
 
         for (var i = 0; i < 64; i++)
         {
@@ -36,14 +40,7 @@ public sealed class ObjectCreationOrderingContractTests
     [Fact]
     public async Task Registered_discard_orders_recreation_until_local_detach_even_when_app_callback_blocks()
     {
-        var store = new ZLinkInMemoryLocationStore();
-        var options = new ZLinkLocationOptions
-        {
-            OwnerLeaseRenewInterval = TimeSpan.FromMilliseconds(20),
-            OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(2),
-            OwnerLeaseFencingMargin = TimeSpan.FromMilliseconds(40),
-        };
-        await using var runtime = new ZLinkLocationRuntime(options, store);
+        await using var runtime = CreateRuntime();
         var execution = new ZLinkActorRuntimeState("actor-ordered");
         var key = ZLinkAuthorityKeyCodec.EncodeActor(execution.ActorId);
 
@@ -87,14 +84,7 @@ public sealed class ObjectCreationOrderingContractTests
     [Fact]
     public async Task Registered_discard_completes_local_detach_slot_even_when_cleanup_fails()
     {
-        var store = new ZLinkInMemoryLocationStore();
-        var options = new ZLinkLocationOptions
-        {
-            OwnerLeaseRenewInterval = TimeSpan.FromMilliseconds(20),
-            OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(2),
-            OwnerLeaseFencingMargin = TimeSpan.FromMilliseconds(40),
-        };
-        var runtime = new ZLinkLocationRuntime(options, store);
+        var runtime = CreateRuntime();
         var execution = new ZLinkActorRuntimeState("actor-fail-detach");
         var key = ZLinkAuthorityKeyCodec.EncodeActor(execution.ActorId);
 
