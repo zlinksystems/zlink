@@ -519,7 +519,8 @@ test('accepted local Join releases its claim before completion resumes the calle
   assert.equal(state.hasPendingMembershipTransition, false);
 });
 
-test('accepted remote Join releases its claim before finalization yields the turn', async () => {
+test('accepted remote Join releases its claim before finalization yields the turn', async (t) => {
+  t.mock.method(performance, 'now', () => 1000);
   const events = [];
   let state;
   const {
@@ -546,7 +547,8 @@ test('accepted remote Join releases its claim before finalization yields the tur
   assert.equal(state.hasPendingMembershipTransition, false);
 });
 
-test('relayed Join cleanup releases its claim before queued work resumes', async () => {
+test('relayed Join cleanup releases its claim before queued work resumes', async (t) => {
+  t.mock.method(performance, 'now', () => 1000);
   const events = [];
   const serial = new ZLinkSpotSerialTurnExecutor(true, 'spot-a');
   const mailbox = new ZLinkActorSerialExecutor('alice', 'spot-a');
@@ -574,7 +576,8 @@ test('relayed Join cleanup releases its claim before queued work resumes', async
   assert.equal(state.hasPendingMembershipTransition, false);
 });
 
-test('unsettled Join releases its claim without notifying the source', async () => {
+test('unsettled Join releases its claim without notifying the source', async (t) => {
+  t.mock.method(performance, 'now', () => 1000);
   const events = [];
   const serial = new ZLinkSpotSerialTurnExecutor(true, 'spot-a');
   const mailbox = new ZLinkActorSerialExecutor('alice', 'spot-a');
@@ -614,7 +617,8 @@ test('unsettled Join releases its claim without notifying the source', async () 
   assert.equal(state.hasPendingMembershipTransition, false);
 });
 
-test('rejected Join releases its claim before queued work resumes', async () => {
+test('rejected Join releases its claim before queued work resumes', async (t) => {
+  t.mock.method(performance, 'now', () => 1000);
   const events = [];
   const serial = new ZLinkSpotSerialTurnExecutor(true, 'spot-a');
   let state;
