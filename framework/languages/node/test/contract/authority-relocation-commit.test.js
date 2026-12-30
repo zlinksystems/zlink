@@ -1134,6 +1134,7 @@ test('aborted relocation retry does not adopt later relocation normalized on sam
   const reservationA = {
     prepared: {
       fence: preparedA.prepared.fence,
+      plannedTargetAuthorityOwnerGenerations: preparedA.prepared.targetAuthorityOwnerGenerations,
       plan: {
         targetOwner: target.token,
         targetDescriptor: preparedA.targetDescriptor,

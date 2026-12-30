@@ -106,7 +106,6 @@ import {
 } from '../foundation/actor-join-recovery-codec';
 import { OPERATION_IDENTITY_BYTES } from '../foundation/operation-identity';
 import { projectRelocationAuthorityPayload } from '../locations/authority-payload-projection';
-import { preparedTargetAuthorityOwnerGenerations } from '../locations/location-store-repository';
 import { LOCATION_STORE_WRITE_CONCURRENCY } from '../locations/parallel-for-each';
 import {
   ServiceMaintenanceRuntime,
@@ -6761,14 +6760,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           readonly mutation: Extract<ZLinkAuthorityMutation, { kind: 'newOwner' }>;
         }
       | undefined;
-    const prepare = stage.offer.prepare as Partial<typeof stage.offer.prepare>;
-    const trackedStagingId =
-      prepare.relocation !== undefined
-        ? (() => {
-            const id = relocationStagingId(stage.offer.prepare);
-            return this.targetStages.get(id) === stage ? id : undefined;
-          })()
-        : undefined;
+    const stagingId = relocationStagingId(stage.offer.prepare);
     for (;;) {
       if (stage.phase === 'failed') return undefined;
       signal?.throwIfAborted();
@@ -6853,10 +6845,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         conflict = result?.kind === 'stale' || result?.kind === 'conflict';
       }
       const observed = await this.readAggregateForCommitRetry(publication, signal);
-      if (
-        (stage as LocalStage).phase === 'failed' ||
-        (trackedStagingId !== undefined && this.targetStages.get(trackedStagingId) !== stage)
-      ) {
+      if ((stage as LocalStage).phase === 'failed' || this.targetStages.get(stagingId) !== stage) {
         return undefined;
       }
       if (observed.kind === 'committed') {
@@ -6903,12 +6892,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     let committed = 0;
     const actor = 'actor' in prepared ? prepared.actor : undefined;
     const plannedOwnerGenerations =
-      'plannedTargetAuthorityOwnerGenerations' in prepared &&
-      prepared.plannedTargetAuthorityOwnerGenerations !== undefined
+      'plannedTargetAuthorityOwnerGenerations' in prepared
         ? prepared.plannedTargetAuthorityOwnerGenerations
-        : 'fence' in prepared
-          ? preparedTargetAuthorityOwnerGenerations(prepared.fence)
-          : undefined;
+        : undefined;
     const participants = 'actor' in prepared ? [prepared.actor] : prepared.plan.participants;
     for (const participant of participants) {
       let current: ZLinkAuthorityReadResult;

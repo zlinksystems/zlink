@@ -12,7 +12,6 @@ import type {
 import type { ZLinkObjectCreationStore } from '../locations/internal-store-contracts';
 import { compareInventoryAuthorityKeys } from '../locations/aggregate-inventory-store';
 import { selectRelocationRepresentativeAuthorityKey } from '../locations/authority-key-codec';
-import { preparedTargetAuthorityOwnerGenerations } from '../locations/location-store-repository';
 import type { ServiceRelocationEnvelope } from './service-relocation-runtime';
 
 export interface ServiceRelocationAggregateParticipantPlan {
@@ -80,7 +79,7 @@ export class ServiceRelocationAggregateCommitter {
     return {
       fence: result.fence,
       plan,
-      plannedTargetAuthorityOwnerGenerations: preparedTargetAuthorityOwnerGenerations(result)
+      plannedTargetAuthorityOwnerGenerations: result.targetAuthorityOwnerGenerations
     };
   }
 

@@ -1498,13 +1498,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           signal
         );
         if (reserved.kind === 'applied') {
-          const preparedResult: ZLinkAggregatePrepareResult = { kind: 'prepared', fence };
-          recordPreparedTargetAuthorityOwnerGenerations(
-            preparedResult,
-            fence,
-            targetAuthorityOwnerGenerations
-          );
-          return preparedResult;
+          return { kind: 'prepared', fence, targetAuthorityOwnerGenerations };
         }
 
         capacityConflict = true;
@@ -1557,7 +1551,30 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       if (!(await this.replaceRepresentativeAttempt(request, fence, inventory.entries, signal))) {
         return { kind: 'conflict' };
       }
-      return { kind: 'alreadyPrepared', fence };
+      const targetAuthorityOwnerGenerations = new Map<string, bigint>();
+      for (let index = 0; index < inventory.entries.length; index++) {
+        const entry = inventory.entries[index]!;
+        const current = await this.provider.read(authorityKey(entry.authorityKey), signal);
+        if (current.kind !== 'found') continue;
+        const authority = await this.decodeAuthorityRecord(
+          authorityKey(entry.authorityKey),
+          current.value,
+          signal
+        );
+        if (sameAggregateMarkerEntry(authority.aggregate, fence, index, entry)) {
+          targetAuthorityOwnerGenerations.set(
+            entry.authorityKey,
+            authority.aggregate!.targetAuthorityOwnerGeneration
+          );
+        }
+      }
+      return {
+        kind: 'alreadyPrepared',
+        fence,
+        ...(targetAuthorityOwnerGenerations.size === inventory.entries.length
+          ? { targetAuthorityOwnerGenerations }
+          : {})
+      };
     }
     if (record.state === 'committed') return { kind: 'stale' };
     if (record.state === 'aborted') return { kind: 'conflict' };
@@ -4926,26 +4943,6 @@ function decodeAggregateRecord(bytes: Uint8Array, fence: ZLinkAggregateFence): A
     throw new TypeError('Location Store aggregate record is not canonical.');
   }
   return record;
-}
-
-const preparedTargetAuthorityOwnerGenerationsByObject = new WeakMap<
-  object,
-  ReadonlyMap<string, bigint>
->();
-
-function recordPreparedTargetAuthorityOwnerGenerations(
-  result: object,
-  fence: ZLinkAggregateFence,
-  generations: ReadonlyMap<string, bigint>
-): void {
-  preparedTargetAuthorityOwnerGenerationsByObject.set(result, generations);
-  preparedTargetAuthorityOwnerGenerationsByObject.set(fence, generations);
-}
-
-export function preparedTargetAuthorityOwnerGenerations(
-  target: object
-): ReadonlyMap<string, bigint> | undefined {
-  return preparedTargetAuthorityOwnerGenerationsByObject.get(target);
 }
 
 function sameAggregateMarkerEntry(

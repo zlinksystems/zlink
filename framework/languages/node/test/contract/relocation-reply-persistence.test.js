@@ -166,7 +166,13 @@ test('source boundary snapshots replay request identities and excludes sends', a
   const stage = {
     phase: 'ready',
     cutoverReceived: true,
-    offer: { prepare: { target: {} } },
+    offer: {
+      prepare: {
+        relocation: { high: 1n, low: 2n },
+        targetAttemptGeneration: 1n,
+        target: {}
+      }
+    },
     boundaryRelay: [2, 0].map((index) => ({
       object: { kind: 'actor', actorId: 'actor' },
       frozenRecord: encodeServiceWireFrozenActorApplicationRecord({
@@ -221,6 +227,7 @@ test('source boundary snapshots replay request identities and excludes sends', a
       }
     })
   });
+  runtime.targetStages.set('1:2:1', stage);
   runtime.readAggregateForCommitRetry = async () => ({
     kind: 'committed',
     authorities: new Map([[key.value, authority]])

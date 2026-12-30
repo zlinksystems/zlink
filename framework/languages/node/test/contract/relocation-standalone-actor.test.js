@@ -525,41 +525,44 @@ async function standaloneActorFixture({
     );
     return {
       envelope: resolved.envelope,
-      commit: () =>
-        receiver.commitTargetReservation(
-          {
-            phase: 'ready',
-            boundaryRelay: [],
-            cutoverReceived: true,
-            offer: { prepare: request, reservation },
-            staging: {
-              envelope: resolved.envelope,
-              hidden: new Map([
-                [
-                  key.value,
-                  {
-                    actor: {},
-                    replayPackets: [
-                      {
-                        returnResponse: true,
-                        source: {
-                          ownerId: original.ownerId,
-                          ownerLeaseGeneration: original.ownerLeaseGeneration.toString(),
-                          nodeRid: source.nodeRid,
-                          nodeGeneration: source.nodeLifecycleGeneration.toString(),
-                          replyRouteId: '1'
-                        },
-                        messageFollowContext: { operationId: expectedOperationId }
-                      }
-                    ]
-                  }
-                ]
-              ]),
-              primaryAuthorityKey: key
-            }
-          },
-          reservation
-        )
+      commit: () => {
+        const stage = {
+          phase: 'ready',
+          boundaryRelay: [],
+          cutoverReceived: true,
+          offer: { prepare: request, reservation },
+          staging: {
+            envelope: resolved.envelope,
+            hidden: new Map([
+              [
+                key.value,
+                {
+                  actor: {},
+                  replayPackets: [
+                    {
+                      returnResponse: true,
+                      source: {
+                        ownerId: original.ownerId,
+                        ownerLeaseGeneration: original.ownerLeaseGeneration.toString(),
+                        nodeRid: source.nodeRid,
+                        nodeGeneration: source.nodeLifecycleGeneration.toString(),
+                        replyRouteId: '1'
+                      },
+                      messageFollowContext: { operationId: expectedOperationId }
+                    }
+                  ]
+                }
+              ]
+            ]),
+            primaryAuthorityKey: key
+          }
+        };
+        receiver.targetStages.set(
+          `${request.relocation.high}:${request.relocation.low}:${request.targetAttemptGeneration}`,
+          stage
+        );
+        return receiver.commitTargetReservation(stage, reservation);
+      }
     };
   }
   return {
