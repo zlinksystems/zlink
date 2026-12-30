@@ -847,6 +847,25 @@ TEST_F (ActorDestroyAcceptance, JoiningTurnReturnsAtAcceptanceAndCannotCreateAga
     expect_new_incarnation ();
 }
 
+TEST_F (ActorDestroyAcceptance, ExclusiveCreateReportsAlreadyExistsWhileClosing)
+{
+    authority->hold_closing = true;
+    const auto destroying = manager.destroy (*member);
+    ASSERT_TRUE (authority->closing_reached.reached ());
+
+    const auto exclusive = manager.create (fw::actor_id_t (member_id), member_type)
+                             .timeout (creation_limit)
+                             .async ()
+                             .result ();
+    ASSERT_FALSE (exclusive);
+    EXPECT_EQ (exclusive.error_kind (), fw::framework_error_kind_t::already_exists);
+
+    authority->closing_release.set ();
+    const auto destroyed_result = destroying.result_for (signal_limit);
+    ASSERT_TRUE (destroyed_result && *destroyed_result);
+    expect_destroyed ();
+}
+
 TEST_F (ActorDestroyAcceptance, FailedClosingEndsTheCallAndKeepsTheActor)
 {
     authority->fail_closing = true;

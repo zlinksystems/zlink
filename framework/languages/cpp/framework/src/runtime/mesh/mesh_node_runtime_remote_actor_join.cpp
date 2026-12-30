@@ -176,14 +176,14 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
     }
     spot_node_runtime_t spot (_state->spot_state);
     const auto source_spot_generation =
-      co_await spot.resolve_spot_generation (_node->status ().routing_id (), *s->source_spot);
+      co_await spot.resolve_spot_version (_node->status ().routing_id (), *s->source_spot);
     if (!source_spot_generation) {
         const auto failed = result_t<actor_join_reply_t>::failure (
           framework_error_kind_t::not_found, "source Spot generation is unavailable");
         co_return co_await fail_remote_actor_join (*s, failed,
                                                    "source Spot generation is unavailable");
     }
-    s->source_spot_generation = *source_spot_generation;
+    s->source_spot_generation = source_spot_generation->object_generation;
     const auto source = co_await _node->resolve_actor_async (s->actor);
     if (!source || source->authority_owner_generation == 0) {
         const auto failed = result_t<actor_join_reply_t>::failure (
@@ -422,7 +422,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
     const auto correlation = (s->completion_operation_id_low << 1) | 1ULL;
     spot_node_runtime_t spot (_state->spot_state);
     const auto source_spot_generation =
-      co_await spot.resolve_spot_generation (local.routing_id (), *s->source_spot);
+      co_await spot.resolve_spot_version (local.routing_id (), *s->source_spot);
     if (!source_spot_generation) {
         co_return co_await fail_remote_actor_join (
           *s,
@@ -430,7 +430,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
                                                  "source Spot generation is unavailable"),
           "source Spot generation is unavailable");
     }
-    s->source_spot_generation = *source_spot_generation;
+    s->source_spot_generation = source_spot_generation->object_generation;
     s->source_actor = *source;
     s->actor_authority_owner_generation = source->authority_owner_generation;
     s->transfer_id = canonical_actor_join_handoff_id (

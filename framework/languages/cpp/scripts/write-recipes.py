@@ -33,6 +33,7 @@ RELEASE_TAGS = ("framework-cpp/v", "framework/v")
 # Paths inside the archive, as regular expressions both CMake and Python read.
 CONNECTOR_FILES = (
     "include/zlink/(stream_|json|detail/json_profile/|framework/codecs/json_stream_)"
+    "|include/zlink/detail/(messagepack_profile|protobuf_message)[.]hpp$"
     "|lib/cmake/zlink_stream_connector_cpp/"
     "|(lib|bin)/(lib)?zlink_stream_connector[.]"
 )

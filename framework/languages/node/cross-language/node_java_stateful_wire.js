@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync, spawn, spawnSync } = require('node:child_process');
 
+const { setupContainer } = require('../../../../scripts/test-container.cjs');
 const repo = path.resolve(__dirname, '../../../..');
 const logs = process.env.ZLINK_NODE_WIRE_LOG_DIR ?? os.tmpdir();
 const runDir = fs.mkdtempSync(path.join(logs, 'node-java-stateful-'));
@@ -75,25 +76,21 @@ async function startEtcd(namespace) {
   assert.ok(image, 'scripts/etcd/etcd-version.json must define image');
   // Assign before docker run so cleanup also removes a container that failed to start.
   etcdContainer = `zlink-node-java-etcd-${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-  execFileSync(
-    'docker',
-    [
-      'run',
-      '-d',
-      '--name',
-      etcdContainer,
-      '-p',
-      '127.0.0.1::2379',
-      image,
-      'etcd',
-      '--data-dir=/tmp/etcd-data',
-      '--listen-client-urls=http://0.0.0.0:2379',
-      '--advertise-client-urls=http://127.0.0.1:2379',
-      '--max-txn-ops=4096',
-      '--max-request-bytes=16777216'
-    ],
-    { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'] }
-  );
+  await setupContainer([
+    'run',
+    '-d',
+    '--name',
+    etcdContainer,
+    '-p',
+    '127.0.0.1::2379',
+    image,
+    'etcd',
+    '--data-dir=/tmp/etcd-data',
+    '--listen-client-urls=http://0.0.0.0:2379',
+    '--advertise-client-urls=http://127.0.0.1:2379',
+    '--max-txn-ops=4096',
+    '--max-request-bytes=16777216'
+  ]);
   const mapped = execFileSync('docker', ['port', etcdContainer, '2379/tcp'], {
     encoding: 'utf8'
   })

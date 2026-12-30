@@ -2084,17 +2084,15 @@ internal abstract partial class ZLinkSpotActivation
     )
     {
         var acceptedOperation = operationAdmission.CaptureOperation();
-        return _serial.TryRunDetached(
-            "user-spot-actor-frames",
-            async ct =>
-            {
-                using (operationAdmission.Lease)
-                using (ZLinkFrameworkRuntime.EnterAcceptedOperation(acceptedOperation))
-                    await _dispatcher
-                        .DispatchActorFramesAsync(frames, _serial, ct)
-                        .ConfigureAwait(false);
-            }
-        );
+        Func<CancellationToken, ValueTask> dispatch = async ct =>
+        {
+            using (operationAdmission.Lease)
+            using (ZLinkFrameworkRuntime.EnterAcceptedOperation(acceptedOperation))
+                await _dispatcher
+                    .DispatchActorFramesAsync(frames, _serial, ct)
+                    .ConfigureAwait(false);
+        };
+        return _serial.TryRunActorIngress(_runtime, dispatch);
     }
 
     private async ValueTask DispatchSubscriptionsAsync(CancellationToken cancellationToken)

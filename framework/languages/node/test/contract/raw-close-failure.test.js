@@ -3,6 +3,7 @@ const { createPublisherRuntime } = require('./fixtures/publisher-runtime');
 'use strict';
 
 const assert = require('node:assert/strict');
+const deferred = require('./helpers/deferred.cjs');
 const test = require('node:test');
 const zlink = require('@zlink-systems/zlink');
 const {
@@ -566,7 +567,7 @@ test('raw runtime retains the same host after explicit close failure without reo
 test('execution state follows Host relocation section 14', async () => {
   const { ZLinkFrameworkExecutionState } = require('../../packages/framework/dist/runtime/execution');
   const events = [];
-  const child = Promise.withResolvers();
+  const child = deferred();
   const state = new ZLinkFrameworkExecutionState({
     async dispose() { events.push('context'); }
   });

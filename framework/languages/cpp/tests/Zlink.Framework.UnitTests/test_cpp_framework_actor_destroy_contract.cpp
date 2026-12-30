@@ -116,16 +116,17 @@ class actor_destroy_store_t final : public fw::location_store_t
                                       })
             ? hold_next_authority_put.exchange (authority_put_hold_t::none)
             : authority_put_hold_t::none;
+        const bool authority_delete =
+          authority && std::ranges::any_of (request.mutations, [&] (const auto &mutation) {
+              const auto *remove = std::get_if<fw::store_delete_t> (&mutation);
+              return remove && remove->key.value == authority->value;
+          });
         if (hold == authority_put_hold_t::before_write
             || hold == authority_put_hold_t::before_write_then_fail_after_write)
             co_await authority_put_gate.hold ();
         if (authority_put && reject_next_authority_put.exchange (false))
             co_return fw::store_write_corrupt_t{};
-        if (authority && !pass_authority_deletes
-            && std::ranges::any_of (request.mutations, [&] (const auto &mutation) {
-                   const auto *remove = std::get_if<fw::store_delete_t> (&mutation);
-                   return remove && remove->key.value == authority->value;
-               })) {
+        if (authority_delete && !pass_authority_deletes) {
             co_await authority_delete_gate.hold ();
             if (reject_delete)
                 co_return fw::store_write_corrupt_t{};
@@ -152,6 +153,8 @@ class actor_destroy_store_t final : public fw::location_store_t
             }
         }
         auto written = co_await inner->write (std::move (request));
+        if (authority_delete)
+            authority_delete_completed.complete (fw::result_t<void>::success ());
         if (hold == authority_put_hold_t::after_write
             || hold == authority_put_hold_t::after_write_then_fail)
             co_await authority_put_gate.hold ();
@@ -182,6 +185,7 @@ class actor_destroy_store_t final : public fw::location_store_t
     std::atomic<bool> reject_next_authority_put{false};
     std::atomic<bool> pass_authority_deletes{false};
     std::atomic<bool> reject_delete{false};
+    fw::task_completion_source_t<void> authority_delete_completed;
     locked_value_t<std::shared_ptr<const fw::location_owner_token_t>> republishing_owner;
     write_gate_t authority_put_gate;
     write_gate_t authority_delete_gate;
@@ -611,28 +615,19 @@ TEST_F (ActorDestroyContract, GetOrCreateWaitsForNewIncarnation)
     EXPECT_GT (new_actor->actor.object_generation (), actor ().object_generation ());
 }
 
-TEST_F (ActorDestroyContract, ExclusiveCreateWaitsForNewIncarnation)
+TEST_F (ActorDestroyContract, ExclusiveCreateReportsAlreadyExistsWhileClosing)
 {
     release_gate_t release{store->authority_delete_gate.released};
     const auto destroying = manager.destroy (actor ());
     ASSERT_TRUE (store->authority_delete_gate.reached.task ().result_for (wait_budget));
-    const auto creating = contend_for_creation (manager.create (actor ().actor_id (), actor_type));
-    ASSERT_NO_FATAL_FAILURE (expect_authority_reread_before_completion (creating));
+    const auto creating =
+      manager.create (actor ().actor_id (), actor_type).timeout (wait_budget).async ().result ();
+    ASSERT_FALSE (creating);
+    EXPECT_EQ (creating.error_kind (), fw::framework_error_kind_t::already_exists);
 
     store->authority_delete_gate.release ();
     const auto destroyed = destroying.result_for (wait_budget);
     ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
-    const auto created = creating.result_for (wait_budget);
-    ASSERT_TRUE (created && *created);
-    const auto *replacement = std::get_if<fw::actor_create_created_t> (&created->value ());
-    ASSERT_NE (replacement, nullptr);
-    EXPECT_GT (replacement->actor.object_generation (), actor ().object_generation ());
-    const auto found = manager.find (actor ().actor_id ()).result_for (wait_budget);
-    ASSERT_TRUE (found && *found && found->value ());
-    EXPECT_EQ (found->value ()->actor_id (), replacement->actor.actor_id ());
-    EXPECT_EQ (found->value ()->object_generation (), replacement->actor.object_generation ());
-    EXPECT_EQ (found->value ()->node_rid ().value (), replacement->actor.node_rid ().value ());
-    EXPECT_EQ (found->value ()->mesh_name (), replacement->actor.mesh_name ());
 }
 
 TEST_F (ActorDestroyContract, ExclusiveCreateWaitsForCreatingActorToBecomeReady)
@@ -640,6 +635,7 @@ TEST_F (ActorDestroyContract, ExclusiveCreateWaitsForCreatingActorToBecomeReady)
     store->pass_authority_deletes = true;
     const auto destroyed = manager.destroy (actor ()).result_for (wait_budget);
     ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
+    ASSERT_TRUE (store->authority_delete_completed.task ().result_for (wait_budget));
 
     release_gate_t release{store->authority_put_gate.released};
     // Hold the CAS that publishes Ready. The first Create's reservation is already visible.

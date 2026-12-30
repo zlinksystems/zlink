@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const deferred = require('./helpers/deferred.cjs');
 const test = require('node:test');
 const {
   ShutdownObservation
@@ -50,7 +51,7 @@ test('Host relocation section 14 lease scope', async () => {
   const renew = new AbortController();
   const read = async () => 'observed';
   StoreProviderLifetime.markRenewal(renew.signal);
-  const held = Promise.withResolvers();
+  const held = deferred();
   let provider;
   const pending = store.invoke(
     (signal) => {
@@ -80,7 +81,7 @@ test('Host relocation section 14 store cleanup', async () => {
   const store = new StoreProviderLifetime({});
   const renew = new AbortController();
   StoreProviderLifetime.markRenewal(renew.signal);
-  const held = Promise.withResolvers();
+  const held = deferred();
   let provider;
   const pending = store.invoke(
     (signal) => {
@@ -104,8 +105,8 @@ for (const failure of [false, true]) {
   test(`Host relocation section 14 worker (failure=${failure})`, { timeout: 5000 }, async () => {
     const { ZLinkWorkerRuntime } = require('../../packages/framework/dist/runtime/workers');
     const pool = new ZLinkWorkerRuntime({ minThreads: 0, maxThreads: 1 });
-    const pending = Promise.withResolvers();
-    const started = Promise.withResolvers();
+    const pending = deferred();
+    const started = deferred();
     const call = pool.scheduleIo(async function run(signal) {
       started.resolve(signal);
       return pending.promise;
@@ -148,7 +149,7 @@ test('Host relocation section 14 mesh dispatch diagnostics', async () => {
       report: (record) => errors.push(record.error)
     }
   });
-  const calls = [Promise.withResolvers(), Promise.withResolvers()];
+  const calls = [deferred(), deferred()];
   const admit = (run, _, target, record) => run.call(target, record);
   const first = pipeline.dispatchOneWay(
     {
@@ -201,7 +202,7 @@ for (const io of [false, true]) {
     const gate = new Int32Array(new SharedArrayBuffer(8));
     setEnvironmentData('spot-worker-gate', gate);
     const pool = new ZLinkWorkerRuntime({ minThreads: 0, maxThreads: 1 });
-    const released = Promise.withResolvers();
+    const released = deferred();
     const counts = [0, 0];
     const handler = io
       ? pool.scheduleIo(

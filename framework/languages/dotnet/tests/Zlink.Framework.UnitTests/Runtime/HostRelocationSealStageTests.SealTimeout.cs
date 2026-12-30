@@ -75,10 +75,15 @@ public sealed partial class HostRelocationSealStageTests
         );
     }
 
-    [Fact]
-    public async Task ST_E1C_delayed_route_update_closes_session_and_reconnect_binds_relocated_actor()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ST_E1C_delayed_route_update_closes_session_and_reconnect_binds_relocated_actor(
+        bool replaceBinding
+    )
     {
         var trace = CreateSealTimeoutTrace();
+        var targetBacklog = new SpotWideMemberSealCaptureTests.HandoffBacklogLoggerProvider();
         CommitResponseGateStore? commitStore = null;
         await RunBoundMemberRelocationAsync(
             trace,
@@ -86,6 +91,31 @@ public sealed partial class HostRelocationSealStageTests
             {
                 var first = await ChangeStateAsync(context, context.Connector, context.Source, 5);
                 Assert.Equal(new SealTimeoutState(12, "source"), first.State);
+                var target = context.Target.Runtime;
+                if (replaceBinding)
+                {
+                    trace.InitializeTarget = (_, _) =>
+                    {
+                        var state = target.GetOrCreateActorState(context.ActorId);
+                        Assert.True(state.TryGetBoundSession(out var previous));
+                        state.BindSession(
+                            previous.SessionNodeRid,
+                            RoutingId.From("replacement-session"),
+                            "replacement",
+                            previous.BindingGeneration + 1,
+                            previous.ObjectGeneration,
+                            previous.AuthorityOwnerGeneration,
+                            previous.MeshName,
+                            previous.TargetNodeGeneration,
+                            previous.OwnerLeaseGeneration,
+                            previous.SessionOwnerNodeGeneration,
+                            sessionOwnerId: previous.SessionOwnerId,
+                            sessionOwnerLeaseGeneration: previous.SessionOwnerLeaseGeneration
+                        );
+                        trace.Record("replacementBound");
+                        return ValueTask.CompletedTask;
+                    };
+                }
                 var closed = ObserveDisconnected(context.Connector);
 
                 // The target sends the route update only after its commit
@@ -97,6 +127,11 @@ public sealed partial class HostRelocationSealStageTests
                     // The transport must close while the target still holds its commit reply.
                     // The disconnect turn can finish only after the target resumes.
                     await closed.WaitAsync(SealTimeoutWait);
+                    // The target must retain the notification before publishing the binding.
+                    await targetBacklog
+                        .WaitForBacklogAsync(context.ActorId)
+                        .WaitAsync(SealTimeoutWait);
+                    Assert.DoesNotContain("targetDisconnected", trace.Events);
                 }
                 finally
                 {
@@ -108,6 +143,16 @@ public sealed partial class HostRelocationSealStageTests
                 );
                 await context.SessionLog.WaitAsync(LateRouteUpdate(context));
                 await AssertSealTimeoutClosedAsync(context, closed, first);
+                if (replaceBinding)
+                {
+                    Assert.Contains("replacementBound", trace.Events);
+                    var state = target.GetOrCreateActorState(context.ActorId);
+                    Assert.True(state.TryGetBoundSession(out var current));
+                    Assert.Equal("replacement", current.BindingToken);
+                    Assert.Equal(first.Route.BindingGeneration + 1, current.BindingGeneration);
+                    Assert.DoesNotContain("targetDisconnected", trace.Events);
+                    return;
+                }
                 await trace.WaitAsync("targetDisconnected");
                 Assert.Equal(1, trace.Events.Count(value => value == "targetDisconnected"));
                 Assert.False(
@@ -131,7 +176,8 @@ public sealed partial class HostRelocationSealStageTests
                     actorId,
                     snapshot => snapshot.Allocation.Descriptor.Rid != sourceRid
                 ),
-            SealTimeout
+            SealTimeout,
+            targetBacklog: targetBacklog
         );
     }
 

@@ -66,15 +66,14 @@ request_mesh_spot_from_app_task (
   std::string source_spot_id,
   zlink::routing_id_t target_node,
   std::string target_spot,
-  std::uint64_t target_spot_generation,
+  detail::spot_route_version_t target_version,
   zlink::framework::runtime::messaging::message_parts_t parts,
   std::chrono::milliseconds timeout)
 {
     using namespace zlink::framework;
     detail::host::pending_operation_t operation;
-    auto submission =
-      mesh->request_to_spot (source_spot_id, target_node, target_spot, target_spot_generation,
-                             parts.items (), operation, timeout);
+    auto submission = mesh->request_to_spot (source_spot_id, target_node, target_spot,
+                                             target_version, parts.items (), operation, timeout);
     auto admitted = co_await detail::request_admission_source_t{};
     mesh->observe_request_failure (operation, admitted, "MeshNode Spot request");
     const auto submitted = co_await submission;

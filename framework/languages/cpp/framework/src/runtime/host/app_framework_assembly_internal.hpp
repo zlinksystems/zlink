@@ -38,7 +38,7 @@ request_mesh_spot_from_app_task (
   std::string source_spot_id,
   zlink::routing_id_t target_node,
   std::string target_spot,
-  std::uint64_t target_spot_generation,
+  detail::spot_route_version_t target_version,
   zlink::framework::runtime::messaging::message_parts_t parts,
   std::chrono::milliseconds timeout);
 

@@ -1977,6 +1977,103 @@ serial_execution_queue_t::hold_relocation_restore ()
     });
 }
 
+bool serial_execution_queue_t::can_detach_unstarted (const work_item_t &item) const noexcept
+{
+    // A continuation belongs to its running turn. Actor tickets are settled
+    // by the Actor mailbox that owns the actual work.
+    return !item.turn->accepted_continuation ()
+           && !(_lane_policy.owns_spot_gate () && item.actor_mailbox);
+}
+
+std::optional<serial_execution_queue_t::work_item_t>
+serial_execution_queue_t::take_relocated_application ()
+{
+    std::unique_lock producer (_mutex, std::defer_lock);
+    if (!owns_shared_gate ())
+        producer.lock ();
+    auto &fifo = _application.queue;
+    const auto next = std::find_if (fifo.begin (), fifo.end (), [this] (const auto &item) {
+        return can_detach_unstarted (item);
+    });
+    if (next != fifo.end ()) {
+        std::optional<work_item_t> taken;
+        mutate_fifo_locked (
+          _application,
+          [&] {
+              taken.emplace (std::move (*next));
+              fifo.erase (next);
+          },
+          &*next);
+        retire_work_locked (_application, 1, taken->byte_cost);
+        return taken;
+    }
+    if (!owns_shared_gate ())
+        return std::nullopt;
+    // A producer may have passed admission without the gate importing its
+    // publication. Take only the item, as at the cut, without growing a FIFO.
+    producer.lock ();
+    for (auto *node = _publication_cursor->next.load (std::memory_order_acquire); node;
+         node = node->next.load (std::memory_order_acquire)) {
+        if (!node->item || node->item->lane != serial_work_lane_t::application
+            || !can_detach_unstarted (*node->item))
+            continue;
+        retire_work_locked (_application, 1, node->item->byte_cost);
+        return std::exchange (node->item, std::nullopt);
+    }
+    return std::nullopt;
+}
+
+task_t<bool> serial_execution_queue_t::commit_relocation_source (
+  std::shared_ptr<stateful::relocation_seal_binding_t> binding)
+{
+    return control_async<bool> ([this, binding = std::move (binding)] {
+        std::vector<std::shared_ptr<serial_execution_queue_t>> members;
+        const auto refused = result_t<void>::failure (framework_error_kind_t::not_found,
+                                                      "object no longer owns execution");
+        {
+            std::lock_guard producer (_mutex);
+            if (_relocation_seal != binding)
+                return false;
+            if (_lane_policy.allows_turn_yield ()) {
+                members.reserve (_execution_children.size ());
+                for (const auto &child : _execution_children)
+                    if (auto member = child.lock ())
+                        members.push_back (std::move (member));
+            }
+        }
+        // Import the backlog before commit so the publication scan only
+        // visits producers that raced this transition. Import can run controls.
+        if (owns_shared_gate ())
+            import_publications ();
+        for (const auto &member : members)
+            member->import_publications ();
+        {
+            std::lock_guard producer (_mutex);
+            if (_relocation_seal != binding)
+                return false;
+            // Keep the native seal for Message Follow. Received messages use
+            // their mailbox originals, not the local ownership-lost terminal.
+            _relocated.store (true, std::memory_order_release);
+        }
+        const auto retire = [&refused] (serial_execution_queue_t &queue) {
+            while (auto item = queue.take_relocated_application ()) {
+                if (!item->completion)
+                    continue;
+                try {
+                    item->completion (refused);
+                }
+                catch (...) {
+                    queue.report_deferred_error (item->name, std::current_exception ());
+                }
+            }
+        };
+        retire (*this);
+        for (const auto &member : members)
+            retire (*member);
+        return true;
+    });
+}
+
 task_t<bool> serial_execution_queue_t::release_relocation_seal (
   std::shared_ptr<stateful::relocation_seal_binding_t> binding)
 {
@@ -2843,11 +2940,7 @@ void serial_execution_queue_t::cancel_pending_owned () noexcept
                 const auto end = std::remove_if (
                   lane.queue.begin (), lane.queue.end (),
                   [this, &cancelled_items, &queued_bytes, &removed] (work_item_t &item) {
-                      // Actor claims still drain through this gate.
-                      // Their closed-Spot rejection or lifecycle
-                      // terminal is decided by the Actor mailbox.
-                      if (item.turn->accepted_continuation ()
-                          || (_lane_policy.owns_spot_gate () && item.actor_mailbox))
+                      if (!can_detach_unstarted (item))
                           return false;
                       queued_bytes += item.byte_cost;
                       ++removed;
@@ -3204,8 +3297,13 @@ bool serial_execution_queue_t::enqueue_locked (std::unique_lock<std::mutex> &pro
                                                std::function<void ()> resume)
 {
     if (options.lane == serial_work_lane_t::application
-        && std::holds_alternative<new_handler_t> (origin) && execution_paused ())
-        return false;
+        && std::holds_alternative<new_handler_t> (origin)) {
+        // PerActor members move independently of the Spot shell (host relocation §10.2).
+        const auto *owner = shared_spot_gate ();
+        if ((owner ? owner : this)->_relocated.load (std::memory_order_acquire)
+            || execution_paused ())
+            return false;
+    }
     auto &lane = lane_locked (options.lane);
     work_item_t item;
     std::shared_ptr<serial_turn_handle_impl_t> admitted_turn;
@@ -3885,16 +3983,35 @@ bool serial_execution_queue_t::resume_suspended_owned (
     std::unique_lock lock (_mutex, std::defer_lock);
     if (!owns_shared_gate ())
         lock.lock ();
+    // A released segment already owes its FIFO position to completion. The
+    // scheduler posts a fresh resume turn when we decline that position.
+    if (turn->released ())
+        return false;
+    const auto append = [&] (async_work_t &slot) {
+        // A retained lifecycle turn can itself be running shutdown. Only
+        // post_resume reports rejection of a new turn to the waiting task.
+        if (!slot) {
+            slot = [next = std::move (work)] (auto) { next (); };
+            return;
+        }
+        slot = [this, earlier = std::move (slot), next = std::move (work)] (auto) {
+            try {
+                earlier ({});
+            }
+            catch (...) {
+                report_deferred_error ("lifecycle resume", std::current_exception ());
+            }
+            next ();
+        };
+    };
     if (_suspended_lifecycle && _suspended_lifecycle->turn == turn) {
-        _suspended_lifecycle->work = [work = std::move (work)] (auto) mutable { work (); };
+        append (_suspended_lifecycle->work);
         (void) schedule_drain_locked ({});
         return true;
     }
     if (_active_lane == serial_work_lane_t::lifecycle && current_turn_locked ()
-        && current_turn_locked ()->turn == turn && !turn->released ()) {
-        current_turn_locked ()->ready_continuation = [work = std::move (work)] (auto) mutable {
-            work ();
-        };
+        && current_turn_locked ()->turn == turn) {
+        append (current_turn_locked ()->ready_continuation);
         return true;
     }
     return false;
@@ -3910,11 +4027,31 @@ void serial_execution_queue_t::complete_turn (
         std::unique_lock lock (_mutex, std::defer_lock);
         if (!owns_shared_gate ())
             lock.lock ();
+        // Work accepted before release still belongs to this segment. Run
+        // it outside the queue lock before retiring the segment.
+        const auto finish_after = [&] (async_work_t &pending) {
+            if (pending)
+                completion = [this, turn, work = std::move (pending),
+                              finish = std::move (completion)] {
+                    try {
+                        detail::serial_turn_scope_t scope (turn);
+                        work ({});
+                    }
+                    catch (...) {
+                        report_deferred_error ("lifecycle resume", std::current_exception ());
+                    }
+                    if (finish)
+                        finish ();
+                };
+        };
         if (_suspended_lifecycle && _suspended_lifecycle->turn == turn) {
+            finish_after (_suspended_lifecycle->work);
             _suspended_lifecycle->suspended_completion = std::move (completion);
             (void) schedule_drain_locked ({});
             return;
         }
+        if (auto *active = current_turn_locked (); active && active->turn == turn)
+            finish_after (active->ready_continuation);
     }
     if (_spot_gate) {
         try {

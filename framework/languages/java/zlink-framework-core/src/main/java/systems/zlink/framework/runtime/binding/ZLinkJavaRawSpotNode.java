@@ -2104,18 +2104,14 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 new AuthorityFence(authorityOwnerGeneration, ownerLeaseGeneration));
     }
 
-    long spotAuthorityOwnerGeneration(
-            RoutingId targetNodeRid, String spotId, long objectGeneration) {
-        AuthorityFence fence =
-                spotAuthorities.get(new SpotAuthorityKey(targetNodeRid, spotId, objectGeneration));
-        return fence == null ? 0L : fence.authorityOwnerGeneration();
+    AuthorityFence spotAuthority(RoutingId targetNodeRid, String spotId, long objectGeneration) {
+        return spotAuthorities.get(new SpotAuthorityKey(targetNodeRid, spotId, objectGeneration));
     }
 
-    long spotAuthorityOwnerLeaseGeneration(
+    private long spotAuthorityOwnerGeneration(
             RoutingId targetNodeRid, String spotId, long objectGeneration) {
-        AuthorityFence fence =
-                spotAuthorities.get(new SpotAuthorityKey(targetNodeRid, spotId, objectGeneration));
-        return fence == null ? 0L : fence.ownerLeaseGeneration();
+        AuthorityFence fence = spotAuthority(targetNodeRid, spotId, objectGeneration);
+        return fence == null ? 0L : fence.authorityOwnerGeneration();
     }
 
     void forgetSpotAuthority(
@@ -4959,14 +4955,13 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             long targetGeneration,
             MetadataFrame metadata,
             List<Message> parts) {
+        var header = owner.localSpotMessage(source.spotId(), targetSpotId, targetGeneration, null);
         ZLinkJavaRawSpot target = localSpot(targetNodeRid, targetSpotId, targetGeneration);
         if (target == null) {
-            return forwardOrResolveLocalSpotSend(
-                    source, targetSpotId, targetGeneration, metadata, parts);
+            return forwardOrResolveLocalSpotSend(header, targetSpotId, metadata, parts);
         }
         WireRecord acceptedRecord =
-                owner.encodeLocalSpotAccepted(
-                        source.spotId(), targetSpotId, targetGeneration, metadata, parts, null);
+                header == null ? null : owner.encodeLocalSpotAccepted(header, metadata, parts);
         var localReceived =
                 new systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived(
                         systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult
@@ -4985,21 +4980,18 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                         failure ->
                                 ZLinkRelocatedOwnerFailure.matches(failure)
                                         ? forwardOrResolveLocalSpotSend(
-                                                source,
+                                                header,
                                                 targetSpotId,
-                                                targetGeneration,
                                                 metadata,
                                                 localReceived.parts())
                                         : CompletableFuture.failedFuture(failure));
     }
 
     private CompletionStage<Void> forwardOrResolveLocalSpotSend(
-            ZLinkJavaRawSpot source,
+            ZLinkServiceM6BWireCodec.SpotMessage header,
             String targetSpotId,
-            long targetGeneration,
             MetadataFrame metadata,
             List<Message> parts) {
-        var header = owner.localSpotMessage(source.spotId(), targetSpotId, targetGeneration, null);
         CompletableFuture<Void> completion = new CompletableFuture<>();
         if (tryForwardSpot(
                 header,
@@ -5372,7 +5364,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         }
     }
 
-    private record AuthorityFence(long authorityOwnerGeneration, long ownerLeaseGeneration)
+    record AuthorityFence(long authorityOwnerGeneration, long ownerLeaseGeneration)
             implements ActorAuthority {}
 
     private record RemoteActorAuthority(

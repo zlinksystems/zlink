@@ -55,6 +55,12 @@ internal sealed class ZLinkSpotActorFrame(
     internal ZLinkActorRuntimeState? AcceptedState { get; set; }
     internal Task<bool>? TargetAdmission { get; set; }
 
+    internal void PreserveFollowedDisconnect()
+    {
+        RouteContext = RouteContext with { IsBoundSessionRoute = false, BoundSession = null };
+        ApplicationMetadata = default;
+    }
+
     internal void BindSessionIngress(ZLinkActorBoundSession binding, ulong sequence)
     {
         SourceNodeRid = binding.SessionNodeRid ?? Actor.NodeRid;
