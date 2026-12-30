@@ -4382,11 +4382,17 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     signal?: AbortSignal
   ): Promise<void> {
     if (!(await this.aggregateInventory.hasRoot(fence, signal))) return;
-    const entries = await this.aggregateInventory.read(
-      fence,
-      Buffer.from(aggregate.inventoryDigestSha256, 'hex'),
-      signal
-    );
+    let entries: readonly StoredAggregateInventoryEntry[];
+    try {
+      entries = await this.aggregateInventory.read(
+        fence,
+        Buffer.from(aggregate.inventoryDigestSha256, 'hex'),
+        signal
+      );
+    } catch (error) {
+      if (error instanceof ZLinkAggregateInventoryMissingValueError) return;
+      throw error;
+    }
     let failure: unknown;
     await parallelForEach(entries, LOCATION_STORE_WRITE_CONCURRENCY, async (entry, index) => {
       try {

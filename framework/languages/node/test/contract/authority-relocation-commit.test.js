@@ -1003,3 +1003,65 @@ test('retried commit after normalized target cleanup adopts committed target wit
     assert.equal(authority.relocation, undefined);
   }
 });
+
+test('commit converges to alreadyCommitted when committed inventory page is deleted before root', async () => {
+  const backing = new ZLinkInMemoryProviderLocationStore();
+  let interceptPreparedRead = false;
+  let rootKeyToPreserve = null;
+  let pageKeyToDelete = null;
+  let preparedFence = null;
+  let preparedRepKey = null;
+  const intercepted = {
+    read: async (key, signal) => {
+      if (interceptPreparedRead && key.value === pageKeyToDelete?.value) {
+        interceptPreparedRead = false;
+        // Another caller commits and deletes the inventory page while leaving root intact (§8.3 deletion order).
+        const helper = new ZLinkLocationStoreRepository(backing);
+        assert.equal(
+          (await helper.commitAggregate(preparedFence, signal, 3n, preparedRepKey)).kind,
+          'committed'
+        );
+        const del = await backing.write(
+          { conditions: [], mutations: [{ kind: 'delete', key: pageKeyToDelete }] },
+          signal
+        );
+        assert.equal(del.kind, 'applied');
+        assert.equal((await backing.read(rootKeyToPreserve, signal)).kind, 'found');
+      }
+      return backing.read(key, signal);
+    },
+    scan: (req, signal) => backing.scan(req, signal),
+    write: (req, signal) => backing.write(req, signal)
+  };
+  const store = new ZLinkLocationStoreRepository(intercepted);
+  const source = await store.claimOwnerLease('source-owner', 60_000);
+  const target = await store.claimOwnerLease('target-owner', 60_000);
+  const prepared = await prepareRelocation(store, source.token, target.token, 1);
+  preparedFence = prepared.fence;
+  preparedRepKey = prepared.representativeAuthorityKey;
+
+  const invPrefix = `${PROVIDER_STORAGE_NAMESPACE_PREFIX}aggregate-inventory:${prepared.fence.aggregateId.value}:${prepared.fence.aggregateGeneration}`;
+  rootKeyToPreserve = storeKey(`${invPrefix}:root`);
+  pageKeyToDelete = storeKey(`${invPrefix}:page:0:0`);
+  assert.equal((await backing.read(rootKeyToPreserve)).kind, 'found');
+  assert.equal((await backing.read(pageKeyToDelete)).kind, 'found');
+
+  // Race: prepared read -> concurrent commit + page delete before root delete -> alreadyCommitted (not DATA_LOST).
+  interceptPreparedRead = true;
+  const raced = await store.commitAggregate(
+    prepared.fence,
+    undefined,
+    3n,
+    prepared.representativeAuthorityKey
+  );
+  assert.equal(raced.kind, 'alreadyCommitted');
+
+  // Direct call on committed aggregate while page is deleted and root still exists also converges.
+  const direct = await store.commitAggregate(
+    prepared.fence,
+    undefined,
+    3n,
+    prepared.representativeAuthorityKey
+  );
+  assert.equal(direct.kind, 'alreadyCommitted');
+});

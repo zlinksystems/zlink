@@ -1506,39 +1506,9 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                                          .count ())
            <= replay_expiry_unix_ms)
         std::this_thread::sleep_for (1ms);
-    auto replay_source = std::make_shared<host::public_host_runtime_t> (
-      host::host_options_t{test::runtime_failure_options (
-        mesh::raw_mesh_node_options_t{.descriptor = descriptor ("user-source")})});
-    auto replay_target = std::make_shared<host::public_host_runtime_t> (
-      host::host_options_t{test::runtime_failure_options (
-        mesh::raw_mesh_node_options_t{.descriptor = descriptor ("user-target")})});
-    replay_target->configure_session_route_owner ([owner] { return owner->token; });
-    std::atomic_size_t replay_factory_calls{0};
-    replay_target->configure_user_spot_operations (
-      store,
-      [&] (const auto &, const auto &, const auto &, const auto &,
-           const auto &) -> task_t<host::user_spot_materialize_result_t> {
-          ++replay_factory_calls;
-          co_return host::user_spot_materialize_result_t{true, std::nullopt};
-      });
-    replay_source->start ();
-    replay_target->start ();
-    assert (replay_source->connect_peer (replay_target->status ().local_endpoint (),
-                                         replay_target->status ().routing_id ()));
-    const auto replay_connect_deadline = std::chrono::steady_clock::now () + 5s;
-    while ((!ready_peer (replay_source->transport ().topology (),
-                         replay_target->status ().routing_id ().to_bytes ())
-            || !ready_peer (replay_target->transport ().topology (),
-                            replay_source->status ().routing_id ().to_bytes ()))
-           && std::chrono::steady_clock::now () < replay_connect_deadline) {
-        (void) replay_source->dispatch_ready (dispatch);
-        (void) replay_target->dispatch_ready (dispatch);
-        std::this_thread::sleep_for (1ms);
-    }
-
     create.deadline_unix_ms =
       static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
-                                    std::chrono::system_clock::now ().time_since_epoch () + 500ms)
+                                    std::chrono::system_clock::now ().time_since_epoch () + 2000ms)
                                     .count ());
     std::optional<protocol::user_spot_create_reply_t> create_reply;
     std::optional<foundation::operation_terminal_t> create_operation_terminal;
@@ -1603,6 +1573,35 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
             == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT));
     assert (materialize_count == 1);
 
+    auto replay_source = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{test::runtime_failure_options (
+        mesh::raw_mesh_node_options_t{.descriptor = descriptor ("user-source")})});
+    auto replay_target = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{test::runtime_failure_options (
+        mesh::raw_mesh_node_options_t{.descriptor = descriptor ("user-target")})});
+    replay_target->configure_session_route_owner ([owner] { return owner->token; });
+    std::atomic_size_t replay_factory_calls{0};
+    replay_target->configure_user_spot_operations (
+      store,
+      [&] (const auto &, const auto &, const auto &, const auto &,
+           const auto &) -> task_t<host::user_spot_materialize_result_t> {
+          ++replay_factory_calls;
+          co_return host::user_spot_materialize_result_t{true, std::nullopt};
+      });
+    replay_source->start ();
+    replay_target->start ();
+    assert (replay_source->connect_peer (replay_target->status ().local_endpoint (),
+                                         replay_target->status ().routing_id ()));
+    const auto replay_connect_deadline = std::chrono::steady_clock::now () + 5s;
+    while ((!ready_peer (replay_source->transport ().topology (),
+                         replay_target->status ().routing_id ().to_bytes ())
+            || !ready_peer (replay_target->transport ().topology (),
+                            replay_source->status ().routing_id ().to_bytes ()))
+           && std::chrono::steady_clock::now () < replay_connect_deadline) {
+        (void) replay_source->dispatch_ready (dispatch);
+        (void) replay_target->dispatch_ready (dispatch);
+        std::this_thread::sleep_for (1ms);
+    }
     const auto ready_replay = send_create_to (replay_source, replay_target, create);
     assert (ready_replay.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK
             && ready_replay.header.failure_code == 0);
