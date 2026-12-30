@@ -52,9 +52,7 @@ export interface ZLinkActorManagerOptions {
   readonly nativeActorNodeProvider?: (
     meshName: string | undefined
   ) => ZLinkBackendMeshNode | undefined;
-  readonly sessionBindingNode?: (
-    meshName: string | undefined
-  ) => ZLinkBackendMeshNode | undefined;
+  readonly sessionBindingNode?: (meshName: string | undefined) => ZLinkBackendMeshNode | undefined;
   readonly projectBoundSession?: (
     actor: ZLinkBackendActorRef,
     meshName: string | undefined

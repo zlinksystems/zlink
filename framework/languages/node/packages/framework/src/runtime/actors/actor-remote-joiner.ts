@@ -317,7 +317,9 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
   }
 
   private node(meshName?: string): ZLinkBackendMeshNode {
-    return typeof this.options.node === 'function' ? this.options.node(meshName) : this.options.node;
+    return typeof this.options.node === 'function'
+      ? this.options.node(meshName)
+      : this.options.node;
   }
 }
 

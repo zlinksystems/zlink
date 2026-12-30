@@ -176,7 +176,7 @@ function createFixture({ onTimer, onJoined, onCommit, onPrevious, owner, actorId
       defaultSpotRouterChannelId: () => 'game',
       defaultRouterChannelId: () => 'game'
     },
-    spotNodeRuntime: () => ({ primaryMeshNode: node })
+    spotNodeRuntime: () => ({ primaryMeshNode: node, resolveMeshNode: () => node })
   });
 
   const entryRuntime = new ZLinkEntryActorRuntimeService({
@@ -190,7 +190,7 @@ function createFixture({ onTimer, onJoined, onCommit, onPrevious, owner, actorId
         })
       }
     }),
-    spotNodeRuntime: () => ({ primaryMeshNode: node }),
+    spotNodeRuntime: () => ({ primaryMeshNode: node, resolveMeshNode: () => node }),
     streamBindingRuntime: { async refreshActor() {} },
     boundSessionRelay: {
       clearRemoteActorPacketTarget(actorId) {

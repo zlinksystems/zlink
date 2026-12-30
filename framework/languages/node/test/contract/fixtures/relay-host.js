@@ -37,7 +37,19 @@ function createRelayHost(options, internalOptions) {
 module.exports = { createRelayHost };
 
 function createRelayMeshHost(options, internalOptions) {
-  const meshRuntime = {};
+  const meshRuntime = {
+    resolveMeshNode(meshName) {
+      return typeof this.meshNode === 'function' ? this.meshNode(meshName) : this.primaryMeshNode;
+    },
+    requireMeshNode(meshName) {
+      return this.resolveMeshNode(meshName);
+    },
+    resolveMeshCompletionTable(meshName) {
+      return typeof this.meshCompletionTable === 'function'
+        ? this.meshCompletionTable(meshName)
+        : this.primaryMeshCompletions;
+    }
+  };
   return { ...createRelayHost(options, { ...internalOptions, spotNodeRuntime: meshRuntime }), meshRuntime };
 }
 

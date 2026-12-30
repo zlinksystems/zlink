@@ -1469,7 +1469,7 @@ export class ZLinkSpotNodeRuntimeManager {
     preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation,
     workOptions?: import('../execution/serial-execution-queue').ZLinkSerialWorkOptions
   ): Promise<unknown> {
-    const meshName = delivery.fallbackActorRef?.meshName?.trim();
+    const meshName = delivery.fallbackActorRef?.meshName.trim();
     let activation = this.resolveEntryActivation(meshName);
     if (activation === undefined) {
       const targetMeshName =

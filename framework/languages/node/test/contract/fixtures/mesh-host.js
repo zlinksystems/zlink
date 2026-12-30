@@ -6,7 +6,18 @@ const {
 
 // The test owns its injected MeshNode collaborator. Host fields remain private.
 function createMeshHost(options, internalOptions) {
-  const meshRuntime = { meshNode: () => undefined };
+  const meshRuntime = {
+    meshNode: () => undefined,
+    resolveMeshNode(meshName) {
+      return this.meshNode?.(meshName) ?? this.primaryMeshNode;
+    },
+    requireMeshNode(meshName) {
+      return this.resolveMeshNode(meshName);
+    },
+    resolveMeshCompletionTable(meshName) {
+      return this.meshCompletionTable?.(meshName) ?? this.primaryMeshCompletions;
+    }
+  };
   const host = new ZLinkFrameworkRuntimeHost(options, {
     ...internalOptions,
     spotNodeRuntime: meshRuntime

@@ -2098,8 +2098,6 @@ export class ZLinkFrameworkRuntimeHost
         acceptNewSession: (meshName) =>
           meshName === undefined ? this.admission.acceptsNewWork : this.admission.accepts(meshName),
         primaryMeshName: this.meshRouters.primaryMeshName(),
-        nativeMeshNode: spotNodeRuntime.primaryMeshNode,
-        meshCompletions: spotNodeRuntime.primaryMeshCompletions,
         nativeMeshNodeForName: (meshName) => spotNodeRuntime?.meshNode(meshName),
         meshCompletionsForName: (meshName) => spotNodeRuntime?.meshCompletionTable(meshName)
       });

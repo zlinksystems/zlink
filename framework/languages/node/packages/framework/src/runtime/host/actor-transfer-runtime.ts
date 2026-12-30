@@ -1081,7 +1081,9 @@ export class ZLinkActorTransferRuntime {
   }
 
   bindRoutedActorRef(actor: ZLinkActor, actorRef: ActorRef): void {
-    const node = this.resolveMeshNode(actorRef.meshName || actor.context.meshName);
+    const node = this.resolveMeshNode(
+      actorRef.meshName.length > 0 ? actorRef.meshName : actor.context.meshName
+    );
     const localActorRef = node.actorLookup(actor.context.actorId).actor;
     const targetActorRef = {
       actorId: actorRef.actorId,
@@ -1107,7 +1109,9 @@ export class ZLinkActorTransferRuntime {
     if (state === undefined || actorType === undefined || lifecycle === undefined) {
       return;
     }
-    const node = this.resolveMeshNode(spotMeshName || actor.context.meshName);
+    const node = this.resolveMeshNode(
+      spotMeshName.length > 0 ? spotMeshName : actor.context.meshName
+    );
     const location = node.actorLookup(actor.context.actorId);
     const spotGeneration = joinedLocation?.spotGeneration ?? location.spotGeneration;
     const membershipEpoch = joinedLocation?.membershipEpoch ?? location.membershipEpoch;

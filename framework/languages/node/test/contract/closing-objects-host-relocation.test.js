@@ -1587,7 +1587,7 @@ for (const accepted of [true, false]) {
       },
       authorityStore: () => ({ readAuthority: async () => snapshot }),
       currentOwner: () => ({ ownerId: OWNER_ID, leaseGeneration: 1n }),
-      primaryMeshNode: () => ({
+      requireMeshNode: () => ({
         status: () => ({ routingId: SOURCE_RID, lifecycleGeneration: 1n })
       }),
       sessionRelocationWire: () => wire
