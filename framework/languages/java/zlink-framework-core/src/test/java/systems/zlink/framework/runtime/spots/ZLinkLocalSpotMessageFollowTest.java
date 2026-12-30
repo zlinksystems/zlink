@@ -861,6 +861,7 @@ final class ZLinkLocalSpotMessageFollowTest {
         MEMBER,
         PER_ACTOR,
         ARRIVALS,
+        CLAIM,
         ENTRY
     }
 
@@ -876,6 +877,8 @@ final class ZLinkLocalSpotMessageFollowTest {
         "PER_ACTOR,true",
         "ARRIVALS,false",
         "ARRIVALS,true",
+        "CLAIM,false",
+        "CLAIM,true",
         "ENTRY,false",
         "ENTRY,true"
     })
@@ -958,14 +961,25 @@ final class ZLinkLocalSpotMessageFollowTest {
                                                     .inMesh(MESH)
                                                     .submit();
                     await(selected);
-                    if (destination == Destination.ARRIVALS) {
+                    if (destination == Destination.ARRIVALS || destination == Destination.CLAIM) {
+                        var start =
+                                destination == Destination.CLAIM
+                                        ? new CompletableFuture<Void>()
+                                        : resumeArrivals;
                         systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess
                                 .holdArrival(
                                         ZLinkFrameworkRuntimeTestAccess.actors(source),
                                         ACTOR,
                                         release,
-                                        resumeArrivals,
+                                        start,
                                         WAIT);
+                        if (destination == Destination.CLAIM)
+                            systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess
+                                    .holdClaim(
+                                            ZLinkFrameworkRuntimeTestAccess.actors(source),
+                                            start,
+                                            resumeArrivals,
+                                            WAIT);
                     }
                     assertRelocated(relocate(source));
                     if (destination == Destination.LOCAL_SPOT

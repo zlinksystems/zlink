@@ -186,16 +186,18 @@ public final class ZLinkSerialExecutionQueue {
                             ZLinkSerialExecutionQueue owner) {
                         // An arrival may still be waiting to publish to the Spot's application
                         // queue.
-                        boolean moved;
-                        synchronized (owner) {
-                            moved = owner.relocated;
-                        }
-                        if (moved) {
+                        if (relocated(owner)) {
                             synchronized (infrastructure) {
                                 infrastructure.relocated = true;
                             }
                         }
                         infrastructure.close();
+                    }
+
+                    public boolean relocated(ZLinkSerialExecutionQueue queue) {
+                        synchronized (queue) {
+                            return queue.relocated;
+                        }
                     }
 
                     public boolean relocating(ZLinkSerialExecutionQueue queue) {

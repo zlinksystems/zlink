@@ -13,11 +13,44 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /** Test-only access to package-owned actor runtime state. */
 public final class ZLinkActorRuntimeTestAccess {
     private ZLinkActorRuntimeTestAccess() {}
+
+    /** Hold the real snapshot between the registry lookup and the Actor queue claim. */
+    @SuppressWarnings("unchecked")
+    public static void holdClaim(
+            ZLinkActorRuntime runtime,
+            CompletableFuture<Void> start,
+            CompletableFuture<Void> resume,
+            Duration timeout)
+            throws Exception {
+        var field = ZLinkActorDispatchSerials.class.getDeclaredField("targetResolver");
+        field.setAccessible(true);
+        var resolver =
+                (Function<String, CompletionStage<ZLinkActorDispatchTarget.ActivationSnapshot>>)
+                        field.get(runtime.dispatches);
+        var selected = new CompletableFuture<Void>();
+        Function<String, CompletionStage<ZLinkActorDispatchTarget.ActivationSnapshot>> gate =
+                id ->
+                        resolver.apply(id)
+                                .thenCompose(
+                                        snapshot ->
+                                                selected.complete(null)
+                                                        ? resume.thenApply(ignored -> snapshot)
+                                                        : CompletableFuture.completedFuture(
+                                                                snapshot));
+        field.set(runtime.dispatches, gate);
+        try {
+            start.complete(null);
+            selected.get(timeout.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } finally {
+            field.set(runtime.dispatches, resolver);
+        }
+    }
 
     /** Keeps the first lookup pending until a real delivery has joined the same arrival line. */
     public static void holdArrival(
