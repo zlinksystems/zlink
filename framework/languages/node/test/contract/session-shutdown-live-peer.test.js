@@ -239,7 +239,10 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
   const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
   const connector = require('../../packages/stream-connector/dist');
 
-  async function startTwoHosts(t, { holdDisconnect = false, events, onRelayDispatch }) {
+  async function startTwoHosts(
+    t,
+    { holdDisconnect = false, events, onRelayDispatch, secondMesh = false }
+  ) {
     const mesh = `session-disconnect-${randomUUID()}`;
     const locations = new ZLinkInMemoryProviderLocationStore();
     const closing = [];
@@ -424,6 +427,14 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
 
     const builder = nest.zlinkFramework().addLocationStore(locations);
     builder.configureLocations().pollingIntervalMs(20);
+    if (secondMesh) {
+      builder
+        .addRouteMesh('other')
+        .listen('tcp://127.0.0.1:0')
+        .routingId('other-node')
+        .objects()
+        .client();
+    }
     const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0');
     route.channel(mesh).server();
     route.objects().client();
@@ -614,7 +625,7 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
         findRemoteActor,
         flushRemoteActor,
         assertChildAlive
-      } = await startTwoHosts(t, { events });
+      } = await startTwoHosts(t, { events, secondMesh: true });
 
       assert.deepEqual(await client.request({}).packetName('NotifyDisconnect').submit(), {
         notified: true

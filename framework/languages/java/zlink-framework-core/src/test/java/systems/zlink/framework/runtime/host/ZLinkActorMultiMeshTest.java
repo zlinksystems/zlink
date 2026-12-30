@@ -124,6 +124,81 @@ final class ZLinkActorMultiMeshTest {
     }
 
     @Test
+    void localSessionBindingEndsWithActor() throws Exception {
+        assertSessionBindingEndsWithActor(false);
+    }
+
+    @Test
+    void remoteSessionBindingEndsWithActor() throws Exception {
+        assertSessionBindingEndsWithActor(true);
+    }
+
+    private static void assertSessionBindingEndsWithActor(boolean remote) throws Exception {
+        var store = new ZLinkInMemoryLocationStore();
+        String id = remote ? "remote-session-end" : "local-session-end";
+        var connected = new CompletableFuture<ZLinkSessionContext>();
+        var disconnected = new CompletableFuture<Void>();
+        var entered = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Reply>();
+        var notifications = new AtomicInteger();
+        SESSION_CONNECTED.set(connected);
+        SESSION_DISCONNECTED.set(disconnected);
+        PING_ATTEMPTS.put(id, entered);
+        PING_REPLIES.put(id, release);
+        DISCONNECT_COUNTS.put(id, notifications);
+        try (var source = startPeer(store, "source-node", true);
+                var target = remote ? startPeer(store, "target-node", true) : null) {
+            var owner = remote ? target : source;
+            var actor =
+                    assertInstanceOf(
+                                    ZLinkActorCreateResult.Created.class,
+                                    await(
+                                            owner.actorManager()
+                                                    .create(id, "second-allowed")
+                                                    .inMesh("second")
+                                                    .submit()))
+                            .actor();
+            var endpoint =
+                    java.net.URI.create(
+                            source.listenerStatus(
+                                            ZLinkListenerKind.STREAM,
+                                            "actor-multi-mesh-source-node")
+                                    .endpoint());
+            var node = ZLinkFrameworkRuntimeTestAccess.meshNode(owner, "second").spotNode();
+            var ref = ZLinkActorRuntimeTestAccess.actorRef(owner.actors(), id);
+            try (var client = new Socket(endpoint.getHost(), endpoint.getPort())) {
+                var session = await(connected);
+                await(
+                        source.sessionActors(
+                                        "actor-multi-mesh-source-node",
+                                        session.routingId().orElseThrow())
+                                .bind(actor));
+                assertTrue(node.boundSessionRoute(ref).isPresent());
+                var turn = request(owner, id);
+                try {
+                    await(entered);
+                    assertTrue(await(owner.actorManager().destroy(actor)));
+                    client.close();
+                    await(disconnected);
+                } finally {
+                    release.complete(new Reply("second", actor.nodeRid().toString()));
+                }
+                await(turn);
+                await(ZLinkActorRuntimeTestAccess.awaitTeardown(owner.actors(), id));
+                awaitActorAuthorityRemoval(store, id);
+                assertTrue(node.boundSessionRoute(ref).isEmpty());
+                assertEquals(0, notifications.get());
+            }
+        } finally {
+            SESSION_CONNECTED.compareAndSet(connected, null);
+            SESSION_DISCONNECTED.compareAndSet(disconnected, null);
+            PING_ATTEMPTS.remove(id);
+            PING_REPLIES.remove(id);
+            DISCONNECT_COUNTS.remove(id);
+        }
+    }
+
+    @Test
     void secondMeshWithSameRidOwnsActorCreation() throws Exception {
         var connected = new CompletableFuture<ZLinkSessionContext>();
         var relayReceived = new CompletableFuture<Void>();
@@ -446,12 +521,24 @@ final class ZLinkActorMultiMeshTest {
     void secondMeshActorReceivesOneDisconnectNotification() throws Exception {
         var connected = new CompletableFuture<ZLinkSessionContext>();
         var disconnected = new CompletableFuture<Void>();
+        var firstNotified = new CompletableFuture<Void>();
+        DISCONNECT_COUNTS.put("disconnect-first", new AtomicInteger());
+        DISCONNECT_NOTIFICATIONS.put("disconnect-first", firstNotified);
         SESSION_CONNECTED.set(connected);
         SESSION_DISCONNECTED.set(disconnected);
         DISCONNECT_COUNTS.put("disconnect-second", new AtomicInteger());
         var notified = new CompletableFuture<Void>();
         DISCONNECT_NOTIFICATIONS.put("disconnect-second", notified);
         try (var host = start("first", "second")) {
+            var first =
+                    assertInstanceOf(
+                                    ZLinkActorCreateResult.Created.class,
+                                    await(
+                                            host.actorManager()
+                                                    .create("disconnect-first", "first")
+                                                    .inMesh("first")
+                                                    .submit()))
+                            .actor();
             var actor =
                     assertInstanceOf(
                                     ZLinkActorCreateResult.Created.class,
@@ -470,14 +557,21 @@ final class ZLinkActorMultiMeshTest {
                 await(
                         host.sessionActors("multi-mesh-stream", session.routingId().orElseThrow())
                                 .bind(actor));
+                await(
+                        host.sessionActors("multi-mesh-stream", session.routingId().orElseThrow())
+                                .bind(first));
                 client.close();
+                await(firstNotified);
                 notified.get(5, TimeUnit.SECONDS);
                 disconnected.get(5, TimeUnit.SECONDS);
             }
+            assertEquals(1, DISCONNECT_COUNTS.get("disconnect-first").get());
             assertEquals(1, DISCONNECT_COUNTS.get("disconnect-second").get());
         } finally {
             SESSION_CONNECTED.compareAndSet(connected, null);
             SESSION_DISCONNECTED.compareAndSet(disconnected, null);
+            DISCONNECT_COUNTS.remove("disconnect-first");
+            DISCONNECT_NOTIFICATIONS.remove("disconnect-first");
             DISCONNECT_COUNTS.remove("disconnect-second");
             DISCONNECT_NOTIFICATIONS.remove("disconnect-second");
         }

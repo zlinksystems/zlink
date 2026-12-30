@@ -3381,11 +3381,12 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         var terminal =
                 requested.exceptionallyCompose(
                         failure -> {
-                            // The Session owner can finish disconnect cleanup before handling the
-                            // close. The Actor owner's binding removal confirms this destroy step.
-                            if (ZLinkRequestFailureMapping.causeCode(failure)
-                                            == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE
-                                    && node.boundSessionRoute(actorRef).isEmpty()) {
+                            // An absent Session route is terminal. Destroy retires the Actor's
+                            // own binding even when the disconnect turn has not run (§5).
+                            if (unwrap(failure) instanceof ZLinkFrameworkException error
+                                    && error.kind() == ZLinkFrameworkErrorKind.UNAVAILABLE
+                                    && ZLinkRequestFailureMapping.causeCode(error)
+                                            == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE) {
                                 return CompletableFuture.completedFuture(null);
                             }
                             return CompletableFuture.failedFuture(failure);

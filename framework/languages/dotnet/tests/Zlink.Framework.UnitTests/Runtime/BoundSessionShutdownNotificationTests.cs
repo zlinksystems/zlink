@@ -510,6 +510,13 @@ public sealed class BoundSessionShutdownNotificationTests
         {
             options.DisableImplicitHandlerAutoRegistration();
             options.AddLocationStore(locations);
+            if (gateRelay && autoConnect)
+                options
+                    .AddRouteMesh("other")
+                    .Listen("tcp://127.0.0.1:0")
+                    .SetRoutingIdPrefix("other")
+                    .Objects()
+                    .Client();
             var mesh = options.AddRouteMesh(Mesh).Listen("tcp://127.0.0.1:0");
             mesh.Objects().Client();
             if (!autoConnect)

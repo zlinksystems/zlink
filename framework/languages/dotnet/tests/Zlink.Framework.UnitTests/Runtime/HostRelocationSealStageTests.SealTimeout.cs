@@ -94,7 +94,9 @@ public sealed partial class HostRelocationSealStageTests
                 try
                 {
                     await commitStore!.Committed.Task.WaitAsync(SealTimeoutWait);
-                    await AssertSealTimeoutClosedAsync(context, closed, first);
+                    // The transport must close while the target still holds its commit reply.
+                    // The disconnect turn can finish only after the target resumes.
+                    await closed.WaitAsync(SealTimeoutWait);
                 }
                 finally
                 {
@@ -105,6 +107,14 @@ public sealed partial class HostRelocationSealStageTests
                     (await relocation.WaitAsync(SealTimeoutWait)).Outcome
                 );
                 await context.SessionLog.WaitAsync(LateRouteUpdate(context));
+                await AssertSealTimeoutClosedAsync(context, closed, first);
+                await trace.WaitAsync("targetDisconnected");
+                Assert.Equal(1, trace.Events.Count(value => value == "targetDisconnected"));
+                Assert.False(
+                    FindZone(context.Target)
+                        .CaptureActorBoundSessionRouteForRetire(context.ActorId)
+                        .IsBound
+                );
 
                 await AssertReconnectKeepsActorAsync(
                     context,
