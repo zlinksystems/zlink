@@ -13,6 +13,7 @@ const protocolCodecs = require('./helpers/stream-protocol-codecs');
 const msgpack = require('../../packages/framework-codec-msgpack/dist');
 const protobuf = require('../../packages/framework-codec-protobuf/dist');
 const msgpackFramework = require('../../packages/framework-codec-msgpack/dist/server/framework.cjs');
+const { createPbjsFixture } = require('./helpers/pbjs-fixture');
 
 test('stream connector messagepack codec encodes and decodes payloads', () => {
   const payload = msgpack.toMsgPack({ ready: true });
@@ -62,7 +63,7 @@ test('stream connector messagepack codec decodes replies through connector', asy
 
 test('stream connector protobuf codec uses supplied protobuf type', () => {
   const type = createLengthPrefixedJsonType();
-  const payload = protobuf.toProto({ ready: true }, type);
+  const payload = protobuf.toProto(new type({ ready: true }), type);
 
   assert.equal(payload.codec, connector.ZlinkStreamCodec.Protobuf);
   assert.deepEqual(protobuf.fromProto(payload, type), { ready: true });
@@ -75,6 +76,7 @@ test('stream connector protobuf codec uses supplied protobuf type', () => {
 test('request submit receives a Protobuf reply constructor through the existing codec', async () => {
   const type = createLengthPrefixedJsonType();
   class Reply {
+    static encode(value) { return type.encode(value); }
     static decode(bytes) { return Object.assign(new Reply(), type.decode(bytes)); }
   }
   const transportFactory = new MemoryTransportFactory();
@@ -93,7 +95,7 @@ test('request submit receives a Protobuf reply constructor through the existing 
         kind: connector.ZlinkStreamMessageKind.Response, codec: connector.ZlinkStreamCodec.Protobuf,
         flags: connector.ZlinkStreamHeaderFlags.HasRequestSeq, requestSeq: header.requestSeq,
         name: 'Reply', metadata: connector.ZlinkStreamMetadataMap.empty
-      }), protobuf.toProto({ rank: 7 }, type).payload
+      }), protobuf.toProto(new type({ rank: 7 }), type).payload
     ));
     await instance.dispatch();
     const reply = await pending;
@@ -105,6 +107,7 @@ test('request submit receives a Protobuf reply constructor through the existing 
 test('request submitCallback receives a Protobuf reply constructor through the existing codec', async () => {
   const type = createLengthPrefixedJsonType();
   class Reply {
+    static encode(value) { return type.encode(value); }
     static decode(bytes) { return Object.assign(new Reply(), type.decode(bytes)); }
   }
   const transportFactory = new MemoryTransportFactory();
@@ -126,7 +129,7 @@ test('request submitCallback receives a Protobuf reply constructor through the e
         kind: connector.ZlinkStreamMessageKind.Response, codec: connector.ZlinkStreamCodec.Protobuf,
         flags: connector.ZlinkStreamHeaderFlags.HasRequestSeq, requestSeq: header.requestSeq,
         name: 'Reply', metadata: connector.ZlinkStreamMetadataMap.empty
-      }), protobuf.toProto({ rank: 7 }, type).payload
+      }), protobuf.toProto(new type({ rank: 7 }), type).payload
     ));
     await instance.dispatch();
     const result = await pending;
@@ -170,7 +173,7 @@ for (const mode of ['promise-default', 'promise-signal', 'callback-raw', 'callba
       }
       const request = protocolCodecs.ZlinkStreamFrameCodec.decode(transportFactory.connection.frames[0]);
       const header = protocolCodecs.ZlinkStreamHeaderCodec.decode(request.header);
-      const encoded = protobuf.toProto({ rank: 7 }, type);
+      const encoded = protobuf.toProto(new type({ rank: 7 }), type);
       transportFactory.connection.pushFrame(protocolCodecs.ZlinkStreamFrameCodec.encode(
         protocolCodecs.ZlinkStreamHeaderCodec.encode({
           kind: connector.ZlinkStreamMessageKind.Response, codec: connector.ZlinkStreamCodec.Protobuf,
@@ -248,7 +251,7 @@ test('stream connector protobuf codec dispatches typed payloads through connecto
         name: 'Notice',
         metadata: connector.ZlinkStreamMetadataMap.empty
       }),
-      protobuf.toProto({ notice: 1 }, type).payload
+      protobuf.toProto(new type({ notice: 1 }), type).payload
     ));
 
     await instance.dispatch();
@@ -256,6 +259,54 @@ test('stream connector protobuf codec dispatches typed payloads through connecto
   } finally {
     // A connected connector holds its heartbeat interval until close().
     await instance.close();
+  }
+});
+
+test('static Protobuf validation rejects unknown fields before connector writes', async (t) => {
+  const generate = createPbjsFixture(t);
+  for (const [filename, options, verifiesValues] of [
+    ['connector-static.js', [], true],
+    ['connector-static-no-verify.js', ['--no-verify'], false]
+  ]) {
+    const generated = require(generate(filename, options)).zlink.codec.generated;
+    const frames = [];
+    const client = connector.zlinkStreamConnectorFactory.create({
+      endpoint: 'ws://127.0.0.1:19000',
+      codec: protobuf.createZlinkStreamProtobufCodec(generated.Ping),
+      nameResolver: { resolve: () => 'ping' },
+      transportFactory: {
+        async connect() {
+          return {
+            async write(frame) { frames.push(frame); },
+            async read() {},
+            async close() {}
+          };
+        }
+      }
+    });
+    try {
+      await client.connect();
+      await client.send({}, generated.Ping).submit();
+      assert.throws(
+        () => client.send({ extra: undefined }, generated.Ping),
+        (failure) =>
+          failure instanceof connector.ZlinkStreamException &&
+          failure.error.code === connector.ZlinkStreamErrorCode.ValidationFailed
+      );
+      assert.equal(frames.length, 1, `${filename} rejects an undeclared field before write`);
+
+      const defaults = protobuf.createZlinkStreamProtobufCodec(generated.Defaults);
+      const validOneof = protobuf.createZlinkStreamProtobufCodec(generated.Kept);
+      assert.doesNotThrow(() => defaults.encode({}), `${filename} accepts default-valued message`);
+      assert.doesNotThrow(() => validOneof.encode({ text: 'ok' }), `${filename} accepts valid oneof`);
+      if (verifiesValues) {
+        assert.throws(() => validOneof.encode({ text: 7 }), TypeError, `${filename} rejects invalid oneof`);
+      } else {
+        assert.doesNotThrow(() => validOneof.encode({ text: 7 }), `${filename} checks field names only`);
+      }
+    } finally {
+      await client.close();
+    }
   }
 });
 
@@ -286,7 +337,7 @@ test('typed wait surfaces forward the awaited constructor to the protobuf codec'
       return value;
     }
   };
-  const pushProtobuf = (connection, name, value) => {
+  const pushProtobuf = (connection, name, value, MessageType = TypeB) => {
     connection.pushFrame(protocolCodecs.ZlinkStreamFrameCodec.encode(
       protocolCodecs.ZlinkStreamHeaderCodec.encode({
         kind: connector.ZlinkStreamMessageKind.Send,
@@ -295,7 +346,7 @@ test('typed wait surfaces forward the awaited constructor to the protobuf codec'
         name,
         metadata: connector.ZlinkStreamMetadataMap.empty
       }),
-      protobuf.toProto(value, TypeB).payload
+      protobuf.toProto(new MessageType(value), MessageType).payload
     ));
   };
   const transportFactory = new MemoryTransportFactory();
@@ -364,7 +415,7 @@ test('typed wait surfaces forward the awaited constructor to the protobuf codec'
     // Name-only wait keeps default codec interpretation (messageType is undefined -> TypeA).
     decodeCalls.length = 0;
     const namedWait = instance.waitFor('wire.type-b').timeout(1000).submit();
-    pushProtobuf(transportFactory.connection, 'wire.type-b', { alpha: 'a-only' });
+    pushProtobuf(transportFactory.connection, 'wire.type-b', { alpha: 'a-only' }, TypeA);
     await instance.dispatch();
     const namedMessage = await namedWait;
     assert.ok(namedMessage.payload instanceof TypeA);
@@ -542,6 +593,14 @@ class Join {
   constructor() {
     this.join = true;
   }
+
+  static encode(value) {
+    return createLengthPrefixedJsonType().encode(value);
+  }
+
+  static decode(bytes) {
+    return Object.assign(new Join(), createLengthPrefixedJsonType().decode(bytes));
+  }
 }
 
 class MemoryConnection {
@@ -566,8 +625,12 @@ class MemoryConnection {
 }
 
 function createLengthPrefixedJsonType() {
-  return {
-    encode(value) {
+  return class LengthPrefixedJsonType {
+    constructor(value) {
+      Object.assign(this, value);
+    }
+
+    static encode(value) {
       const json = new TextEncoder().encode(JSON.stringify(value));
       return {
         finish() {
@@ -580,8 +643,8 @@ function createLengthPrefixedJsonType() {
           return bytes;
         }
       };
-    },
-    decode(bytes) {
+    }
+    static decode(bytes) {
       const length = bytes[0] * 0x1000000 + ((bytes[1] << 16) | (bytes[2] << 8) | bytes[3]);
       return JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + length)));
     }

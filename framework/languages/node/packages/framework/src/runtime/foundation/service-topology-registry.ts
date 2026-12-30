@@ -91,7 +91,10 @@ export class ServiceTopologyRegistry {
   private readonly endedByRid = new Map<string, EndedServiceAdmission>();
   private readonly notRequiredByRid = new Map<string, ServiceRouteAdmission>();
   private readonly knownByRid = new Map<string, ServiceNodeDescriptor>();
+  private excludedTargets = new Set<string>();
   private readonly selections = new Map<string, ServiceSelectionCacheEntry>();
+  private targetCandidateEligible: (nodeRoutingId: string, generation: bigint) => boolean = () =>
+    true;
 
   constructor(local: ServiceNodeDescriptor) {
     validateDescriptor(local);
@@ -100,6 +103,36 @@ export class ServiceTopologyRegistry {
 
   localDescriptor(): ServiceNodeDescriptor {
     return cloneDescriptor(this.local);
+  }
+
+  setTargetCandidateEligibility(
+    eligible: (nodeRoutingId: string, generation: bigint) => boolean
+  ): void {
+    this.targetCandidateEligible = eligible;
+  }
+
+  refreshTargetCandidates(): void {
+    if (this.selections.size === 0) return;
+    const excluded = this.excludedTargetIds();
+    if (
+      excluded.size === this.excludedTargets.size &&
+      [...excluded].every((rid) => this.excludedTargets.has(rid))
+    )
+      return;
+    this.rebuildSelections(excluded);
+  }
+
+  // Topology changes rebuild the plans directly. Between those changes the
+  // local and admitted descriptors are fixed, only their eligibility can vary.
+  private excludedTargetIds(): Set<string> {
+    const excluded = new Set<string>();
+    const check = (descriptor: ServiceNodeDescriptor): void => {
+      if (!this.targetCandidateEligible(descriptor.nodeRoutingId, descriptor.lifecycleGeneration))
+        excluded.add(descriptor.nodeRoutingId);
+    };
+    check(this.local);
+    for (const peer of this.peersByRid.values()) check(peer.descriptor);
+    return excluded;
   }
 
   publishLocal(descriptor: ServiceNodeDescriptor): void {
@@ -385,7 +418,7 @@ export class ServiceTopologyRegistry {
       this.notRequiredByRid.set(nodeRoutingId, admission);
       this.remember(admission.descriptor);
     }
-    this.rebuildSelections();
+    // Only admitted peers and the local descriptor participate in selection.
   }
 
   forgetNotRequired(nodeRoutingId: string): void {
@@ -422,7 +455,8 @@ export class ServiceTopologyRegistry {
         (descriptor.state === 'serving' ||
           descriptor.state === 'retiring' ||
           descriptor.state === 'draining') &&
-        findChannel(descriptor, channelName) !== undefined
+        findChannel(descriptor, channelName) !== undefined &&
+        this.targetCandidateEligible(descriptor.nodeRoutingId, descriptor.lifecycleGeneration)
     );
   }
 
@@ -457,14 +491,24 @@ export class ServiceTopologyRegistry {
             ): value is {
               peer: AdmittedServicePeer;
               channel: ServiceChannelDescriptor;
-            } => value.channel !== undefined
+            } =>
+              value.channel !== undefined &&
+              this.targetCandidateEligible(
+                value.peer.descriptor.nodeRoutingId,
+                value.peer.descriptor.lifecycleGeneration
+              )
           ),
       (value) => value.channel.weight,
       (value) => value.peer.descriptor.nodeRoutingId,
       (left, right) =>
         compareOrdinal(left.peer.descriptor.nodeRoutingId, right.peer.descriptor.nodeRoutingId),
       (value) =>
-        this.readyPeer(value.peer.descriptor.nodeRoutingId) !== undefined && isReady(value.peer)
+        this.targetCandidateEligible(
+          value.peer.descriptor.nodeRoutingId,
+          value.peer.descriptor.lifecycleGeneration
+        ) &&
+        this.readyPeer(value.peer.descriptor.nodeRoutingId) !== undefined &&
+        isReady(value.peer)
     )?.peer;
   }
 
@@ -479,6 +523,10 @@ export class ServiceTopologyRegistry {
             const descriptor = peer.descriptor;
             return (
               descriptor.state === 'serving' &&
+              this.targetCandidateEligible(
+                descriptor.nodeRoutingId,
+                descriptor.lifecycleGeneration
+              ) &&
               descriptor.objectRole === 'server' &&
               descriptor.placementWeight > 0 &&
               descriptor.activeCapacityUsed < descriptor.activeCapacityLimit &&
@@ -517,7 +565,9 @@ export class ServiceTopologyRegistry {
       (descriptor) => descriptor.placementWeight,
       (descriptor) => descriptor.nodeRoutingId,
       (left, right) => compareOrdinal(left.nodeRoutingId, right.nodeRoutingId),
-      isReady
+      (descriptor) =>
+        this.targetCandidateEligible(descriptor.nodeRoutingId, descriptor.lifecycleGeneration) &&
+        isReady(descriptor)
     );
     return descriptor === undefined
       ? { status: 'unavailable' }
@@ -545,6 +595,7 @@ export class ServiceTopologyRegistry {
     ].filter(
       (descriptor) =>
         descriptor.state === 'serving' &&
+        this.targetCandidateEligible(descriptor.nodeRoutingId, descriptor.lifecycleGeneration) &&
         descriptor.objectRole === 'server' &&
         descriptor.statefulCapabilities?.some(
           (capability) => capability.stableType === stableType
@@ -590,6 +641,8 @@ export class ServiceTopologyRegistry {
   ): T | undefined {
     let entry = this.selections.get(key);
     if (entry === undefined) {
+      if (this.selections.size === 0) this.excludedTargets = this.excludedTargetIds();
+      else this.refreshTargetCandidates();
       const selection = new SmoothWeightedSelection<unknown>(() =>
         eligible()
           .map((value) => ({
@@ -605,7 +658,9 @@ export class ServiceTopologyRegistry {
     return entry.selection.select((value) => accept(value as T)) as T | undefined;
   }
 
-  private rebuildSelections(): void {
+  private rebuildSelections(excluded?: Set<string>): void {
+    if (this.selections.size === 0) return;
+    this.excludedTargets = excluded ?? this.excludedTargetIds();
     for (const entry of this.selections.values()) entry.selection.rebuild();
   }
 }

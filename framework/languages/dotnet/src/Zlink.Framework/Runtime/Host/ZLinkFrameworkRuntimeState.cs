@@ -170,10 +170,13 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
 
     internal ValueTask RunStateAsync(Action work) => _stateLane.RunAsync(work);
 
-    public ZLinkSpotNodeRuntime? FindSpotNodeByRoutingId(RoutingId nodeRid)
+    public ZLinkSpotNodeRuntime? FindSpotNodeByRoutingId(string meshName, RoutingId nodeRid)
     {
         return RunStateAsync(() =>
-                SpotNodes.Values.FirstOrDefault(candidate => candidate.Node.RoutingId == nodeRid)
+                SpotNodes.Values.FirstOrDefault(candidate =>
+                    ZLinkFrameworkRuntime.ResolveSpotNodeMeshName(candidate) == meshName
+                    && candidate.Node.RoutingId == nodeRid
+                )
             )
             .GetAwaiter()
             .GetResult();

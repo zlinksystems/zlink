@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/raw_mesh_node_owner_test_access.hpp"
 #include "../support/location_runtime_test_access.hpp"
 #include "../support/location_reclaim_clock.hpp"
 
@@ -121,8 +122,12 @@ void check_synchronous_stop (bool mesh, bool raw_owner)
     check_sync_owner_wait ("auto-connect.stop", lane, [&] { fixture.service.stop (); });
     if (!mesh)
         EXPECT_TRUE (route.list_connections ().empty ());
-    else
-        EXPECT_EQ (nullptr, raw.topology ().peer (rid.to_bytes ()));
+    else {
+        EXPECT_NE (nullptr, raw.topology ().peer (rid.to_bytes ()));
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        EXPECT_EQ (1u, mesh::raw_mesh_node_owner_test_access_t::peer_disconnect_calls (raw));
+#endif
+    }
     fixture.failures->rethrow_if_failed ();
     node->stop ();
 }
@@ -198,8 +203,11 @@ void check_mesh_stop_without_infrastructure (int operation)
     held.get ();
     invocation.get ();
     EXPECT_EQ (std::future_status::ready, returned);
-    if (operation < 4)
-        EXPECT_EQ (nullptr, raw.topology ().peer (rid.to_bytes ()));
+    EXPECT_NE (nullptr, raw.topology ().peer (rid.to_bytes ()));
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    EXPECT_EQ (operation < 4 ? 1u : 0u,
+               mesh::raw_mesh_node_owner_test_access_t::peer_disconnect_calls (raw));
+#endif
     fixture.failures->rethrow_if_failed ();
     fixture.service.stop ();
     node->stop ();

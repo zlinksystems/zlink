@@ -3,6 +3,7 @@
 #include "../support/actor_maintenance_join_actors.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "runtime/host/host_relocation_test_probe.hpp"
+#include "runtime/host/app_internal.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_stream_fixture.hpp"
 #include "../support/host_lifecycle_wait.hpp"
@@ -10,10 +11,14 @@
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework.hpp>
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 #include <algorithm>
+#include <future>
+#include "runtime/host/hosted_service_lifecycle.hpp"
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -28,6 +33,286 @@
 namespace zlink::framework::test::actor_maintenance_join
 {
 constexpr std::size_t status_observation_capacity = 32;
+
+class publication_gate_t final : public fw::hosted_service_t,
+                                 public fw::runtime::hosted_service_lifecycle_t
+{
+  public:
+    fw::task_t<void> start (fw::service_provider_t &) override { co_return; }
+    void stop () noexcept override {}
+    bool publish_descriptor_state (fw::framework_runtime_state_t state) noexcept override
+    {
+        if (state != fw::framework_runtime_state_t::relocating || attempts.fetch_add (1) != 0)
+            return true;
+        entered.set_value ();
+        release.get_future ().wait ();
+        return false;
+    }
+
+    std::promise<void> entered;
+    std::promise<void> release;
+    std::atomic<int> attempts{0};
+};
+
+void verify_relocation_callback (bool await_inside)
+{
+    host_t host;
+    auto service = std::make_unique<publication_gate_t> ();
+    auto &gate = *service;
+    host.app.add_hosted_service (std::move (service));
+    host.start ();
+    ASSERT_TRUE (ready (host));
+    const auto request = [&] {
+        return host.app.relocate (
+          {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    };
+    auto first = request ();
+    auto entered = gate.entered.get_future ().wait_for (wait_budget);
+    std::promise<fw::task_t<fw::relocation_result_t>> next;
+    auto follow_up = next.get_future ();
+    fw::detail::observe_task_terminal (first, [&] (const auto &result) {
+        try {
+            EXPECT_EQ (result.value ().outcome, fw::relocation_outcome_t::blocked);
+            EXPECT_EQ (result.value ().reason, fw::relocation_reason_t::store_unavailable);
+            auto task = request ();
+            if (await_inside)
+                EXPECT_TRUE (task.result_for (wait_budget).has_value ());
+            next.set_value (std::move (task));
+        }
+        catch (...) {
+            next.set_exception (std::current_exception ());
+        }
+    });
+    gate.release.set_value ();
+    EXPECT_EQ (entered, std::future_status::ready);
+    const auto status = follow_up.wait_for (wait_budget * 2);
+    EXPECT_EQ (status, std::future_status::ready);
+    const auto moved = follow_up.get ().result_for (wait_budget);
+    ASSERT_TRUE (moved && *moved);
+    EXPECT_EQ (moved->value ().outcome, fw::relocation_outcome_t::relocated);
+    const auto repeated = request ().result_for (wait_budget);
+    ASSERT_TRUE (repeated && *repeated);
+    EXPECT_EQ (repeated->value ().outcome, moved->value ().outcome);
+    EXPECT_EQ (repeated->value ().reason, moved->value ().reason);
+    EXPECT_EQ (repeated->value ().mode, moved->value ().mode);
+    EXPECT_EQ (repeated->value ().effective_target_application_version,
+               moved->value ().effective_target_application_version);
+    EXPECT_EQ (gate.attempts.load (), 2);
+    EXPECT_EQ (host.app.shutdown (wait_budget).result ().value ().outcome,
+               fw::termination_outcome_t::stopped);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionSixCallback)
+{
+    verify_relocation_callback (false);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionSixCallbackResult)
+{
+    verify_relocation_callback (true);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionSixWorkers)
+{
+    fw::detail::app_state_t::relocation_operation_t operation;
+    std::promise<void> release;
+    auto gate = release.get_future ().share ();
+    {
+        std::lock_guard lock (operation.mutex);
+        operation.start_worker_locked ([gate] { gate.wait (); });
+    }
+    for (int i = 0; i != 4; ++i) {
+        std::future<void> *worker;
+        {
+            std::lock_guard lock (operation.mutex);
+            operation.start_worker_locked ([] {});
+            worker = &operation.workers.back ();
+        }
+        // Only this worker runs the reaper while the original is held.
+        if (worker->wait_for (wait_budget) != std::future_status::ready) {
+            ADD_FAILURE () << "worker completion must be independent";
+            break;
+        }
+        std::lock_guard lock (operation.mutex);
+        EXPECT_EQ (operation.workers.size (), 2u);
+    }
+    release.set_value ();
+    operation.join_workers ();
+    EXPECT_TRUE (operation.workers.empty ());
+}
+
+enum class policy_subject_t
+{
+    actor,
+    spot,
+    member
+};
+
+void verify_local_policy (policy_subject_t subject)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    host_t source;
+    configure (source, evidence, first_rid, store,
+               std::make_shared<fw::runtime::in_memory_relocation_store_t> (), 1s, 0,
+               subject == policy_subject_t::member);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+    auto services = source.app.advanced ().services ().build_provider ();
+    if (subject != policy_subject_t::actor)
+        ASSERT_TRUE (services.get_required<fw::spot_manager_t> ()
+                       .get_or_create (fw::spot_id_t (local_spot), room_type)
+                       .timeout (wait_budget)
+                       .async ()
+                       .result ());
+    if (subject != policy_subject_t::spot) {
+        ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
+                       .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                       .timeout (wait_budget)
+                       .async ()
+                       .result ());
+        if (subject == policy_subject_t::member)
+            ASSERT_TRUE (
+              move_to (services.get_required<fw::actor_client_t> (), *evidence, local_spot, 1));
+        const auto state =
+          fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ())
+            .front ()
+            ->spot_state;
+        state->lane.run_sync ([&] {
+            state->actor_factories.at (actor_type).relocation.kind =
+              fw::detail::factory_relocation_kind_t::disabled;
+        });
+    }
+    const auto blocked =
+      source.app
+        .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
+        .result ();
+    ASSERT_TRUE (blocked);
+    EXPECT_EQ (blocked.value ().outcome, fw::relocation_outcome_t::blocked);
+    EXPECT_EQ (blocked.value ().reason, fw::relocation_reason_t::relocation_disabled);
+    EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::serving);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionFourActor)
+{
+    verify_local_policy (policy_subject_t::actor);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionFourSpot)
+{
+    verify_local_policy (policy_subject_t::spot);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionFourMember)
+{
+    verify_local_policy (policy_subject_t::member);
+}
+
+class shutdown_order_t final : public fw::hosted_service_t,
+                               public fw::runtime::hosted_service_lifecycle_t
+{
+  public:
+    explicit shutdown_order_t (bool expire) : expire (expire) {}
+    fw::task_t<void> start (fw::service_provider_t &) override { co_return; }
+    void stop () noexcept override {}
+    bool wait_for_accepted_callbacks_until (
+      std::chrono::steady_clock::time_point deadline) noexcept override
+    {
+        if (cancelled.load ()) {
+            observed.store (closed.load ());
+            return true;
+        }
+        if (expire)
+            std::this_thread::sleep_until (deadline);
+        return false;
+    }
+    void cancel_execution_waits () noexcept override { cancelled.store (true); }
+    const bool expire;
+    std::atomic_bool cancelled{false};
+    std::atomic_bool closed{false};
+    std::atomic_bool observed{false};
+};
+
+void verify_shutdown_order (bool expire)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto service = std::make_unique<shutdown_order_t> (expire);
+    auto &order = *service;
+    evidence->closing_hook = [&order] () -> fw::task_t<void> {
+        order.closed.store (order.cancelled.load ());
+        co_return;
+    };
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    host_t host;
+    configure (host, evidence, first_rid, store,
+               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    host.app.add_hosted_service (std::move (service));
+    host.start ();
+    ASSERT_TRUE (ready (host));
+    auto services = host.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (services.get_required<fw::spot_manager_t> ()
+                   .get_or_create (fw::spot_id_t (local_spot), room_type)
+                   .timeout (wait_budget)
+                   .async ()
+                   .result ());
+    const auto stopped = host.app.shutdown (expire ? 1s : wait_budget).result ();
+    ASSERT_TRUE (stopped);
+    EXPECT_EQ (stopped.value ().outcome, fw::termination_outcome_t::force_stopped);
+    EXPECT_EQ (stopped.value ().reason, expire ? fw::termination_reason_t::deadline_exceeded
+                                               : fw::termination_reason_t::teardown_failed);
+    EXPECT_TRUE (order.closed.load ());
+    EXPECT_TRUE (order.observed.load ());
+    std::lock_guard lock (evidence->mutex);
+    ASSERT_EQ (evidence->closings.size (), 1);
+    EXPECT_EQ (evidence->closings.front ().first, fw::spot_close_reason_t::host_shutdown);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionFourteenDeadline)
+{
+    verify_shutdown_order (true);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionFourteenTeardown)
+{
+    verify_shutdown_order (false);
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionFourteenInventory)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    host_t host;
+    configure (host, evidence, first_rid, store,
+               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    host.start ();
+    ASSERT_TRUE (ready (host));
+    auto services = host.app.advanced ().services ().build_provider ();
+    for (const auto *id : {"one", "two"})
+        ASSERT_TRUE (services.get_required<fw::spot_manager_t> ()
+                       .get_or_create (fw::spot_id_t (id), room_type)
+                       .timeout (wait_budget)
+                       .async ()
+                       .result ());
+    const auto state =
+      fw::detail::mesh_node_runtime_t::registrations (host.app.advanced ().zlink ())
+        .front ()
+        ->spot_state;
+    const auto transfers = state->actor_transfer_coordinator;
+    ASSERT_TRUE (transfers->try_reserve_source ("other", "tx"));
+    ASSERT_TRUE (transfers->try_begin_source_remote ("other", "tx", 1));
+    ASSERT_FALSE (transfers->wait_for_source_completions ().await_ready ());
+    std::stop_source cleanup;
+    cleanup.request_stop ();
+    const auto closed = fw::detail::spot_node_runtime_t (state).close_all_spots (
+      std::chrono::steady_clock::now (), std::chrono::system_clock::now (), cleanup);
+    transfers->cancel_move ("other");
+    EXPECT_FALSE (closed);
+    // Inspect the shutdown stage before host destruction can close leftover Spots.
+    std::lock_guard lock (evidence->mutex);
+    ASSERT_EQ (evidence->closings.size (), 2);
+    for (const auto &closing : evidence->closings)
+        EXPECT_EQ (closing.first, fw::spot_close_reason_t::host_shutdown);
+}
 
 TEST (ActorMaintenanceJoin, HostShutdownClosesOccupiedUserSpot)
 {
@@ -690,4 +975,256 @@ TEST_P (ActorHostRelocation, ExistingSessionRelaysAfterRelocation)
 }
 
 INSTANTIATE_TEST_SUITE_P (FreshAndPreviousOwner, ActorHostRelocation, testing::Bool ());
+
+// Pauses the first Preparing write and the first authority delete for one key,
+// so a test can settle the other side between the two.
+class gated_location_store_t final : public fw::location_store_t
+{
+  public:
+    explicit gated_location_store_t (std::string authority_key) :
+        _authority_key (std::move (authority_key))
+    {
+    }
+
+    fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
+    {
+        return _inner.read (std::move (key));
+    }
+
+    fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
+    {
+        if (is_preparing_write (request) && !_preparing_gated.exchange (true)) {
+            preparing_entered.complete (fw::result_t<void>::success ());
+            co_await preparing_release.task ();
+        }
+        if (is_delete_write (request) && !_delete_gated.exchange (true)) {
+            delete_entered.complete (fw::result_t<void>::success ());
+            co_await delete_release.task ();
+        }
+        co_return co_await _inner.write (std::move (request));
+    }
+
+    fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
+    {
+        return _inner.scan (std::move (request));
+    }
+
+    void release_all ()
+    {
+        if (!preparing_release.task ().await_ready ())
+            preparing_release.complete (fw::result_t<void>::success ());
+        if (!delete_release.task ().await_ready ())
+            delete_release.complete (fw::result_t<void>::success ());
+    }
+
+    fw::task_completion_source_t<void> preparing_entered;
+    fw::task_completion_source_t<void> preparing_release;
+    fw::task_completion_source_t<void> delete_entered;
+    fw::task_completion_source_t<void> delete_release;
+
+  private:
+    bool is_preparing_write (const fw::store_write_request_t &request) const
+    {
+        for (const auto &entry : request.mutations) {
+            const auto *put = std::get_if<fw::store_put_t> (&entry);
+            if (!put || put->key.value != _authority_key)
+                continue;
+            try {
+                const auto record = nlohmann::json::parse (put->bytes);
+                const auto aggregate = record.find ("aggregate");
+                if (aggregate == record.end ())
+                    return false;
+                const auto relocation = aggregate->find ("relocation");
+                return relocation != aggregate->end ()
+                       && relocation->value ("phase", "") == "preparing";
+            }
+            catch (...) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    bool is_delete_write (const fw::store_write_request_t &request) const
+    {
+        for (const auto &entry : request.mutations) {
+            const auto *removed = std::get_if<fw::store_delete_t> (&entry);
+            if (removed && removed->key.value == _authority_key)
+                return true;
+        }
+        return false;
+    }
+
+    std::string _authority_key;
+    std::atomic<bool> _preparing_gated{false};
+    std::atomic<bool> _delete_gated{false};
+    fw::runtime::in_memory_location_store_t _inner;
+};
+
+struct gated_store_release_t
+{
+    gated_location_store_t *store;
+    ~gated_store_release_t () { store->release_all (); }
+};
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveActor)
+{
+    auto evidence_owner = std::make_shared<observations_t> ();
+    auto &evidence = *evidence_owner;
+    release_callbacks_t release{evidence};
+    auto store = std::make_shared<gated_location_store_t> (
+      std::string (std::string_view{"authority\0actor\0", sizeof ("authority\0actor\0") - 1})
+      + actor_id);
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    host_t source, target;
+    configure (source, evidence_owner, first_rid, store, relocations);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+    auto services = source.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
+                   .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                   .timeout (wait_budget)
+                   .async ()
+                   .result ());
+    configure (target, evidence_owner, second_rid, store, relocations);
+    target.start ();
+    ASSERT_TRUE (ready (target));
+    ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> ()));
+    const auto found = services.get_required<fw::actor_manager_t> ()
+                         .find (fw::actor_id_t (actor_id))
+                         .result ()
+                         .value ();
+    ASSERT_TRUE (found);
+    gated_store_release_t store_release{store.get ()};
+
+    auto moving = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] { return store->preparing_entered.task ().await_ready (); }, wait_budget));
+    const auto destroyed = services.get_required<fw::actor_manager_t> ().destroy (*found);
+    const auto accepted = destroyed.result_for (wait_budget);
+    ASSERT_TRUE (accepted.has_value () && *accepted && accepted->value ());
+    // The destroy finish steps need the Actor turn, so the authority delete
+    // follows the seal release that the Preparing conflict aborts into.
+    store->preparing_release.complete (fw::result_t<void>::success ());
+    const auto moved = moving.result_for (wait_budget);
+    ASSERT_TRUE (moved.has_value () && *moved);
+    EXPECT_EQ (moved->value ().outcome, fw::relocation_outcome_t::relocated)
+      << "reason=" << static_cast<int> (moved->value ().reason);
+    EXPECT_EQ (moved->value ().reason, fw::relocation_reason_t::none);
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] { return store->delete_entered.task ().await_ready (); }, wait_budget));
+    auto target_services = target.app.advanced ().services ().build_provider ();
+    EXPECT_FALSE (target_services.get_required<fw::actor_manager_t> ()
+                    .find (fw::actor_id_t (actor_id))
+                    .result ()
+                    .value ());
+    store->delete_release.complete (fw::result_t<void>::success ());
+    fw::runtime::provider_location_repository_t repository (*store);
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] {
+          const auto read = repository.read_authority (fw::runtime::actor_authority_key (actor_id))
+                              .result ()
+                              .value ();
+          return std::holds_alternative<fw::authority_missing_t> (read);
+      },
+      wait_budget));
+}
+
+TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveEmptyUserSpot)
+{
+    auto evidence_owner = std::make_shared<observations_t> ();
+    auto &evidence = *evidence_owner;
+    release_callbacks_t release{evidence};
+    auto store = std::make_shared<gated_location_store_t> (
+      std::string (std::string_view{"authority\0spot\0", sizeof ("authority\0spot\0") - 1})
+      + local_spot);
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    host_t source, target;
+    configure (source, evidence_owner, first_rid, store, relocations, default_follow_duration, 0,
+               true);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+    auto services = source.app.advanced ().services ().build_provider ();
+    const auto created = services.get_required<fw::spot_manager_t> ()
+                           .get_or_create (fw::spot_id_t (local_spot), room_type)
+                           .timeout (wait_budget)
+                           .async ()
+                           .result ();
+    ASSERT_TRUE (created);
+    configure (target, evidence_owner, second_rid, store, relocations, default_follow_duration, 0,
+               true);
+    target.start ();
+    ASSERT_TRUE (ready (target));
+    ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> ()));
+    auto closing_entered = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto closing_release = std::make_shared<fw::task_completion_source_t<void>> ();
+    struct closing_release_t
+    {
+        std::shared_ptr<fw::task_completion_source_t<void>> release;
+        ~closing_release_t ()
+        {
+            if (!release->task ().await_ready ())
+                release->complete (fw::result_t<void>::success ());
+        }
+    } closing_guard{closing_release};
+    {
+        std::lock_guard lock (evidence.mutex);
+        evidence.closing_hook = [closing_entered, closing_release] () -> fw::task_t<void> {
+            closing_entered->complete (fw::result_t<void>::success ());
+            co_await closing_release->task ();
+        };
+    }
+    gated_store_release_t store_release{store.get ()};
+
+    auto moving = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] { return source.app.runtime_state () == fw::framework_runtime_state_t::relocating; },
+      wait_budget));
+    auto route = source.app.advanced ().zlink ().route_client (
+      services.get_required<fw::serializer_registry_t> ());
+    ASSERT_TRUE (route.send_to_spot (fw::spot_id_t (local_spot), ready_t{}).async ().result ());
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] { return store->preparing_entered.task ().await_ready (); }, wait_budget));
+    // Complete a competing authority write independently of the local Close queue.
+    fw::runtime::provider_location_repository_t repository (*store);
+    const auto key = fw::runtime::spot_authority_key (local_spot);
+    const auto snapshot =
+      std::get<fw::authority_snapshot_t> (repository.read_authority (key).result ().value ());
+    auto payload = fw::runtime::decode_ready_user_spot_authority_payload (snapshot.payload);
+    ASSERT_TRUE (payload);
+    payload->state = fw::runtime::user_spot_authority_state_t::closing;
+    const auto written =
+      repository
+        .compare_exchange_authority (
+          key, snapshot.store_version,
+          fw::authority_put_t{fw::runtime::encode_user_spot_authority_payload (*payload)})
+        .result ();
+    ASSERT_TRUE (written && std::holds_alternative<fw::authority_stored_t> (written.value ()));
+    store->preparing_release.complete (fw::result_t<void>::success ());
+    const auto moved = moving.result_for (wait_budget);
+    ASSERT_TRUE (moved.has_value () && *moved);
+    EXPECT_EQ (moved->value ().outcome, fw::relocation_outcome_t::relocated)
+      << "reason=" << static_cast<int> (moved->value ().reason);
+    EXPECT_EQ (moved->value ().reason, fw::relocation_reason_t::none);
+    const auto closing = services.get_required<fw::spot_manager_t> ().close (created.value ().spot);
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] { return closing_entered->task ().await_ready (); }, wait_budget));
+    closing_release->complete (fw::result_t<void>::success ());
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] { return store->delete_entered.task ().await_ready (); }, wait_budget));
+    store->delete_release.complete (fw::result_t<void>::success ());
+    const auto closed = closing.result ();
+    ASSERT_TRUE (closed);
+    ASSERT_TRUE (closed.value ());
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] {
+          const auto read = repository.read_authority (fw::runtime::spot_authority_key (local_spot))
+                              .result ()
+                              .value ();
+          return std::holds_alternative<fw::authority_missing_t> (read);
+      },
+      wait_budget));
+}
 } // namespace zlink::framework::test::actor_maintenance_join

@@ -31,14 +31,14 @@ struct bound_session_replaced_t;
 struct bound_session_send_t;
 struct actor_route_fence_t;
 struct session_relocation_route_t;
-}
+} // namespace zlink::framework::runtime::protocol
 
 namespace zlink::framework::runtime::stateful
 {
 struct stream_binding_t;
 class stream_session_registry_t;
 struct stream_push_diagnostics_t;
-}
+} // namespace zlink::framework::runtime::stateful
 
 namespace zlink::framework::runtime::host
 {
@@ -359,7 +359,13 @@ class actor_gateway_state_t
           std::function<task_t<result_t<void>> (std::shared_ptr<actor_gateway_state_t>)>;
         dispatch_t dispatch;
         std::function<void (result_t<void>)> completion;
-        bool barrier = true;
+        enum class dispatch_mode_t
+        {
+            pipelined,
+            barrier,
+            blocking
+        };
+        dispatch_mode_t mode = dispatch_mode_t::blocking;
         std::shared_ptr<task_t<result_t<void>>> running;
     };
 
@@ -577,6 +583,18 @@ class actor_gateway_runtime_t
     record_bound_session_route_transition (const actor_ref_t &actor_ref,
                                            actor_bound_session_route_t route,
                                            std::function<void ()> publish = {});
+    std::function<bool ()>
+    reserve_bound_session_reply (const std::string &actor_id,
+                                 std::uint64_t object_generation,
+                                 const zlink::routing_id_t &session_rid,
+                                 std::uint64_t binding_generation,
+                                 std::function<void ()> on_admission = {}) const;
+    std::function<bool ()>
+    reserve_relocation_reply (const std::string &actor_id,
+                              std::uint64_t object_generation,
+                              const zlink::routing_id_t &session_rid,
+                              std::uint64_t binding_generation,
+                              std::function<void ()> on_admission = {}) const;
     result_t<void> record_session_relay_source (const actor_ref_t &actor_ref,
                                                 zlink::routing_id_t session_rid,
                                                 std::uint64_t binding_generation);

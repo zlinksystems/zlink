@@ -2508,8 +2508,246 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         assertCapturedCoordinatorRecord("aggregate", legacy);
     }
 
-    private void assertTargetCoordinatorFence(String changed) throws Exception {
-        Fixture f = fixture();
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void targetPreparationFollowsRelocationFlowSectionNine(boolean restored) throws Exception {
+        var restore = new CompletableFuture<Void>();
+        var cleanup = new CompletableFuture<Void>();
+        var entered = new CompletableFuture<Void>();
+        var ending = new CompletableFuture<Void>();
+        var calls = new AtomicInteger();
+        var endpoint =
+                new CountingEndpoint() {
+                    @Override
+                    public CompletionStage<Void> stage(
+                            ZLinkSpotRetireControl.StageRequest request) {
+                        if (calls.incrementAndGet() == 1) {
+                            entered.complete(null);
+                            return restore;
+                        }
+                        return CompletableFuture.failedFuture(
+                                new IllegalStateException("restore rejected"));
+                    }
+
+                    @Override
+                    public CompletionStage<Void> endPrepare(
+                            UUID id, CompletionStage<Void> terminal) {
+                        ending.complete(null);
+                        return cleanup;
+                    }
+                };
+        var f = fixture(endpoint);
+        capture(f);
+        var request = f.request(new byte[] {1});
+        var first = prepare(f, request);
+        var second =
+                new ZLinkCanonicalRelocationProtocol.Prepare(
+                        first.id(),
+                        first.targetAttemptGeneration() + 1,
+                        first.coordinator(),
+                        first.target(),
+                        first.initiatorRole(),
+                        first.object(),
+                        first.sourceNodeRid(),
+                        first.sourceNodeGeneration(),
+                        first.manifest(),
+                        first.applicationVersion(),
+                        first.deadlineUnixMs());
+        var a = submitPrepare(f, request, first);
+        entered.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        var b = submitPrepare(f, request, second);
+        var duplicate =
+                ZLinkCanonicalRelocationProtocolTest.applyControl(
+                                f.target,
+                                f.sourceRid,
+                                3L,
+                                ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
+                                ZLinkCanonicalRelocationProtocolTest.encodePrepare(second))
+                        .toCompletableFuture();
+        try {
+            assertEquals(1, calls.get());
+            if (restored) restore.complete(null);
+            else restore.completeExceptionally(new IllegalStateException("restore rejected"));
+            ending.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(1, calls.get());
+            assertFalse(b.isDone());
+        } finally {
+            restore.completeExceptionally(new IllegalStateException("restore rejected"));
+            cleanup.complete(null);
+        }
+        CompletableFuture.allOf(a, b, duplicate).get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(2, calls.get());
+        assertArrayEquals(b.join(), duplicate.join());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ready", "deadline", "shutdown", "retained"})
+    void targetAttemptFollowsRelocationFlowSectionFour(String outcome) throws Exception {
+        var cleanup = new CompletableFuture<Void>();
+        var entered = new CompletableFuture<Void>();
+        var deadlines = new CopyOnWriteArrayList<Runnable>();
+        CountingEndpoint endpoint =
+                new CountingEndpoint() {
+                    @Override
+                    public CompletionStage<Void> abort(
+                            ZLinkSpotRetireControl.StageRequest request) {
+                        entered.complete(null);
+                        return cleanup;
+                    }
+
+                    @Override
+                    public boolean hasHiddenStage(ZLinkSpotRetireControl.Fence fence) {
+                        return outcome.equals("retained") && fence.aggregateGeneration() == 1;
+                    }
+                };
+        var f = fixture(endpoint, false, null, deadlines);
+        var source = f.request(new byte[] {1}, 1);
+        f.source
+                .stage(f.targetRid, source, Duration.ofSeconds(2), STAGE_DEADLINE)
+                .toCompletableFuture()
+                .join();
+        var first = f.sentPrepare.get();
+        var second =
+                new ZLinkCanonicalRelocationProtocol.Prepare(
+                        first.id(),
+                        2,
+                        first.coordinator(),
+                        first.target(),
+                        first.initiatorRole(),
+                        first.object(),
+                        first.sourceNodeRid(),
+                        first.sourceNodeGeneration(),
+                        first.manifest(),
+                        first.applicationVersion(),
+                        first.deadlineUnixMs());
+        var reply = submitPrepare(f, source, second);
+        entered.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(1, endpoint.staged.get());
+        assertFalse(reply.isDone());
+        if (outcome.equals("deadline") || outcome.equals("shutdown")) {
+            if (outcome.equals("deadline")) deadlines.getLast().run();
+            else f.target.sealAcceptedTargetRelocations();
+            var failure =
+                    ZLinkCanonicalRelocationProtocolTest.decodeFailed(
+                            reply.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            if (outcome.equals("deadline"))
+                assertEquals(FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT_VALUE, failure.failureCode());
+            assertFalse(cleanup.isDone());
+        }
+        cleanup.complete(null);
+        var result = reply.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        if (outcome.equals("ready")) {
+            assertEquals(
+                    2,
+                    ZLinkCanonicalRelocationProtocolTest.decodeReady(result)
+                            .targetAttemptGeneration());
+            assertEquals(2, endpoint.staged.get());
+        } else {
+            assertEquals(
+                    ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER,
+                    ZLinkCanonicalRelocationProtocolTest.command(result));
+            assertEquals(1, endpoint.staged.get());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"same", "failure", "missing", "changed"})
+    void targetAuthorityFollowsRelocationFlowSectionNine(String observation) throws Exception {
+        var base = new ZLinkInMemoryLocationStore(STORE_CLOCK);
+        var next = fixture();
+        capture(next);
+        var current = new AtomicReference<ZLinkLocationRepository>(base);
+        var reads = new AtomicInteger();
+        var observed = new CompletableFuture<Void>();
+        var abort = new CompletableFuture<Void>();
+        var cleanup = new CompletableFuture<Void>();
+        var deadlines = new CopyOnWriteArrayList<Runnable>();
+        ZLinkLocationRepository store =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) -> {
+                                    var delegate = current.get();
+                                    if (delegate != base
+                                            && method.getName().equals("read")
+                                            && reads.incrementAndGet() == 2) {
+                                        observed.complete(null);
+                                        switch (observation) {
+                                            case "same" -> delegate = base;
+                                            case "failure" -> {
+                                                return CompletableFuture.failedFuture(
+                                                        new IllegalStateException(
+                                                                "Store unavailable"));
+                                            }
+                                            case "missing" -> {
+                                                return CompletableFuture.completedFuture(
+                                                        new systems.zlink.framework.runtime.internal
+                                                                .locations.ZLinkAuthorityMissing(
+                                                                STORE_CLOCK.instant()));
+                                            }
+                                            default -> {}
+                                        }
+                                    }
+                                    try {
+                                        return method.invoke(delegate, args);
+                                    } catch (InvocationTargetException e) {
+                                        throw e.getCause();
+                                    }
+                                });
+        CountingEndpoint endpoint =
+                new CountingEndpoint() {
+                    @Override
+                    public CompletionStage<Void> abort(
+                            ZLinkSpotRetireControl.StageRequest request) {
+                        abort.complete(null);
+                        return cleanup;
+                    }
+                };
+        var f =
+                fixture(
+                        endpoint,
+                        false,
+                        null,
+                        deadlines,
+                        null,
+                        java.util.function.UnaryOperator.identity(),
+                        store);
+        f.source
+                .stage(
+                        f.targetRid,
+                        f.request(new byte[] {1}),
+                        Duration.ofSeconds(2),
+                        STAGE_DEADLINE)
+                .toCompletableFuture()
+                .join();
+        current.set(next.locations);
+        var request = next.request(new byte[] {2});
+        var reply = submitPrepare(f, request, prepare(next, request));
+        observed.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertFalse(reply.isDone());
+        assertEquals(1, endpoint.staged.get());
+        if (observation.equals("same") || observation.equals("failure")) {
+            deadlines.getLast().run();
+            var failed =
+                    ZLinkCanonicalRelocationProtocolTest.decodeFailed(
+                            reply.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT_VALUE, failed.failureCode());
+            assertFalse(abort.isDone());
+        } else {
+            abort.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertFalse(reply.isDone());
+            cleanup.complete(null);
+            var result = reply.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(
+                    next.relocationId,
+                    ZLinkCanonicalRelocationProtocolTest.decodeReady(result).id());
+            assertTrue(reads.get() >= 3);
+            assertEquals(2, endpoint.staged.get());
+        }
+    }
+
+    private static void capture(Fixture f) {
         new ZLinkAggregateRelocationCoordinator(f.locations(), ignored -> true)
                 .captureSource(
                         List.of(
@@ -2523,6 +2761,42 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         OPEN)
                 .toCompletableFuture()
                 .join();
+    }
+
+    private static CompletableFuture<byte[]> submitPrepare(
+            Fixture f,
+            ZLinkSpotRetireControl.StageRequest request,
+            ZLinkCanonicalRelocationProtocol.Prepare submitted)
+            throws Exception {
+        var reply =
+                ZLinkCanonicalRelocationProtocolTest.applyControl(
+                                f.target,
+                                f.sourceRid,
+                                1L,
+                                ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
+                                ZLinkCanonicalRelocationProtocolTest.encodePrepare(submitted))
+                        .toCompletableFuture();
+        ZLinkCanonicalRelocationProtocolTest.applyControl(
+                        f.target,
+                        f.sourceRid,
+                        ServiceRecord.RELOCATION_STATE_FIELD_NUMBER,
+                        ZLinkCanonicalRelocationProtocolTest.encodeState(
+                                new ZLinkCanonicalRelocationProtocol.State(
+                                        submitted.id(),
+                                        submitted.targetAttemptGeneration(),
+                                        submitted.coordinator(),
+                                        ZLinkCanonicalRelocationProtocol.SOURCE,
+                                        submitted.object(),
+                                        0,
+                                        request.relocationPayload())))
+                .toCompletableFuture()
+                .join();
+        return reply;
+    }
+
+    private void assertTargetCoordinatorFence(String changed) throws Exception {
+        Fixture f = fixture();
+        capture(f);
         var request = f.request(new byte[] {1});
         var original = prepare(f, request);
         var coordinator = original.coordinator();
@@ -2597,29 +2871,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
             boolean accepted,
             String changed)
             throws Exception {
-        var reply =
-                ZLinkCanonicalRelocationProtocolTest.applyControl(
-                                f.target,
-                                f.sourceRid,
-                                1L,
-                                ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
-                                ZLinkCanonicalRelocationProtocolTest.encodePrepare(submitted))
-                        .toCompletableFuture();
-        ZLinkCanonicalRelocationProtocolTest.applyControl(
-                        f.target,
-                        f.sourceRid,
-                        ServiceRecord.RELOCATION_STATE_FIELD_NUMBER,
-                        ZLinkCanonicalRelocationProtocolTest.encodeState(
-                                new ZLinkCanonicalRelocationProtocol.State(
-                                        submitted.id(),
-                                        submitted.targetAttemptGeneration(),
-                                        submitted.coordinator(),
-                                        ZLinkCanonicalRelocationProtocol.SOURCE,
-                                        submitted.object(),
-                                        0,
-                                        request.relocationPayload())))
-                .toCompletableFuture()
-                .join();
+        var reply = submitPrepare(f, request, submitted);
         byte[] encodedReply = reply.get(5, java.util.concurrent.TimeUnit.SECONDS);
         if (accepted) {
             assertEquals(

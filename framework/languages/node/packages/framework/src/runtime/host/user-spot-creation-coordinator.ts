@@ -43,6 +43,8 @@ import {
   wireReplyFailureException
 } from '../framework-errors-internal';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
+import { settleCreationCommit } from '../locations/creation-commit-settlement';
+import { sameAuthorityIncarnation } from '../locations/lifecycle-runtime';
 import { ZLinkPlacementExclusions } from '../locations/placement-exclusions';
 import type { ZLinkUserSpotClosingAuthority } from '../locations/spot-location-claims';
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
@@ -90,6 +92,7 @@ export interface ZLinkUserSpotTargetHost {
 }
 
 export interface ZLinkUserSpotCreationCoordinatorOptions {
+  readonly shutdownSignal?: () => AbortSignal | undefined;
   readonly store: ZLinkObjectCreationStore & ZLinkAuthorityStore;
   readonly leaseTracker: Pick<ZLinkOwnerLeaseTracker, 'isOwnerTokenLive'>;
   readonly target: (
@@ -244,9 +247,19 @@ export class ZLinkUserSpotCreationCoordinator {
       ...payloadDescriptor,
       payload: Buffer.from(request.requestPayload)
     };
+    const creationTerm = this.options.admission?.captureExecutionTerm();
+    let reselect = false;
     let lastUnavailable: unknown;
     try {
       for (;;) {
+        if (reselect) {
+          const decision = this.options.admission?.checkExecutionTerm(creationTerm);
+          if (decision === 'paused' || decision === 'lost') {
+            await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
+          }
+          signal.throwIfAborted();
+          reselect = false;
+        }
         const spot = await this.awaitReady(request, signal, excluded);
         if (spot !== undefined) {
           return { result: { spot, state: ZLinkSpotCreateState.Existing }, spot };
@@ -265,7 +278,10 @@ export class ZLinkUserSpotCreationCoordinator {
             encodeAuthorityKey('user_spot', String(request.spotId)),
             signal
           );
-          if (current.kind !== 'missing') continue;
+          if (current.kind !== 'missing') {
+            reselect = true;
+            continue;
+          }
           if (lastUnavailable !== undefined) throw lastUnavailable;
           throw createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted,
@@ -273,6 +289,11 @@ export class ZLinkUserSpotCreationCoordinator {
             true
           );
         }
+        const executionDecision = this.options.admission?.checkExecutionTerm(creationTerm);
+        if (executionDecision === 'paused' || executionDecision === 'lost') {
+          await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
+        }
+        signal.throwIfAborted();
         if (target.isLocal) {
           const source = this.options.sourceNode?.(target.meshName) ?? {
             nodeRid: target.nodeRid,
@@ -311,10 +332,12 @@ export class ZLinkUserSpotCreationCoordinator {
             if (isRouteNotConnected(error)) {
               lastUnavailable = error;
               excluded.excludeNode(target);
+              reselect = true;
               continue;
             }
             if (isSpotMoving(error)) {
               await wait(this.options.pollIntervalMs ?? DEFAULT_USER_SPOT_POLL_INTERVAL_MS, signal);
+              reselect = true;
               continue;
             }
             if (isSignalAborted(request.signal)) throw request.signal!.reason ?? error;
@@ -372,10 +395,12 @@ export class ZLinkUserSpotCreationCoordinator {
           if (isRouteNotConnected(error) || wasRequestNotSubmitted(error)) {
             lastUnavailable = error;
             excluded.excludeNode(target);
+            reselect = true;
             continue;
           }
           if (isSpotMoving(error)) {
             await wait(this.options.pollIntervalMs ?? DEFAULT_USER_SPOT_POLL_INTERVAL_MS, signal);
+            reselect = true;
             continue;
           }
           throw error;
@@ -525,6 +550,23 @@ export class ZLinkUserSpotCreationCoordinator {
         `User Spot '${record.spotId}' creation exceeded its deadline.`
       );
     }
+    const creationTerm = this.options.admission?.captureExecutionTerm();
+    const reserveDecision = this.options.admission?.checkExecutionTerm(creationTerm);
+    if (reserveDecision === 'paused' || reserveDecision === 'lost') {
+      try {
+        await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
+      } catch (error) {
+        if (signal?.aborted !== true) {
+          throw createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+            `Target node cannot host User Spot '${record.spotId}' because execution right ended before reservation.`,
+            true,
+            error
+          );
+        }
+        throw error;
+      }
+    }
     const ownsLive = () => {
       const currentOwner = host.owner();
       return (
@@ -635,15 +677,45 @@ export class ZLinkUserSpotCreationCoordinator {
     let local: ZLinkLocalSpotCreateResult | undefined;
     let invokingApplication = false;
     const encodeReply = this.options.encodeRemoteReply;
+    let readyCommitSubmitted = false;
     try {
       signal?.throwIfAborted();
+      const callbackDecision = this.options.admission?.checkExecutionTerm(creationTerm);
+      if (callbackDecision === 'paused' || callbackDecision === 'lost') {
+        await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
+      }
+      signal?.throwIfAborted();
       invokingApplication = true;
-      local = await materialize(requestPayload, creating, signal ?? new AbortController().signal);
+      const materializing = materialize(
+        requestPayload,
+        creating,
+        signal ?? new AbortController().signal
+      );
+      const observed = materializing.then(async (materialized) => {
+        if (signal?.aborted === true && !readyCommitSubmitted) {
+          await abortPublicationSafely(materialized.publication);
+          await discard?.().catch(() => undefined);
+        }
+        return materialized;
+      });
+      local = signal === undefined ? await observed : await awaitWithAbort(observed, signal);
       invokingApplication = false;
       signal?.throwIfAborted();
+      if (
+        local.state !== ZLinkSpotCreateState.Rejected &&
+        BigInt(Date.now()) >= record.deadlineUnixMs
+      ) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
+          'User Spot creation deadline elapsed before Ready commit.',
+          true
+        );
+      }
     } catch (error) {
       const recordFailure =
         invokingApplication && signal?.aborted !== true && !isCreationPreparationError(error);
+      // Local discard MUST complete before reservation abort so the next creation of the same ID
+      // never observes a leftover local object.
       await abortPublicationSafely(local?.publication);
       await discard?.().catch(() => undefined);
       // Rule 3: failure before callback OR cancellation during callback ONLY aborts reservation;
@@ -848,6 +920,7 @@ export class ZLinkUserSpotCreationCoordinator {
 
     let settled;
     try {
+      readyCommitSubmitted = !isRejected;
       settled = await settleTargetCreationWithKey({
         store: this.options.store,
         authorityKey,
@@ -1303,6 +1376,11 @@ export class ZLinkUserSpotCreationCoordinator {
       );
     }
     if (result.terminalResult !== 0 || result.tail?.kind !== 'userSpotCreate') {
+      if (
+        internalFrameworkErrorKindFromWireReply(result.terminalResult, result.failureCode) ===
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected
+      )
+        return undefined;
       throw remoteUserSpotFailure(
         result.terminalResult,
         result.failureCode,

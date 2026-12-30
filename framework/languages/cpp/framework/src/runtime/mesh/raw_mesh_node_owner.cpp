@@ -1159,11 +1159,12 @@ raw_mesh_node_owner_t::start_send (std::span<const std::uint8_t> target_routing_
     });
 }
 
-raw_mesh_node_owner_t::send_start_result_t
-raw_mesh_node_owner_t::start_send_on_lane (std::span<const std::uint8_t> target_routing_id,
-                                           std::span<zlink::message_t> parts,
-                                           bool needs_public_completion,
-                                           detail::backend::raw_send_stage_trace_t trace)
+raw_mesh_node_owner_t::send_start_result_t raw_mesh_node_owner_t::start_send_on_lane (
+  std::span<const std::uint8_t> target_routing_id,
+  std::span<zlink::message_t> parts,
+  bool needs_public_completion,
+  detail::backend::raw_send_stage_trace_t trace,
+  std::shared_ptr<detail::backend::raw_send_receipt_t> receipt)
 {
     struct send_start_t
     {
@@ -1179,7 +1180,8 @@ raw_mesh_node_owner_t::start_send_on_lane (std::span<const std::uint8_t> target_
     }
     // The owner turn keeps the port in place until submission returns.
     // raw_route_port_t serializes native submission versus close with its socket gate.
-    auto submission = port->submit_send (target_routing_id, parts, std::move (trace));
+    auto submission =
+      port->submit_send (target_routing_id, parts, std::move (trace), std::move (receipt));
     if (submission.state == detail::backend::raw_send_submission_state_t::immediate) {
         return send_start_result_t{
           send_start_state_t::started, std::move (submission.immediate_result), {}};
@@ -3028,6 +3030,7 @@ raw_mesh_node_owner_t::begin_receive_turn (std::optional<zlink::poll_event_flag_
 raw_mesh_pump_result_t raw_mesh_node_owner_t::dispatch_admission_record (
   const std::vector<std::uint8_t> &source_routing_id,
   std::uint64_t route_generation,
+  std::uint64_t read,
   protocol::service_command_t kind,
   std::optional<service_node_descriptor_t> incoming,
   service_liveness_registry_t::clock_t::time_point now)
@@ -3037,6 +3040,11 @@ raw_mesh_pump_result_t raw_mesh_node_owner_t::dispatch_admission_record (
         _lane.run_sync ([&, this] {
             if (!route_current_locked (source_routing_id, route_generation))
                 return;
+            if (kind == protocol::service_command_t::kAdmit) {
+                const auto &receipt = _routes.find (source_routing_id)->second.hello_receipt;
+                if (!receipt || !receipt->accepted_before (read))
+                    return;
+            }
             if (kind == protocol::service_command_t::kHello && _options.shutdown_admission_seal
                 && _options.shutdown_admission_seal->load (std::memory_order_acquire))
                 return;
@@ -3546,9 +3554,28 @@ void raw_mesh_node_owner_t::submit_pending_hellos_on_lane ()
         pending = true;
         if (!route.hello)
             route.hello = _topology.local_descriptor ();
-        (void) submit_header_only_on_lane (
-          rid, protocol::encode_route_mesh_admission (protocol::service_command_t::kHello,
-                                                      *route.hello));
+        if (!_port)
+            continue;
+        if (!route.hello_receipt)
+            route.hello_receipt = _port->track_send ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (_hello_submit_probe) {
+            if (auto task = _hello_submit_probe (rid)) {
+                detail::observe_task_terminal (
+                  *task, [task, receipt = route.hello_receipt] (
+                           const result_t<zlink::submit_result_t> &result) {
+                      if (result && result.value () == zlink::submit_result_t::ok)
+                          receipt->accept ();
+                  });
+                continue;
+            }
+        }
+#endif
+        const auto header =
+          protocol::encode_route_mesh_admission (protocol::service_command_t::kHello, *route.hello);
+        std::array parts{protocol::encode_record (protocol::record_kind_t::service,
+                                                  std::as_bytes (std::span (header)))};
+        (void) start_send_on_lane (rid, parts, false, {}, route.hello_receipt);
     }
     _liveness.set_admission_pending_owned (pending);
 }
@@ -3634,14 +3661,26 @@ void raw_mesh_node_owner_t::confirm_peer (const std::vector<std::uint8_t> &node_
                                           std::uint64_t confirmation,
                                           service_liveness_registry_t::clock_t::time_point now)
 {
-    _lane.run_sync ([&] {
-        const auto probe =
-          _liveness.confirm_owned (node_routing_id, connection_id, confirmation, now);
+    // The location lane submits confirmations in order. Only the matching
+    // probe acknowledgment completes one, not submission to the transport.
+    auto submit = [this, node_routing_id,
+                   connection =
+                     std::vector<std::uint8_t> (connection_id.begin (), connection_id.end ()),
+                   confirmation, now] {
+        if (!_port)
+            return;
+        const auto probe = _liveness.confirm_owned (node_routing_id, connection, confirmation, now);
         if (probe)
             (void) submit_header_only_on_lane (
               node_routing_id, protocol::encode_liveness (
                                  protocol::service_command_t::kLivenessProbe, probe->probe_id));
-    });
+    };
+    if (_lane.is_on_lane ())
+        submit ();
+    else
+        (void) _lane.try_post ([failures = _options.runtime_failures, submit = std::move (submit)] {
+            (void) failures->capture (submit);
+        });
 }
 
 std::string raw_mesh_node_owner_t::owner_key (const std::vector<std::uint8_t> &routing_id)

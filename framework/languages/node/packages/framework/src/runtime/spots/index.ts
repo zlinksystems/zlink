@@ -1202,13 +1202,17 @@ export class DefaultZLinkSpotManager {
     requireMeshName(meshName);
     const args = normalizeSpotCreateArgs(requestOrSignal, signal);
     this.options.admission?.requireSpotCreate('SPOT create', meshName);
+    const createdInTerm = this.options.admission?.captureExecutionTerm();
     const spotId = this.activations.allocateSpotId(meshName);
     return await this.createActivation(
       meshName,
       spotType,
       spotId,
       this.createRequestMessage(args.request),
-      args.signal
+      args.signal,
+      undefined,
+      undefined,
+      createdInTerm
     );
   }
 
@@ -1270,10 +1274,12 @@ export class DefaultZLinkSpotManager {
       if (authority === undefined) throw error;
       throw creationPreparationError(error);
     }
+    const createdInTerm = this.options.admission?.captureExecutionTerm();
     const operation = this.activations.getOrBegin(meshName, spotType, spotId, async () => {
       let release: (() => void) | undefined;
       const creation = { factoryStarted: false };
       try {
+        await this.options.admission?.waitForExecutionTerm(createdInTerm, args.signal);
         release = await this.options.activationAdmission?.acquire(meshName, args.signal);
         return await this.createActivation(
           meshName,
@@ -1286,7 +1292,8 @@ export class DefaultZLinkSpotManager {
             ? undefined
             : () => {
                 creation.factoryStarted = true;
-              }
+              },
+          createdInTerm
         );
       } catch (error) {
         if (authority === undefined || creation.factoryStarted) throw error;
@@ -3539,7 +3546,8 @@ export class DefaultZLinkSpotManager {
     request: ZLinkMessage,
     signal?: AbortSignal,
     authority?: ZLinkNativeSpotAuthority,
-    onFactoryStart?: () => void
+    onFactoryStart?: () => void,
+    createdInTerm?: number
   ): Promise<ZLinkLocalSpotCreateResult> {
     this.requireRegisteredFactory(spotType);
     return await this.activationLifecycle.create(
@@ -3549,7 +3557,8 @@ export class DefaultZLinkSpotManager {
       request,
       signal,
       authority,
-      onFactoryStart
+      onFactoryStart,
+      createdInTerm
     );
   }
 

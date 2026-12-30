@@ -116,7 +116,8 @@ internal sealed class ZLinkUserSpotOperationTarget(
         UserSpotCreateOperation operation,
         CancellationToken cancellationToken,
         bool preserveApplicationException,
-        ZLinkDrainAdmissionGate.ActorAdmissionLease? replyAdmissionLease = null
+        ZLinkDrainAdmissionGate.ActorAdmissionLease? replyAdmissionLease = null,
+        long? acceptedCreationTerm = null
     )
     {
         var operationId = new ZLinkCreationOperationId(
@@ -134,13 +135,34 @@ internal sealed class ZLinkUserSpotOperationTarget(
             nodeStatus.LifecycleGeneration != operation.TargetNodeGeneration
             || operation.TargetNodeRid != node.RoutingId
             || !catalog.Runtime.IsAcceptingApplicationWork
-            || locationLifecycle is { IsOwnerAdmissionOpen: false }
+            || (acceptedCreationTerm is null && locationLifecycle is { IsOwnerAdmissionOpen: false })
             || !registration.SpotRelocations.TryGetValue(operation.StableType, out var factory)
         )
             throw RouteNotConnected(
                 operation.SpotId,
                 $"Host cannot create User Spot '{operation.SpotId}' of type '{operation.StableType}'."
             );
+
+        long creationTerm;
+        if (acceptedCreationTerm is { } accepted)
+            creationTerm = accepted;
+        else if (locationLifecycle is not null)
+        {
+            try
+            {
+                creationTerm = locationLifecycle.CaptureOwnerExecutionTerm();
+            }
+            catch (ZLinkFrameworkException)
+            {
+                throw RouteNotConnected(
+                    operation.SpotId,
+                    $"Host owner admission is closed for User Spot '{operation.SpotId}'."
+                );
+            }
+        }
+        else
+            creationTerm = catalog.Runtime.CurrentLocationExecutionTerm;
+        var createdAttempt = catalog.Runtime.CurrentLocationAttemptNumber;
 
         var drainAdmission = replyAdmissionLease?.Retain();
         if (
@@ -158,6 +180,9 @@ internal sealed class ZLinkUserSpotOperationTarget(
                     operation,
                     operationId,
                     factory,
+                    creationTerm,
+                    createdAttempt,
+                    acceptedCreationTerm is not null,
                     drainAdmissionLease,
                     () => drainAdmissionLease = null,
                     cancellationToken,
@@ -175,13 +200,34 @@ internal sealed class ZLinkUserSpotOperationTarget(
         UserSpotCreateOperation operation,
         ZLinkCreationOperationId operationId,
         ZLinkObjectRelocationRegistration factory,
+        long creationTerm,
+        long createdAttempt,
+        bool isAcceptedLocalCreation,
         ZLinkDrainAdmissionGate.ActorAdmissionLease drainAdmissionLease,
         Action clearDrainLease,
         CancellationToken cancellationToken,
         bool preserveApplicationException
     )
     {
-        if (locationLifecycle is null || !locationLifecycle.TryGetLiveOwnerToken(out var owner))
+        if (locationLifecycle is null)
+            throw RouteNotConnected(
+                operation.SpotId,
+                $"Host owner lease is not active for User Spot '{operation.SpotId}'."
+            );
+        try
+        {
+            await locationLifecycle
+                .WaitForExecutionTermAsync(creationTerm, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (ZLinkFrameworkException) when (!isAcceptedLocalCreation)
+        {
+            throw RouteNotConnected(
+                operation.SpotId,
+                $"Host owner admission closed before reserving User Spot '{operation.SpotId}'."
+            );
+        }
+        if (!locationLifecycle.TryGetLiveOwnerToken(out var owner))
             throw RouteNotConnected(
                 operation.SpotId,
                 $"Host owner lease is not active for User Spot '{operation.SpotId}'."
@@ -270,12 +316,13 @@ internal sealed class ZLinkUserSpotOperationTarget(
         var reservation = reserveOutcome.Reservation!;
         PreparedReservedSpot? prepared = null;
         var abortedWhilePreparing = false;
-        var creationTerm = catalog.Runtime.CurrentLocationExecutionTerm;
-        var createdAttempt = catalog.Runtime.CurrentLocationAttemptNumber;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            locationLifecycle.EnsureOwnerAdmissionOpen();
+            if (locationLifecycle is not null)
+                await locationLifecycle
+                    .WaitForExecutionTermAsync(creationTerm, cancellationToken)
+                    .ConfigureAwait(false);
 
             using var requestPayload = Message.From(operation.Payload.Span);
             var request = ZLinkMessage.FromEnvelopePayload(
@@ -299,7 +346,6 @@ internal sealed class ZLinkUserSpotOperationTarget(
             if (!preparation.IsCompleted)
             {
                 abortedWhilePreparing = true;
-                StartDetachedAbortReservation(reservation, operationId, IsTargetLive);
                 catalog.Runtime.TryRunDetached(
                     "user-spot-prepare-discard",
                     async _ =>
@@ -313,20 +359,20 @@ internal sealed class ZLinkUserSpotOperationTarget(
                         {
                             // Factory failed or canceled after caller deadline elapsed.
                         }
+                        finally
+                        {
+                            StartDetachedAbortReservation(reservation, operationId, IsTargetLive);
+                        }
                     }
                 );
                 cancellationToken.ThrowIfCancellationRequested();
             }
             prepared = await preparation.ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            if (
-                catalog.Runtime.CheckLocationExecutionTerm(creationTerm)
-                != ZLinkObjectExecutionStatus.Allowed
-            )
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"Spot '{operation.SpotId}' execution right changed before Ready write."
-                );
+            if (locationLifecycle is not null)
+                await locationLifecycle
+                    .WaitForExecutionTermAsync(creationTerm, cancellationToken)
+                    .ConfigureAwait(false);
             prepared.Activation.SetExecutionIncarnation(creationTerm, createdAttempt);
         }
         catch (Exception exception)
@@ -466,21 +512,35 @@ internal sealed class ZLinkUserSpotOperationTarget(
         }
         catch (Exception)
         {
-            try
-            {
-                return await FailAsync(
-                        operation,
-                        operationId,
-                        reservation,
-                        IsTargetLive,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-            }
-            finally
-            {
-                await DiscardPreparedSafelyAsync(prepared).ConfigureAwait(false);
-            }
+            await DiscardPreparedSafelyAsync(prepared).ConfigureAwait(false);
+            return await FailAsync(
+                    operation,
+                    operationId,
+                    reservation,
+                    IsTargetLive,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                >= checked((long)operation.DeadlineUnixMs)
+            )
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    $"User Spot '{operation.SpotId}' creation deadline elapsed before Ready commit.",
+                    ZLinkRetryAdvice.RetryAfterBackoff
+                );
+        }
+        catch
+        {
+            await DiscardPreparedSafelyAsync(prepared).ConfigureAwait(false);
+            await AbortReservationAsync(reservation, operationId, IsTargetLive, cancellationToken)
+                .ConfigureAwait(false);
+            throw;
         }
         var concluded = 0;
         // The outcome of the Ready commit ends drain admission.
@@ -491,9 +551,6 @@ internal sealed class ZLinkUserSpotOperationTarget(
             settled = await ZLinkTargetReservation
                 .SettleDetachedForCallerAsync(
                     catalog.Runtime,
-                    authorityStore,
-                    reservation,
-                    operationId,
                     IsTargetLive,
                     (current, token) =>
                         authorityStore.CompleteCreationAsync(
@@ -521,6 +578,7 @@ internal sealed class ZLinkUserSpotOperationTarget(
         }
         catch (ArgumentException)
         {
+            await ConcludeAsync(null).ConfigureAwait(false);
             return await FailAsync(
                     operation,
                     operationId,
@@ -535,6 +593,7 @@ internal sealed class ZLinkUserSpotOperationTarget(
                 && error is not ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.DataLost }
             )
         {
+            await ConcludeAsync(null).ConfigureAwait(false);
             await TryAbortReservationAsync(
                     reservation,
                     operationId,

@@ -264,9 +264,10 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
             store_calls.fetch_add (1, std::memory_order_relaxed);
             return delegate.capture_source (primary, preparing_version);
         }
-        stateful::source_relocation_settlement_t settle_source_relocation (
-          const stateful::relocation_authority_fence_t &fence,
-          const std::vector<stateful::object_ref_t> &participants,
+        zlink::framework::task_t<stateful::source_relocation_settlement_t>
+        settle_source_relocation (
+          stateful::relocation_authority_fence_t fence,
+          std::vector<stateful::object_ref_t> participants,
           bool preserve,
           zlink::framework::location_store_cancellation_t cancellation = {}) override
         {
@@ -275,14 +276,15 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
             // the real early Leave. That decision stays UNKNOWN, so the next
             // delay must observe cancellation before any confirmed read.
             if (!leave_accepted.load (std::memory_order_acquire))
-                return {};
+                co_return stateful::source_relocation_settlement_t{};
             if (!cancellation_requested.exchange (true, std::memory_order_acq_rel)) {
                 cancel_management ();
-                return {};
+                co_return stateful::source_relocation_settlement_t{};
             }
             if (keep_unknown)
-                return {};
-            return delegate.settle_source_relocation (fence, participants, preserve, cancellation);
+                co_return stateful::source_relocation_settlement_t{};
+            co_return co_await delegate.settle_source_relocation (fence, participants, preserve,
+                                                                  cancellation);
         }
         stateful::authority_publish_result_t
         publish (const stateful::object_ref_t &source,
@@ -312,11 +314,11 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
             store_calls.fetch_add (1, std::memory_order_relaxed);
             return delegate.finish_relocation (target, prepare);
         }
-        stateful::owner_lease_observation_t observe_owner_lease (
-          const location_owner_token_t &owner,
+        zlink::framework::task_t<stateful::owner_lease_observation_t> observe_owner_lease (
+          location_owner_token_t owner,
           zlink::framework::location_store_cancellation_t cancellation = {}) override
         {
-            return delegate.observe_owner_lease (owner, cancellation);
+            co_return co_await delegate.observe_owner_lease (owner, cancellation);
         }
         std::optional<stateful::authority_relocation_reference_t>
         read (stateful::object_kind_t kind, const std::string &key) override

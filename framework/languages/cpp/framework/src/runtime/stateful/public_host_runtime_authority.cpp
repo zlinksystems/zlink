@@ -10,6 +10,7 @@
 #include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/execution/task_result.hpp"
+#include "runtime/timers/async_delay.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
@@ -394,6 +395,27 @@ public_host_runtime_t::accept_committed_actor_message (
 task_t<stateful::stateful_error_t> public_host_runtime_t::destroy_application_actor_async (
   std::string actor_id, std::uint64_t object_generation, std::optional<std::uint64_t> owner)
 {
+    return remove_application_actor_async (
+      std::move (actor_id), object_generation,
+      stateful::stateful_object_runtime_t::destroy_mode_t::immediate, owner);
+}
+
+task_t<stateful::stateful_error_t>
+public_host_runtime_t::finish_closing_actor_async (std::string actor_id,
+                                                   std::uint64_t object_generation,
+                                                   std::optional<std::uint64_t> owner)
+{
+    return remove_application_actor_async (
+      std::move (actor_id), object_generation,
+      stateful::stateful_object_runtime_t::destroy_mode_t::finish_closing, owner);
+}
+
+task_t<stateful::stateful_error_t> public_host_runtime_t::remove_application_actor_async (
+  std::string actor_id,
+  std::uint64_t object_generation,
+  stateful::stateful_object_runtime_t::destroy_mode_t mode,
+  std::optional<std::uint64_t> owner)
+{
     const auto host = shared_from_this ();
     stateful::object_ref_t object;
     const auto generation_stale = co_await host->_spot_actor_index_lane.run_task ([&] {
@@ -418,7 +440,9 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::destroy_application_ac
             co_return stateful::stateful_error_t::generation_stale;
         object = *local;
     }
-    const auto destroyed = co_await host->_objects.destroy_actor_async (object);
+    const auto destroyed = co_await host->_objects.destroy_actor_async (
+      object, mode,
+      host->_delay_owner ? host->_delay_owner->relocation_stop_token () : std::stop_token{});
     if (destroyed != stateful::stateful_error_t::none)
         co_return destroyed;
     co_await host->_spot_actor_index_lane.run_task ([&] {

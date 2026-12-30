@@ -26,6 +26,8 @@ import systems.zlink.framework.channels.ZLinkRequestHandler;
 import systems.zlink.framework.channels.ZLinkSendHandler;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.monitoring.ZLinkClientServerStatus;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.monitoring.ZLinkPeerState;
@@ -36,12 +38,18 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.testsupport.ZLinkTestPorts;
+import systems.zlink.framework.testsupport.ZLinkTestRepeat;
 
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -306,6 +314,308 @@ final class ZLinkClientServerSingleDealerTest {
                 assertTrue(sawA, "requests must reach server A");
                 assertTrue(sawB, "requests must reach server B via automatic discovery");
                 assertEquals(2, clientRuntime.connectedEndpointCount());
+            }
+        }
+    }
+
+    @ZLinkTestRepeat.RepeatTest(10)
+    void automaticChannelShutdown() throws Exception {
+        EchoHandler.tag = "DRAIN";
+        CountDownLatch replyGate = new CountDownLatch(1);
+        EchoHandler.holdGate = replyGate;
+        EchoHandler.handled.set(0);
+        int port = ZLinkTestPorts.unused();
+        String endpoint = "tcp://127.0.0.1:" + port;
+        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        DefaultZLinkFrameworkOptions serverOptions = new DefaultZLinkFrameworkOptions();
+        serverOptions.addLocationStore(store);
+        serverOptions
+                .addClientServerChannel("drain-remove")
+                .server()
+                .setBindHost("127.0.0.1")
+                .listen(port)
+                .setWeight(100)
+                .addRequestHandler(EchoHandler.class, EchoReq.class, EchoRes.class);
+
+        ZLinkFrameworkRuntime server = start(serverOptions);
+        try {
+            DefaultZLinkFrameworkOptions clientOptions = new DefaultZLinkFrameworkOptions();
+            clientOptions.addLocationStore(store);
+            clientOptions.configureLocations().setPollingInterval(Duration.ofMillis(30));
+            clientOptions.addClientServerChannel("drain-remove").client();
+            try (ZLinkFrameworkRuntime client = start(clientOptions)) {
+                ZLinkClientServerClientRuntime clientRuntime =
+                        ZLinkFrameworkRuntimeTestAccess.channels(client)
+                                .clientServerClientRuntime("drain-remove");
+                awaitCondition(
+                        () -> clientRuntime.connectedEndpointCount() == 1,
+                        Duration.ofSeconds(5),
+                        "client must connect to the stored server descriptor");
+
+                var request =
+                        client.client()
+                                .requestToChannel("drain-remove", new EchoReq("final"))
+                                .timeout(Duration.ofSeconds(5))
+                                .submit(EchoRes.class)
+                                .toCompletableFuture();
+                awaitCondition(
+                        () -> EchoHandler.handled.get() > 0,
+                        Duration.ofSeconds(3),
+                        "server must admit the request before shutdown");
+
+                ZLinkFrameworkRuntime closingServer = server;
+                CompletableFuture<Void> close = CompletableFuture.runAsync(closingServer::close);
+                awaitStatus(
+                        client,
+                        "drain-remove",
+                        status ->
+                                status.targets().size() == 1
+                                        && status.targets().getFirst().weight() == 0);
+
+                ZLinkProviderLocationRepository repository =
+                        new ZLinkProviderLocationRepository(store);
+                var descriptor =
+                        repository
+                                .listClientServers(
+                                        "drain-remove",
+                                        new systems.zlink.framework.locations.ZLinkPageRequest(
+                                                32, null))
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS)
+                                .items()
+                                .stream()
+                                .filter(row -> row.endpoint().equals(endpoint))
+                                .findFirst()
+                                .orElseThrow();
+                assertEquals(
+                        ZLinkLocationWriteStatus.STORED,
+                        repository
+                                .removeClientServer(
+                                        new systems.zlink.framework.runtime.internal.locations
+                                                .ZLinkClientServerServerDescriptorKey(
+                                                "drain-remove", descriptor.serverRid()),
+                                        new ZLinkLocationOwnerToken(
+                                                descriptor.ownerId(), descriptor.leaseGeneration()))
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS));
+                awaitCondition(
+                        () -> {
+                            try {
+                                var remaining =
+                                        repository
+                                                .listClientServers(
+                                                        "drain-remove",
+                                                        new systems.zlink.framework.locations
+                                                                .ZLinkPageRequest(32, null))
+                                                .toCompletableFuture()
+                                                .get(3, TimeUnit.SECONDS)
+                                                .items();
+                                return remaining.stream()
+                                                .noneMatch(row -> row.endpoint().equals(endpoint))
+                                        && clientRuntime.connectedEndpointCount() == 1
+                                        && client
+                                                .clientServerRuntime()
+                                                .snapshot("drain-remove")
+                                                .targets()
+                                                .stream()
+                                                .anyMatch(target -> target.weight() == 0);
+                            } catch (Exception failure) {
+                                throw new AssertionError(failure);
+                            }
+                        },
+                        Duration.ofSeconds(3),
+                        "client must reconcile the removed descriptor while retaining its drained"
+                                + " connection");
+                clientRuntime.replaceAutomaticDescriptors(List.of());
+                assertEquals(
+                        1,
+                        clientRuntime.connectedEndpointCount(),
+                        "empty automatic descriptor reconcile must keep the weight-0 draining"
+                                + " connection");
+                replyGate.countDown();
+
+                assertEquals("DRAIN:final", request.get(5, TimeUnit.SECONDS).text());
+                close.get(5, TimeUnit.SECONDS);
+                server = null;
+                awaitCondition(
+                        () -> clientRuntime.connectedEndpointCount() == 0,
+                        Duration.ofSeconds(3),
+                        "removed registration must be forgotten after disconnect");
+
+                try (ServerSocket listener = new ServerSocket()) {
+                    listener.bind(new InetSocketAddress("127.0.0.1", port));
+                    listener.setSoTimeout(500);
+                    assertEquals(
+                            0,
+                            clientRuntime.connectedEndpointCount(),
+                            "same-port listener must not trigger Core reconnect without a"
+                                    + " descriptor");
+                    assertThrows(
+                            SocketTimeoutException.class,
+                            () -> {
+                                try (Socket ignored = listener.accept()) {
+                                    // A Core reconnect attempt is a test failure; close the
+                                    // accepted socket.
+                                }
+                            },
+                            "Core must not attempt to reconnect to the same port without a"
+                                    + " descriptor");
+                }
+            }
+        } finally {
+            replyGate.countDown();
+            EchoHandler.holdGate = null;
+            if (server != null) server.close();
+        }
+    }
+
+    @ZLinkTestRepeat.RepeatTest(10)
+    void automaticChannelMembership() throws Exception {
+        EchoHandler.tag = "LEASE-A";
+        EchoHandler.holdGate = null;
+        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        DefaultZLinkFrameworkOptions serverAOptions = new DefaultZLinkFrameworkOptions();
+        serverAOptions
+                .addClientServerChannel("lease-expiry")
+                .server()
+                .setBindHost("127.0.0.1")
+                .listen()
+                .setWeight(100)
+                .addRequestHandler(EchoHandler.class, EchoReq.class, EchoRes.class);
+        DefaultZLinkFrameworkOptions serverBOptions = new DefaultZLinkFrameworkOptions();
+        serverBOptions
+                .addClientServerChannel("lease-expiry")
+                .server()
+                .setBindHost("127.0.0.1")
+                .listen()
+                .setWeight(100)
+                .addRequestHandler(TagBHandler.class, EchoReq.class, EchoRes.class);
+
+        try (ZLinkFrameworkRuntime serverA = start(serverAOptions);
+                ZLinkFrameworkRuntime serverB = start(serverBOptions)) {
+            String endpointA =
+                    serverA.listenerStatus(ZLinkListenerKind.CLIENT_SERVER, "lease-expiry")
+                            .endpoint();
+            String endpointB =
+                    serverB.listenerStatus(ZLinkListenerKind.CLIENT_SERVER, "lease-expiry")
+                            .endpoint();
+            ZLinkProviderLocationRepository repository = new ZLinkProviderLocationRepository(store);
+            var ownerA =
+                    (systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed)
+                            repository
+                                    .claimOwnerLease("lease-owner-a", Duration.ofSeconds(30))
+                                    .toCompletableFuture()
+                                    .get(3, TimeUnit.SECONDS);
+            var ownerB =
+                    (systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed)
+                            repository
+                                    .claimOwnerLease("lease-owner-b", Duration.ofSeconds(30))
+                                    .toCompletableFuture()
+                                    .get(3, TimeUnit.SECONDS);
+            repository
+                    .updateClientServer(
+                            new ZLinkClientServerServerDescriptor(
+                                    "lease-expiry",
+                                    RoutingId.from("lease-server-a"),
+                                    1,
+                                    1,
+                                    endpointA,
+                                    100,
+                                    systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState
+                                            .SERVING,
+                                    "default",
+                                    ownerA.token().ownerId(),
+                                    ownerA.token().leaseGeneration(),
+                                    Instant.now()),
+                            ZLinkLocationWriteIntent.NEW_CLAIM)
+                    .toCompletableFuture()
+                    .get(3, TimeUnit.SECONDS);
+            repository
+                    .updateClientServer(
+                            new ZLinkClientServerServerDescriptor(
+                                    "lease-expiry",
+                                    RoutingId.from("lease-server-b"),
+                                    1,
+                                    1,
+                                    endpointB,
+                                    100,
+                                    systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState
+                                            .SERVING,
+                                    "default",
+                                    ownerB.token().ownerId(),
+                                    ownerB.token().leaseGeneration(),
+                                    Instant.now()),
+                            ZLinkLocationWriteIntent.NEW_CLAIM)
+                    .toCompletableFuture()
+                    .get(3, TimeUnit.SECONDS);
+
+            DefaultZLinkFrameworkOptions clientOptions = new DefaultZLinkFrameworkOptions();
+            clientOptions.addLocationStore(store);
+            clientOptions.configureLocations().setPollingInterval(Duration.ofMillis(30));
+            clientOptions.addClientServerChannel("lease-expiry").client();
+            try (ZLinkFrameworkRuntime client = start(clientOptions)) {
+                ZLinkClientServerClientRuntime clientRuntime =
+                        ZLinkFrameworkRuntimeTestAccess.channels(client)
+                                .clientServerClientRuntime("lease-expiry");
+                awaitCondition(
+                        () -> {
+                            ZLinkClientServerStatus status =
+                                    client.clientServerRuntime().snapshot("lease-expiry");
+                            return clientRuntime.connectedEndpointCount() == 2
+                                    && status.targets().size() == 2
+                                    && status.targets().stream()
+                                            .allMatch(
+                                                    target ->
+                                                            target.state() == ZLinkPeerState.READY
+                                                                    && target.weight() > 0);
+                        },
+                        Duration.ofSeconds(5),
+                        "both real Core connections must be READY with positive weight before owner"
+                                + " lease removal");
+
+                assertEquals(
+                        systems.zlink.framework.runtime.internal.locations
+                                .ZLinkOwnerLeaseReleaseResult.RELEASED,
+                        repository
+                                .releaseOwnerLease(ownerA.token())
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS));
+                assertInstanceOf(
+                        systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing
+                                .class,
+                        repository
+                                .readOwnerLease(ownerA.token().ownerId())
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS));
+                assertInstanceOf(
+                        systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewStale
+                                .class,
+                        repository
+                                .renewOwnerLease(ownerA.token(), Duration.ofSeconds(30))
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS));
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        store.read(
+                                        new ZLinkStoreKey(
+                                                "client-server\0lease-expiry\0"
+                                                        + RoutingId.from("lease-server-a").toHex()),
+                                        () -> false)
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS),
+                        "released owner lease must leave the raw descriptor row in the Store");
+                awaitCondition(
+                        () -> clientRuntime.connectedEndpointCount() == 1,
+                        Duration.ofSeconds(5),
+                        "missing owner lease must remove the positive-weight automatic endpoint");
+                EchoRes response =
+                        client.client()
+                                .requestToChannel("lease-expiry", new EchoReq("remaining"))
+                                .timeout(Duration.ofSeconds(3))
+                                .submit(EchoRes.class)
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS);
+                assertEquals("B:remaining", response.text());
             }
         }
     }

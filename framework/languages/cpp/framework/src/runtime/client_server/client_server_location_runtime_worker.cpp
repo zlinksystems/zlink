@@ -277,7 +277,7 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
             }
         }
         const auto now = std::chrono::steady_clock::now ();
-        if (_manual_updates->consume_reconcile_needed ())
+        if (!pending_reconcile && _manual_updates->consume_reconcile_needed ())
             next_reconcile = now;
         if (!_stopping.load (std::memory_order_acquire) && !pending_maintenance
             && !pending_reconcile && !pending_worker_snapshot) {
@@ -484,7 +484,6 @@ task_t<void> client_server_location_runtime_t::reconcile_task (
   raw_client_server_client_t::transport_turn_t transport_turn)
 {
     const auto channels = co_await _lane.run_task ([this] {
-        (void) apply_pending_manual_updates_locked ();
         std::vector<std::shared_ptr<client_channel_t>> snapshot;
         snapshot.reserve (_clients.size ());
         for (auto &[_, channel] : _clients)
@@ -532,7 +531,9 @@ std::set<std::string> client_server_location_runtime_t::compute_desired_endpoint
     if (local && !local->server_routing_id.empty ())
         local_rid = zlink::routing_id_t::from (local->server_routing_id);
     for (const auto &[ep, desc] : channel.descriptors_by_endpoint) {
-        if (local_matched_by_manual && local_rid && desc.server_rid == *local_rid)
+        if (local_matched_by_manual
+            && ((local_rid && desc.server_rid == *local_rid)
+                || (local_bound && transport::manual_matches_local_server (ep, *local_bound))))
             continue;
         desired.insert (ep);
     }
@@ -547,29 +548,22 @@ std::set<std::string> client_server_location_runtime_t::compute_desired_endpoint
     return desired;
 }
 
-bool client_server_location_runtime_t::apply_pending_manual_updates_locked ()
+std::set<std::string>
+client_server_location_runtime_t::apply_pending_manual_updates_locked (client_channel_t &channel)
 {
-    const auto ops = _manual_updates->take_pending ();
-    bool changed = false;
-    for (const auto &op : ops) {
-        const auto found = _clients.find (op.channel_name);
-        if (found == _clients.end ())
-            continue;
-        auto &endpoints = found->second->manual_endpoints;
+    std::set<std::string> removed;
+    auto &endpoints = channel.manual_endpoints;
+    for (const auto &op : _manual_updates->take_pending (channel.snapshot.name)) {
+        const auto it = std::find (endpoints.begin (), endpoints.end (), op.endpoint);
         if (op.add) {
-            if (std::find (endpoints.begin (), endpoints.end (), op.endpoint) == endpoints.end ()) {
+            if (it == endpoints.end ())
                 endpoints.push_back (op.endpoint);
-                changed = true;
-            }
-        } else {
-            const auto it = std::find (endpoints.begin (), endpoints.end (), op.endpoint);
-            if (it != endpoints.end ()) {
-                endpoints.erase (it);
-                changed = true;
-            }
+        } else if (it != endpoints.end ()) {
+            removed.insert (*it);
+            endpoints.erase (it);
         }
     }
-    return changed;
+    return removed;
 }
 
 task_t<void> client_server_location_runtime_t::reconcile_channel_task (
@@ -581,6 +575,7 @@ task_t<void> client_server_location_runtime_t::reconcile_channel_task (
     // server into one normalized endpoint set, diffing connect/disconnect on the
     // channel's single DEALER socket. Store outages preserve last known endpoints.
     std::map<std::string, client_server_server_descriptor_t> discovered;
+    const auto scan_started = std::chrono::steady_clock::now ();
     bool store_read_ok = false;
     if (_store) {
         try {
@@ -617,9 +612,22 @@ task_t<void> client_server_location_runtime_t::reconcile_channel_task (
         }
     }
 
+    std::set<std::string> removed;
     const auto desired_endpoints = co_await _lane.run_task ([&] {
-        (void) apply_pending_manual_updates_locked ();
+        removed = apply_pending_manual_updates_locked (channel);
+        if (_store && !store_read_ok) {
+            channel.store_failed = true;
+            channel.recovered_at.reset ();
+        }
         if (store_read_ok) {
+            if (std::exchange (channel.store_failed, false))
+                channel.recovered_at = std::chrono::steady_clock::now ();
+            if (channel.recovered_at
+                && scan_started - *channel.recovered_at
+                     < location_options_of (_locations).owner_lease_ttl)
+                discovered.merge (channel.descriptors_by_endpoint);
+            else
+                channel.recovered_at.reset ();
             std::map<std::string, client_server_server_descriptor_t> merged;
             for (const auto &[ep, candidate] : discovered) {
                 const auto previous = channel.descriptors_by_endpoint.find (ep);
@@ -636,6 +644,30 @@ task_t<void> client_server_location_runtime_t::reconcile_channel_task (
     });
 
     const auto connected = co_await channel.client->connected_endpoints_task ();
+    const auto local_bound = _server_owners->bound_endpoint (channel.snapshot.name);
+    const auto local = _server_owners->published (channel.snapshot.name);
+    for (const auto &ep : connected) {
+        if (!desired_endpoints.contains (ep)) {
+            try {
+                const bool local_endpoint =
+                  (local_bound && transport::manual_matches_local_server (ep, *local_bound))
+                  || (local && ep == transport::normalize_endpoint (local->advertised_endpoint));
+                (void) co_await channel.client->disconnect_endpoint_task (ep, !removed.contains (ep)
+                                                                                && !local_endpoint);
+            }
+            catch (const std::exception &error) {
+                _channel_runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
+                trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
+                                                     "reconcile-disconnect-error", error.what ());
+            }
+            catch (...) {
+                _channel_runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
+                trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
+                                                     "reconcile-disconnect-error",
+                                                     "unknown exception");
+            }
+        }
+    }
     for (const auto &ep : desired_endpoints) {
         if (!connected.contains (ep)) {
             try {
@@ -650,24 +682,6 @@ task_t<void> client_server_location_runtime_t::reconcile_channel_task (
                 _channel_runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
                 trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
                                                      "reconcile-connect-error",
-                                                     "unknown exception");
-            }
-        }
-    }
-    for (const auto &ep : connected) {
-        if (!desired_endpoints.contains (ep)) {
-            try {
-                (void) co_await channel.client->disconnect_endpoint_task (ep);
-            }
-            catch (const std::exception &error) {
-                _channel_runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
-                trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
-                                                     "reconcile-disconnect-error", error.what ());
-            }
-            catch (...) {
-                _channel_runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
-                trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
-                                                     "reconcile-disconnect-error",
                                                      "unknown exception");
             }
         }
@@ -801,7 +815,6 @@ task_t<client_server_location_runtime_t::worker_lane_snapshot_t>
 client_server_location_runtime_t::run_worker_turn ()
 {
     auto snapshot = co_await _lane.run_task ([this] {
-        (void) apply_pending_manual_updates_locked ();
         worker_lane_snapshot_t result;
         result.client_channels.reserve (_clients.size ());
         for (auto &[_, channel] : _clients)

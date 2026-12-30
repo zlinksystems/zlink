@@ -3835,6 +3835,8 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
 {
     internal IZLinkLocationStore Inner => inner;
     internal string? HoldNextPutFor { get; set; }
+    internal string? CancelCallerAfterAuthorityPutFor { get; set; }
+    internal CancellationTokenSource? CancelCallerAfterAuthorityPut { get; set; }
     internal bool HoldAfterPut { get; set; }
     internal bool OnlyInstanceReadyToClosingPut { get; set; }
     internal Func<Task>? BeforeAggregateWrite { get; set; }
@@ -4008,6 +4010,17 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
         )
             await before();
         var written = await inner.WriteAsync(request, cancellationToken);
+        if (
+            written is ZLinkStoreWriteResult.Applied
+            && CancelCallerAfterAuthorityPutFor is { } canceledObject
+            && FindAuthorityPut(request, canceledObject) is not null
+            && CancelCallerAfterAuthorityPut is { } caller
+        )
+        {
+            CancelCallerAfterAuthorityPutFor = null;
+            caller.Cancel();
+            cancellationToken.ThrowIfCancellationRequested();
+        }
         if (
             HoldAfterPut
             && HoldNextPutFor is { } appliedSpot

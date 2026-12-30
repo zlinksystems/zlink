@@ -1244,32 +1244,33 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             Consumer<T> discardReply,
             Function<Throwable, Throwable> mapFailure,
             ZLinkServiceOperationRegistry.Operation<T> completion) {
+        var operationOwner = completion.registeredOwner();
+        if (operationOwner == null) return CompletableFuture.completedFuture(false);
         var decoder = completion.requestProgress().replyDecoder(decodeReply);
-        return operationRegistry()
-                .<T>submitRegistered(
-                        completion.id(),
-                        terminal -> {
-                            long requestId = nextActorRequestSequence.getAndIncrement();
-                            owner.registerActorRelocationReply(
-                                    completion, requestId, decoder, mapFailure);
-                            var physical =
-                                    dispatchLocalActorRequest(
-                                            dispatch, requestAdmission, completion, requestId);
-                            physical.whenComplete(
-                                    (messages, failure) -> {
-                                        if (failure != null)
-                                            terminal.accept(null, mapFailure.apply(failure));
-                                        else {
-                                            try {
-                                                terminal.accept(decoder.apply(messages), null);
-                                            } catch (RuntimeException | Error error) {
-                                                terminal.accept(null, mapFailure.apply(error));
-                                            }
-                                        }
-                                    });
-                            return physical;
-                        },
-                        discardReply);
+        return operationOwner.<T>submitRegistered(
+                completion.id(),
+                terminal -> {
+                    long requestId = nextActorRequestSequence.getAndIncrement();
+                    owner.registerActorRelocationReply(
+                            operationOwner, completion, requestId, decoder, mapFailure);
+                    var physical =
+                            dispatchLocalActorRequest(
+                                    dispatch, requestAdmission, completion, requestId);
+                    physical.whenComplete(
+                            (messages, failure) -> {
+                                if (failure != null)
+                                    terminal.accept(null, mapFailure.apply(failure));
+                                else {
+                                    try {
+                                        terminal.accept(decoder.apply(messages), null);
+                                    } catch (RuntimeException | Error error) {
+                                        terminal.accept(null, mapFailure.apply(error));
+                                    }
+                                }
+                            });
+                    return physical;
+                },
+                discardReply);
     }
 
     private CompletionStage<List<Message>> dispatchLocalActorRequest(
@@ -3271,6 +3272,25 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             Duration timeout,
             CompletableFuture<Void> requestAdmission) {
         StreamBinding current = streamBindings.get(actor.actorId());
+        if (current == null && isCurrentActor(actor)) {
+            CompletionStage<Void> local =
+                    retireLocalSession(sessionRid, actor, bindingGeneration)
+                            .thenCompose(
+                                    retired -> {
+                                        if (retired) return CompletableFuture.completedFuture(null);
+                                        return CompletableFuture.failedFuture(
+                                                new IllegalStateException(
+                                                        "STREAM session binding is stale"));
+                                    });
+            if (requestAdmission != null) {
+                local.whenComplete(
+                        (ignored, failure) -> {
+                            if (failure == null) requestAdmission.complete(null);
+                            else requestAdmission.completeExceptionally(failure);
+                        });
+            }
+            return local;
+        }
         if (current == null
                 || !current.sessionRid().equals(sessionRid)
                 || !current.actor().equals(actor)

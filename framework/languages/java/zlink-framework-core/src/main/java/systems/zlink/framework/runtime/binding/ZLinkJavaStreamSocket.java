@@ -23,6 +23,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonito
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamErrorHandler;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkSocketMonitorDrainLoop;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -45,7 +46,9 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -79,6 +82,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     private final ZLinkJavaSocketReceivePoller receivePoller;
     final ZLinkStateLane stateLane;
     ZLinkJavaSocketMonitor monitor;
+    private volatile MonitorReader monitorReader;
     private volatile boolean sessionServiceStarted;
 
     ZLinkJavaStreamSocket(StreamSocket socket, ZLinkJavaRawMeshNode meshNode) {
@@ -440,10 +444,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                                             STREAM_LISTENER_MONITOR_HWM_BYTES,
                                             MonitorEventType.CONNECTION_READY,
                                             MonitorEventType.DISCONNECTED));
-                    ZLinkJavaSocketMonitor eventMonitor = monitor;
-                    ZLinkSocketMonitorDrainLoop.start(
-                            "zlink-stream-monitor",
-                            () -> receiveMonitorEvents(eventMonitor, handler));
+                    var reader = prepareMonitor(monitor, handler);
+                    ZLinkSocketMonitorDrainLoop.start("zlink-stream-monitor", reader::run);
                     return null;
                 });
     }
@@ -558,34 +560,110 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
      */
     CompletionStage<Void> receiveMonitorEvents(
             ZLinkBackendSocketMonitor eventMonitor, ZLinkBackendStreamErrorHandler handler) {
-        var deliveries = new ConcurrentHashMap<RoutingId, CompletableFuture<Void>>();
-        while (!Thread.currentThread().isInterrupted()
-                && !closed.get()
-                && !eventMonitor.isClosed()) {
-            ZLinkBackendSocketMonitorEvent event;
-            MonitorEventType eventType;
-            try {
-                if (!eventMonitor.waitForReadable(ZLinkBackendSocketMonitor.WAIT_UNTIL_EVENT)) {
-                    continue;
+        return prepareMonitor(eventMonitor, handler).run();
+    }
+
+    private MonitorReader prepareMonitor(
+            ZLinkBackendSocketMonitor eventMonitor, ZLinkBackendStreamErrorHandler handler) {
+        var reader = new MonitorReader(eventMonitor, handler);
+        monitorReader = reader;
+        return reader;
+    }
+
+    @Override
+    public CompletionStage<Void> drainMonitor(
+            RoutingId rid, java.util.function.BooleanSupplier waiting) {
+        var reader = monitorReader;
+        if (reader == null) return CompletableFuture.completedFuture(null);
+        return CompletableFuture.supplyAsync(
+                        () -> reader.drain(rid, waiting),
+                        ZLinkExecutionSubmission.infrastructureExecutor())
+                .thenCompose(tail -> tail);
+    }
+
+    @Override
+    public boolean disconnectPending(RoutingId rid) {
+        var reader = monitorReader;
+        return reader != null && reader.disconnects.contains(rid);
+    }
+
+    private final class MonitorReader {
+        private final CountDownLatch stopped = new CountDownLatch(1);
+        private final ZLinkBackendSocketMonitor eventMonitor;
+        private final ZLinkBackendStreamErrorHandler handler;
+        private final ConcurrentHashMap<RoutingId, CompletableFuture<Void>> deliveries =
+                new ConcurrentHashMap<>();
+        private final java.util.Set<RoutingId> disconnects = ConcurrentHashMap.newKeySet();
+
+        MonitorReader(
+                ZLinkBackendSocketMonitor eventMonitor, ZLinkBackendStreamErrorHandler handler) {
+            this.eventMonitor = eventMonitor;
+            this.handler = handler;
+        }
+
+        CompletionStage<Void> run() {
+            boolean failed = false;
+            while (!Thread.currentThread().isInterrupted()
+                    && stopped.getCount() != 0
+                    && !closed.get()
+                    && !eventMonitor.isClosed()) {
+                try {
+                    if (failed
+                            || eventMonitor.waitForReadable(
+                                    ZLinkBackendSocketMonitor.WAIT_UNTIL_EVENT)) {
+                        synchronized (this) {
+                            readOne();
+                        }
+                        failed = false;
+                    }
+                } catch (RuntimeException failure) {
+                    if (closed.get() || eventMonitor.isClosed()) break;
+                    if (!failed)
+                        ZLinkTelemetryOwner.log(
+                                telemetryHost,
+                                LOGGER,
+                                Level.WARNING,
+                                () -> "STREAM monitor receive failed",
+                                failure);
+                    failed = true;
+                    // Keep the monitor lock free for pending admission decisions.
+                    try {
+                        if (stopped.await(100, TimeUnit.MILLISECONDS)) break;
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
                 }
-                event = eventMonitor.recvDontWait();
-                if (event == null) continue;
-                eventType = MonitorEventType.valueOf(event.event());
-                if (eventType == MonitorEventType.CONNECTION_READY && !event.isReadyEdge()) {
-                    continue;
-                }
-            } catch (RuntimeException failure) {
-                if (!closed.get() && !eventMonitor.isClosed()) {
-                    ZLinkTelemetryOwner.log(
-                            telemetryHost,
-                            LOGGER,
-                            Level.WARNING,
-                            () -> "STREAM monitor receive failed",
-                            failure);
-                }
-                break;
             }
-            if (event.routingId().isEmpty()) continue;
+            return CompletableFuture.allOf(deliveries.values().toArray(CompletableFuture[]::new));
+        }
+
+        // A deadline must neither occupy the heartbeat scheduler nor wait for other peers.
+        // Share one read at a time with the normal reader and stop at this peer's delivery.
+        CompletionStage<Void> drain(RoutingId rid, java.util.function.BooleanSupplier waiting) {
+            boolean first = true;
+            while (!closed.get()) {
+                synchronized (this) {
+                    var tail = deliveries.get(rid);
+                    if (tail != null) return tail;
+                    if ((!first && !waiting.getAsBoolean())
+                            || eventMonitor.isClosed()
+                            || !readOne()) break;
+                    first = false;
+                }
+            }
+            return CompletableFuture.completedFuture(null);
+        }
+
+        private boolean readOne() {
+            var event = eventMonitor.recvDontWait();
+            if (event == null) return false;
+            var eventType = MonitorEventType.valueOf(event.event());
+            if (event.routingId().isEmpty()
+                    || (eventType == MonitorEventType.CONNECTION_READY && !event.isReadyEdge()))
+                return true;
+            if (eventType == MonitorEventType.DISCONNECTED)
+                disconnects.add(event.routingId().get());
             RoutingId routingId = event.routingId().get();
             RuntimeException routeFailure =
                     eventType == MonitorEventType.CONNECTION_READY
@@ -608,9 +686,14 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                                         ? CompletableFuture.runAsync(deliver, executor)
                                         : previous.thenRunAsync(deliver, executor);
                             });
-            tail.whenComplete((ignored, failure) -> deliveries.remove(routingId, tail));
+            tail.whenComplete(
+                    (ignored, failure) -> {
+                        if (eventType == MonitorEventType.DISCONNECTED)
+                            disconnects.remove(routingId);
+                        deliveries.remove(routingId, tail);
+                    });
+            return true;
         }
-        return CompletableFuture.allOf(deliveries.values().toArray(CompletableFuture[]::new));
     }
 
     private void deliverMonitorEvent(
@@ -948,8 +1031,19 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     @Override
     public ZLinkBackendActorBindOperation bindActor(
             RoutingId sessionRid, ZLinkBackendActorRef actor, int actorSlot, int udpGeneration) {
+        return bindActor(sessionRid, actor, actorSlot, udpGeneration, rawSpotNode());
+    }
+
+    @Override
+    public ZLinkBackendActorBindOperation bindActor(
+            RoutingId sessionRid,
+            ZLinkBackendActorRef actor,
+            int actorSlot,
+            int udpGeneration,
+            ZLinkInternalSpotNode actorSpotNode) {
         requireSessionRuntime();
         BindingKey key = new BindingKey(sessionRid, actor.actorId());
+        ZLinkJavaRawSpotNode targetSpotNode = (ZLinkJavaRawSpotNode) actorSpotNode;
         long generation = rawSpotNode().allocateStreamBindingGeneration();
         return new ZLinkBackendActorBindOperation.Prepared() {
             @Override
@@ -964,22 +1058,31 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                     Consumer<CompletionStage<?>> trackPending) {
                 var pending =
                         bindExactSessionRoute(
-                                sessionRid, actor, generation, actorSlot, udpGeneration, timeout);
+                                sessionRid,
+                                actor,
+                                generation,
+                                actorSlot,
+                                udpGeneration,
+                                targetSpotNode,
+                                timeout);
                 trackPending.accept(pending);
                 return pending.thenCompose(
                         candidate -> {
                             try {
-                                bindings.compute(
-                                        key,
-                                        (ignored, current) -> {
-                                            validate.run();
-                                            if (current != null
-                                                    && current.generation() >= generation) {
-                                                throw new IllegalStateException(
-                                                        "Binding was superseded");
-                                            }
-                                            return candidate;
-                                        });
+                                SessionBinding winner =
+                                        bindings.compute(
+                                                key,
+                                                (ignored, current) -> {
+                                                    validate.run();
+                                                    if (current == null
+                                                            || current.generation() < generation) {
+                                                        return candidate;
+                                                    }
+                                                    return current;
+                                                });
+                                if (winner != candidate) {
+                                    throw new IllegalStateException("Binding was superseded");
+                                }
                                 return CompletableFuture.completedFuture(null);
                             } catch (RuntimeException failure) {
                                 return unbindBinding(sessionRid, candidate, timeout, null)
@@ -993,6 +1096,12 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     @Override
     public ZLinkBackendActorUnbindOperation unbindActor(RoutingId sessionRid, String actorId) {
+        return unbindActor(sessionRid, actorId, 0);
+    }
+
+    @Override
+    public ZLinkBackendActorUnbindOperation unbindActor(
+            RoutingId sessionRid, String actorId, long expectedBindingGeneration) {
         return new ZLinkBackendActorUnbindOperation() {
             @Override
             public CompletionStage<Void> submit(Duration timeout) {
@@ -1003,7 +1112,20 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             public CompletionStage<Void> submit(
                     Duration timeout, CompletableFuture<Void> requestAdmission) {
                 BindingKey key = new BindingKey(sessionRid, actorId);
-                SessionBinding binding = requireBinding(sessionRid, actorId);
+                SessionBinding binding = bindings.get(key);
+                if (binding == null) {
+                    if (requestAdmission != null) requestAdmission.complete(null);
+                    return CompletableFuture.completedFuture(null);
+                }
+                if (expectedBindingGeneration > 0
+                        && binding.generation() != expectedBindingGeneration) {
+                    if (requestAdmission != null) requestAdmission.complete(null);
+                    return CompletableFuture.completedFuture(null);
+                }
+                if (!bindings.remove(key, binding)) {
+                    if (requestAdmission != null) requestAdmission.complete(null);
+                    return CompletableFuture.completedFuture(null);
+                }
                 CompletableFuture<Void> unbound =
                         unbindBinding(sessionRid, binding, timeout, requestAdmission)
                                 .toCompletableFuture();
@@ -1013,7 +1135,6 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                             public boolean cancel(boolean mayInterruptIfRunning) {
                                 boolean cancelled = super.cancel(mayInterruptIfRunning);
                                 if (cancelled) {
-                                    bindings.remove(key, binding);
                                     unbound.cancel(false);
                                 }
                                 return cancelled;
@@ -1021,7 +1142,6 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                         };
                 unbound.whenComplete(
                         (ignored, failure) -> {
-                            bindings.remove(key, binding);
                             if (failure == null) {
                                 result.complete(null);
                             } else {
@@ -1037,7 +1157,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     public boolean sendBoundActor(
             RoutingId sessionRid, String actorId, List<Message> parts, SendFlags flags) {
         SessionBinding binding = requireBinding(sessionRid, actorId);
-        return rawSpotNode()
+        return binding.spotNode()
                 .forwardBoundStreamSession(
                         binding.actor(),
                         sessionRid,
@@ -1085,7 +1205,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         try {
             SessionBinding binding = requireBinding(sessionRid, actorId);
             submission =
-                    rawSpotNode()
+                    binding.spotNode()
                             .forwardBoundStreamSessionAsync(
                                     binding.actor(),
                                     sessionRid,
@@ -1116,7 +1236,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         Message header = Message.from(ZLinkStreamHeaderCodec.encode(streamHeader));
         try {
             SessionBinding binding = requireBinding(sessionRid, actorId);
-            return rawSpotNode()
+            return binding.spotNode()
                     .forwardBoundStreamSession(
                             binding.actor(),
                             sessionRid,
@@ -1171,7 +1291,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                             header.flowId(),
                             header.flowOrigin());
             encodedHeader = Message.from(ZLinkStreamHeaderCodec.encode(requestHeader));
-            return rawSpotNode()
+            return binding.spotNode()
                     .requestBoundStreamSession(
                             binding.actor(),
                             sessionRid,
@@ -1204,6 +1324,17 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             List<Message> parts,
             Duration timeout,
             CompletableFuture<Void> requestAdmission) {
+        return requestExactActor(actor, header, parts, timeout, rawSpotNode(), requestAdmission);
+    }
+
+    @Override
+    public CompletionStage<List<Message>> requestExactActor(
+            ZLinkBackendActorRef actor,
+            ZLinkStreamHeader header,
+            List<Message> parts,
+            Duration timeout,
+            ZLinkInternalSpotNode actorSpotNode,
+            CompletableFuture<Void> requestAdmission) {
         Message encodedHeader = null;
         try {
             long requestSequence = allocateBoundSessionRequestSequence();
@@ -1219,7 +1350,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                             header.flowId(),
                             header.flowOrigin());
             encodedHeader = Message.from(ZLinkStreamHeaderCodec.encode(requestHeader));
-            return rawSpotNode()
+            return ((ZLinkJavaRawSpotNode) Objects.requireNonNull(actorSpotNode, "actorSpotNode"))
                     .requestExactActor(
                             actor,
                             prepend(encodedHeader, parts),
@@ -1295,6 +1426,9 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     }
 
     private void closeMonitor() {
+        var reader = monitorReader;
+        monitorReader = null;
+        if (reader != null) reader.stopped.countDown();
         if (monitor != null) {
             monitor.close();
             monitor = null;
@@ -1328,13 +1462,15 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     @Override
     public long boundActorBindingGeneration(RoutingId sessionRid, String actorId) {
-        return requireBinding(sessionRid, actorId).generation();
+        requireSessionRuntime();
+        SessionBinding binding = bindings.get(new BindingKey(sessionRid, actorId));
+        return binding == null ? 0 : binding.generation();
     }
 
     @Override
     public void publishBoundActor(RoutingId sessionRid, String actorId) {
         SessionBinding binding = requireBinding(sessionRid, actorId);
-        rawSpotNode()
+        binding.spotNode()
                 .publishStreamSession(
                         sessionRid,
                         binding.actor(),
@@ -1347,7 +1483,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     private CompletionStage<Void> publishBoundActorAsync(RoutingId sessionRid, String actorId) {
         SessionBinding binding = requireBinding(sessionRid, actorId);
-        return rawSpotNode()
+        return binding.spotNode()
                 .publishStreamSessionAsync(
                         sessionRid,
                         binding.actor(),
@@ -1364,6 +1500,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             String actorId,
             long bindingGeneration,
             ZLinkBackendActorRef targetActor,
+            ZLinkInternalSpotNode targetSpotNode,
             Duration timeout) {
         if (targetActor == null
                 || !actorId.equals(targetActor.actorId())
@@ -1392,6 +1529,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                         bindingGeneration,
                         source.actorSlot(),
                         source.udpGeneration(),
+                        (ZLinkJavaRawSpotNode) targetSpotNode,
                         timeout)
                 .thenCompose(
                         accepted -> {
@@ -1409,17 +1547,12 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             long bindingGeneration,
             int actorSlot,
             int udpGeneration,
+            ZLinkJavaRawSpotNode actorSpotNode,
             Duration timeout) {
         CompletionStage<ZLinkServiceM6BWireCodec.BoundSessionBindReply> accepted =
                 boundSessionLifecycle == null
-                        ? rawSpotNode()
-                                .bindStreamSession(
-                                        sessionRid,
-                                        actor,
-                                        bindingGeneration,
-                                        actorSlot,
-                                        this,
-                                        timeout)
+                        ? actorSpotNode.bindStreamSession(
+                                sessionRid, actor, bindingGeneration, actorSlot, this, timeout)
                         : boundSessionLifecycle.bind(sessionRid, actor, bindingGeneration, timeout);
         return accepted.thenApply(
                 reply -> {
@@ -1431,7 +1564,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                             bindingGeneration,
                             actorSlot,
                             udpGeneration,
-                            reply.authorityOwnerGeneration());
+                            reply.authorityOwnerGeneration(),
+                            actorSpotNode);
                 });
     }
 
@@ -1456,7 +1590,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             Duration timeout,
             CompletableFuture<Void> requestAdmission) {
         if (boundSessionLifecycle == null) {
-            return rawSpotNode()
+            return binding.spotNode()
                     .unbindStreamSession(
                             sessionRid,
                             binding.actor(),
@@ -1495,7 +1629,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             long generation,
             int actorSlot,
             int udpGeneration,
-            long authorityOwnerGeneration) {}
+            long authorityOwnerGeneration,
+            ZLinkJavaRawSpotNode spotNode) {}
 
     @FunctionalInterface
     interface BoundSessionSink {

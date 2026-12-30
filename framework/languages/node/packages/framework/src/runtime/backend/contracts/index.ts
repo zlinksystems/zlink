@@ -108,6 +108,10 @@ export interface ZLinkBackendMeshNode {
     readonly low: bigint;
   }): ServiceBoundSessionSubmissionReservation | undefined;
   waitForSessionBindingEgress?(request: ServiceSessionRelocationSeal): Promise<void> | undefined;
+  setTargetCandidateEligibility?(
+    eligible: (nodeRoutingId: string, generation: bigint) => boolean
+  ): void;
+  refreshTargetCandidates?(): void;
   acceptRelocatedActorTerminal?(
     operation: { readonly high: bigint; readonly low: bigint },
     replyRouteId: bigint,
@@ -252,7 +256,13 @@ export interface ZLinkBackendMeshNode {
       readonly endpoint: string;
     }[]
   ): void;
-  onPeerDisconnected?(handler: (endpoint: string) => void): void;
+  onPeerDisconnected?(
+    handler: (
+      nodeRoutingId: string,
+      endpoint: string | undefined,
+      lifecycleGeneration: bigint
+    ) => void
+  ): void;
   forgetPeer?(nodeRoutingId: string, lifecycleGeneration: bigint): void;
   expectPeer?(peer: {
     readonly nodeRoutingId: string;
@@ -875,7 +885,7 @@ export interface ZLinkBackendStreamSocket extends ZLinkBackendSocket {
 
 export interface ZLinkBackendSocketMonitor extends ZLinkBackendObject {
   onEvent(handler: (event: ZLinkBackendSocketMonitorEvent) => void): void;
-  drain(): number;
+  drain(continueReading?: (count: number) => boolean): number;
   dispose(): Promise<void>;
 }
 

@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
 
@@ -205,6 +206,9 @@ public sealed partial class RelocationBehaviorConformanceTests
         string completion
     ) => await ShutdownTargetAsync(true, 1, completion);
 
+    [Fact]
+    public async Task Host_relocation_14_cleanup_order() => await ShutdownTargetAsync(true, 4);
+
     private async Task ShutdownTargetAsync(bool spot, int order, string? completion = null)
     {
         using var flowListener = Environment.GetEnvironmentVariable(
@@ -237,7 +241,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         var store = new ZLinkInMemoryProviderLocationStore();
         ShutdownSettlementRepository? settlement = null;
         var objectId = $"shutdown-{Guid.NewGuid():N}";
-        if (observeWork)
+        if (observeWork || order == 4)
             trace.InitializeTarget = (context, _) =>
             {
                 sourceSpot.SetResult((ZLinkUserSpotActivation)context);
@@ -286,6 +290,18 @@ public sealed partial class RelocationBehaviorConformanceTests
                 return ValueTask.CompletedTask;
             };
         }
+        if (order == 4)
+        {
+            trace.InitializeTarget = (context, _) =>
+            {
+                targetSpot.TrySetResult((ZLinkUserSpotActivation)context);
+                return ValueTask.CompletedTask;
+            };
+        }
+        var sourceNode = source.Runtime.GetSpotNodeRuntime(RelocationBehaviorHost.MeshName);
+        if (order == 4)
+            source.Runtime.Registration.Locations.Options.MessageFollowDuration =
+                TimeSpan.FromMilliseconds(100);
         await using var target = await RelocationBehaviorHost.StartAsync(
             "target",
             trace,
@@ -341,6 +357,74 @@ public sealed partial class RelocationBehaviorConformanceTests
                 await trace.WaitAsync("targetRestoreStarted");
             else
                 await probe.CutoverSendStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (order == 4)
+            {
+                var activation = await sourceSpot.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var queue = Assert.IsType<ZLinkSerialExecutionQueue>(
+                    activation._serial.ActorIngressOwner
+                );
+                var claimed = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                // Resume the catalog inline before letting finalization dispose the state lane.
+                var resumeClose = new TaskCompletionSource();
+                var releaseDrain = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                trace.OnSpotClosing = (_, _) =>
+                {
+                    trace.Record("sourceClosing");
+                    Assert.True(queue.TryPostNext(_ => new ValueTask(releaseDrain.Task), out _));
+                    return ValueTask.CompletedTask;
+                };
+                sourceNode.Catalog.BeforeShutdownCloseForTest = owner =>
+                {
+                    Assert.Same(activation, owner);
+                    claimed.TrySetResult();
+                    return new ValueTask(resumeClose.Task);
+                };
+                var close = sourceNode
+                    .Catalog.CloseLifecycleAsync(
+                        ZLinkSpotClosingDeadline.After(TimeSpan.FromSeconds(5), TimeProvider.System)
+                    )
+                    .AsTask();
+                try
+                {
+                    await claimed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    probe.ReleaseCutoverSend.TrySetResult();
+                    await relocate.WaitAsync(TimeSpan.FromSeconds(5));
+                    await WaitUntilAsync(() => activation.IsDisposed);
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    while (queue.TryPostNext(static _ => ValueTask.CompletedTask, out _))
+                        await Task.Delay(1, timeout.Token);
+                }
+                finally
+                {
+                    resumeClose.TrySetResult();
+                    releaseDrain.TrySetResult();
+                }
+                await close;
+                Assert.Single(trace.Events, e => e == "sourceClosing");
+                var published = await targetSpot.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.False(published.IsDisposed);
+                Assert.Same(
+                    published,
+                    Assert.Single(
+                        target.Runtime.GetSpotNodeRuntime(RelocationBehaviorHost.MeshName).Spots
+                    )
+                );
+                var authority = Assert
+                    .IsType<ZLinkAuthorityReadResult.Found>(
+                        await target
+                            .Runtime.Registration.Locations.ResolveStore()!
+                            .ReadAuthorityAsync(
+                                ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(objectId)
+                            )
+                    )
+                    .Snapshot;
+                Assert.Equal(target.LocalNodeRid, authority.Allocation.Descriptor.Rid);
+                return;
+            }
             settlement = ShutdownSettlementRepository.Install(
                 target.Runtime.Registration.Locations,
                 order

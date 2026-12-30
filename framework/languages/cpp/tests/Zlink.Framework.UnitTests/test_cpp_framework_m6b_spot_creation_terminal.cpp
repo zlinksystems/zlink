@@ -1604,6 +1604,25 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         std::this_thread::sleep_for (1ms);
     }
     const auto ready_replay = send_create_to (replay_source, replay_target, create);
+    if (ready_replay.header.terminal_result != wire_pb::REQUEST_TERMINAL_RESULT_OK
+        || ready_replay.header.failure_code != 0) {
+        const auto replay_authority =
+          store->read_authority (zlink::framework::runtime::spot_authority_key (spot_id))
+            .result ()
+            .value ();
+        std::cerr << "ready replay terminal_result=" << ready_replay.header.terminal_result
+                  << " failure_code=" << ready_replay.header.failure_code;
+        if (const auto *snapshot = std::get_if<authority_snapshot_t> (&replay_authority)) {
+            std::cerr << " authority_state=" << static_cast<unsigned> (snapshot->allocation.state)
+                      << " object_generation=" << snapshot->object_generation
+                      << " authority_owner_generation=" << snapshot->authority_owner_generation
+                      << " owner_id=" << snapshot->owner.owner_id
+                      << " owner_lease_generation=" << snapshot->owner.lease_generation;
+        } else {
+            std::cerr << " authority_snapshot=unavailable";
+        }
+        std::cerr << '\n';
+    }
     assert (ready_replay.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK
             && ready_replay.header.failure_code == 0);
     assert (ready_replay.result == wire_pb::USER_SPOT_CREATE_RESULT_CREATED);

@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
@@ -151,6 +152,9 @@ internal sealed class ZLinkSpotRuntimeManager(
             ?? _frameworkRegistration.Locations.Options.OwnerLeaseRenewTimeout;
         var timeProvider = locationRuntime?.TimeProvider ?? _frameworkRegistration.TimeProvider;
         var deadlineWallAt = timeProvider.GetUtcNow().Add(timeout);
+        var acceptedCreationTerm = locationLifecycle is not null
+            ? locationLifecycle.CaptureOwnerExecutionTerm()
+            : runtime.CurrentLocationExecutionTerm;
         var deadlineUnixMs = checked(
             (ulong)DateTimeOffset.UtcNow.Add(timeout).ToUnixTimeMilliseconds()
         );
@@ -181,8 +185,17 @@ internal sealed class ZLinkSpotRuntimeManager(
                     "User Spot creation requires the live MeshNode resolver."
                 );
             var excluded = new ZLinkPlacementExclusions();
+            var reselect = false;
             while (true)
             {
+                if (reselect && locationLifecycle is not null)
+                {
+                    await locationLifecycle
+                        .WaitForExecutionTermAsync(acceptedCreationTerm, deadlineToken.Token)
+                        .ConfigureAwait(false);
+                    deadlineToken.Token.ThrowIfCancellationRequested();
+                    reselect = false;
+                }
                 var authority = await locationStore
                     .ReadAuthorityAsync(key, deadlineToken.Token)
                     .ConfigureAwait(false);
@@ -221,7 +234,10 @@ internal sealed class ZLinkSpotRuntimeManager(
                             .ReadAuthorityAsync(key, deadlineToken.Token)
                             .ConfigureAwait(false) is ZLinkAuthorityReadResult.Found
                     )
+                    {
+                        reselect = true;
                         continue;
+                    }
                     throw new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.Unavailable,
                         $"No compatible User Spot target with placement capacity is available for '{stableType}'.",
@@ -242,6 +258,12 @@ internal sealed class ZLinkSpotRuntimeManager(
                 (UserSpotCreateCompletion Completion, IReadOnlyList<Message> Reply) result;
                 try
                 {
+                    if (locationLifecycle is not null)
+                        await locationLifecycle
+                            .WaitForExecutionTermAsync(acceptedCreationTerm, deadlineToken.Token)
+                            .ConfigureAwait(false);
+                    deadlineToken.Token.ThrowIfCancellationRequested();
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (isLocal)
                     {
                         var localTask = source
@@ -253,6 +275,7 @@ internal sealed class ZLinkSpotRuntimeManager(
                                 encoded.ContentType,
                                 encoded.Payload.Bytes,
                                 deadlineUnixMs,
+                                acceptedCreationTerm,
                                 deadlineToken.Token
                             )
                             .AsTask();
@@ -298,6 +321,7 @@ internal sealed class ZLinkSpotRuntimeManager(
                     )
                     {
                         excluded.ExcludeNode(target);
+                        reselect = true;
                         continue;
                     }
                     // Location runtime §7: spotMoving means another authority record or reservation
@@ -306,6 +330,7 @@ internal sealed class ZLinkSpotRuntimeManager(
                     {
                         await Task.Delay(LocationConvergencePollInterval, deadlineToken.Token)
                             .ConfigureAwait(false);
+                        reselect = true;
                         continue;
                     }
                     if (cancellationToken.IsCancellationRequested)

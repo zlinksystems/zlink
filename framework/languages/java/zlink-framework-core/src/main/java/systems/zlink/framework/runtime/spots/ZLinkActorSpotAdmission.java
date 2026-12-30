@@ -9,7 +9,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
-import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
@@ -45,16 +44,11 @@ final class ZLinkActorSpotAdmission {
     }
 
     private ZLinkActorRuntime actors;
-    private ZLinkSessionRelocationPeerClient sessionRoutes;
     private BooleanSupplier draining = () -> false;
 
-    void attach(
-            ZLinkActorRuntime actors,
-            BooleanSupplier draining,
-            ZLinkSessionRelocationPeerClient sessionRoutes) {
+    void attach(ZLinkActorRuntime actors, BooleanSupplier draining) {
         this.actors = actors;
         this.draining = draining == null ? () -> false : draining;
-        this.sessionRoutes = sessionRoutes;
     }
 
     void traceTransferMarker(String marker, String actorId, long arrivalIndex) {

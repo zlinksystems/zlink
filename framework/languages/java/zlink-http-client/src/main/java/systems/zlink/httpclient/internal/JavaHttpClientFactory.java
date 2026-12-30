@@ -26,7 +26,6 @@ final class JavaHttpClientFactory {
                 HttpClient.newBuilder()
                         .version(HttpClient.Version.HTTP_1_1)
                         .followRedirects(HttpClient.Redirect.NEVER)
-                        .connectTimeout(options.timeout())
                         .executor(executor);
         if (options.proxy() != null) {
             URI proxyUri = URI.create(options.proxy());

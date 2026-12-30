@@ -288,7 +288,8 @@ void spot_node_runtime_t::close_user_spot_owner (const std::string &spot_id,
 
 bool spot_node_runtime_t::close_all_spots (std::chrono::steady_clock::time_point deadline_at,
                                            std::chrono::system_clock::time_point closing_deadline,
-                                           std::stop_source &cleanup_cancellation)
+                                           std::stop_source &cleanup_cancellation,
+                                           const std::function<void ()> &force_shutdown)
 {
     const auto remaining = [deadline_at] {
         return std::max (std::chrono::milliseconds::zero (),
@@ -300,10 +301,14 @@ bool spot_node_runtime_t::close_all_spots (std::chrono::steady_clock::time_point
     // the shutdown Close retires its Actor only after that move closes.
     // The Join barrier releases its reservation when the operation settles.
     _state->actor_transfer_coordinator->seal_source_admission ();
+    // The coordinator applies the deadline to actual moves. An expired
+    // timer must not skip a lane turn that finds no remaining moves.
     const auto moves_closed =
-      _state->actor_transfer_coordinator->wait_for_source_completions ().result_for (remaining ());
-    if (!moves_closed || !*moves_closed)
-        return false;
+      _state->actor_transfer_coordinator->wait_for_source_completions (deadline_at).result ();
+    // A move can consume the shutdown budget. Preserve its failure, but
+    // let each Ready Spot enter its own Close gate (§14).
+    if ((!moves_closed || std::chrono::steady_clock::now () >= deadline_at) && force_shutdown)
+        force_shutdown ();
     std::vector<spot_id_t> spots;
     std::vector<std::pair<std::string, task_t<bool>>> running_closes;
     _state->lane
@@ -322,6 +327,9 @@ bool spot_node_runtime_t::close_all_spots (std::chrono::steady_clock::time_point
                   continue;
               }
               if (context._state->closed || context._state->native_spot.expired ())
+                  continue;
+              if (!context._state->is_entry_spot () && context._state->spot_serial_executor
+                  && context._state->spot_serial_executor->preparation_operation ())
                   continue;
               spots.push_back (spot_id_t (rid));
           }
@@ -351,7 +359,8 @@ bool spot_node_runtime_t::close_all_spots (std::chrono::steady_clock::time_point
                                              closing_deadline, cleanup_cancellation.get_token ()));
     return static_cast<std::size_t> (std::ranges::count_if (running_closes, wait_for_close))
              == running_closes.size ()
-           && active_user_spot_count () == 0 && !cleanup_cancellation.stop_requested ();
+           && moves_closed && active_user_spot_count () == 0
+           && !cleanup_cancellation.stop_requested ();
 }
 
 node_rid_t spot_node_runtime_t::node_rid () const

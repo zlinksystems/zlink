@@ -34,6 +34,7 @@ import type {
   ZLinkObjectCreationStore
 } from '../locations/internal-store-contracts';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
+import { settleCreationCommit } from '../locations/creation-commit-settlement';
 import { ZLinkPlacementExclusions } from '../locations/placement-exclusions';
 import { randomOperationId } from '../locations/creation-operation-id';
 import { diagnosticTextOrAbsent } from '../diagnostics/diagnostic-text';
@@ -91,6 +92,8 @@ export interface ZLinkActorPlacementTargetHost {
 }
 
 export interface ZLinkActorPlacementCoordinatorOptions {
+  readonly shutdownSignal?: () => AbortSignal | undefined;
+  readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly leaseTracker: Pick<ZLinkOwnerLeaseTracker, 'isOwnerTokenLive'>;
   readonly store: ZLinkObjectCreationStore & ZLinkAuthorityStore;
   readonly target: (
@@ -108,7 +111,6 @@ export interface ZLinkActorPlacementCoordinatorOptions {
   ) => Promise<ServiceUserSpotOperationResult>;
   readonly decodeRemoteReply?: (payload: Uint8Array) => unknown;
   readonly targetHost?: (meshName: string) => ZLinkActorPlacementTargetHost | undefined;
-  readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly reservationTracker?: ZLinkUnconfirmedReservationTracker;
   readonly ownerLeaseRenewTimeoutMs?: number;
 }
@@ -133,6 +135,7 @@ export class ZLinkActorPlacementCoordinator {
         if (typeof outcome === 'boolean') return outcome;
         if (sent) {
           await waitForAuthorityChange(deadline.signal);
+          reselect = true;
           continue;
         }
         const { descriptor, descriptorLifecycleGeneration } = outcome.allocation;
@@ -242,9 +245,18 @@ export class ZLinkActorPlacementCoordinator {
       ...payloadDescriptor,
       payload: Buffer.from(requestPayload)
     };
+    const creationTerm = this.options.admission?.captureExecutionTerm();
+    let reselect = false;
     let lastUnavailable: unknown;
     try {
       for (;;) {
+        if (reselect) {
+          const decision = this.options.admission?.checkExecutionTerm(creationTerm);
+          if (decision === 'paused' || decision === 'lost')
+            await this.options.admission?.waitForExecutionTerm(creationTerm, deadline.signal);
+          deadline.signal.throwIfAborted();
+          reselect = false;
+        }
         const key = encodeAuthorityKey('actor', actorId);
         const current = await this.options.store.readAuthority(key, deadline.signal);
         if (current.kind === 'snapshot' && current.allocation.stableType !== stableType) {
@@ -279,6 +291,7 @@ export class ZLinkActorPlacementCoordinator {
               );
             }
             await waitForAuthorityChange(deadline.signal);
+            reselect = true;
             continue;
           }
         }
@@ -291,6 +304,7 @@ export class ZLinkActorPlacementCoordinator {
           ))
         ) {
           await waitForAuthorityChange(deadline.signal);
+          reselect = true;
           continue;
         }
         if (current.kind === 'snapshot') {
@@ -302,7 +316,10 @@ export class ZLinkActorPlacementCoordinator {
             { key: { kind: 'actor', globalId: actorId }, intent: { stableType } }
           );
           if (released === false) await waitForAuthorityChange(deadline.signal);
-          if (released !== undefined) continue;
+          if (released !== undefined) {
+            reselect = true;
+            continue;
+          }
         }
         const target = await this.options.target(meshName, stableType, deadline.signal, excluded);
         if (target === undefined) {
@@ -313,13 +330,21 @@ export class ZLinkActorPlacementCoordinator {
             true
           );
         }
+        const executionDecision = this.options.admission?.checkExecutionTerm(creationTerm);
+        if (executionDecision === 'paused' || executionDecision === 'lost') {
+          await this.options.admission?.waitForExecutionTerm(creationTerm, deadline.signal);
+        }
+        deadline.signal.throwIfAborted();
         const operation: ZLinkCreationOperationIdentity = {
           sourceNodeRid: target.sourceNodeRid,
           sourceNodeGeneration: target.sourceNodeGeneration,
           operationId
         };
         let remote: ServiceUserSpotOperationResult;
+        let targetDispatched = false;
         try {
+          deadline.signal.throwIfAborted();
+          targetDispatched = true;
           remote = await awaitWithAbort(
             this.sendAndRecover(
               actorId,
@@ -337,6 +362,7 @@ export class ZLinkActorPlacementCoordinator {
           if (isNotSubmittedError(error)) {
             lastUnavailable = error;
             excluded.excludeNode(target);
+            reselect = true;
             continue;
           }
           // §7: never resend or try another target; never exceed caller deadline.
@@ -393,11 +419,13 @@ export class ZLinkActorPlacementCoordinator {
             `Remote Actor '${actorId}' target cannot host this Actor.`
           );
           excluded.excludeNode(target);
+          reselect = true;
           continue;
         }
         if (failureKind === ZLinkFrameworkInternalErrorKind.ActorLocationStale) {
           // §7: do not exclude candidate; re-read authority and apply result table.
           await waitForAuthorityChange(deadline.signal);
+          reselect = true;
           continue;
         }
         if (
@@ -518,7 +546,8 @@ export class ZLinkActorPlacementCoordinator {
           readonly actor: ActorRef;
           readonly reply?: Uint8Array;
           readonly onPublished?: (authority: ZLinkAuthoritySnapshot) => void;
-          readonly discard?: () => Promise<void>;
+          readonly discard?: () => void | Promise<void>;
+          readonly onDiscarded?: () => void | Promise<void>;
           readonly entrySpotId: string;
           readonly entrySpotGeneration: bigint;
         }
@@ -526,7 +555,8 @@ export class ZLinkActorPlacementCoordinator {
           readonly result: 'rejected';
           readonly reply?: Uint8Array;
           readonly onPublished?: (authority: ZLinkAuthoritySnapshot) => void;
-          readonly discard?: () => Promise<void>;
+          readonly discard?: () => void | Promise<void>;
+          readonly onDiscarded?: () => void | Promise<void>;
         }
       | { readonly result: 'failed'; readonly error: unknown }
     >,
@@ -551,7 +581,8 @@ export class ZLinkActorPlacementCoordinator {
           readonly actor: ActorRef;
           readonly reply?: Uint8Array;
           readonly onPublished?: (authority: ZLinkAuthoritySnapshot) => void;
-          readonly discard?: () => Promise<void>;
+          readonly discard?: () => void | Promise<void>;
+          readonly onDiscarded?: () => void | Promise<void>;
           readonly entrySpotId: string;
           readonly entrySpotGeneration: bigint;
         }
@@ -559,7 +590,8 @@ export class ZLinkActorPlacementCoordinator {
           readonly result: 'rejected';
           readonly reply?: Uint8Array;
           readonly onPublished?: (authority: ZLinkAuthoritySnapshot) => void;
-          readonly discard?: () => Promise<void>;
+          readonly discard?: () => void | Promise<void>;
+          readonly onDiscarded?: () => void | Promise<void>;
         }
       | { readonly result: 'failed'; readonly error: unknown }
     >,
@@ -597,6 +629,23 @@ export class ZLinkActorPlacementCoordinator {
         ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
         `Actor '${record.actorId}' creation exceeded its deadline.`
       );
+    }
+    const creationTerm = this.options.admission?.captureExecutionTerm();
+    const reserveDecision = this.options.admission?.checkExecutionTerm(creationTerm);
+    if (reserveDecision === 'paused' || reserveDecision === 'lost') {
+      try {
+        await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
+      } catch (error) {
+        if (!signal.aborted) {
+          throw createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+            `Target node cannot host Actor '${record.actorId}' because execution right ended before reservation.`,
+            true,
+            error
+          );
+        }
+        throw error;
+      }
     }
     const ownsLive = () => {
       const currentOwner = host.owner();
@@ -689,20 +738,46 @@ export class ZLinkActorPlacementCoordinator {
       host.shutdownSignal
     );
     let local: Awaited<ReturnType<typeof materialize>> | undefined;
-    let discardCreated: (() => Promise<void>) | undefined;
-    const discardOnce = async () => {
-      const fn = discardCreated;
-      discardCreated = undefined;
-      await fn?.().catch(() => undefined);
+    let localDiscarded = false;
+    let readyCommitSubmitted = false;
+    const discardOnce = async (
+      candidate?: Awaited<ReturnType<typeof materialize>>
+    ): Promise<void> => {
+      const item = candidate ?? local;
+      if (item === undefined || item.result === 'failed' || localDiscarded) return;
+      localDiscarded = true;
+      const fn = item.discard ?? item.onDiscarded;
+      if (fn !== undefined) {
+        await Promise.resolve(fn()).catch(() => undefined);
+      }
     };
     try {
       signal.throwIfAborted();
-      local = await awaitWithAbort(materialize(requestPayload, creating, signal), signal);
+      const callbackDecision = this.options.admission?.checkExecutionTerm(creationTerm);
+      if (callbackDecision === 'paused' || callbackDecision === 'lost') {
+        await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
+      }
       signal.throwIfAborted();
-      if (local.result === 'created' || local.result === 'rejected') {
-        discardCreated = local.discard;
+      const materializing = materialize(requestPayload, creating, signal);
+      const observed = materializing.then(async (materialized) => {
+        if (signal.aborted && !readyCommitSubmitted) {
+          await discardOnce(materialized);
+        }
+        return materialized;
+      });
+      local = await awaitWithAbort(observed, signal);
+      signal.throwIfAborted();
+      if (local.result !== 'failed' && BigInt(Date.now()) >= record.deadlineUnixMs) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
+          `Actor '${record.actorId}' creation deadline elapsed before Ready commit.`,
+          true
+        );
       }
     } catch (error) {
+      // Local discard MUST complete before reservation abort so the next creation of the same ID
+      // never observes a leftover local object.
+      await discardOnce();
       // Rule 3: failure before callback OR cancellation during callback ONLY aborts reservation;
       // NEVER write terminal Failed.
       const aborted = await settleTargetCreationWithKey({
@@ -805,6 +880,7 @@ export class ZLinkActorPlacementCoordinator {
                 terminal: terminalPublication(record, terminalEnvelope)
               };
 
+      readyCommitSubmitted = completionKind === 'created';
       settled = await settleTargetCreationWithKey({
         store: this.options.store,
         authorityKey,
@@ -829,7 +905,6 @@ export class ZLinkActorPlacementCoordinator {
     } finally {
       leaseSignal.dispose();
     }
-
     if (settled.kind === 'leaseEnded') {
       await discardOnce();
       throw new TargetOutcomeUnconfirmedError();

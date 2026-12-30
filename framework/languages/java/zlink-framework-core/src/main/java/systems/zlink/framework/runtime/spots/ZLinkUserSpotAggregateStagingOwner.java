@@ -1457,6 +1457,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
         public CompletionStage<Object> prepareActor(
                 ActorParticipant participant, ZLinkRelocationCancellation cancellation) {
             return actors.prepareRelocatedActor(
+                            meshName,
                             participant.actorId(),
                             participant.actorType(),
                             participant.state(),

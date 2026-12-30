@@ -69,11 +69,19 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
             received.close();
             return CompletableFuture.failedFuture(failure);
         }
-        return dispatched.thenCompose(
-                ignored ->
-                        record.requestSequence().isPresent()
-                                ? reply
-                                : CompletableFuture.completedFuture(List.of()));
+        return dispatched
+                .handle(
+                        (ignored, error) -> {
+                            if (error != null && !reply.isDone()) {
+                                throw new CompletionException(unwrapCompletion(error));
+                            }
+                            return null;
+                        })
+                .thenCompose(
+                        ignored ->
+                                record.requestSequence().isPresent()
+                                        ? reply
+                                        : CompletableFuture.completedFuture(List.of()));
     }
 
     /**
@@ -317,6 +325,8 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
     abstract CompletionStage<Void> appendSpotHandler(
             CompletionStage<Void> tail, Supplier<CompletionStage<Void>> operation);
 
+    abstract String meshName();
+
     CompletionStage<Void> appendSpotHandler(
             CompletionStage<Void> tail,
             Supplier<CompletionStage<Void>> operation,
@@ -410,6 +420,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                 pendingHeader ? headerPart : host.copyActorReceived(headerPart);
                         dispatches.add(
                                 host.replyActorDispatchError(
+                                        meshName(),
                                         context,
                                         packetHeader,
                                         headerCopy,
@@ -507,6 +518,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                     pendingHeader ? headerPart : host.copyActorReceived(headerPart);
                             if (endedWithRuntime) {
                                 host.replyDroppedActorDisconnect(
+                                        meshName(),
                                         context,
                                         packetHeader,
                                         headerCopy,
@@ -514,6 +526,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                             } else {
                                 dispatches.add(
                                         host.replyActorDispatchError(
+                                                meshName(),
                                                 context,
                                                 packetHeader,
                                                 headerCopy,
@@ -864,6 +877,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                             packet.actorRef().actorId(),
                             packet.handoffArrivalIndex());
         }
+        String meshName = meshName();
         CompletionStage<Optional<LocalActorReply>> dispatched =
                 packet.handoffArrivalIndex() == null
                         ? packet.acceptedJournalRecord() == null
@@ -895,6 +909,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                 .thenCompose(
                         reply ->
                                 host.replyTransferredRequestDirect(
+                                                meshName,
                                                 packet.actorRef(),
                                                 packet.header(),
                                                 packet.replyRoute(),

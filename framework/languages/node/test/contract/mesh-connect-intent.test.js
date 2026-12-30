@@ -653,6 +653,10 @@ test('RouteMesh required peer in Location appears once whichever side connects',
     expectPeers([ZLinkPeerState.Ready], true, 'an admission replaces both');
     node.removePeerConnection(intent);
     publish(false);
+    previous = runtime.snapshot('mesh');
+    assert.deepEqual(previous.peers.map((peer) => peer.state), [ZLinkPeerState.Ready]);
+    assert.equal(previous.isReady, true);
+    assert.equal(topology.disconnect('peer', 'route:peer'), true);
     expectPeers([ZLinkPeerState.NotConnected], false, 'only Location remains');
     node.forgetPeer('peer', 1n);
     expectPeers([], true, 'Location no longer lists the peer');

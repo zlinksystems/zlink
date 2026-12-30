@@ -5255,7 +5255,7 @@ test('relocation target binding republish delivers the post-Join bound-session p
   );
 });
 
-test('M2 actorJoin A-to-B-to-A successor seal waits until predecessor exact terminal', async () => {
+test('M2 actorJoin A-to-B-to-A successor command 42 proceeds after command 44 applies before target terminal', async () => {
   const actorId = 'actor-serialized-round-trip';
   const predecessorTemplate = serviceSessionRelocationSeal(actorId);
   const predecessor = {
@@ -5394,11 +5394,11 @@ test('M2 actorJoin A-to-B-to-A successor seal waits until predecessor exact term
       return value;
     });
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(
-      successorAdmitted,
-      false,
-      'a successor command 42 waits for the predecessor one-way command 44 terminal'
-    );
+    assert.equal(successorAdmitted, true);
+    assert.deepEqual(sentCommands, [
+      serviceStatefulWire.M6bServiceWireCommand.sessionRelocationSealed,
+      serviceStatefulWire.M6bServiceWireCommand.sessionRelocationSealed
+    ]);
     releaseFirstCommit();
     const concurrentRoutes = await Promise.allSettled(concurrentRoutePromises);
     assert.equal(
@@ -5407,7 +5407,6 @@ test('M2 actorJoin A-to-B-to-A successor seal waits until predecessor exact term
     );
     assert.equal(routeCommitCalls, 1);
     assert.equal(await successorSeal, true);
-    assert.equal(successorAdmitted, true);
     assert.equal(
       await dispatch('source', serviceStatefulWire.encodeSessionRelocationRoute(successorRoute)),
       true
@@ -8426,6 +8425,11 @@ test('bound Session errors preserve Framework messages and hide ordinary excepti
         rejected
           ? { code: 'rejected', message: 'Join denied' }
           : { code: 'internal_failure', message: 'The request failed.' });
+      if (!rejected) {
+        const response = JSON.parse(new TextDecoder().decode(frame.payload));
+        assert.equal(response.code, 'internal_failure');
+        assert.equal(response.message.includes('private'), false);
+      }
     }
   }
   for (const wireError of [{ code: 'future_error', message: 'server detail' }, { code: 'rejected' }]) {
@@ -9585,9 +9589,16 @@ test('stream node runtime does not reuse a disconnected session for the same rou
   assert.equal(contexts.length, 1);
 
   runtime.markDisconnected('rid-reused', new Error('old session disconnected'));
+  socket.emitFrame('rid-reused', streamHeader('LatePacket'), bindingMessage('{}'));
+  await waitForCondition(() => socket.received.length === 0, 'late packet before replacement Ready');
+  assert.equal(contexts.length, 1);
+  assert.equal(dispatched.length, 1);
+
+  await waitForCondition(() => disconnected.length === 1, 'old stream disconnect');
+  for (let i = 0; i < 4096; ++i) runtime.markDisconnected(`closed-${i}`, new Error());
+  runtime.markConnected('rid-reused', 'tcp://local', 'tcp://new');
   socket.emitFrame('rid-reused', streamHeader('SecondPacket'), bindingMessage('{}'));
   await waitForCondition(() => contexts.length === 2, 'second ingress created a new session');
-  runtime.markConnected('rid-reused', 'tcp://local', 'tcp://new');
   await waitForCondition(() => dispatched.length === 2, 'second stream dispatch');
 
   assert.equal(contexts.length, 2);

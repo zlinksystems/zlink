@@ -10,9 +10,11 @@ const observation = require('./fixtures/message-flow-observation.cjs')(
   require('../../packages/framework/dist/runtime/diagnostics/message-flow-delivery'));
 const telemetryRecords = observation.telemetryRecords;
 const streamControlLogRecords = [];
+const handshakeRecords = [];
 let minimumStreamControlLogSeverity = SeverityNumber.INFO;
 logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [{
   onEmit(record) {
+    if (record.attributes.state === 'handshakeFailed') handshakeRecords.push(record);
     if (
       record.eventName === 'zlink.stream.control_ignored' &&
       record.severityNumber >= minimumStreamControlLogSeverity
@@ -344,6 +346,52 @@ test('STREAM monitor ready snapshots do not create phantom sessions', async (t) 
   assert.deepEqual(sessions, ['edge-session', 'replacement-edge']);
 });
 
+test('ConnectionReady ends detached session admission exactly once and preserves its replacement', async (t) => {
+  const disconnectStarted = deferred();
+  const finishDisconnect = deferred();
+  const connection = { nodeName: 'node', sessionRid: 'session-rid' };
+  const endedConnections = [];
+  const createdSessions = [];
+  const runtime = createStreamRuntime({
+    socket: new FakeStreamSocket(),
+    admissionQueue: {
+      sessionEnded(ended) { endedConnections.push(ended); }
+    },
+    sessionFactory(context) {
+      const session = {
+        context,
+        async onDisconnected() {
+          if (createdSessions.length === 1) {
+            disconnectStarted.resolve();
+            await finishDisconnect.promise;
+          }
+        }
+      };
+      createdSessions.push(session);
+      return session;
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+
+  runtime.markConnected('ready-replacement', 'tcp://local', 'tcp://old');
+  const oldSession = runtime.findSession('ready-replacement');
+  oldSession.admissionQueueConnection = connection;
+  runtime.markDisconnected('ready-replacement');
+  await disconnectStarted.promise;
+
+  runtime.markConnected('ready-replacement', 'tcp://local', 'tcp://new');
+  const replacement = runtime.findSession('ready-replacement');
+  assert.notEqual(replacement, oldSession);
+  assert.deepEqual(endedConnections, [connection]);
+
+  finishDisconnect.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(runtime.findSession('ready-replacement'), replacement);
+  assert.deepEqual(endedConnections, [connection]);
+});
+
 test('STREAM runtime registers its monitor handler once across repeated starts', async () => {
   let monitorRegistrations = 0;
   const runtime = createStreamRuntime({
@@ -606,6 +654,629 @@ test('stream session node runtime dispatches framed packets through one session 
     ['disconnected', 'session-a']
   ]);
 });
+
+for (const outcome of ['connected', 'timeout', 'shutdown', 'disconnected']) {
+  test(`STREAM session admission lifecycle: ${outcome}`, async (t) => {
+    const socket = new FakeStreamSocket();
+    const clock = new FakeLivenessClock();
+    const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+    const events = [];
+    let report;
+    let pending;
+    const runtime = createStreamRuntime({
+      socket, livenessClock: clock, applicationJobQueue: queue,
+      onError() { events.push('runtime-error'); },
+      monitor: {
+        onEvent(handler) { report = handler; },
+        drain() {
+          if (!pending) return 0;
+          report(pending);
+          pending = undefined;
+          return 1;
+        }
+      },
+      sessionFactory(context) {
+        events.push(context.sessionId);
+        return {
+          context,
+          async onDispatch(dispatch) { events.push(dispatch.packetName); },
+          async onDisconnected() { if (context.sessionId === 'peer') events.push('closed'); },
+          async onError() { events.push('error'); }
+        };
+      }
+    });
+    t.after(() => runtime.dispose());
+    runtime.start();
+    const ready = {
+      nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady, readyEdge: true,
+      routingId: 'peer', localAddr: 'tcp://local', remoteAddr: 'tcp://remote', value: 1n
+    };
+    const disconnected = {
+      ...ready, nativeEvent: framework.ZLinkSocketNativeEventType.Disconnected, value: 0n
+    };
+    if (outcome === 'timeout') {
+      report(ready);
+      await clock.flush();
+      report(disconnected);
+      await waitForCondition(() => !runtime.findSession('peer'), 'session retirement');
+      for (let i = 0; i < 4097; ++i) report({ ...disconnected, routingId: String(i) });
+      events.length = 0;
+    }
+    socket.emitPacket('peer', fakeHeader({ name: 'One' }), fakeJsonMessage('1'));
+    socket.emitPacket('peer', fakeHeader({ name: 'Two' }), fakeJsonMessage('2'));
+    await waitForReceive(socket);
+    assert.equal(queue.snapshot().queuedApplicationJobs, 2n);
+    assert.deepEqual(events, []);
+    if (outcome === 'connected') {
+      report({ ...ready, routingId: 'other' });
+      socket.emitPacket('other', fakeHeader({ name: 'Other' }), fakeJsonMessage('3'));
+      await waitForCondition(() => events.includes('Other'), 'independent dispatch');
+      assert.equal(queue.snapshot().permitsInUse, 2n);
+      events.length = 0;
+      pending = ready;
+      clock.current = 12001;
+      await clock.advance(0);
+      await waitForCondition(() => events.includes('Two'), 'ordered dispatch');
+      assert.deepEqual(events, ['peer', 'One', 'Two']);
+    } else {
+      if (outcome === 'timeout') {
+        const before = handshakeRecords.length;
+        await clock.advance(5000);
+        assert.equal(handshakeRecords.length, before + 1);
+        assert.equal(handshakeRecords.at(-1).attributes.peer_session_rid, 'peer');
+        assert.match(handshakeRecords.at(-1).body, /ConnectionReady/);
+        assert.deepEqual(socket.disconnects, ['peer']);
+        report(ready);
+      } else if (outcome === 'shutdown') await runtime.dispose();
+      else report(disconnected);
+      assert.deepEqual(events, []);
+    }
+    assert.equal(queue.snapshot().permitsInUse, 0n);
+  });
+}
+
+test('STREAM admission progresses between monitor turns', async (t) => {
+  const socket = new FakeStreamSocket();
+  const clock = new FakeLivenessClock();
+  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+  let flood = false;
+  let reads = 0;
+  let dispatched = false;
+  const monitor = nodeMonitorBackend.wrapMonitorSocket({
+    close() {},
+    recv() {
+      if (!flood || ++reads > 4096) return null;
+      if (reads === 1) {
+        socket.emitPacket('live', fakeHeader({ name: 'Other' }), fakeJsonMessage('3'));
+        socket.emitPacket('live', fakeHeader({
+          kind: connector.ZlinkStreamMessageKind.Control,
+          codec: connector.ZlinkStreamCodec.Raw,
+          flags: connector.ZlinkStreamHeaderFlags.None,
+          name: '$zlink.heartbeat.ping'
+        }), fakeMessage(''));
+      }
+      return { event: zlink.MonitorEventType.Disconnected, routingId: 'unrelated',
+        value: 0n, localAddr: 'tcp://local', remoteAddr: 'tcp://remote' };
+    }
+  });
+  const runtime = createStreamRuntime({
+    socket, monitor, livenessClock: clock, applicationJobQueue: queue,
+    sessionFactory(context) {
+      return { context, onDispatch() { dispatched = true; } };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  for (const id of ['first', 'second']) {
+    socket.emitPacket(id, fakeHeader({ name: 'One' }), fakeJsonMessage('1'));
+    await waitForReceive(socket);
+    clock.current++;
+  }
+  clock.current = 4999;
+  runtime.markConnected('live', 'tcp://local', 'tcp://remote');
+  flood = true;
+  await clock.advance(1);
+  await waitForCondition(() => dispatched && socket.sent.length > 0, 'independent control');
+  assert.equal(controlHeader(socket.sent[0]).name, '$zlink.heartbeat.pong');
+  assert.ok(reads <= 4096);
+  await clock.advance(1);
+  await clock.advance(2499);
+  socket.emitPacket('live', fakeHeader({ name: 'More' }), fakeJsonMessage('4'));
+  await waitForReceive(socket);
+  await clock.advance(2500);
+  assert.deepEqual(socket.disconnects, ['first']);
+  assert.equal(queue.snapshot().permitsInUse, 1n);
+  await clock.advance(1);
+  assert.deepEqual(socket.disconnects, ['first', 'second']);
+  assert.equal(queue.snapshot().permitsInUse, 0n);
+  assert.ok(reads <= 4096);
+  flood = false;
+});
+
+test('STREAM admission preserves pending decisions', async (t) => {
+  const socket = new FakeStreamSocket();
+  const clock = new FakeLivenessClock();
+  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+  let reads = 0;
+  let report;
+  const runtime = createStreamRuntime({
+    socket, livenessClock: clock, applicationJobQueue: queue,
+    monitor: {
+      onEvent(handler) { report = handler; },
+      drain() {
+        if (clock.current < 5000) return 0;
+        if (++reads === 2) report({
+          nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady, readyEdge: true,
+          routingId: 'one', localAddr: 'tcp://local', remoteAddr: 'tcp://remote', value: 1n
+        });
+        throw new Error('monitor read');
+      }
+    },
+    onError() {},
+    sessionFactory(context) { return { context }; }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  for (const id of ['one', 'two']) {
+    socket.emitPacket(id, fakeHeader({ name: 'One' }), fakeJsonMessage('1'));
+    await waitForReceive(socket);
+  }
+  await clock.advance(5000);
+  assert.deepEqual(socket.disconnects, []);
+  await waitForCondition(() => runtime.findSession('one'), 'monitor resumed');
+  await clock.advance(4999);
+  assert.deepEqual(socket.disconnects, []);
+  socket.emitPacket('one', fakeHeader({ name: 'More' }), fakeJsonMessage('2'));
+  await waitForReceive(socket);
+  await clock.advance(1);
+  assert.deepEqual(socket.disconnects, ['two']);
+  assert.equal(queue.snapshot().permitsInUse, 0n);
+});
+
+test('STREAM admission observes the monitor clock', async (t) => {
+  const socket = new FakeStreamSocket();
+  const clock = new FakeLivenessClock();
+  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+  const events = [];
+  const monitor = nodeMonitorBackend.wrapMonitorSocket({
+    close() {},
+    recv() {
+      if (!events.length) return null;
+      clock.current += 2500;
+      return events.shift();
+    }
+  });
+  const created = [];
+  const runtime = createStreamRuntime({
+    socket, monitor, livenessClock: clock, applicationJobQueue: queue,
+    sessionFactory(context) { created.push(context.sessionId); return { context }; }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  socket.emitPacket('peer', fakeHeader({ name: 'One' }), fakeJsonMessage('1'));
+  await waitForReceive(socket);
+  assert.equal(queue.snapshot().queuedApplicationJobs, 1n);
+  for (const routingId of ['one', 'two', 'peer']) events.push({
+    event: zlink.MonitorEventType.ConnectionReady, routingId,
+    flags: zlink.MonitorEventFlag.ConnectionReadyEdge, value: 1n,
+    localAddr: 'tcp://local', remoteAddr: 'tcp://remote'
+  });
+  await clock.advance(5000);
+  monitor.drain();
+  assert.deepEqual(created, ['one','two']);
+  assert.deepEqual(socket.disconnects, ['peer']);
+  assert.equal(queue.snapshot().permitsInUse, 0n);
+});
+
+test('STREAM admission checks each monitor turn', async (t) => {
+  const socket = new FakeStreamSocket();
+  const clock = new FakeLivenessClock();
+  const received = [];
+  let report;
+  let pending = false;
+  const runtime = createStreamRuntime({
+    socket, livenessClock: clock,
+    monitor: {
+      onEvent(handler) { report = handler; },
+      drain() {
+        if (pending) {
+          pending = false;
+          report({
+            nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady, readyEdge: true,
+            routingId: 'second', localAddr: 'tcp://local', remoteAddr: 'tcp://remote', value: 1n
+          });
+          return 1;
+        }
+        if (clock.current === 5000) {
+          // The next deadline crosses immediately after observing an empty monitor.
+          clock.current = 5001;
+          pending = true;
+        }
+        return 0;
+      }
+    },
+    sessionFactory(context) {
+      return { context, onDispatch() { received.push(context.sessionId); } };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  socket.emitPacket('first', fakeHeader({ name: 'One' }), fakeJsonMessage('1'));
+  await waitForReceive(socket);
+  clock.current = 1;
+  socket.emitPacket('second', fakeHeader({ name: 'Two' }), fakeJsonMessage('2'));
+  await waitForReceive(socket);
+  await clock.advance(5000);
+  assert.deepEqual(socket.disconnects, ['first']);
+  assert.deepEqual(received, ['second']);
+});
+
+test('STREAM admission settles the factory result', async (t) => {
+  const socket = new FakeStreamSocket();
+  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+  const creation = Promise.withResolvers();
+  const errors = [];
+  let attempts = 0;
+  let authentications = 0;
+  const runtime = createStreamRuntime({
+    socket,
+    applicationJobQueue: queue,
+    authenticationAdmission: {
+      isAuthentication() { authentications++; return false; }
+    },
+    onError(error) { errors.push(error); },
+    sessionFactory() { attempts++; return creation.promise; }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  const login = () => socket.emitPacket('peer', fakeHeader({
+    name: 'Login', kind: connector.ZlinkStreamMessageKind.Request, requestSeq: 1n
+  }), fakeJsonMessage('login'));
+  login();
+  await waitForReceive(socket);
+  runtime.markConnected('peer', 'tcp://local', 'tcp://remote');
+  login();
+  await waitForReceive(socket);
+  assert.equal(attempts, 1);
+  assert.equal(queue.snapshot().queuedApplicationJobs, 2n);
+  runtime.markDisconnected('peer');
+  const failure = new Error('creation failed');
+  creation.reject(failure);
+  await waitForCondition(() => errors.includes(failure), 'factory logging');
+  assert.equal(authentications, 0);
+  assert.equal(queue.snapshot().permitsInUse, 0n);
+  assert.deepEqual(socket.sent, []);
+});
+
+test('STREAM ingress and lifecycle execution retain ordered admission', async (t) => {
+  const socket = new FakeStreamSocket();
+  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+  const events = [];
+  let monitorHandler;
+  let connectedStarted;
+  let releaseConnected;
+  let packetHandled;
+  const connectedStartedPromise = new Promise((resolve) => { connectedStarted = resolve; });
+  const connectedGate = new Promise((resolve) => { releaseConnected = resolve; });
+  const packetHandledPromise = new Promise((resolve) => { packetHandled = resolve; });
+  const runtime = createStreamRuntime({
+    socket,
+    monitor: { onEvent(handler) { monitorHandler = handler; } },
+    applicationJobQueue: queue,
+    sessionFactory(context) {
+      return {
+        context,
+        async onConnected() {
+          events.push('connected:start');
+          connectedStarted();
+          await connectedGate;
+          events.push('connected:end');
+        },
+        async onDispatch() {
+          events.push('packet');
+          packetHandled();
+        }
+      };
+    }
+  });
+
+  t.after(() => runtime.dispose());
+  runtime.start();
+  socket.emitPacket('first-packet-peer', fakeHeader({ name: 'First' }), fakeJsonMessage('first'));
+  try {
+    await waitForReceive(socket);
+    assert.equal(runtime.findSession('first-packet-peer'), undefined);
+    monitorHandler({
+      nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+      readyEdge: true,
+      value: 1n,
+      routingId: 'first-packet-peer',
+      localAddr: 'tcp://local',
+      remoteAddr: 'tcp://remote'
+    });
+    await connectedStartedPromise;
+    assert.equal(queue.snapshot().queuedApplicationJobs, 1n);
+    assert.equal(queue.snapshot().permitsInUse, 1n);
+
+    releaseConnected();
+    await packetHandledPromise;
+    assert.deepEqual(events, ['connected:start', 'connected:end', 'packet']);
+    assert.equal(queue.snapshot().queuedApplicationJobs, 0n);
+    assert.equal(queue.snapshot().permitsInUse, 0n);
+  } finally {
+    releaseConnected();
+  }
+});
+
+test('STREAM lifecycle shutdown releases pending application admission', async () => {
+  const socket = new FakeStreamSocket();
+  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+  let monitorHandler;
+  let connectedStarted;
+  let releaseConnected;
+  let packetHandled = 0;
+  const connectedStartedPromise = new Promise((resolve) => { connectedStarted = resolve; });
+  const connectedGate = new Promise((resolve) => { releaseConnected = resolve; });
+  const runtime = createStreamRuntime({
+    socket,
+    monitor: { onEvent(handler) { monitorHandler = handler; } },
+    applicationJobQueue: queue,
+    sessionFactory(context) {
+      return {
+        context,
+        async onConnected() {
+          connectedStarted();
+          await connectedGate;
+        },
+        async onDispatch() { packetHandled += 1; }
+      };
+    }
+  });
+
+  runtime.start();
+  socket.emitPacket('shutdown-peer', fakeHeader({ name: 'First' }), fakeJsonMessage('first'));
+  try {
+    await waitForReceive(socket);
+    assert.equal(runtime.findSession('shutdown-peer'), undefined);
+    monitorHandler({
+      nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+      readyEdge: true,
+      value: 1n,
+      routingId: 'shutdown-peer',
+      localAddr: 'tcp://local',
+      remoteAddr: 'tcp://remote'
+    });
+    await connectedStartedPromise;
+    assert.equal(queue.snapshot().queuedApplicationJobs, 1n);
+    assert.equal(queue.snapshot().permitsInUse, 1n);
+
+    const closing = runtime.dispose();
+    releaseConnected();
+    await closing;
+    assert.equal(packetHandled, 1);
+    assert.equal(queue.snapshot().queuedApplicationJobs, 0n);
+    assert.equal(queue.snapshot().permitsInUse, 0n);
+  } finally {
+    releaseConnected();
+    await runtime.dispose();
+  }
+});
+
+test('ConnectionReady-first STREAM lifecycle retains the packet permit', async (t) => {
+  const socket = new FakeStreamSocket();
+  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+  const events = [];
+  let monitorHandler;
+  let connectedStarted;
+  let releaseConnected;
+  let packetHandled;
+  const connectedStartedPromise = new Promise((resolve) => { connectedStarted = resolve; });
+  const connectedGate = new Promise((resolve) => { releaseConnected = resolve; });
+  const packetHandledPromise = new Promise((resolve) => { packetHandled = resolve; });
+  const runtime = createStreamRuntime({
+    socket,
+    monitor: { onEvent(handler) { monitorHandler = handler; } },
+    applicationJobQueue: queue,
+    sessionFactory(context) {
+      return {
+        context,
+        async onConnected() {
+          events.push('connected:start');
+          connectedStarted();
+          await connectedGate;
+          events.push('connected:end');
+        },
+        async onDispatch() { events.push('packet'); packetHandled(); }
+      };
+    }
+  });
+  runtime.start();
+  monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+    readyEdge: true,
+    value: 1n,
+    routingId: 'ready-first-peer',
+    localAddr: 'tcp://local',
+    remoteAddr: 'tcp://remote'
+  });
+  await connectedStartedPromise;
+  try {
+    socket.emitPacket('ready-first-peer', fakeHeader({ name: 'First' }), fakeJsonMessage('first'));
+    await waitForReceive(socket);
+    assert.equal(queue.snapshot().queuedApplicationJobs, 1n);
+    assert.equal(queue.snapshot().permitsInUse, 1n);
+
+    releaseConnected();
+    await packetHandledPromise;
+    assert.deepEqual(events, ['connected:start', 'connected:end', 'packet']);
+    assert.equal(queue.snapshot().queuedApplicationJobs, 0n);
+    assert.equal(queue.snapshot().permitsInUse, 0n);
+  } finally {
+    releaseConnected();
+    await runtime.dispose();
+  }
+});
+
+test('STREAM admission lifecycle handles routing ids', async (t) => {
+  const socket = new FakeStreamSocket();
+  const events = [];
+  let monitorHandler;
+  const runtime = createStreamRuntime({
+    socket,
+    monitor: {
+      onEvent(handler) {
+        monitorHandler = handler;
+      }
+    },
+    sessionFactory(context) {
+      events.push(['factory', context.sessionId]);
+      return {
+        context,
+        async onConnected() {
+          events.push(['connected', context.sessionId]);
+        },
+        async onDispatch() {
+          events.push(['packet', context.sessionId]);
+        }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+
+  monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.Disconnected,
+    value: 0n,
+    routingId: 'reused-routing-id',
+    localAddr: 'tcp://local',
+    remoteAddr: 'tcp://remote'
+  });
+  socket.emitPacket('reused-routing-id', fakeHeader({ name: 'Late' }), fakeJsonMessage('late'));
+  await waitForReceive(socket);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, []);
+  assert.equal(runtime.findSession('reused-routing-id'), undefined);
+
+  monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+    readyEdge: true,
+    value: 1n,
+    routingId: 'reused-routing-id',
+    localAddr: 'tcp://local',
+    remoteAddr: 'tcp://remote'
+  });
+  monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+    readyEdge: true, value: 1n, localAddr: 'tcp://local', remoteAddr: 'tcp://remote'
+  });
+  socket.emitPacket('other-id', fakeHeader({ name: 'New' }), fakeJsonMessage('new'));
+  await waitForReceive(socket);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, []);
+  monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+    readyEdge: true, value: 1n, routingId: 'other-id',
+    localAddr: 'tcp://local', remoteAddr: 'tcp://remote'
+  });
+  await waitForCondition(
+    () => events.some(([kind]) => kind === 'packet'),
+    'packet after new ConnectionReady'
+  );
+  assert.deepEqual(events, [
+    ['factory', 'other-id'],
+    ['connected', 'other-id'],
+    ['packet', 'other-id']
+  ]);
+});
+
+test('STREAM creation rejection survives disconnected and Ready admission edges', async (t) => {
+  const socket = new FakeStreamSocket();
+  let monitorHandler;
+  let factoryCalls = 0;
+  const runtime = createStreamRuntime({
+    socket,
+    monitor: {
+      onEvent(handler) { monitorHandler = handler; }
+    },
+    sessionFactory() {
+      factoryCalls += 1;
+      throw new Error('factory failed');
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+
+  runtime.markConnected('factory-fails', 'tcp://local', 'tcp://remote');
+  await waitForCondition(() => runtime.findSession('factory-fails') === undefined, 'failed session retirement');
+  monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.Disconnected,
+    value: 0n,
+    routingId: 'factory-fails',
+    localAddr: 'tcp://local',
+    remoteAddr: 'tcp://remote'
+  });
+  monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+    readyEdge: true,
+    value: 1n,
+    routingId: 'factory-fails',
+    localAddr: 'tcp://local',
+    remoteAddr: 'tcp://remote'
+  });
+  socket.emitPacket('factory-fails', fakeHeader({ name: 'AfterReady' }), fakeJsonMessage('{}'));
+  await waitForReceive(socket);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(factoryCalls, 1);
+  assert.equal(runtime.findSession('factory-fails'), undefined);
+});
+
+test('STREAM retired admissions use a mixed 4096 entry FIFO bound', async (t) => {
+  const socket = new FakeStreamSocket();
+  let monitorHandler;
+  let rejectedFactoryCalls = 0;
+  let retainedFactoryCalls = 0;
+  const runtime = createStreamRuntime({
+    socket,
+    monitor: {
+      onEvent(handler) { monitorHandler = handler; }
+    },
+    sessionFactory(context) {
+      if (context.sessionId === 'rejected-old') {
+        rejectedFactoryCalls += 1;
+        if (rejectedFactoryCalls === 1) throw new Error('factory failed');
+      }
+      if (context.sessionId === 'disconnected-next') retainedFactoryCalls += 1;
+      return { context };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+
+  runtime.markConnected('rejected-old', 'tcp://local', 'tcp://rejected');
+  await waitForCondition(() => runtime.findSession('rejected-old') === undefined, 'first creation rejection');
+  const disconnect = (routingId) => monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.Disconnected,
+    value: 0n,
+    routingId,
+    localAddr: 'tcp://local',
+    remoteAddr: 'tcp://remote'
+  });
+  disconnect('disconnected-next');
+  for (let index = 2; index < 4096; index += 1) {
+    disconnect(`retired-${index}`);
+  }
+  disconnect('overflow');
+
+  socket.emitPacket('disconnected-next', fakeHeader({ name: 'BeforeReady' }), fakeJsonMessage('{}'));
+  await waitForReceive(socket);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(retainedFactoryCalls, 0);
+
+  runtime.markConnected('rejected-old', 'tcp://local', 'tcp://new');
+  assert.equal(rejectedFactoryCalls, 2);
+});
+
 
 test('reserved STREAM metadata reaches the handler only as an application snapshot', async (t) => {
   const socket = new FakeStreamSocket();
@@ -2477,18 +3148,17 @@ for (const reason of [0, 3, 4, 5]) {
         localAddr: addressing === 'endpoint' ? 'tcp://local-reason' : undefined,
         remoteAddr: addressing === 'endpoint' ? 'tcp://remote-reason' : undefined
       };
-      monitorHandler(event);
+      monitorHandler({ ...event, routingId: 'handshake' });
       await new Promise(resolve => setImmediate(resolve));
       assert.deepEqual(callbacks, []);
       if (addressing === 'readyQueue') {
         monitorHandler({
           nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
-          readyEdge: true, value: 1n,
+          readyEdge: true, value: 1n, routingId: 'reason-session',
           localAddr: 'tcp://local-reason', remoteAddr: 'tcp://remote-reason'
         });
-        // An ingress RID associates the queued metadata before an endpointless disconnect.
         socket.emitPacket('reason-session', fakeHeader({ name: 'Ready' }), fakeJsonMessage('ready'));
-        await waitForCondition(() => runtime.findSession('reason-session')?.stream.localAddr === 'tcp://local-reason', 'queued ready metadata');
+        await waitForCondition(() => runtime.findSession('reason-session')?.stream.localAddr === 'tcp://local-reason', 'ready metadata');
       } else {
         runtime.markConnected('reason-session',
           'tcp://local-reason',
@@ -2533,7 +3203,8 @@ test('ConnectionReady without a local endpoint closes the unresolved session wit
   t.after(() => runtime.dispose());
   runtime.start();
   socket.emitPacket('missing-local', fakeHeader({ name: 'Ready' }), fakeJsonMessage('ready'));
-  await waitForCondition(() => runtime.findSession('missing-local') !== undefined, 'unresolved session');
+  await waitForReceive(socket);
+  assert.equal(runtime.findSession('missing-local'), undefined);
   monitorHandler({
     nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
     readyEdge: true,
@@ -2746,7 +3417,7 @@ test('stream session node runtime observes connect and disconnect while the data
   await runtime.dispose();
 });
 
-test('stream session node runtime consumes a removed session tombstone before a late endpointless disconnect', async () => {
+test('stream session node runtime checks monitor identity', async () => {
   const socket = new FakeStreamSocket();
   const events = [];
   let monitorHandler;
@@ -2770,7 +3441,7 @@ test('stream session node runtime consumes a removed session tombstone before a 
     value: 0,
     localAddr: 'tcp://local',
     remoteAddr: 'tcp://old',
-    routingId: undefined
+    routingId: 'session-old'
   });
   socket.emitPacket('session-old', fakeHeader({ name: 'Old' }), fakeMessage('old'));
   await waitForReceive(socket);
@@ -2779,7 +3450,7 @@ test('stream session node runtime consumes a removed session tombstone before a 
     value: 0,
     localAddr: 'tcp://local',
     remoteAddr: 'tcp://old',
-    routingId: undefined
+    routingId: 'session-old'
   });
   await new Promise((resolve) => setImmediate(resolve));
 
@@ -2789,7 +3460,7 @@ test('stream session node runtime consumes a removed session tombstone before a 
     value: 0,
     localAddr: 'tcp://local',
     remoteAddr: 'tcp://fresh',
-    routingId: undefined
+    routingId: 'session-fresh'
   });
   socket.emitPacket('session-fresh', fakeHeader({ name: 'Fresh' }), fakeMessage('fresh'));
   await waitForReceive(socket);
@@ -2798,7 +3469,7 @@ test('stream session node runtime consumes a removed session tombstone before a 
     value: 0,
     localAddr: undefined,
     remoteAddr: undefined,
-    routingId: undefined
+    routingId: 'session-old'
   });
   await new Promise((resolve) => setImmediate(resolve));
 
@@ -2851,9 +3522,9 @@ test('stream session node runtime cancels endpointless disconnect when connectio
     nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
     readyEdge: true,
     value: 0,
-    localAddr: undefined,
-    remoteAddr: undefined,
-    routingId: undefined
+    localAddr: 'tcp://local',
+    remoteAddr: 'tcp://remote',
+    routingId: 'session-live'
   });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(events, [
@@ -3195,7 +3866,6 @@ test('stream session node runtime isolates a malformed peer from another peer', 
 
   assert.deepEqual(socket.disconnects, ['malformed-peer']);
   assert.deepEqual(events, [
-    ['disconnected', 'malformed-peer'],
     ['dispatch', 'healthy-peer', 'Healthy', 'ok']
   ]);
   assert.equal(malformedOwnerCloses, 1);
@@ -3240,6 +3910,8 @@ test('stream receive loop survives a recv error and a peer session factory error
   socket.emitRaw('factory-error-peer', [
     rawStreamFrame(fakeHeader({ name: 'Rejected' }).data(), Buffer.from('bad'))
   ]);
+  await waitForReceive(socket);
+  runtime.markConnected('factory-error-peer', 'tcp://local', 'tcp://remote');
   await waitForCondition(() => socket.disconnects.includes('factory-error-peer'), 'factory error isolation');
   runtime.markConnected('healthy-after-error-peer', 'tcp://local', 'tcp://remote');
   socket.emitRaw('healthy-after-error-peer', [
@@ -3625,6 +4297,7 @@ test('stream session runtime replies with the admission error when a new request
   });
 
   runtime.start();
+  runtime.markConnected('session-sealed', 'tcp://local', 'tcp://remote');
   socket.emitPacket('session-sealed', fakeHeader({
     kind: connector.ZlinkStreamMessageKind.Request,
     requestSeq: 10n,
@@ -4412,13 +5085,13 @@ for (const { name, given, steps, expectedEffectiveLimit } of loginAdmission.serv
           rejectNext = false;
           return gate.claim('authentication', 'STREAM dispatch');
         },
-        async sessionFactory(context) {
+        sessionFactory(context) {
           sessions.push(context.routingId);
           const request = [...requests.values()].find(({ step }) => step.sessionId === context.routingId);
           if (request === undefined) return { context };
-          await request.start.promise;
           return {
             context,
+            onConnected() { return request.start.promise; },
             async onDispatch() {
               const { requestId } = request.step;
               handlerCalls.push(requestId);
@@ -4475,6 +5148,7 @@ for (const { name, given, steps, expectedEffectiveLimit } of loginAdmission.serv
           };
           requests.set(requestId, request);
           counts.set(requestId, { reservations: 0, returns: 0, posts: 0 });
+          if (step.kind !== 'Heartbeat') runtime.markConnected(step.sessionId, 'tcp://local', 'tcp://remote');
           if (timeoutRequest?.requestId === requestId) {
             client = connector.zlinkStreamConnectorFactory.create({
               endpoint: 'ws://127.0.0.1:19000',
@@ -4505,11 +5179,6 @@ for (const { name, given, steps, expectedEffectiveLimit } of loginAdmission.serv
             socket.received.at(-1).admissionRequestId = requestId;
           }
           await waitForReceive(socket);
-          // Model Ready after ingress without creating a Session for a refused request.
-          if (runtime.findSession(step.sessionId) !== undefined) {
-            runtime.markConnected(step.sessionId, 'tcp://local', 'tcp://remote');
-          }
-
           if (expect.decision === 'rejected') {
             const expected = expect.error;
             const sent = socket.sent.find(({ routingId }) => routingId === step.sessionId);
@@ -4526,7 +5195,7 @@ for (const { name, given, steps, expectedEffectiveLimit } of loginAdmission.serv
             assert.deepEqual(Object.fromEntries(header.metadata), {});
             assert.deepEqual(JSON.parse(Buffer.from(payload).toString()), expected.body);
             assert.equal(socket.disconnects.includes(step.sessionId), expected.connectionClosed);
-            assert.equal(sessions.includes(step.sessionId), false);
+            assert.equal(sessions.includes(step.sessionId), true);
             assert.deepEqual(counts.get(requestId), {
               reservations: expect.permitReservations,
               returns: expect.permitReturns,

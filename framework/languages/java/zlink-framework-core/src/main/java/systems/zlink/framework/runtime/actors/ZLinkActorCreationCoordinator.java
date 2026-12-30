@@ -649,6 +649,29 @@ public final class ZLinkActorCreationCoordinator
                                         creation,
                                         ZLinkObjectCreationDeadline.exceeded(null));
                             }
+                            if (creation != null) {
+                                var older =
+                                        creation.precedingLocalGeneration(
+                                                reservation, intent.deadlineUnixMs());
+                                if (older != null)
+                                    return older.handle((ignored, failure) -> failure)
+                                            .thenCompose(
+                                                    failure ->
+                                                            failure == null
+                                                                    ? awaitRetirementAndCreate(
+                                                                            request,
+                                                                            operation,
+                                                                            creation,
+                                                                            reservation,
+                                                                            entrySpotId
+                                                                                    .orElseThrow(),
+                                                                            nodeGeneration)
+                                                                    : abortReserved(
+                                                                            request,
+                                                                            reservation,
+                                                                            creation,
+                                                                            unwrap(failure)));
+                            }
                             return awaitRetirementAndCreate(
                                     request,
                                     operation,
@@ -686,6 +709,7 @@ public final class ZLinkActorCreationCoordinator
                             return admitted.thenCompose(
                                     ignored ->
                                             actors.awaitReservedActorRetirement(
+                                                    meshName,
                                                     intent.actorId(),
                                                     reservation.objectGeneration()));
                         })
@@ -751,6 +775,7 @@ public final class ZLinkActorCreationCoordinator
         return ZLinkHandlerStages.fromStageSupplier(
                         () ->
                                 actors.createReservedActor(
+                                        meshName,
                                         intent.actorId(),
                                         intent.stableType(),
                                         createRequest,
@@ -918,6 +943,18 @@ public final class ZLinkActorCreationCoordinator
                     creation,
                     unavailable("Actor owner lease ended before Ready commit"));
         }
+        if (System.currentTimeMillis() >= request.intent().deadlineUnixMs()) {
+            return actors.discardReservedActor(
+                            meshName, actor.actorId(), reservation.objectGeneration())
+                    .handle((ignored, cleanupFailure) -> (Void) null)
+                    .thenCompose(
+                            ignored ->
+                                    abortReserved(
+                                            request,
+                                            reservation,
+                                            creation,
+                                            ZLinkObjectCreationDeadline.exceeded(null)));
+        }
         return ZLinkTargetReservation.settle(
                         locations,
                         reservation,
@@ -987,7 +1024,9 @@ public final class ZLinkActorCreationCoordinator
                                     == ZLinkTargetReservation.SettleOutcome.TERMINAL_FOUND) {
                                 finishReservation(reservation);
                                 return actors.discardReservedActor(
-                                                actor.actorId(), reservation.objectGeneration())
+                                                meshName,
+                                                actor.actorId(),
+                                                reservation.objectGeneration())
                                         .thenCompose(
                                                 ignored ->
                                                         verifiedResponse(
@@ -998,7 +1037,9 @@ public final class ZLinkActorCreationCoordinator
                                 return outcomeUnconfirmed(creation);
                             }
                             return actors.discardReservedActor(
-                                            actor.actorId(), reservation.objectGeneration())
+                                            meshName,
+                                            actor.actorId(),
+                                            reservation.objectGeneration())
                                     .thenCompose(
                                             ignored ->
                                                     response(
@@ -1016,7 +1057,9 @@ public final class ZLinkActorCreationCoordinator
                                 creation.abandonUnconfirmedReady();
                             }
                             return actors.discardReservedActor(
-                                            actor.actorId(), reservation.objectGeneration())
+                                            meshName,
+                                            actor.actorId(),
+                                            reservation.objectGeneration())
                                     .handle((ignored, cleanupFailure) -> (Void) null)
                                     .thenCompose(ignored -> CompletableFuture.failedFuture(cause));
                         });
@@ -1030,7 +1073,9 @@ public final class ZLinkActorCreationCoordinator
         return ZLinkHandlerStages.fromStageSupplier(
                         () ->
                                 actors.discardReservedActor(
-                                        request.intent().actorId(), reservation.objectGeneration()))
+                                        meshName,
+                                        request.intent().actorId(),
+                                        reservation.objectGeneration()))
                 .handle(
                         (ignored, cleanupFailure) -> {
                             var cause = unwrap(failure);
@@ -1120,7 +1165,9 @@ public final class ZLinkActorCreationCoordinator
         return ZLinkHandlerStages.fromStageSupplier(
                         () ->
                                 actors.discardReservedActor(
-                                        request.intent().actorId(), reservation.objectGeneration()))
+                                        meshName,
+                                        request.intent().actorId(),
+                                        reservation.objectGeneration()))
                 // The failure is recorded even if the Actor's own cleanup fails (§7).
                 .handle((ignored, cleanupFailure) -> (Void) null)
                 .thenCompose(

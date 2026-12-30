@@ -333,6 +333,12 @@ internal interface IActorCreateOperationTarget
         CancellationToken cancellationToken,
         ZLinkDrainAdmissionGate.ActorAdmissionLease? replyAdmissionLease
     ) => CreateAsync(operation, cancellationToken);
+
+    ValueTask<ActorCreateOperationTerminal> CreateAcceptedAsync(
+        ActorCreateOperation operation,
+        long creationTerm,
+        CancellationToken cancellationToken
+    ) => CreateAsync(operation, cancellationToken);
 }
 
 internal readonly record struct ActorDestroyOperation(
@@ -501,8 +507,10 @@ internal readonly record struct ZLinkRelocationReplyCompletion(
     Task? Completion = null
 );
 
-internal sealed class ZLinkCanonicalRelocationPreparationLease
+internal sealed class ZLinkCanonicalRelocationPreparationLease(TimeProvider? clock = null)
 {
+    internal TimeProvider Clock { get; } = clock ?? TimeProvider.System;
+
     private int _prepared;
 
     internal bool IsPrepared => Volatile.Read(ref _prepared) != 0;

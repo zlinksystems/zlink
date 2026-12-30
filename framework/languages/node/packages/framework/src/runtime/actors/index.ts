@@ -941,8 +941,10 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
       if (request !== undefined && createRequest.nativeRequest !== undefined) {
         state.setCreateRequestPayload(createRequest.nativeRequest.data());
       }
+      const createdInTerm = this.options.admission?.captureExecutionTerm();
       const operation = state.getOrStartCreation(actorType, failIfExists, async () => {
         const meshName = state.meshName ?? this.options.actorMeshNameProvider?.(actorType);
+        await this.options.admission?.waitForExecutionTerm(createdInTerm, signal);
         const release =
           meshName === undefined
             ? undefined
@@ -959,7 +961,8 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
             state,
             createRequest,
             claimLocation,
-            signal
+            signal,
+            createdInTerm
           );
         } finally {
           release?.();

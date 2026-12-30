@@ -18,6 +18,7 @@ internal sealed class ZLinkLocationStoreHealth
     private DateTimeOffset? _lastSuccessAt;
     private DateTimeOffset? _lastFailureAt;
     private long _recoveryGeneration;
+    private long? _recoveredAtTimestamp;
 
     internal event Action? Changed;
 
@@ -37,7 +38,11 @@ internal sealed class ZLinkLocationStoreHealth
             _lane.RunAsync(() =>
             {
                 if (_failures.Remove(source))
+                {
                     _recoveryGeneration++;
+                    if (_failures.Count == 0)
+                        _recoveredAtTimestamp = _time.GetTimestamp();
+                }
                 _lastSuccessAt = _time.GetUtcNow();
             })
         );
@@ -82,6 +87,17 @@ internal sealed class ZLinkLocationStoreHealth
     {
         get => AwaitStateLane(_lane.RunAsync(() => _recoveryGeneration));
     }
+
+    internal bool ShouldDeferMissingDescriptors(long scanStartedAt, TimeSpan leaseTtl) =>
+        AwaitStateLane(
+            _lane.RunAsync(() =>
+                _failures.Count != 0
+                || (
+                    _recoveredAtTimestamp is { } recoveredAt
+                    && _time.GetElapsedTime(recoveredAt, scanStartedAt) < leaseTtl
+                )
+            )
+        );
 
     internal static ZLinkLocationRuntimeSnapshot ProjectSnapshot(Snapshot? snapshot) =>
         snapshot is { } health

@@ -13,6 +13,7 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
 )
 {
     public async ValueTask<ZLinkActorJoinResult> JoinAsync(
+        string meshName,
         RoutingId spotNodeRid,
         IZLinkActor actor,
         ZLinkMessage request,
@@ -21,7 +22,7 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
     {
         var actorState = actorSessionManager.GetOrCreateState(actor.Context.ActorId);
         if (actorState.OwnsCurrentDispatch)
-            return await JoinCoreAsync(spotNodeRid, actor, request, cancellationToken)
+            return await JoinCoreAsync(meshName, spotNodeRid, actor, request, cancellationToken)
                 .ConfigureAwait(false);
 
         ZLinkActorJoinResult result = null!;
@@ -30,7 +31,7 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
                 async ct =>
                 {
                     using var dispatch = actorState.EnterDeferredJoinExecution();
-                    result = await JoinCoreAsync(spotNodeRid, actor, request, ct)
+                    result = await JoinCoreAsync(meshName, spotNodeRid, actor, request, ct)
                         .ConfigureAwait(false);
                 },
                 cancellationToken
@@ -40,6 +41,7 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
     }
 
     private async ValueTask<ZLinkActorJoinResult> JoinCoreAsync(
+        string meshName,
         RoutingId spotNodeRid,
         IZLinkActor actor,
         ZLinkMessage request,
@@ -65,7 +67,7 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
         // for targets that are genuinely outside this process; otherwise a
         // local operation can wait for a route callback that this process does
         // not produce.
-        if (getState().FindSpotNodeByRoutingId(spotNodeRid) is { } localTarget)
+        if (getState().FindSpotNodeByRoutingId(meshName, spotNodeRid) is { } localTarget)
         {
             Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"entry_join_local_managed actor={actor.Context.ActorId} target_node={spotNodeRid}"
@@ -132,6 +134,7 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
             // the canonical remote route; that route owns the observable trace.
             return await JoinRemoteAsync(
                     getState(),
+                    meshName,
                     spotNodeRid,
                     actor,
                     actorState,
@@ -201,6 +204,7 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
 
     private async ValueTask<ZLinkActorJoinResult> JoinRemoteAsync(
         ZLinkFrameworkComponentState state,
+        string meshName,
         RoutingId spotNodeRid,
         IZLinkActor actor,
         ZLinkActorRuntimeState actorState,
@@ -210,7 +214,7 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
         CancellationToken cancellationToken
     )
     {
-        if (state.FindSpotNodeByRoutingId(spotNodeRid) is { } targetNode)
+        if (state.FindSpotNodeByRoutingId(meshName, spotNodeRid) is { } targetNode)
             return await JoinLocalEntrySpotAsync(
                     targetNode,
                     actor,

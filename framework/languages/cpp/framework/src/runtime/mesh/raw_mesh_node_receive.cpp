@@ -73,7 +73,9 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
     // until it reports no record (08-messaging-hot-path I2).
     service_mailbox_record_t ingress;
     auto *received = &ingress;
-    if (!port->receive_if_ready (received->receive_target (), zlink::poll_event_flag_t::pollin)) {
+    std::uint64_t read = 0;
+    if (!port->receive_if_ready (received->receive_target (), zlink::poll_event_flag_t::pollin,
+                                 &read)) {
         _liveness.receive_drained (now);
         return raw_mesh_pump_result_t::no_data;
     }
@@ -160,7 +162,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             if (handshake)
                 (void) apply_route_snapshot (zlink::poll_event_flag_t::pollroute);
             return dispatch_admission_record (
-              source_rid.to_bytes (), route_generation, header.kind,
+              source_rid.to_bytes (), route_generation, read, header.kind,
               control.has_reject ()
                 ? std::nullopt
                 : std::optional{protocol::route_mesh_descriptor (control, source_rid.to_bytes ())},

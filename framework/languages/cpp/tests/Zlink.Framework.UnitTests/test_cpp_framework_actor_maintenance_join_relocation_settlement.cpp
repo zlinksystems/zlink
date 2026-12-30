@@ -48,6 +48,64 @@ TEST (ActorMaintenanceJoin, TargetRestoreFailureKindSurvivesJoinSettlement)
                fw::framework_error_kind_t::internal_failure);
 }
 
+TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveSettlement)
+{
+    using namespace fw::runtime::stateful;
+    enum class release_t
+    {
+        inventory,
+        abort,
+        stop,
+        commit
+    };
+    for (const auto outcome :
+         {release_t::inventory, release_t::abort, release_t::stop, release_t::commit}) {
+        stateful_object_runtime_t objects;
+        const object_ref_t actor{object_kind_t::actor, actor_id, 1, 1, mesh_name, first_rid};
+        const auto reserved = begin_reserved_object (objects, actor, actor_type, {});
+        ASSERT_EQ (reserved.error, stateful_error_t::none);
+        ASSERT_EQ (objects.commit_create (reserved.attempt), stateful_error_t::none);
+        objects.replace_placement_candidates (
+          {{.mesh_name = mesh_name, .node_id = first_rid, .active_count = 1}});
+        std::uint64_t token = 0;
+        if (outcome == release_t::inventory) {
+            ASSERT_TRUE (objects.try_begin_maintenance_inventory ().result ().value ());
+        } else {
+            const auto sealed = objects.try_seal_relocation_aggregate ({actor}).result ().value ();
+            ASSERT_EQ (sealed.error, stateful_error_t::none);
+            token = sealed.seal.token;
+        }
+        std::stop_source deadline;
+        auto closing = objects.destroy_actor_async (
+          actor, stateful_object_runtime_t::destroy_mode_t::finish_closing, deadline.get_token ());
+        ASSERT_EQ (objects.destroy_actor (actor), stateful_error_t::moving);
+        EXPECT_FALSE (closing.await_ready ());
+        if (outcome == release_t::inventory)
+            objects.end_maintenance_inventory ().result ().value ();
+        else if (outcome == release_t::stop) {
+            deadline.request_stop ();
+            const auto interrupted = closing.result_for (wait_budget);
+            ASSERT_TRUE (interrupted && *interrupted);
+            EXPECT_EQ (interrupted->value (), stateful_error_t::moving);
+            EXPECT_EQ (objects.destroy_actor (actor), stateful_error_t::moving);
+            ASSERT_EQ (objects.abort_relocation_before_cutover (token).result ().value (),
+                       stateful_error_t::none);
+            continue;
+        } else if (outcome == release_t::abort)
+            ASSERT_EQ (objects.abort_relocation_before_cutover (token).result ().value (),
+                       stateful_error_t::none);
+        else {
+            ASSERT_EQ (objects.begin_relocation_boundary (token).first, stateful_error_t::none);
+            ASSERT_EQ (objects.finalize_relocation_cutover (token).result ().value (),
+                       stateful_error_t::none);
+        }
+        const auto result = closing.result_for (wait_budget);
+        ASSERT_TRUE (result && *result);
+        EXPECT_EQ (result->value (), outcome == release_t::commit ? stateful_error_t::moving
+                                                                  : stateful_error_t::none);
+    }
+}
+
 TEST (ActorMaintenanceJoin, ActiveInventoryExcludesCreatingRecoveringAndFinalizedSource)
 {
     namespace stateful = fw::runtime::stateful;
@@ -276,19 +334,18 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
     {
         return _inner.observe_relocation (value);
     }
-    fw::runtime::stateful::source_relocation_settlement_t settle_source_relocation (
-      const fence &value,
-      const std::vector<object> &participants,
+    fw::task_t<fw::runtime::stateful::source_relocation_settlement_t> settle_source_relocation (
+      fence value,
+      std::vector<object> participants,
       bool preserve,
       zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         _control->cleanup_started.complete (fw::result_t<void>::success ());
-        fw::runtime::infrastructure_result ([control = _control] {
-            return control->release.task ();
-        }).value ();
+        co_await _control->release.task ();
         if (preserve)
             _control->preserve_started.complete (fw::result_t<void>::success ());
-        return _inner.settle_source_relocation (value, participants, preserve, cancellation);
+        co_return co_await _inner.settle_source_relocation (value, participants, preserve,
+                                                            cancellation);
     }
     std::optional<bool>
     owner_lease_live (const fw::location_owner_token_t &owner,
@@ -302,11 +359,11 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
     }
     bool fail_lease_read = false;
     int lease_reads = 0;
-    fw::runtime::stateful::owner_lease_observation_t
-    observe_owner_lease (const fw::location_owner_token_t &owner,
+    fw::task_t<fw::runtime::stateful::owner_lease_observation_t>
+    observe_owner_lease (fw::location_owner_token_t owner,
                          zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
-        return _inner.observe_owner_lease (owner, cancellation);
+        co_return co_await _inner.observe_owner_lease (owner, cancellation);
     }
     std::optional<std::vector<fw::runtime::stateful::relocation_participant_identity_t>>
     list_participant_identities () override
@@ -625,7 +682,9 @@ void settlement_after_target_destroy (bool drain)
     }
     if (!stopping)
         stopping.emplace (source.app.shutdown (wait_budget));
-    const auto stopped = stopping->result ();
+    const auto terminal = stopping->result_for (wait_budget);
+    ASSERT_TRUE (terminal);
+    const auto &stopped = *terminal;
     ASSERT_TRUE (stopped);
     EXPECT_EQ (stopped.value ().outcome, drain ? fw::termination_outcome_t::force_stopped
                                                : fw::termination_outcome_t::stopped);

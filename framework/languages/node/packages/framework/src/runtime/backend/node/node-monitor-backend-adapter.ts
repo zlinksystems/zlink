@@ -13,7 +13,7 @@ export function wrapMonitorSocket(nativeInstance: {
       handlers.clear();
       nativeInstance.close();
     },
-    drain() {
+    drain(continueReading) {
       let count = 0;
       let firstError: unknown;
       let hasError = false;
@@ -32,6 +32,7 @@ export function wrapMonitorSocket(nativeInstance: {
           }
         }
         count += 1;
+        if (continueReading !== undefined && !continueReading(count)) break;
       }
       if (hasError) throw firstError;
       return count;

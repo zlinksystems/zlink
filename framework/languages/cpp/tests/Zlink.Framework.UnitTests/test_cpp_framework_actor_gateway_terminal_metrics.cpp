@@ -248,11 +248,11 @@ int actor_native_terminal_cause (std::string_view cause,
     std::atomic_int takes{0};
     record.before_application_handler = [] {};
     spot_node_runtime_t spots (node);
-    std::shared_ptr<rt::serial_execution_queue_t> actor_queue;
+    auto actor_queue =
+      spots.actor_application_queue (actor.actor_id ().value ()).result ().value ();
+    assert (actor_queue);
     std::atomic_int shutdown_replies{0}, failed_replies{0}, conversion_failures{0};
     if (queue_stop) {
-        actor_queue = spots.actor_application_queue (actor.actor_id ().value ()).result ().value ();
-        assert (actor_queue);
         record.reply_token.host = runtime->native_node ().weak_from_this ();
         // Exercise a returned claim in the fault case, when dispatch settlement
         // leaves the reply terminal with the Actor queue.
@@ -386,6 +386,13 @@ int actor_native_terminal_cause (std::string_view cause,
       service.wait_for_accepted_callbacks_until (std::chrono::steady_clock::now () + 5s);
     const auto observer_failure_delta =
       dispatch_error_reporter_t::observer_failures () - observer_failures_before;
+    if (application_failure) {
+        std::promise<void> actor_turn_barrier;
+        auto actor_turn_completed = actor_turn_barrier.get_future ();
+        assert (actor_queue->try_post ("terminal-metrics-error-report-barrier",
+                                       [&] { actor_turn_barrier.set_value (); }));
+        assert (actor_turn_completed.wait_for (5s) == std::future_status::ready);
+    }
     test::acknowledge_delivery (std::chrono::steady_clock::now () + 5s);
     const auto errors = error_observations->snapshot ();
     const auto flows = flow_observations->snapshot ();
@@ -410,14 +417,23 @@ int actor_native_terminal_cause (std::string_view cause,
     unsigned reported = 0;
     unsigned opposite_cause = 0;
     for (const auto &event : errors) {
-        if (event.reason
-            == (stale ? dispatch_error_reason_t::handler_missing
-                      : dispatch_error_reason_t::stale_target))
+        const auto expected_reason = application_failure
+                                       ? dispatch_error_reason_t::handler_exception
+                                     : stale ? dispatch_error_reason_t::stale_target
+                                             : dispatch_error_reason_t::handler_missing;
+        const auto other_reason = application_failure ? dispatch_error_reason_t::handler_missing
+                                  : stale             ? dispatch_error_reason_t::handler_missing
+                                                      : dispatch_error_reason_t::stale_target;
+        if (event.reason == other_reason)
             ++opposite_cause;
-        if (event.reason
-            == (stale ? dispatch_error_reason_t::stale_target
-                      : dispatch_error_reason_t::handler_missing)) {
+        if (event.reason == expected_reason) {
             ++reported;
+            if (application_failure) {
+                assert (event.surface == dispatch_error_surface_t::spot_actor);
+                assert (event.message_kind == dispatch_message_kind_t::actor_send);
+                assert (event.action == dispatch_error_action_t::drop);
+                assert (event.packet_name == "KnownPacket");
+            }
             std::cout << "dispatch_actor_id=" << event.actor_id.value_or ("<none>")
                       << " expected_actor_id=" << expected_actor_id << std::endl;
             assert (event.actor_id == expected_actor_id);
@@ -461,8 +477,8 @@ int actor_native_terminal_cause (std::string_view cause,
     if (!accepted || !ready || !drained || (!replay && takes != 1) || retained != 1 || released != 1
         || terminals != 1)
         return 2;
-    const unsigned expected_reports = mode != message_flow_log_mode_t::off && !application_failure
-                                      && !request && !forwarded && !parked && !malformed;
+    const unsigned expected_reports =
+      mode != message_flow_log_mode_t::off && !request && !forwarded && !parked && !malformed;
     const double expected_drops =
       meter && !application_failure && !request && !forwarded && !parked && (!malformed || stale)
         ? 1

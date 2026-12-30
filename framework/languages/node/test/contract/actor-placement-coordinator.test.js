@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { setImmediate: turn } = require('node:timers/promises');
 const {
   ZLinkFrameworkErrorKind,
   ZLinkFrameworkRuntimeState,
@@ -183,10 +184,443 @@ test('Actor Create returns TypeMismatch for a different type in every record sta
   }
 });
 
+function targetCreateRecord(low, deadlineUnixMs = BigInt(Date.now() + 10_000)) {
+  return {
+    kind: 'actorCreate',
+    actorId: ACTOR_ID,
+    stableType: ACTOR_TYPE,
+    correlation: 7n,
+    operation: { high: 1n, low },
+    sourceNodeRid: 'source',
+    sourceNodeGeneration: 1n,
+    deadlineUnixMs,
+    targetNodeRid: 'target',
+    targetNodeGeneration: 4n,
+    payloadDescriptor: {
+      packetName: 'ZLinkFrameworkCreationRequest',
+      contentType: 'application/octet-stream'
+    }
+  };
+}
+
+function createTargetCoordinator(storeOverrides, hostOverrides = {}) {
+  return new ZLinkActorPlacementCoordinator({
+    store: {
+      async readAuthority() {
+        return { kind: 'missing', storeNow: new Date() };
+      },
+      async readCreationTerminal() {
+        return { kind: 'missing', storeNow: new Date() };
+      },
+      async reserve(request) {
+        const creating = authoritySnapshot('creating');
+        creating.pendingCreation = { reservationId: request.reservationId };
+        return { kind: 'reserved', reservationId: request.reservationId, creating };
+      },
+      async abort() {
+        return { kind: 'aborted' };
+      },
+      async completeCreation() {
+        return { kind: 'created', ready: authoritySnapshot('ready') };
+      },
+      ...storeOverrides
+    },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    target: async () => undefined,
+    remoteCreate: async () => assert.fail('unexpected remote create'),
+    targetHost: () => ({
+      meshName: 'play',
+      nodeRid: 'target',
+      nodeGeneration: 4n,
+      entrySpotId: 'entry',
+      owner: () => ({ ownerId: 'owner', leaseGeneration: 3n }),
+      state: () => ZLinkFrameworkRuntimeState.Serving,
+      canHostActor: () => true,
+      ...hostOverrides
+    })
+  });
+}
+
+test('Actor placement selection follows execution admission', async () => {
+  const resumed = deferred();
+  const waitEntered = deferred();
+  let paused = false;
+  let waitStarted = false;
+  let targets = 0;
+  const coordinator = new ZLinkActorPlacementCoordinator({
+    store: {
+      async readAuthority() {
+        return { kind: 'missing' };
+      },
+      async reserve() {
+        assert.fail('only the target may reserve an Actor');
+      },
+      async readCreationTerminal() {
+        return { kind: 'missing' };
+      },
+      async abort() {
+        return { kind: 'aborted' };
+      }
+    },
+    admission: {
+      captureExecutionTerm: () => 1,
+      checkExecutionTerm: () => (paused ? 'paused' : 'allowed'),
+      waitForExecutionTerm: async () => {
+        waitStarted = true;
+        waitEntered.resolve();
+        await resumed.promise;
+      }
+    },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    target: async () => {
+      targets += 1;
+      return {
+        meshName: 'play',
+        nodeRid: `target-${targets}`,
+        nodeGeneration: 4n,
+        entrySpotId: 'entry',
+        owner: { ownerId: 'owner', leaseGeneration: 3n },
+        isLocal: false,
+        sourceNodeRid: 'source',
+        sourceNodeGeneration: 1n
+      };
+    },
+    remoteCreate: async (_meshName, targetNodeRid) => {
+      if (targetNodeRid === 'target-1') {
+        paused = true;
+        return {
+          terminalResult: RequestResult.InternalError,
+          failureCode: ServiceWireFrameworkErrorCode.routeNotConnected
+        };
+      }
+      return {
+        terminalResult: RequestResult.Ok,
+        failureCode: ServiceWireFrameworkErrorCode.none,
+        tail: {
+          kind: 'actorCreate',
+          createResult: 'created',
+          actor: { actorId: ACTOR_ID, generation: 2n, nodeRid: targetNodeRid }
+        }
+      };
+    }
+  });
+
+  const creation = createActor(coordinator);
+  const progress = await Promise.race([
+    waitEntered.promise.then(() => 'waiting'),
+    creation.then(() => 'completed')
+  ]);
+  assert.equal(progress, 'waiting');
+  assert.equal(waitStarted, true);
+  assert.equal(targets, 1);
+  paused = false;
+  resumed.resolve();
+  const result = await creation;
+  assert.equal(result.status, 'created');
+  assert.equal(targets, 2);
+});
+
+test('Actor creation keeps the accepted authority', async () => {
+  const releaseReply = deferred();
+  const commitEntered = deferred();
+  const controller = new AbortController();
+  let snapshot;
+  let storedTerminal;
+  const calls = { abort: 0, commit: 0, published: 0, reads: 0 };
+  const coordinator = createTargetCoordinator({
+    async reserve(request) {
+      snapshot = authoritySnapshot('creating');
+      snapshot.pendingCreation = { reservationId: request.reservationId };
+      return { kind: 'reserved', reservationId: request.reservationId, creating: snapshot };
+    },
+    async readAuthority() {
+      if (calls.commit > 0 && calls.reads++ === 0) throw new Error('first authority read failed');
+      return snapshot;
+    },
+    async readCreationTerminal() {
+      return storedTerminal === undefined
+        ? { kind: 'missing', storeNow: new Date() }
+        : { kind: 'found', terminalEnvelope: storedTerminal, storeNow: new Date() };
+    },
+    async completeCreation(request) {
+      calls.commit += 1;
+      commitEntered.resolve();
+      snapshot.allocation.state = 'active';
+      storedTerminal = request.completion.terminal.terminalEnvelope;
+      await releaseReply.promise;
+      throw new Error('commit response was lost');
+    },
+    async abort() {
+      calls.abort += 1;
+      return { kind: 'aborted' };
+    }
+  });
+  const target = coordinator.handleRemoteCreate(
+    targetCreateRecord(8n),
+    Buffer.from('{}'),
+    async () => ({
+      result: 'created',
+      actor: { actorId: ACTOR_ID, objectGeneration: 1n, nodeRid: 'target' },
+      onPublished() {
+        calls.published += 1;
+      },
+      entrySpotId: 'entry',
+      entrySpotGeneration: 4n
+    }),
+    controller.signal,
+    'play'
+  );
+  await commitEntered.promise;
+  controller.abort(new Error('request deadline'));
+  releaseReply.resolve();
+
+  const result = await target;
+  assert.equal(result.terminalResult, RequestResult.Ok);
+  assert.equal(calls.commit, 1);
+  assert.equal(calls.abort, 0);
+  assert.equal(calls.published, 1);
+  assert.equal(calls.reads, 2);
+  assert.equal(snapshot.allocation.state, 'active');
+});
+
+for (const late of [false, true]) {
+  test(`Actor Ready settlement stops Store calls on the host shutdown signal (late write=${late})`, async () => {
+    const shutdown = new AbortController();
+    const caller = new AbortController();
+    let rejectWrite;
+    const blocked = new Promise((_, reject) => {
+      rejectWrite = reject;
+    });
+    const readStarted = deferred();
+    let terminalReads = 0;
+    let abortCalls = 0;
+    let authority;
+    const coordinator = createTargetCoordinator(
+      {
+        async reserve(request) {
+          authority = authoritySnapshot('creating');
+          authority.pendingCreation = { reservationId: request.reservationId };
+          return { kind: 'reserved', reservationId: request.reservationId, creating: authority };
+        },
+        async readAuthority() {
+          return authority;
+        },
+        async completeCreation() {
+          if (late) {
+            readStarted.resolve();
+            return blocked;
+          }
+          throw new Error('Ready reply lost');
+        },
+        async readCreationTerminal() {
+          terminalReads += 1;
+          readStarted.resolve();
+          if (terminalReads === 1) throw new Error('Location Store is disposed');
+          return { kind: 'missing', storeNow: new Date() };
+        },
+        async abort() {
+          abortCalls += 1;
+          return { kind: 'aborted' };
+        }
+      },
+      { shutdownSignal: shutdown.signal }
+    );
+    const pending = coordinator.handleRemoteCreate(
+      targetCreateRecord(81n),
+      Buffer.from('{}'),
+      async () => ({
+        result: 'created',
+        actor: { actorId: ACTOR_ID, objectGeneration: 1n, nodeRid: 'target' },
+        entrySpotId: 'entry',
+        entrySpotGeneration: 4n
+      }),
+      caller.signal,
+      'play'
+    );
+    await readStarted.promise;
+    caller.abort(new Error('caller ended'));
+    shutdown.abort(new Error('host stopped'));
+    if (late) {
+      rejectWrite(new Error('Ready reply lost'));
+    }
+    await assert.rejects(pending, { kind: ZLinkFrameworkErrorKind.Unavailable });
+    assert.equal(terminalReads, late ? 0 : 1);
+    assert.equal(abortCalls, 0);
+  });
+}
+
+test('Actor non-committed completion discards the local Actor and permits recreation', async () => {
+  let authority = { kind: 'missing', storeNow: new Date() };
+  let completes = 0;
+  let discarded = 0;
+  const coordinator = createTargetCoordinator({
+    async reserve(request) {
+      authority = authoritySnapshot('creating');
+      authority.pendingCreation = { reservationId: request.reservationId };
+      return { kind: 'reserved', reservationId: request.reservationId, creating: authority };
+    },
+    async readAuthority() {
+      return authority;
+    },
+    async completeCreation() {
+      completes += 1;
+      if (completes === 1) {
+        authority = { kind: 'missing', storeNow: new Date() };
+        return { kind: 'aborted' };
+      }
+      authority = authoritySnapshot('ready');
+      return { kind: 'created', ready: authority };
+    },
+    async abort() {
+      authority = { kind: 'missing', storeNow: new Date() };
+      return { kind: 'aborted' };
+    }
+  });
+  const materialize = async () => ({
+    result: 'created',
+    actor: { actorId: ACTOR_ID, objectGeneration: 1n, nodeRid: 'target' },
+    async onDiscarded() {
+      discarded += 1;
+    },
+    entrySpotId: 'entry',
+    entrySpotGeneration: 4n
+  });
+  await assert.rejects(
+    coordinator.handleRemoteCreate(
+      targetCreateRecord(82n),
+      Buffer.from('{}'),
+      materialize,
+      new AbortController().signal,
+      'play'
+    ),
+    /reservation ended before settlement/u
+  );
+  assert.equal(discarded, 1);
+  assert.equal(authority.kind, 'missing');
+
+  const recreated = await coordinator.handleRemoteCreate(
+    targetCreateRecord(83n),
+    Buffer.from('{}'),
+    materialize,
+    new AbortController().signal,
+    'play'
+  );
+  assert.equal(recreated.terminalResult, RequestResult.Ok);
+  assert.equal(discarded, 1);
+});
+
+for (const failDiscard of [false, true]) {
+  test(`Actor deadline after materialize releases the reservation and permits recreation (discard failure=${failDiscard})`, async () => {
+    let authority = { kind: 'missing', storeNow: new Date() };
+    let discarded = 0;
+    let completes = 0;
+    const events = [];
+    const coordinator = createTargetCoordinator({
+      async reserve(request) {
+        authority = authoritySnapshot('creating');
+        authority.pendingCreation = { reservationId: request.reservationId };
+        return { kind: 'reserved', reservationId: request.reservationId, creating: authority };
+      },
+      async readAuthority() {
+        return authority;
+      },
+      async completeCreation() {
+        completes += 1;
+        authority = authoritySnapshot('ready');
+        return { kind: 'created', ready: authority };
+      },
+      async abort() {
+        events.push('abort');
+        authority = { kind: 'missing', storeNow: new Date() };
+        return { kind: 'aborted' };
+      }
+    });
+    const materialize = (delayMs) => async () => {
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return {
+        result: 'created',
+        actor: { actorId: ACTOR_ID, objectGeneration: 1n, nodeRid: 'target' },
+        async onDiscarded() {
+          events.push('discard');
+          discarded += 1;
+          if (failDiscard) throw new Error('discard failed');
+        },
+        entrySpotId: 'entry',
+        entrySpotGeneration: 4n
+      };
+    };
+    await assert.rejects(
+      coordinator.handleRemoteCreate(
+        targetCreateRecord(84n, BigInt(Date.now() + 20)),
+        Buffer.from('{}'),
+        materialize(40),
+        new AbortController().signal,
+        'play'
+      ),
+      { kind: ZLinkFrameworkErrorKind.DeadlineExceeded }
+    );
+    assert.equal(discarded, 1);
+    assert.equal(completes, 0);
+    assert.equal(authority.kind, 'missing');
+    assert.deepEqual(events, ['discard', 'abort']);
+
+    const recreated = await coordinator.handleRemoteCreate(
+      targetCreateRecord(85n, BigInt(Date.now() + 10_000)),
+      Buffer.from('{}'),
+      materialize(0),
+      new AbortController().signal,
+      'play'
+    );
+    assert.equal(recreated.terminalResult, RequestResult.Ok);
+    assert.equal(discarded, 1);
+  });
+}
+
+test('Actor materialize resolving after cancellation discards the late local Actor', async () => {
+  const materialized = deferred();
+  const controller = new AbortController();
+  let discarded = 0;
+  const coordinator = createTargetCoordinator({
+    async abort() {
+      return { kind: 'aborted' };
+    }
+  });
+  const pending = coordinator.handleRemoteCreate(
+    targetCreateRecord(86n),
+    Buffer.from('{}'),
+    () => materialized.promise,
+    controller.signal,
+    'play'
+  );
+  await turn();
+  controller.abort(new Error('creation cancelled'));
+  await assert.rejects(pending, /creation cancelled/u);
+  materialized.resolve({
+    result: 'created',
+    actor: { actorId: ACTOR_ID, objectGeneration: 1n, nodeRid: 'target' },
+    async onDiscarded() {
+      discarded += 1;
+    },
+    entrySpotId: 'entry',
+    entrySpotGeneration: 4n
+  });
+  await turn();
+  assert.equal(discarded, 1);
+});
+
 test('Actor create caller returns at its deadline while remote create reply is delayed', async () => {
   const timeoutMs = 40;
   const COMPLETION_TOLERANCE_MS = 1000;
   const startedAt = performance.now();
+  const requestPayload = Buffer.from('{}');
   let authority = { kind: 'missing' };
   let creationTerminal = { kind: 'missing' };
   let operation;

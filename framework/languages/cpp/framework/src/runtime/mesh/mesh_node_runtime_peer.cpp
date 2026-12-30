@@ -474,18 +474,16 @@ void mesh_node_runtime_t::disconnect_peer (const std::string &endpoint) noexcept
 
 void mesh_node_runtime_t::disconnect_peer (const zlink::routing_id_t &expected_routing_id,
                                            const std::string &endpoint,
-                                           bool automatic) noexcept
+                                           bool automatic)
 {
     if (!_node || endpoint.empty ())
         return;
     const auto node = _node;
-    (void) _state->spot_state->runtime_failures ()->capture ([&] {
-        const bool manual = automatic && _state->lane.run_sync ([&] {
-            return retains_manual_peer_owned (*_state, expected_routing_id, endpoint);
-        });
-        if (!manual)
-            node->transport ().disconnect_peer_intent (expected_routing_id, endpoint, automatic);
+    const bool manual = automatic && _state->lane.run_sync ([&] {
+        return retains_manual_peer_owned (*_state, expected_routing_id, endpoint);
     });
+    if (!manual)
+        node->transport ().disconnect_peer_intent (expected_routing_id, endpoint, automatic);
 }
 
 bool mesh_node_runtime_t::retains_manual_peer_owned (const mesh_node_builder_state_t &state,
@@ -507,21 +505,16 @@ task_t<void> mesh_node_runtime_t::disconnect_peer_async (zlink::routing_id_t exp
     if (!_node || endpoint.empty ())
         co_return;
     const auto node = _node;
-    try {
-        bool manual = false;
-        if (automatic) {
-            manual =
-              co_await _state->lane.run_task ([state = _state, endpoint, expected_routing_id] {
-                  return retains_manual_peer_owned (*state, expected_routing_id, endpoint);
-              });
-        }
-        if (!manual)
-            co_await node->transport ().disconnect_peer_intent_async (expected_routing_id, endpoint,
-                                                                      automatic);
+    if (automatic) {
+        const bool manual =
+          co_await _state->lane.run_task ([state = _state, endpoint, expected_routing_id] {
+              return retains_manual_peer_owned (*state, expected_routing_id, endpoint);
+          });
+        if (manual)
+            co_return;
     }
-    catch (...) {
-        (void) _state->spot_state->runtime_failures ()->capture ([] { throw; });
-    }
+    co_await node->transport ().disconnect_peer_intent_async (expected_routing_id, endpoint,
+                                                              automatic);
 }
 
 task_t<host::spot_handle_t> mesh_node_runtime_t::get_or_create_spot_async (std::string spot_id)
@@ -615,14 +608,16 @@ task_t<zlink::submit_result_t> mesh_node_runtime_t::request_to_actor (
   std::optional<runtime::protocol::actor_message_header_t::bound_session_source_t>
     bound_session_source,
   std::uint64_t node_generation,
-  runtime::foundation::operation_scope_t scope)
+  runtime::foundation::operation_scope_t scope,
+  std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission)
 {
     if (!_node) {
         throw configuration_error ("MeshNode has not started");
     }
-    co_return co_await _node->request_to_actor (
-      target, parts, operation_id, timeout, metadata, authority_owner_generation,
-      owner_lease_generation, std::move (bound_session_source), node_generation, scope);
+    co_return co_await _node->request_to_actor (target, parts, operation_id, timeout, metadata,
+                                                authority_owner_generation, owner_lease_generation,
+                                                std::move (bound_session_source), node_generation,
+                                                scope, std::move (stream_reply_submission));
 }
 
 zlink::context_t &mesh_node_runtime_t::native_context ()

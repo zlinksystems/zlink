@@ -52,6 +52,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -142,6 +143,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
     private volatile Thread receiveOwner;
     private final Object backoffMonitor = new Object();
     private final AtomicBoolean dealerClosed = new AtomicBoolean(false);
+    private final CopyOnWriteArrayList<Runnable> drainWaiters = new CopyOnWriteArrayList<>();
+    private volatile boolean clientServerDraining;
 
     ZLinkClientServerClientRuntime(
             String channelName,
@@ -257,7 +260,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                             }
                         });
         if (changed) {
-            onTopologyChanged.run();
+            notifyTopologyChangedSafely();
         }
     }
 
@@ -273,10 +276,10 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                                 return false;
                             }
                             manualEndpoints.remove(normalized);
-                            return reconcileEndpointsCore();
+                            return reconcileEndpointsCore(Set.of(normalized));
                         });
         if (changed) {
-            onTopologyChanged.run();
+            notifyTopologyChangedSafely();
         }
     }
 
@@ -301,7 +304,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                             return reconcileEndpointsCore();
                         });
         if (changed) {
-            onTopologyChanged.run();
+            notifyTopologyChangedSafely();
         }
     }
 
@@ -332,7 +335,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                             return metadataChanged || endpointsChanged;
                         });
         if (changed) {
-            onTopologyChanged.run();
+            notifyTopologyChangedSafely();
         }
     }
 
@@ -356,11 +359,22 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             return admission;
         }
         CompletableFuture<Void> result = new CompletableFuture<>();
+        var admissionFuture = admission.toCompletableFuture();
+        AtomicBoolean drainRequested = new AtomicBoolean();
+        Runnable drain =
+                () -> {
+                    drainRequested.set(true);
+                    admissionFuture.cancel(false);
+                };
+        watchDrainWaiter(drain);
         admission.whenComplete(
                 (ignored, error) -> {
+                    drainWaiters.remove(drain);
                     record.close();
                     if (error == null) {
                         result.complete(null);
+                    } else if (drainRequested.get() && admissionFuture.isCancelled()) {
+                        result.completeExceptionally(shuttingDownFailure());
                     } else {
                         result.completeExceptionally(mapClientServerFailure(error));
                     }
@@ -677,6 +691,12 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                                 }
                             }
                         });
+        Runnable drain =
+                () -> {
+                    if (operation.failBeforeSent(shuttingDownFailure())) {
+                        bindingAdmitted.toCompletableFuture().cancel(false);
+                    }
+                };
         bindingAdmitted.whenComplete(
                 (ignored, failure) -> {
                     closeRecord.run();
@@ -714,8 +734,33 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                 },
                 ZLinkBackendReceived::close,
                 operation);
+        watchDrainWaiter(drain);
+        bindingAdmitted.whenComplete((ignored, failure) -> drainWaiters.remove(drain));
         return ZLinkRequestStages.observe(
                 ZLinkSerialExecutionQueue.manageCurrent(operation), requestAdmission);
+    }
+
+    void beginClientServerDrain() {
+        clientServerDraining = true;
+        checkDrainWaiters();
+    }
+
+    private void watchDrainWaiter(Runnable waiter) {
+        drainWaiters.add(waiter);
+        checkDrainWaiters();
+    }
+
+    private void checkDrainWaiters() {
+        if (!clientServerDraining || drainWaiters.isEmpty()) return;
+        List<Runnable> snapshot = List.copyOf(drainWaiters);
+        if (snapshot.isEmpty()) return;
+        List<ZLinkChannelSocketRegistry.ClientServerTargetSnapshot> targets = targetSnapshots();
+        boolean hasReadyWeightedServer =
+                targets.stream().anyMatch(target -> target.ready() && target.weight() > 0);
+        if (hasReadyWeightedServer) return;
+        for (Runnable waiter : snapshot) {
+            if (drainWaiters.remove(waiter)) waiter.run();
+        }
     }
 
     List<ZLinkChannelSocketRegistry.ClientServerTargetSnapshot> targetSnapshots() {
@@ -758,6 +803,10 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
     }
 
     private boolean reconcileEndpointsCore() {
+        return reconcileEndpointsCore(Set.of());
+    }
+
+    private boolean reconcileEndpointsCore(Set<String> explicitlyRemoved) {
         Set<String> desired = new LinkedHashSet<>();
         boolean localCoveredByManual = false;
         for (String manual : manualEndpoints) {
@@ -786,7 +835,18 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         List<String> toDisconnect = new ArrayList<>();
         for (String existing : connectedEndpoints) {
             if (!desired.contains(existing)) {
-                toDisconnect.add(existing);
+                PeerMonitorState monitor = monitorByEndpoint.get(existing);
+                boolean descriptorRemovedAtZero =
+                        !explicitlyRemoved.contains(existing)
+                                && !manualEndpoints.contains(existing)
+                                && (localServer == null
+                                        || !matchesLocalServerCore(localServer, existing))
+                                && monitor != null
+                                && monitor.hasWeight
+                                && monitor.weight == 0;
+                if (!descriptorRemovedAtZero) {
+                    toDisconnect.add(existing);
+                }
             }
         }
         for (String endpoint : toDisconnect) {
@@ -1082,6 +1142,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
 
     private void notifyTopologyChangedSafely() {
         try {
+            checkDrainWaiters();
             onTopologyChanged.run();
         } catch (RuntimeException failure) {
             LOGGER.log(

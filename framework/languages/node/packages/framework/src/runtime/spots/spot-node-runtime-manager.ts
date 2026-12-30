@@ -210,6 +210,7 @@ export class ZLinkSpotNodeRuntimeManager {
   >();
   private readonly disposal = new RuntimeDisposal();
   private readonly autoConnectLoops: ZLinkAutoConnectLoop[] = [];
+  private readonly unsubscribeTargetCandidateChanges: (() => void)[] = [];
   private readonly publishedMeshNodeDescriptors = new Map<string, ZLinkMeshNodeDescriptor>();
   private unsubscribeStallConfirmation?: () => void;
   private unsubscribeStoreReplaced?: () => void;
@@ -322,7 +323,14 @@ export class ZLinkSpotNodeRuntimeManager {
         if (node === undefined) {
           continue;
         }
-        const capability = spotNodeAutoConnectCapability(spotNodeName, spotNode, node);
+        const capability = spotNodeAutoConnectCapability(spotNodeName, spotNode, node, (target) =>
+          location.requestSources.forgetTargetCandidate(
+            spotNodeName,
+            target.nodeRid,
+            target.lifecycleGeneration,
+            target.endpoint
+          )
+        );
         if (capability === undefined) continue;
         node.setRequestSourceAcceptance?.(
           (nodeRid, nodeGeneration, nodeRidStorageHex, sourceSignal) =>
@@ -344,12 +352,45 @@ export class ZLinkSpotNodeRuntimeManager {
           options: location.options,
           errorSink: this.options.errorSink
         });
+        node.setTargetCandidateEligibility?.((nodeRoutingId, nodeGeneration) =>
+          location.requestSources.isTargetCandidateEligible(
+            capability.local.meshName,
+            nodeRoutingId,
+            nodeGeneration,
+            reconciler.shouldDeferMissingTarget()
+          )
+        );
+        node.onPeerDisconnected?.((nodeRoutingId, endpoint, nodeGeneration) => {
+          location.requestSources.forgetTargetCandidate(
+            capability.local.meshName,
+            nodeRoutingId,
+            nodeGeneration,
+            endpoint
+          );
+        });
+        this.unsubscribeTargetCandidateChanges.push(
+          location.requestSources.onPlacementChanged(capability.local.meshName, () =>
+            node.refreshTargetCandidates?.()
+          )
+        );
+        let deferred = reconciler.shouldDeferMissingTarget();
         const loop = new ZLinkAutoConnectLoop({
           reconciler,
           local: capability.local,
           options: location.options,
           changeStampStore: location.changeStampStore,
           leaseTracker: location.leaseTracker,
+          onReconciled: () => {
+            location.requestSources.pruneDisconnectedTargetCandidates(
+              capability.local.meshName,
+              (nodeRoutingId, nodeGeneration) =>
+                node.isPeerRouteReady?.(nodeRoutingId, nodeGeneration) === true
+            );
+            if (deferred !== reconciler.shouldDeferMissingTarget()) {
+              deferred = reconciler.shouldDeferMissingTarget();
+              node.refreshTargetCandidates?.();
+            }
+          },
           shutdownSignal: this.options.shutdownSignal
         });
         this.autoConnectLoops.push(loop);
@@ -358,6 +399,7 @@ export class ZLinkSpotNodeRuntimeManager {
     } catch (error) {
       await Promise.allSettled(this.autoConnectLoops.map((loop) => loop.stop(signal)));
       this.autoConnectLoops.length = 0;
+      this.unsubscribeTargetCandidateChanges.splice(0).forEach((unsubscribe) => unsubscribe());
       throw error;
     }
   }
@@ -846,16 +888,16 @@ export class ZLinkSpotNodeRuntimeManager {
   }
 
   async sendMessageFollowNotification(
+    meshName: string,
     sourceNodeRid: RoutingId,
     targetNodeRid: RoutingId,
     record: Omit<ServiceMessageFollowRecord, 'kind'>
   ): Promise<boolean> {
-    for (const node of this.meshNodes.values()) {
-      if (!routingIdsEqual(node.status().routingId, sourceNodeRid)) continue;
-      if (node.sendMessageFollowNotification === undefined) return false;
-      return await node.sendMessageFollowNotification(targetNodeRid, record);
-    }
-    return false;
+    const node = this.meshNodes.get(meshName);
+    if (node === undefined || !routingIdsEqual(node.status().routingId, sourceNodeRid))
+      return false;
+    if (node.sendMessageFollowNotification === undefined) return false;
+    return await node.sendMessageFollowNotification(targetNodeRid, record);
   }
 
   entrySpotIdForMesh(meshName: string): string | undefined {
@@ -992,27 +1034,24 @@ export class ZLinkSpotNodeRuntimeManager {
   }
 
   async notifyEntrySpotActorCreated(
+    meshName: string,
     nodeRid: RoutingId,
     actor: ZLinkActor,
     createRequest: ZLinkMessage,
     signal?: AbortSignal
   ): Promise<import('../../contracts').ZLinkActorCreateResponse | undefined> {
-    let activation = [...this.entryActivations.values()].find((entryActivation) =>
-      routingIdsEqual(entryActivation.nodeRid, nodeRid)
-    );
+    const node = this.meshNodes.get(meshName);
+    if (node === undefined || !routingIdsEqual(node.status().routingId, nodeRid)) return undefined;
+    if (this.options.registration.spotNodes.get(meshName)?.entrySpotType === undefined)
+      return undefined;
+    let activation = this.entryActivations.get(meshName);
     if (activation === undefined) {
-      for (const [meshName, node] of this.meshNodes) {
-        if (!routingIdsEqual(node.status().routingId, nodeRid)) continue;
-        if (this.options.registration.spotNodes.get(meshName)?.entrySpotType === undefined)
-          continue;
-        try {
-          await this.ensureEntryActivation(meshName);
-        } catch (error) {
-          throw creationPreparationError(error);
-        }
-        activation = this.entryActivations.get(meshName);
-        break;
+      try {
+        await this.ensureEntryActivation(meshName);
+      } catch (error) {
+        throw creationPreparationError(error);
       }
+      activation = this.entryActivations.get(meshName);
     }
     return activation?.notifyCreateActor(actor, createRequest, signal);
   }
@@ -1156,6 +1195,7 @@ export class ZLinkSpotNodeRuntimeManager {
   }
 
   private releaseLocationAutoConnectBindings(): void {
+    this.unsubscribeTargetCandidateChanges.splice(0).forEach((unsubscribe) => unsubscribe());
     this.unsubscribeStallConfirmation?.();
     this.unsubscribeStallConfirmation = undefined;
     this.unsubscribeStoreReplaced?.();

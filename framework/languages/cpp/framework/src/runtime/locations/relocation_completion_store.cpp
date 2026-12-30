@@ -179,17 +179,18 @@ task_t<std::optional<row_t>> repository_t::record_result (row_t identity,
 task_t<bool> repository_t::confirm (row_t identity, delivery_t state)
 {
     if (state == delivery_t::source_lease_expired) {
-        if (co_await source_lease_live (identity.source))
+        const location_owner_token_t owner{
+          identity.source.owner_id, static_cast<std::int64_t> (identity.source.lease_generation)};
+        if (co_await lease_live (owner))
             co_return false;
     }
     const auto saved = co_await update (std::move (identity), state);
     co_return !saved || saved->state >= delivery_t::terminal_received;
 }
 
-task_t<bool> repository_t::source_lease_live (const source_t &source)
+task_t<bool> repository_t::lease_live (location_owner_token_t owner)
 {
-    return _locations.owner_is_live_async (
-      {source.owner_id, static_cast<std::int64_t> (source.lease_generation)});
+    return _locations.owner_is_live_async (std::move (owner));
 }
 
 task_t<std::chrono::system_clock::time_point>
@@ -247,7 +248,7 @@ task_t<std::optional<row_t>> repository_t::update (row_t identity,
             || (row.state == delivery_t::accepted && state > delivery_t::pending)
             || (state == delivery_t::accepted && row.state != delivery_t::accepted))
             co_return std::move (row);
-        if (!co_await _locations.owner_is_live_async (row.writer))
+        if (!co_await lease_live (row.writer))
             co_return std::nullopt;
 
         const bool renew = row.state == state;

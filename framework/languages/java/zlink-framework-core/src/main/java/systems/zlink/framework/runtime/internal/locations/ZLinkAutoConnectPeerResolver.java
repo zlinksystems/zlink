@@ -9,6 +9,17 @@ public interface ZLinkAutoConnectPeerResolver {
     CompletionStage<List<ZLinkAutoConnectPeer>> listPeers(
             ZLinkAutoConnectType type, String meshName, ZLinkLocationRole role);
 
+    record DiscoveryScan(List<ZLinkAutoConnectPeer> rows, Runnable confirmAbsence) {}
+
+    default CompletionStage<DiscoveryScan> scanPeers(
+            ZLinkAutoConnectType type,
+            String meshName,
+            ZLinkLocationRole role,
+            ZLinkStoreCancellation.Admission cancellation) {
+        return listPeers(type, meshName, role, cancellation)
+                .thenApply(rows -> new DiscoveryScan(rows, () -> {}));
+    }
+
     default CompletionStage<List<ZLinkAutoConnectPeer>> listPeers(
             ZLinkAutoConnectType type,
             String meshName,

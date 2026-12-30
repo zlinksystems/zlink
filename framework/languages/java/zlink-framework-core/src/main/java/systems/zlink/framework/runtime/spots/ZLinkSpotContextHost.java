@@ -38,7 +38,7 @@ abstract class ZLinkSpotContextHost {
     abstract Executor infrastructureExecutor();
 
     abstract DefaultSpotOutbound createContextOutbound(
-            ZLinkBackendSpot backendSpot, RoutingId nodeRid);
+            String meshName, ZLinkBackendSpot backendSpot, RoutingId nodeRid);
 
     abstract ZLinkSpotTimerRegistry createTimerRegistry(
             String spotId,

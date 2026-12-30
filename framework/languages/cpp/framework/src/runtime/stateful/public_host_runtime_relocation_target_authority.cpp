@@ -204,8 +204,11 @@ public_host_runtime_t::commit_relocation_target_authority (
     const auto submitted = submit_relocation_target_authority (attempt);
     if (submitted != relocation_target_settlement_t::retry)
         return submitted;
-    return observe_relocation_target (relocation_target_fence (attempt))
-               == relocation_target_settlement_t::discard
+    // Location runtime §10. A verified target needs the committed identity
+    // from submit before dispatch. A missing row excludes this CAS.
+    const auto observed = observe_relocation_target (relocation_target_fence (attempt));
+    return observed == relocation_target_settlement_t::discard
+               || observed == relocation_target_settlement_t::authority_missing
              ? relocation_target_settlement_t::discard
              : relocation_target_settlement_t::retry;
 }

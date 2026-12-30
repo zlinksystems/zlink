@@ -9,7 +9,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_PAYLOAD_DECODE_FAILED_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -87,6 +91,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Handler;
@@ -502,7 +507,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         new ZLinkDispatchErrorReporter(
                                 options, ZLinkHandlerActivator.reflection(), Runnable::run));
                 node.setSessionRelocationSealHandler(
-                        (source, seal) -> {
+                        (receivingNode, source, seal) -> {
                             throw new AssertionError("malformed seal must be dropped at ingress");
                         });
                 peerPort.send(peer, localRid, List.of(ZLinkWireFiles.serviceRecord(invalidSeal)))
@@ -533,6 +538,279 @@ final class ZLinkJavaRawMeshNodeM6ATest {
             logger.removeHandler(diagnostics);
         }
     }
+
+    @Test
+    void malformedRequestReleasesPermitBeforeReplyOnRealMeshNodes() throws Exception {
+        var queue =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(1),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, 1));
+        String suffix = Long.toString(System.nanoTime());
+        RoutingId sourceRid = RoutingId.from("decode-permit-source");
+        RoutingId targetRid = RoutingId.from("decode-permit-target");
+        try (queue;
+                var context = Zlink.createContext();
+                var source = meshNode(context);
+                var target = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            target.setApplicationJobQueue(queue);
+            source.setRoutingId(sourceRid);
+            target.setRoutingId(targetRid);
+            source.setBind("inproc://decode-permit-source-" + suffix);
+            target.setBind("inproc://decode-permit-target-" + suffix);
+            target.startDispatch(ZLinkMeshDispatchRecord::close);
+            source.start();
+            target.start();
+            source.connectPeer("inproc://decode-permit-target-" + suffix, targetRid);
+            target.connectPeer("inproc://decode-permit-source-" + suffix, sourceRid);
+            awaitAdmitted(source);
+            awaitAdmitted(target);
+
+            var atReply = new AtomicReference<Long>();
+            var replied = new java.util.concurrent.CountDownLatch(1);
+            try (var observer =
+                    new ZLinkJavaRawMeshNodeTestAccess.ReplyObserver(
+                            target,
+                            () -> {
+                                atReply.set(queue.snapshot().permitsInUse());
+                                replied.countDown();
+                            })) {
+                var replyFrames =
+                        source.port
+                                .request(
+                                        source.router,
+                                        targetRid,
+                                        List.of(malformedRequest(17, Long.MAX_VALUE)),
+                                        Duration.ofSeconds(2),
+                                        null)
+                                .toCompletableFuture()
+                                .get(3, TimeUnit.SECONDS);
+                assertTrue(replied.await(2, TimeUnit.SECONDS));
+                assertEquals(0L, atReply.get());
+                var decoded = ZLinkJavaRawMeshNodeTesting.record(replyFrames.getFirst()).getReply();
+                assertEquals(Long.MAX_VALUE, decoded.getCorrelation());
+                assertEquals(
+                        FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE,
+                        decoded.getFailureCodeValue());
+                assertEquals(0L, queue.snapshot().permitsInUse());
+            }
+        }
+    }
+
+    @Test
+    void remoteSpotAndActorFailuresReleasePermitBeforeReplyOnRealMeshNodes() throws Exception {
+        var queue =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(1),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, 1));
+        String suffix = Long.toString(System.nanoTime());
+        String sourceEndpoint = "inproc://route-reply-source-" + suffix;
+        String targetEndpoint = "inproc://route-reply-target-" + suffix;
+        RoutingId sourceRid = RoutingId.from("route-reply-source");
+        RoutingId targetRid = RoutingId.from("route-reply-target");
+        var rejectSourceAuthority = new AtomicBoolean();
+        try (queue;
+                var context = Zlink.createContext();
+                var source = meshNode(context);
+                var target = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            target.setApplicationJobQueue(queue);
+            source.setRoutingId(sourceRid);
+            target.setRoutingId(targetRid);
+            source.setBind(sourceEndpoint);
+            target.setBind(targetEndpoint);
+            ZLinkInternalMeshNode.PeerAuthorityResolver authorityResolver =
+                    (meshName, candidateRid, candidateGeneration) ->
+                            CompletableFuture.completedFuture(
+                                    rejectSourceAuthority.get() && candidateRid.equals(sourceRid)
+                                            ? Optional.empty()
+                                            : Optional.of(
+                                                    new ZLinkInternalMeshNode.PeerAuthorityFence(
+                                                            candidateRid,
+                                                            candidateGeneration,
+                                                            "owner-" + candidateRid,
+                                                            1)));
+            source.setPeerAuthorityResolver(authorityResolver);
+            target.setPeerAuthorityResolver(authorityResolver);
+            var missingSpotAdmission = new AtomicInteger();
+            ((ZLinkJavaRawSpotNode) target.spotNode())
+                    .setSpotAdmissionResolver(
+                            (spotId, generation, instanceIntent, activationPresent, route) -> {
+                                if (!spotId.equals("missing-spot")) {
+                                    return CompletableFuture.completedFuture(null);
+                                }
+                                missingSpotAdmission.incrementAndGet();
+                                return CompletableFuture.completedFuture(
+                                        new ZLinkFrameworkException(
+                                                ZLinkFrameworkErrorKind.NOT_FOUND,
+                                                "missing target Spot"));
+                            });
+            target.startDispatch(ZLinkMeshDispatchRecord::close);
+            source.start();
+            target.start();
+            source.refreshLocalAuthorityFence().toCompletableFuture().join();
+            target.refreshLocalAuthorityFence().toCompletableFuture().join();
+            source.connectPeer(targetEndpoint, targetRid);
+            target.connectPeer(sourceEndpoint, sourceRid);
+            awaitAdmitted(source);
+            awaitAdmitted(target);
+            long lifecycle = target.status().lifecycleGeneration();
+            var atReplies = new java.util.concurrent.CopyOnWriteArrayList<Long>();
+            try (var observer =
+                    new ZLinkJavaRawMeshNodeTestAccess.ReplyObserver(
+                            target, () -> atReplies.add(queue.snapshot().permitsInUse()))) {
+                List<RouteReplyExpectation> requests =
+                        List.of(
+                                new RouteReplyExpectation(
+                                        spotRequest(
+                                                901,
+                                                new ZLinkServiceM6BWireCodec.SpotRouteFence(
+                                                        "generation-mismatch",
+                                                        1,
+                                                        targetRid,
+                                                        lifecycle + 1,
+                                                        1,
+                                                        1)),
+                                        null,
+                                        RequestResult.NOT_FOUND,
+                                        FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE,
+                                        false),
+                                new RouteReplyExpectation(
+                                        spotRequest(
+                                                902,
+                                                new ZLinkServiceM6BWireCodec.SpotRouteFence(
+                                                        "missing-spot",
+                                                        1,
+                                                        targetRid,
+                                                        lifecycle,
+                                                        1,
+                                                        1)),
+                                        null,
+                                        RequestResult.NOT_FOUND,
+                                        FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND_VALUE,
+                                        false),
+                                new RouteReplyExpectation(
+                                        actorRequest(
+                                                903,
+                                                new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                                        new ZLinkBackendActorRef(
+                                                                targetRid, "missing-actor", 1),
+                                                        lifecycle,
+                                                        1,
+                                                        1)),
+                                        null,
+                                        RequestResult.NOT_FOUND,
+                                        FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE,
+                                        false),
+                                new RouteReplyExpectation(
+                                        spotRequest(
+                                                904,
+                                                new ZLinkServiceM6BWireCodec.SpotRouteFence(
+                                                        "authority-rejected",
+                                                        1,
+                                                        targetRid,
+                                                        lifecycle,
+                                                        1,
+                                                        1)),
+                                        null,
+                                        RequestResult.INTERNAL_ERROR,
+                                        FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
+                                        true),
+                                new RouteReplyExpectation(
+                                        spotRequest(
+                                                905,
+                                                new ZLinkServiceM6BWireCodec.SpotRouteFence(
+                                                        "spot-payload-decode",
+                                                        1,
+                                                        targetRid,
+                                                        lifecycle,
+                                                        1,
+                                                        1)),
+                                        new byte[] {0},
+                                        RequestResult.PROTOCOL_ERROR,
+                                        FRAMEWORK_ERROR_CODE_PAYLOAD_DECODE_FAILED_VALUE,
+                                        false),
+                                new RouteReplyExpectation(
+                                        actorRequest(
+                                                906,
+                                                new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                                        new ZLinkBackendActorRef(
+                                                                targetRid,
+                                                                "actor-payload-decode",
+                                                                1),
+                                                        lifecycle,
+                                                        1,
+                                                        1)),
+                                        new byte[] {0},
+                                        RequestResult.PROTOCOL_ERROR,
+                                        FRAMEWORK_ERROR_CODE_PAYLOAD_DECODE_FAILED_VALUE,
+                                        false));
+                for (int index = 0; index < requests.size(); index++) {
+                    RouteReplyExpectation expected = requests.get(index);
+                    rejectSourceAuthority.set(expected.rejectAuthority());
+                    int previousReplies = atReplies.size();
+                    List<byte[]> frames;
+                    if (expected.payload() != null) {
+                        frames =
+                                ZLinkRouteMeshApplicationWire.bytes(
+                                        expected.record(), expected.payload());
+                    } else {
+                        try (Message packet = Message.from("Probe");
+                                Message payload = Message.from(new byte[] {1})) {
+                            frames =
+                                    ZLinkRouteMeshApplicationWire.bytes(
+                                            expected.record(), List.of(packet, payload));
+                        }
+                    }
+                    var reply =
+                            source.port
+                                    .request(
+                                            source.router,
+                                            targetRid,
+                                            frames,
+                                            Duration.ofSeconds(2),
+                                            null)
+                                    .toCompletableFuture()
+                                    .get(3, TimeUnit.SECONDS);
+                    assertTrue(atReplies.size() > previousReplies, "request " + index + " replied");
+                    assertEquals(
+                            0L, atReplies.getLast(), "request " + index + " released its permit");
+                    assertEquals(0L, queue.snapshot().permitsInUse());
+                    var decoded = ZLinkJavaRawMeshNodeTesting.record(reply.getFirst()).getReply();
+                    assertNotNull(decoded);
+                    assertEquals(
+                            expected.result().value(),
+                            decoded.getTerminalResultValue() - 1,
+                            "request " + index + " terminal result");
+                    assertEquals(
+                            expected.failureCode(),
+                            decoded.getFailureCodeValue(),
+                            "request " + index + " failure code");
+                }
+                assertEquals(1, missingSpotAdmission.get());
+            }
+        }
+    }
+
+    private static ServiceRecord spotRequest(
+            long correlation, ZLinkServiceM6BWireCodec.SpotRouteFence target) {
+        return ZLinkRouteMeshApplicationWire.spot(
+                new ZLinkServiceM6BWireCodec.SpotMessage(true, correlation, "source", target));
+    }
+
+    private static ServiceRecord actorRequest(
+            long correlation, ZLinkServiceM6BWireCodec.ActorRouteFence target) {
+        return ZLinkRouteMeshApplicationWire.actor(
+                new ZLinkServiceM6BWireCodec.ActorMessage(true, correlation, 1, 1, 0, null, target),
+                MetadataFrame.getDefaultInstance());
+    }
+
+    private record RouteReplyExpectation(
+            ServiceRecord record,
+            byte[] payload,
+            RequestResult result,
+            int failureCode,
+            boolean rejectAuthority) {}
 
     private static byte[] malformedRequest(int command, long correlation) {
         var record = ServiceWireV1.ServiceRecord.newBuilder();
@@ -1753,7 +2031,8 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         record.close();
                     });
             sessionOwner.setSessionRelocationSealHandler(
-                    (actualSource, encoded) -> {
+                    (receivingNode, actualSource, encoded) -> {
+                        assertEquals(sessionOwnerRid, receivingNode);
                         assertEquals(sourceRid, actualSource);
                         assertEquals(seal, encoded);
                         return CompletableFuture.completedFuture(

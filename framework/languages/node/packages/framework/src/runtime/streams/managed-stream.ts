@@ -142,7 +142,6 @@ export class ZLinkManagedStream implements ZLinkStream {
   private currentRemoteAddr: string | undefined;
   private transportEnd?: ZLinkSubmitStatus.Shutdown | ZLinkSubmitStatus.RouteNotConnected;
   private currentRoute: ZLinkStreamRoute | undefined;
-  private releaseRouteWait?: () => void;
   private readonly transportClosed = new AbortController();
   private readonly nativeActorBindings = new Map<string, ZLinkManagedActorBinding>();
 
@@ -222,13 +221,6 @@ export class ZLinkManagedStream implements ZLinkStream {
   /** The route published by Core's ConnectionReady event. */
   get route(): ZLinkStreamRoute | undefined {
     return this.currentRoute;
-  }
-
-  /** Waits for ConnectionReady or transport teardown. Only the first Session job waits here. */
-  waitForRoute(): Promise<void> {
-    return new Promise((resolve) => {
-      this.releaseRouteWait = resolve;
-    });
   }
 
   write(payload: ZLinkMessage, flags?: ZLinkBackendSendFlags): boolean {
@@ -762,8 +754,6 @@ export class ZLinkManagedStream implements ZLinkStream {
     this.currentLocalAddr = localAddr;
     this.currentRemoteAddr = remoteAddr;
     this.currentRoute = route;
-    this.releaseRouteWait?.();
-    this.releaseRouteWait = undefined;
   }
 
   /** @internal Marks transport teardown before asynchronous lifecycle cleanup begins. */
@@ -775,8 +765,6 @@ export class ZLinkManagedStream implements ZLinkStream {
     if (this.shutdownTransportClosed) return;
     this.transportEnd = status;
     this.transportClosed.abort();
-    this.releaseRouteWait?.();
-    this.releaseRouteWait = undefined;
     this.onTransportClosed?.();
   }
 

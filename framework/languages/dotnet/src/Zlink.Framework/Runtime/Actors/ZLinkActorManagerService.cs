@@ -6,6 +6,7 @@ using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -386,6 +387,10 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         using var lease = runtime.DrainAdmission.EnterActorAdmission();
         using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
         var store = runtime.RequireObjectLocationStore();
+        var acceptedLocationLifecycle = runtime.LocationLifecycle;
+        var acceptedCreationTerm =
+            acceptedLocationLifecycle?.CaptureOwnerExecutionTerm()
+            ?? runtime.CurrentLocationExecutionTerm;
         var source = runtime.ResolveActorCreationSource(meshName);
         var selectedMesh =
             source.Registration.SpotMeshChannelName ?? source.Registration.SpotNodeName;
@@ -413,8 +418,17 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         var timeProvider = locationRuntime?.TimeProvider ?? runtime.Registration.TimeProvider;
         var excluded = new ZLinkPlacementExclusions();
         var joinRetryAttempt = 0;
+        var reselect = false;
         while (true)
         {
+            if (reselect && acceptedLocationLifecycle is not null)
+            {
+                await acceptedLocationLifecycle
+                    .WaitForExecutionTermAsync(acceptedCreationTerm, deadlineToken)
+                    .ConfigureAwait(false);
+                deadlineToken.ThrowIfCancellationRequested();
+                reselect = false;
+            }
             if (
                 await store.ReadAuthorityAsync(key, deadlineToken).ConfigureAwait(false)
                     is ZLinkAuthorityReadResult.Found current
@@ -448,7 +462,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                     $"No compatible Actor target is available for '{actorType}'.",
                     ZLinkRetryAdvice.RetryAfterBackoff
                 );
-
             var operationId = CreateOperationId();
             var creationOperation = new ZLinkCreationOperationId(
                 source.Node.RoutingId,
@@ -459,6 +472,12 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             var isLocal = target.Rid == source.Node.RoutingId;
             try
             {
+                if (acceptedLocationLifecycle is not null)
+                    await acceptedLocationLifecycle
+                        .WaitForExecutionTermAsync(acceptedCreationTerm, deadlineToken)
+                        .ConfigureAwait(false);
+                deadlineToken.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
                 if (isLocal)
                 {
                     ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -473,6 +492,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                             encoded.ContentType,
                             encoded.Payload.Bytes,
                             deadlineUnixMs,
+                            acceptedCreationTerm,
                             deadlineToken
                         )
                         .AsTask();
@@ -525,6 +545,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 )
                 {
                     excluded.ExcludeNode(target);
+                    reselect = true;
                     continue;
                 }
                 // Location runtime §7: actorLocationStale means another authority record or
@@ -533,6 +554,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 {
                     await DelayJoinRetryAsync(actorId, joinRetryAttempt++, deadlineToken)
                         .ConfigureAwait(false);
+                    reselect = true;
                     continue;
                 }
                 if (cancellationToken.IsCancellationRequested)

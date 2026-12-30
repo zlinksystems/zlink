@@ -32,6 +32,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     internal Action<ZLinkExecutionRight.PeerConnection>? PeerReadyCallback { get; set; }
     internal Action<ZLinkExecutionRight.PeerConnection>? PeerClosedCallback { get; set; }
     internal Action<string, RoutingId, ulong>? PeerOwnerPrefetchCallback { get; set; }
+    internal ZLinkPeerOwnerValues? PeerOwnerValues { get; set; }
     internal Func<ZLinkExecutionRight.StoreNews?>? ReadDirectStoreNews { get; set; }
     internal Func<ZLinkExecutionRight.Confirmation?>? ReadPendingProbeConfirmation { get; set; }
     internal Action<
@@ -532,28 +533,40 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             }
             catch (Exception error)
             {
-                _socket = socket;
-                _poller ??= poller;
-                _receiveFlowRegistration ??= receiveFlowRegistration;
-                _socketMonitor ??= socketMonitor;
-                _activeSocketGeneration = 0;
+                IRouterSocket failedSocket;
+                ZLinkProcessExecutionPool.ReceiveSource? failedPoller;
+                IAsyncDisposable? failedReceiveFlowRegistration;
+                ISocketMonitor? failedSocketMonitor;
+                lock (_socketGate)
+                {
+                    failedSocket = _socket ?? socket;
+                    failedPoller = _poller ?? poller;
+                    failedReceiveFlowRegistration =
+                        _receiveFlowRegistration ?? receiveFlowRegistration;
+                    failedSocketMonitor = _socketMonitor ?? socketMonitor;
+                    _socket = null;
+                    _poller = null;
+                    _receiveFlowRegistration = null;
+                    _socketMonitor = null;
+                    _activeSocketGeneration = 0;
+                }
                 TryTransitionStateUnderLock(MeshNodeState.Error);
                 cleanupFailure = async () =>
                 {
                     var failures = new ZLinkFailureCollector(error);
                     await failures
-                        .CaptureAsync(() => _poller?.DisposeAsync() ?? ValueTask.CompletedTask)
+                        .CaptureAsync(() => failedPoller?.DisposeAsync() ?? ValueTask.CompletedTask)
                         .ConfigureAwait(false);
                     await failures
                         .CaptureAsync(() =>
                             ZLinkReceiveFlowController.DisposeRegistrationAsync(
-                                _receiveFlowRegistration
+                                failedReceiveFlowRegistration
                             )
                         )
                         .ConfigureAwait(false);
-                    failures.Capture(() => _socketMonitor?.Dispose());
-                    failures.Capture(() => socket.Options.Linger = TimeSpan.Zero);
-                    failures.Capture(socket.Dispose);
+                    failures.Capture(() => failedSocketMonitor?.Dispose());
+                    failures.Capture(() => failedSocket.Options.Linger = TimeSpan.Zero);
+                    failures.Capture(failedSocket.Dispose);
                     failures.ThrowIfAny();
                 };
             }
@@ -644,14 +657,12 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     )
                     .ToArray();
                 foreach (var previous in replaced)
-                    _peersByIntent.Remove(previous.Id);
+                    ReleaseEndpointIntent(previous);
                 foreach (var previous in replaced)
                     RetirePeerConnectionIntent(
                         previous.ExpectedRid ?? previous.ResolvedRid,
                         ref notify
                     );
-                if (replaced.Length != 0)
-                    DisconnectTransport(replaced[0]);
                 var id = checked(++_nextIntent);
                 var intent = new ZLinkMeshConnectionIntent(
                     id,
@@ -778,10 +789,10 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         {
             RunState(() =>
             {
-                if (!_peersByIntent.Remove(connectionIntentId, out var intent))
+                if (!_peersByIntent.TryGetValue(connectionIntentId, out var intent))
                     return;
+                ReleaseEndpointIntent(intent);
                 RetirePeerConnectionIntent(intent.ExpectedRid ?? intent.ResolvedRid, ref notify);
-                DisconnectTransport(intent);
             });
         }
         finally
@@ -885,15 +896,16 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             return RunState(() =>
             {
                 if (!_peersByIntent.TryGetValue(connectionIntentId, out var intent))
-                    return true;
+                    return !_peersByRid.Values.Any(peer =>
+                        peer.SnapshotId == connectionIntentId && peer.Admitted
+                    );
                 var target = intent.ResolvedRid.IsEmpty
                     ? intent.ExpectedRid ?? default
                     : intent.ResolvedRid;
                 if (_peersByRid.TryGetValue(target, out var peer) && intent.IsAdmitted(peer))
                     return false;
-                _peersByIntent.Remove(connectionIntentId);
+                ReleaseEndpointIntent(intent);
                 RetirePeerConnectionIntent(target, ref notify);
-                DisconnectTransport(intent);
                 return true;
             });
         }
@@ -961,9 +973,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     )
                     .ToArray();
                 foreach (var intent in intents)
-                    _peersByIntent.Remove(intent.Id);
-                foreach (var intent in intents)
-                    DisconnectTransport(intent);
+                    ReleaseEndpointIntent(intent);
                 RetirePeerConnectionIntent(peerRid, ref notify);
                 // Mesh Node §7.1: retiring one endpoint of a lifetime keeps a route the
                 // peer made. The route observer retires the peer when no route remains.
@@ -4330,11 +4340,13 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             {
                 if (target.RoutingId == _routingId)
                     continue;
-                var peer = RunState(() =>
+                var (peer, ownerInvalid) = RunState(() =>
                 {
                     _peersByRid.TryGetValue(target.RoutingId, out var value);
-                    return value;
+                    return (value, IsPeerOwnerKnownInvalidUnderLock(target.RoutingId));
                 });
+                if (ownerInvalid)
+                    continue;
                 if (peer is null || !peer.Admitted)
                 {
                     ObserveLogicalMulticastFailure(
@@ -7916,6 +7928,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         internal readonly Received Receipt =>
             _received ?? throw new ObjectDisposedException(nameof(RawIngressOwnership));
 
+        internal readonly ZLinkApplicationJobQueueLease? ApplicationAdmission => _admission;
+
         internal ZLinkSharedEnvelopeOwner ShareEnvelope()
         {
             var envelopeOwner = Receipt;
@@ -9201,7 +9215,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                 prepare.PayloadChunkCount,
                 prepare.PayloadChecksumCrc32c
             );
-            var lease = new ZLinkCanonicalRelocationPreparationLease();
+            var lease = new ZLinkCanonicalRelocationPreparationLease(_deadlineTimeProvider);
             var candidate = new InboundRelocationPreparation(
                 sourceNodeRid,
                 prepare,
@@ -9910,6 +9924,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
 
         var request = operation.IsRequest;
         var nativeReply = request ? received.Reply() : null;
+        var applicationAdmission = ownership.ApplicationAdmission;
         SubmitResult Reply(
             RequestResult result,
             uint failureCode,
@@ -9926,7 +9941,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                         operation,
                         terminal,
                         _stop?.Token ?? CancellationToken.None,
-                        nativeReply
+                        nativeReply,
+                        applicationAdmission
                     )
                     .AsTask()
             )
@@ -10063,7 +10079,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         InstanceSpotActivationOperation operation,
         InstanceSpotActivationTerminal terminal,
         CancellationToken cancellationToken,
-        ReplyOperation? nativeReply
+        ReplyOperation? nativeReply,
+        ZLinkApplicationJobQueueLease? applicationAdmission = null
     )
     {
         if (!operation.IsRequest)
@@ -10082,7 +10099,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         ReadOnlyMemory<byte>[] wire = payload is null ? [head] : [head, payload];
         cancellationToken.ThrowIfCancellationRequested();
         var prepared = PrepareNativeReply(operation.SourceNodeRid, nativeReply, wire);
-        var submitted = SubmitPreparedNativeReply(prepared);
+        var submitted = SubmitPreparedNativeReply(prepared, applicationAdmission);
         if (submitted != SubmitResult.Ok)
             throw new ZlinkSubmitException((ZlinkSubmitException.ErrorCode)(int)submitted);
         return ValueTask.CompletedTask;
@@ -10106,6 +10123,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         var received = ownership.Receipt;
         var request = stateful.Command is WireCommand.SpotRequest or WireCommand.ActorRequest;
         var nativeReply = request ? received.Reply() : null;
+        var applicationAdmission = ownership.ApplicationAdmission;
         var replied = 0;
         SubmitResult Reply(
             RequestResult result,
@@ -10154,7 +10172,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                 Volatile.Write(ref replied, 2);
                 return SubmitResult.Terminated;
             }
-            return SubmitPreparedNativeReply(pending);
+            return SubmitPreparedNativeReply(pending, applicationAdmission);
         }
         if (!MatchesStatefulTarget(stateful))
         {
@@ -14179,16 +14197,29 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         var effectiveTimeout = timeout <= TimeSpan.Zero ? DefaultServiceRequestTimeout : timeout;
         ulong correlation;
         PendingOperation pending;
-        if (correlationId == default)
-            CreateOperation(kind, out correlation, out pending, managedTimeout: effectiveTimeout);
-        else
-            CreateOperation(
-                kind,
-                correlationId,
-                out correlation,
-                out pending,
-                managedTimeout: effectiveTimeout
-            );
+        try
+        {
+            if (correlationId == default)
+                CreateOperation(
+                    kind,
+                    out correlation,
+                    out pending,
+                    managedTimeout: effectiveTimeout
+                );
+            else
+                CreateOperation(
+                    kind,
+                    correlationId,
+                    out correlation,
+                    out pending,
+                    managedTimeout: effectiveTimeout
+                );
+        }
+        catch (Exception failure)
+        {
+            ZLinkRequestSubmissionOutcome.MarkDefinitelyNotSubmitted(failure);
+            throw;
+        }
         operationId = pending.OperationId;
         // Registration captured this request's deadline before the owner wait.
         // Native attempts and wire metadata retain that same budget.
@@ -14198,8 +14229,9 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         {
             head = encode(correlation, operationId);
         }
-        catch
+        catch (Exception failure)
         {
+            ZLinkRequestSubmissionOutcome.MarkDefinitelyNotSubmitted(failure);
             if (TryRemoveOperation(correlation, out _))
                 pending.Cancel();
             operationId = default;
@@ -14383,10 +14415,15 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             reply.Submit();
     }
 
-    private SubmitResult SubmitPreparedNativeReply(PendingNativeTerminalReply pending)
+    internal SubmitResult SubmitPreparedNativeReply(
+        PendingNativeTerminalReply pending,
+        ZLinkApplicationJobQueueLease? applicationAdmission = null
+    )
     {
         try
         {
+            applicationAdmission?.Dispose();
+            ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
             var submit = SubmitNativeTerminalReply(pending.Submit);
             pending.Complete(submit);
             if (submit != SubmitResult.Ok)
@@ -15054,16 +15091,24 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     )> TrySelectChannelTargetAsync(string channelName) =>
         _lane.RunAsync(() =>
         {
-            if (_channelSelection.TrySelect(channelName, out var targetRid))
-                return (
-                    Selected: true,
-                    TargetRid: targetRid,
-                    PhysicalRid: RequireDirectPeer(targetRid).PhysicalRoutingId,
-                    Failure: default(SubmitResult),
-                    FailureReason: string.Empty,
-                    Wait: false,
-                    Changed: Task.CompletedTask
-                );
+            while (_channelSelection.TrySelect(channelName, out var targetRid))
+            {
+                if (!IsPeerOwnerKnownInvalidUnderLock(targetRid))
+                    return (
+                        Selected: true,
+                        TargetRid: targetRid,
+                        PhysicalRid: RequireDirectPeer(targetRid).PhysicalRoutingId,
+                        Failure: default(SubmitResult),
+                        FailureReason: string.Empty,
+                        Wait: false,
+                        Changed: Task.CompletedTask
+                    );
+
+                // A remembered lease can expire between Store observations.
+                // Rebuild after rejecting its selection so the cached plan
+                // stops spending turns on that peer.
+                RebuildChannelSelectionPlansUnderLock();
+            }
             var failure = ChannelSelectionFailureResultUnderLock(channelName);
             var failureReason = ChannelSelectionFailureReasonUnderLock(channelName);
             // Only a first admission epoch can make this request selectable.
@@ -15180,6 +15225,21 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         SignalChannelSelectionChangedUnderLock();
     }
 
+    internal void RefreshChannelSelectionPlans() => RunState(RebuildChannelSelectionPlansUnderLock);
+
+    // Admission cleanup must also run when an already invalid owner leaves the list.
+    internal void PruneMissingOwners() =>
+        RunState(() =>
+        {
+            PeerOwnerValues?.PruneMissingDescriptors(
+                _meshName,
+                (rid, generation) =>
+                    _peersByRid.TryGetValue(rid, out var peer)
+                    && peer.Admitted
+                    && peer.LifecycleGeneration == generation
+            );
+        });
+
     private void SignalChannelSelectionChangedUnderLock()
     {
         var previous = _channelSelectionChanged;
@@ -15197,6 +15257,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             if (
                 !peer.Admitted
                 || peer.State == MeshPeerState.Draining
+                || IsPeerOwnerKnownInvalidUnderLock(peer.RoutingId)
                 || !peer.Channels.TryGetValue(channelName, out var weight)
                 || weight == 0
             )
@@ -15207,6 +15268,12 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             .OrderBy(static target => target.SelectionKey, StringComparer.Ordinal)
             .ToArray();
     }
+
+    private bool IsPeerOwnerKnownInvalidUnderLock(RoutingId peerRid) =>
+        _peerExpectations.ContainsKey(peerRid)
+        && _peersByRid.TryGetValue(peerRid, out var peer)
+        && PeerOwnerValues?.IsTargetOwnerKnownInvalid(_meshName, peerRid, peer.LifecycleGeneration)
+            == true;
 
     private void ConnectPeerCore(ZLinkMeshConnectionIntent intent)
     {
@@ -15815,6 +15882,11 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             _peersByRid.Remove(peer.RoutingId);
         peer.Admitted = false;
         peer.State = MeshPeerState.Closed;
+        PeerOwnerValues?.PruneMissingDescriptorEntry(
+            _meshName,
+            peer.RoutingId,
+            peer.LifecycleGeneration
+        );
         RebuildChannelSelectionPlansUnderLock();
         Publish(MeshMonitorEventKind.PeerClosed, peerRid: peer.RoutingId);
     }
@@ -15841,17 +15913,25 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             when (error.Result == ZlinkConnectException.ErrorCode.NotFound) { }
     }
 
-    private void DisconnectTransport(ZLinkMeshConnectionIntent intent)
+    // MeshNode §7.1: the public ID owns the endpoint registration until
+    // the binding releases it, including when Core has already removed it.
+    private void ReleaseEndpointIntent(ZLinkMeshConnectionIntent intent)
     {
-        if (_socket is null)
-            return;
-        try
+        if (_socket is not null)
         {
-            lock (_socketGate)
-                _socket.Disconnect(intent.Endpoint);
+            try
+            {
+                // A request already queued for registration owns the first submission turn.
+                RunOperation(() =>
+                {
+                    lock (_socketGate)
+                        _socket.Disconnect(intent.Endpoint);
+                });
+            }
+            catch (ZlinkConnectException error)
+                when (error.Result == ZlinkConnectException.ErrorCode.NotFound) { }
         }
-        catch (ZlinkConnectException error)
-            when (error.Result == ZlinkConnectException.ErrorCode.NotFound) { }
+        _peersByIntent.Remove(intent.Id);
     }
 
     internal void Publish(
@@ -16644,7 +16724,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class PendingNativeTerminalReply(
+    internal sealed class PendingNativeTerminalReply(
         RoutingId targetRid,
         ReplySubmitOperation submit,
         Message[] wire,

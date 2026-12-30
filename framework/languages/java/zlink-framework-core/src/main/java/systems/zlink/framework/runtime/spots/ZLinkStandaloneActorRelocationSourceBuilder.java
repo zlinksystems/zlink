@@ -282,7 +282,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                 .descriptorLifecycleGeneration()
                                                         == localNodeGeneration
                                                 && snapshot.actorClosing())
-                                : ZLinkRelocationClosingRace.isClosingOrMissing(
+                                : ZLinkRelocationClosingRace.isClosingOrMissingForRelocation(
                                         ZLinkPlacementObjectKind.ACTOR,
                                         actorId,
                                         expectedGeneration,
@@ -1576,6 +1576,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                 return targetRoute(snapshot.authorityOwnerGeneration());
                             });
             return actors.stageRelocationMessageFollowAsync(
+                            stageRequest.meshName(),
                             sourceRoute(),
                             new systems.zlink.framework.runtime.internal.backend
                                     .ZLinkBackendActorRef(

@@ -411,6 +411,12 @@ struct bound_session_operations_t
       commit_relocation_route;
     std::function<bool (const protocol::session_relocation_route_t &, std::uint64_t)>
       prepare_relocation_target_route;
+    std::function<std::function<bool ()> (const std::string &,
+                                          std::uint64_t,
+                                          const std::string &,
+                                          std::uint64_t,
+                                          std::function<void ()>)>
+      reserve_relocation_reply = {};
 };
 
 using user_spot_create_completion_t =
@@ -722,6 +728,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     destroy_application_actor_async (std::string actor_id,
                                      std::uint64_t object_generation,
                                      std::optional<std::uint64_t> owner = std::nullopt);
+    task_t<stateful::stateful_error_t>
+    finish_closing_actor_async (std::string actor_id,
+                                std::uint64_t object_generation,
+                                std::optional<std::uint64_t> owner = std::nullopt);
     stateful::stream_session_registry_t &sessions () noexcept;
     void
     configure_maintenance (stateful::maintenance_provider_set_t providers,
@@ -961,7 +971,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::optional<protocol::actor_message_header_t::bound_session_source_t> bound_session_source =
         std::nullopt,
       std::uint64_t node_generation = 0,
-      foundation::operation_scope_t scope = foundation::operation_scope_t::request);
+      foundation::operation_scope_t scope = foundation::operation_scope_t::request,
+      std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission = {});
     task_t<zlink::submit_result_t> send_to_node (const zlink::routing_id_t &target,
                                                  const std::vector<zlink::message_t> &parts);
     task_t<zlink::submit_result_t> send_to_node (const zlink::routing_id_t &target,
@@ -1055,6 +1066,11 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                     mesh::service_mailbox_t::application_dispatch_t resume = {});
 
   private:
+    task_t<stateful::stateful_error_t>
+    remove_application_actor_async (std::string actor_id,
+                                    std::uint64_t object_generation,
+                                    stateful::stateful_object_runtime_t::destroy_mode_t mode,
+                                    std::optional<std::uint64_t> owner = std::nullopt);
     std::shared_ptr<void> reserve_owned_infrastructure_task ();
     void observe_owned_infrastructure_task (task_t<void> task);
     void release_owned_infrastructure_task () noexcept;
@@ -1182,7 +1198,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         std::nullopt,
       std::chrono::milliseconds timeout = {},
       std::uint64_t authority_owner_generation = 0,
-      std::uint64_t owner_lease_generation = 0);
+      std::uint64_t owner_lease_generation = 0,
+      std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission = {});
     task_t<zlink::submit_result_t>
     enqueue_local_spot_send (protocol::spot_route_fence_t target,
                              const std::vector<zlink::message_t> &parts,
@@ -1395,6 +1412,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         committed,
         retry,
         discard,
+        authority_missing,
         reply_batch_rejected
     };
     relocation_target_settlement_t
@@ -1557,7 +1575,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     register_relocation_completion (relocation_completion::row_t identity,
                                     const protocol::request_source_fence_t &source,
                                     protocol::reply_relay_t relay,
-                                    const std::optional<protocol::application_payload_t> &reply);
+                                    const std::optional<protocol::application_payload_t> &reply,
+                                    std::function<bool ()> binding_turn = {});
     task_t<void> poll_relocation_target_attempts ();
     static bool relocation_target_wire_ready (const relocation_target_attempt_t &attempt) noexcept;
     static bool relocation_target_terminal (const relocation_target_attempt_t &attempt);
