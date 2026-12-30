@@ -113,6 +113,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             boundSessionReplacementNotifications.SetBoundSessionReplacedNotificationHandler(
                 (sourceNodeRid, record) =>
                     runtime.TryHandleBoundSessionReplacedNotification(
+                        ZLinkFrameworkRuntime.ResolveSpotNodeMeshName(this),
                         Node.RoutingId,
                         sourceNodeRid,
                         record
@@ -123,6 +124,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             boundSessionBind.SetBoundSessionBindHandler(
                 (source, generation, request, reply, cancellationToken) =>
                     runtime.ApplyBoundSessionBindAsync(
+                        ZLinkFrameworkRuntime.ResolveSpotNodeMeshName(this),
                         node.RoutingId,
                         source,
                         generation,
@@ -202,7 +204,10 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         _spots.StartIdleEviction();
         if (node is IZLinkBackendSessionRelocationBarrier sessionBarrier)
         {
-            _sessionRelocationBarrierOwner = new ZLinkSessionRelocationBarrierOwner(runtime);
+            _sessionRelocationBarrierOwner = new ZLinkSessionRelocationBarrierOwner(
+                runtime,
+                ZLinkFrameworkRuntime.ResolveSpotNodeMeshName(this)
+            );
             sessionBarrier.SetSessionRelocationBarrierTarget(_sessionRelocationBarrierOwner);
         }
         if (
@@ -242,6 +247,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 canonicalStartup.Descriptor.LifecycleGeneration,
                 runtime.DrainAdmission,
                 runtime.TargetPreparations,
+                ZLinkFrameworkRuntime.ResolveSpotNodeMeshName(this),
                 targetRuntime: services.GetRequiredService<ZLinkSpotRetireTargetRuntime>(),
                 standaloneActorRuntime: runtime.StandaloneActorRelocationRuntime,
                 submitSourceMembershipLeave: sessions.SubmitSourceMembershipLeaveAsync,

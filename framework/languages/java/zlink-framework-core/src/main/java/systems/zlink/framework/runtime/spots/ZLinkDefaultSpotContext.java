@@ -475,6 +475,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     private final ZLinkHandlerInstanceOwner handlerInstances;
     final ZLinkSpotSerialExecutor serials;
     private volatile ZLinkActor joiningActor;
+    private volatile java.util.UUID joiningRelocationId;
 
     private final AtomicReference<CompletableFuture<Boolean>> closeRegistration =
             new AtomicReference<>();
@@ -674,17 +675,39 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return handlerCatalog;
     }
 
-    CompletionStage<Void> runJoined(ZLinkActor actor, Supplier<CompletionStage<Void>> callback) {
+    CompletionStage<Void> runJoined(
+            ZLinkActor actor,
+            java.util.UUID relocationId,
+            Supplier<CompletionStage<Void>> callback) {
         joiningActor = actor;
+        joiningRelocationId = relocationId;
         return ZLinkHandlerStages.fromStageSupplier(callback)
-                .whenComplete((ignored, failure) -> joiningActor = null);
+                .whenComplete(
+                        (ignored, failure) -> {
+                            joiningActor = null;
+                            joiningRelocationId = null;
+                        });
     }
 
     @Override
     public CompletionStage<Void> leaveActor(ZLinkActor actor) {
         rejectAfterRelocationReady("leaveActor");
+        boolean joining =
+                actor == joiningActor
+                        && ZLinkSpotCloseCallAccess.isLifecycleCurrent(serials.spotQueue);
+        java.util.UUID capturedRelocationId = joining ? joiningRelocationId : null;
         return host.leaveActor(
-                actor, spotId(), actor == joiningActor && serials.spotQueue.isCurrent());
+                actor,
+                spotId(),
+                joining,
+                capturedRelocationId == null
+                        ? null
+                        : () ->
+                                actor == joiningActor
+                                                && java.util.Objects.equals(
+                                                        joiningRelocationId, capturedRelocationId)
+                                        ? capturedRelocationId
+                                        : null);
     }
 
     @Override

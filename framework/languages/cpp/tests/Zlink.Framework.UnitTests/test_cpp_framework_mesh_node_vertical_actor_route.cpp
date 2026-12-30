@@ -106,7 +106,7 @@ void verify_actor_route_resolver_preserves_unavailable ()
     using namespace zlink::framework;
     auto registration = make_named_node ("actor-route-unavailable", "actor-route-unavailable-node");
     const auto actor = detail::actor_ref_access_t::make (
-      node_rid_t::from_string ("expired-actor-target"), "player", "expired-actor", 1);
+      node_rid_t::from_string ("expired-actor-target"), "player", "expired-actor", 1, {});
     std::promise<framework_error_kind_t> bind_result;
     auto bind_terminal = bind_result.get_future ();
     serializer_registry_t serializers;

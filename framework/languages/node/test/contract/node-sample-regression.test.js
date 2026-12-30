@@ -40,7 +40,7 @@ test('joined Actor membership alone does not publish a direct Spot authority rou
   };
   const targets = new ZLinkRemoteActorPacketTargetStore({
     actorManager: () => ({ getState: () => state }),
-    primaryNodeRid: () => 'node-owner',
+    nodeRidForMesh: () => 'node-owner',
     meshRouters: {
       defaultSpotRouterChannelId: () => 'play',
       defaultRouterChannelId: () => 'play'

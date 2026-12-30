@@ -147,8 +147,9 @@ async function fixture({ reject = false, routePresent = false } = {}) {
     createLocationSpotRouteResolver: () => undefined,
     shutdownSignal: () => undefined,
     invalidateActorRoute() {},
-    meshNode: () => statefulNode,
-    meshCompletions: () => completions,
+    requireMeshNode: () => statefulNode,
+    resolveMeshNode: () => statefulNode,
+    resolveMeshCompletions: () => completions,
     actorManager: () => manager,
     actorMeshName: () => 'mesh',
     locationLifecycle: () => ({
@@ -159,8 +160,6 @@ async function fixture({ reject = false, routePresent = false } = {}) {
       },
       forgetExecution() {}
     }),
-    primaryMeshNodeOrUndefined: () => statefulNode,
-    primaryMeshCompletions: () => completions,
     primaryMeshName: () => 'mesh',
     forgetDestroyedActorRef() {},
     rememberDestroyedActorRef() {},

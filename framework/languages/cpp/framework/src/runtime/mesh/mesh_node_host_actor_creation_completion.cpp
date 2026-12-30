@@ -178,9 +178,9 @@ complete_actor_creation (std::shared_ptr<host::public_host_runtime_t> node,
         ready = completed->ready.has_value ();
     else if (const auto *already =
                std::get_if<object_creation_already_completed_result_t> (&result)) {
-        const auto terminal =
-          actor_result_from_terminal (already->terminal, fence.target.node_rid, stable_type,
-                                      [] (zlink::message_t) { return message_t{}; });
+        const auto terminal = actor_result_from_terminal (
+          already->terminal, fence.target.node_rid, fence.target.mesh_name, stable_type,
+          [] (zlink::message_t) { return message_t{}; });
         const auto *created = std::get_if<actor_create_created_t> (&terminal);
         ready = created && created->actor.object_generation () == fence.object_generation
                 && already->ready.has_value ();
@@ -331,8 +331,8 @@ mesh_node_host_service_t::complete_remote_actor_creation (
                     co_return remote_result_t::success (
                       actor_create_existing_t{::zlink::framework::detail::actor_ref_access_t::make (
                         node_rid_t::from_string (target.rid.to_string ()), stable_type,
-                        completed_remote.reply.actor_id,
-                        completed_remote.reply.object_generation)});
+                        completed_remote.reply.actor_id, completed_remote.reply.object_generation,
+                        target.mesh_name)});
                 }
                 incomplete_result = result_t<actor_create_result_t>::failure (
                   framework_error_kind_t::protocol_error,
@@ -350,7 +350,8 @@ mesh_node_host_service_t::complete_remote_actor_creation (
             } else {
                 const auto created = ::zlink::framework::detail::actor_ref_access_t::make (
                   node_rid_t::from_string (target.rid.to_string ()), stable_type,
-                  completed_remote.reply.actor_id, completed_remote.reply.object_generation);
+                  completed_remote.reply.actor_id, completed_remote.reply.object_generation,
+                  target.mesh_name);
                 std::optional<message_t> reply;
                 if (completed_remote.application_reply)
                     reply = message_t::from_raw (
@@ -371,8 +372,8 @@ mesh_node_host_service_t::complete_remote_actor_creation (
     }
     if (const auto terminal = co_await _location_store->read_creation_terminal (operation))
         co_return remote_result_t::success (actor_result_from_terminal (
-          *terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
-          [this] (zlink::message_t raw) {
+          *terminal, node_rid_t::from_string (target.rid.to_string ()), target.mesh_name,
+          stable_type, [this] (zlink::message_t raw) {
               return message_t::from_raw (std::move (raw), _serializers);
           }));
     if (!incomplete_result)
@@ -452,9 +453,9 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
     else
         completion = object_creation_rejected_t{publication};
     std::shared_ptr<host::public_host_runtime_t> owner;
-    for (const auto &local : _nodes)
-        if (target.rid == local->native_node ().status ().routing_id ())
-            owner = local->native_node ().shared_from_this ();
+    if (const auto local = find_mesh_node (target.mesh_name);
+        local && target.rid == local->native_node ().status ().routing_id ())
+        owner = local->native_node ().shared_from_this ();
     const auto completed = co_await await_result (
       complete_actor_creation (std::move (owner), _location_store, attempt,
                                {reserve_key, fence, std::move (completion)}, stable_type));
@@ -481,8 +482,8 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
     } else if (const auto *already =
                  std::get_if<object_creation_already_completed_result_t> (&completed.value ())) {
         co_return (result_t<actor_create_result_t>::success (actor_result_from_terminal (
-          already->terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
-          [this] (zlink::message_t raw) {
+          already->terminal, node_rid_t::from_string (target.rid.to_string ()), target.mesh_name,
+          stable_type, [this] (zlink::message_t raw) {
               return message_t::from_raw (std::move (raw), _serializers);
           })));
     } else {

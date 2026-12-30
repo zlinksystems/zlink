@@ -229,7 +229,7 @@ function typedPacket(packetName, value) {
 
 /** The endpoint a started runtime's RouteMesh node bound and advertises. */
 function boundEndpoint(runtime) {
-  return runtime.requirePrimaryMeshNode().status().localEndpoint;
+  return runtime.requireMeshNode(undefined).status().localEndpoint;
 }
 
 async function waitForRouteMeshPeerReady(runtime, meshName, peerRid) {

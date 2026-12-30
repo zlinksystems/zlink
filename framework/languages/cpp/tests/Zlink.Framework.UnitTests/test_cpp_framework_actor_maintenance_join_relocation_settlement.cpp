@@ -492,9 +492,9 @@ TEST (ActorMaintenanceJoin, RelayedSourceCleanupFailureDoesNotFailDeferredJoin)
         fw::runtime::serial_execution_queue_t caller (executor), owner (executor);
         fw::detail::actor_gateway_runtime_t gateway;
         const auto source = fw::detail::actor_ref_access_t::make (
-          fw::node_rid_t::from_string ("cleanup-source"), "member", "cleanup-actor", 1);
+          fw::node_rid_t::from_string ("cleanup-source"), "member", "cleanup-actor", 1, {});
         const auto target = fw::detail::actor_ref_access_t::make (
-          fw::node_rid_t::from_string ("cleanup-target"), "member", "cleanup-actor", 1);
+          fw::node_rid_t::from_string ("cleanup-target"), "member", "cleanup-actor", 1, {});
         auto terminal = std::make_shared<fw::task_completion_source_t<fw::result_t<void>>> ();
         gateway.on_join_barrier ([&] (const fw::actor_ref_t &) {
             auto reserved = owner.reserve_barrier_next ("join-cleanup", true);

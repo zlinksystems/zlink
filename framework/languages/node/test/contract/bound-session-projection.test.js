@@ -25,7 +25,7 @@ test('bound Session projection follows mesh route changes with the same registry
     createLocationSpotRouteResolver: () => undefined,
     locationLifecycle: () => undefined,
     shutdownSignal: () => undefined,
-    primaryMeshNodeOrUndefined: () => ({ actorSessionBinding: () => binding }),
+    resolveMeshNode: () => ({ actorSessionBinding: () => binding }),
     boundSessionRoute: resolver.remoteBoundSessionTargetForSource.bind(resolver)
   });
   const project = factory.createActorManagerOptions().projectBoundSession;

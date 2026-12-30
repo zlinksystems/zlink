@@ -523,7 +523,7 @@ internal sealed partial class ZLinkEntrySpotActivation
     {
         if (!TryResolveActorLeft(actor.GetType(), out var descriptor) || descriptor is null)
             return;
-        var admission = QueueSerialized(
+        var admission = QueueLifecycle(
             (activation, ct) =>
                 migrated
                     ? activation._invoker.InvokeActorLifecycleAsync(
@@ -554,7 +554,7 @@ internal sealed partial class ZLinkEntrySpotActivation
     )
     {
         var actorState = _runtime.GetOrCreateActorState(actor.Context.ActorId);
-        await ExecuteAsync(
+        await ExecuteLifecycleAsync(
                 static async (activation, state, ct) =>
                 {
                     using var flow = ZLinkFlowContext.Enter(
@@ -603,7 +603,7 @@ internal sealed partial class ZLinkEntrySpotActivation
     )
     {
         var actorState = _runtime.GetOrCreateActorState(actor.Context.ActorId);
-        await ExecuteAsync(
+        await ExecuteLifecycleAsync(
                 static async (activation, state, ct) =>
                 {
                     using var flow = ZLinkFlowContext.Enter(

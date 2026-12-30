@@ -304,7 +304,11 @@ public sealed partial class SpotCloseConformanceTests
                         )
                 )
                 .Snapshot;
-            var ownerHost = host.Runtime.TryGetSpotNodeRuntime(original.NodeRid) is not null
+            var ownerHost = host.Runtime.TryGetSpotNodeRuntime(
+                SpotCloseHost.MeshName,
+                original.NodeRid
+            )
+                is not null
                 ? host
                 : peer ?? host;
             var closeCaller = remoteCaller
@@ -312,7 +316,9 @@ public sealed partial class SpotCloseConformanceTests
                     ? peer!
                     : host
                 : ownerHost;
-            var catalog = ownerHost.Runtime.GetSpotNodeRuntime(original.NodeRid).Catalog;
+            var catalog = ownerHost
+                .Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName, original.NodeRid)
+                .Catalog;
             var released = new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously
             );

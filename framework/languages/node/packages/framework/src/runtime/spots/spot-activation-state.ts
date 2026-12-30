@@ -94,6 +94,7 @@ export class ZLinkSpotActivation {
 
   private readonly joinedActors = new Map<string, ZLinkActor>();
   private readonly departedActorIds = new Set<string>();
+  private joiningActorId?: string;
   private readonly externalActorCount: () => number;
   private closeRequested = false;
   private closed = false;
@@ -381,6 +382,20 @@ export class ZLinkSpotActivation {
   commitActorDeparture(actorId: string): void {
     this.departedActorIds.add(actorId);
     this.joinedActors.delete(actorId);
+  }
+
+  async runJoinedActor<T>(actorId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.joiningActorId;
+    this.joiningActorId = actorId;
+    try {
+      return await operation();
+    } finally {
+      this.joiningActorId = previous;
+    }
+  }
+
+  isJoiningActor(actorId: string): boolean {
+    return this.joiningActorId === actorId;
   }
 
   canClose(reason = ZLinkSpotCloseReason.ExplicitClose): boolean {

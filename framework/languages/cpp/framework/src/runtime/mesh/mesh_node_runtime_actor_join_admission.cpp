@@ -197,7 +197,7 @@ admit_wire_actor_join (std::shared_ptr<spot_node_builder_state_t> spot_state,
         const auto actor_ref = ::zlink::framework::detail::actor_ref_access_t::make (
           node_rid_t::from_string (
             zlink::routing_id_t::from (request.actor.target_node_routing_id).to_string ()),
-          {}, request.actor.actor_id, request.actor.object_generation);
+          {}, request.actor.actor_id, request.actor.object_generation, spot.mesh_name ());
         const auto payload_message =
           payload ? zlink::message_t::from (payload->payload_bytes ()) : zlink::message_t{};
         const auto target_spot_id = spot_id_t (request.target_spot.spot_id);

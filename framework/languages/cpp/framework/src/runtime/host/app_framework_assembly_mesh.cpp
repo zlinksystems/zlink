@@ -140,11 +140,17 @@ void app_state_t::framework_assembly_t::register_spot_services (const mesh_assem
 {
     const auto &_state = _app_state;
     auto &mesh_node_registrations = mesh.mesh_node_registrations;
-    const auto &application_mesh_registration = mesh.application_mesh_registration;
     if (!mesh_node_registrations.empty ()
         && !_state->services.contains (std::type_index (typeid (spot_manager_t)))) {
+        auto default_spot_registration =
+          std::find_if (mesh_node_registrations.begin (), mesh_node_registrations.end (),
+                        [] (const auto &registration) {
+                            return registration->spot_state->snapshot.entry_spot_name.has_value ();
+                        });
+        if (default_spot_registration == mesh_node_registrations.end ())
+            default_spot_registration = mesh_node_registrations.begin ();
         _state->services.add_singleton<spot_manager_t> (std::make_unique<spot_manager_t> (
-          detail::spot_node_runtime_t ((*application_mesh_registration)->spot_state).manager ()));
+          detail::spot_node_runtime_t ((*default_spot_registration)->spot_state).manager ()));
     }
     if (!mesh_node_registrations.empty ()
         && !_state->services.contains (std::type_index (typeid (spot_publisher_client_t)))) {
@@ -166,7 +172,6 @@ void app_state_t::framework_assembly_t::start_mesh_assembly (
     const auto location_runtime = assembly.location_runtime;
     auto &mesh_node_registrations = assembly.mesh_node_registrations;
     if (!mesh_node_registrations.empty ()) {
-        bind_mesh_membership (assembly);
         // Copy, not move: configure_instance_spot later binds the Instance Spot
         // target selector through these registrations.
         auto mesh_service = std::make_unique<runtime::mesh_node_host_service_t> (
@@ -174,6 +179,7 @@ void app_state_t::framework_assembly_t::start_mesh_assembly (
           _state->handlers, options.dispatch_options (), _state->listener_statuses,
           _state->application_job_queue, _state->status_access);
         mesh_node_service = mesh_service.get ();
+        bind_mesh_membership (assembly, mesh_node_service);
         mesh_nodes = mesh_service->nodes ();
         _state->route_mesh_nodes = mesh_nodes;
         auto provider = _state->services.build_provider ();
@@ -218,8 +224,8 @@ void app_state_t::framework_assembly_t::start_mesh_assembly (
                   relocation_authority, {}, aggregate_relocation_authority, relocation_limits);
             }
             mesh_node->configure_bound_session_relocation_resolver (
-              [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state ()] (
-                const runtime::stateful::object_ref_t &source)
+              [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (),
+               mesh_name = mesh_node->mesh_name ()] (const runtime::stateful::object_ref_t &source)
                 -> task_t<std::optional<detail::bound_session_relocation_route_t>> {
                   auto actor_gateway_runtime = detail::actor_gateway_runtime_t (
                     detail::lock_runtime_owner (weak_actor_gateway_runtime));
@@ -227,9 +233,10 @@ void app_state_t::framework_assembly_t::start_mesh_assembly (
                       || source.object_generation == 0 || source.authority_owner_generation == 0)
                       co_return std::nullopt;
 
-                  const auto actor =
-                    detail::actor_ref_access_t::make (node_rid_t::from_string (source.node_id), {},
-                                                      source.key, source.object_generation);
+                  const auto actor = detail::actor_ref_access_t::make (
+                    node_rid_t::from_string (source.node_id), {}, source.key,
+                    source.object_generation,
+                    source.mesh_name.empty () ? mesh_name : source.mesh_name);
                   const auto route =
                     co_await actor_gateway_runtime.bound_session_route_async (actor);
                   if (!route || !route->session_rid)
@@ -259,21 +266,25 @@ void app_state_t::framework_assembly_t::start_mesh_assembly (
     }
 }
 
-void app_state_t::framework_assembly_t::bind_mesh_membership (const mesh_assembly_t &assembly)
+void app_state_t::framework_assembly_t::bind_mesh_membership (
+  const mesh_assembly_t &assembly, runtime::mesh_node_host_service_t *mesh_node_service)
 {
     auto &actor_gateway_runtime = assembly.actor_gateway_runtime;
-    const auto &application_mesh_registration = assembly.application_mesh_registration;
-    const auto node = std::weak_ptr<detail::spot_node_builder_state_t> (
-      (*application_mesh_registration)->spot_state);
-    actor_gateway_runtime.on_membership ([node] (const actor_ref_t &actor) {
-        const auto owner = node.lock ();
+    const auto weak_lookup =
+      mesh_node_service ? mesh_node_service->weak_lookup ()
+                        : std::weak_ptr<const runtime::mesh_node_host_service_t::mesh_lookup_t>{};
+    actor_gateway_runtime.on_membership ([weak_lookup] (const actor_ref_t &actor) {
+        const auto lookup = weak_lookup.lock ();
+        const auto owner = lookup ? lookup->find_spot_state (actor.mesh_name ()) : nullptr;
         return owner ? detail::spot_node_runtime_t (owner).actor_spot (actor) : std::nullopt;
     });
-    actor_gateway_runtime.bind_bound_session_cleanup_query ([node] (const actor_ref_t &actor) {
-        const auto owner = node.lock ();
-        return owner ? detail::spot_node_runtime_t (owner).bound_session_cleanup_failure (actor)
-                     : std::nullopt;
-    });
+    actor_gateway_runtime.bind_bound_session_cleanup_query (
+      [weak_lookup] (const actor_ref_t &actor) {
+          const auto lookup = weak_lookup.lock ();
+          const auto owner = lookup ? lookup->find_spot_state (actor.mesh_name ()) : nullptr;
+          return owner ? detail::spot_node_runtime_t (owner).bound_session_cleanup_failure (actor)
+                       : std::nullopt;
+      });
 }
 
 void app_state_t::framework_assembly_t::register_mesh_host_services (

@@ -102,7 +102,7 @@ bool check_bound_session_send_name (serializer_registry_t &serializers)
     detail::actor_gateway_runtime_t gateway;
     gateway.bind_serializers (serializers);
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("bound-owner"),
-                                                         "bound-actor", "bound-id", 1);
+                                                         "bound-actor", "bound-id", 1, {});
     if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"), {},
                                              zlink::routing_id_t::from ("session"), 11, 13, 17, 19))
         return false;
@@ -243,12 +243,13 @@ int main (int, char **)
     gateway.bind_serializers (serializers);
     auto actors = gateway.manager ();
     detail::session_actor_manager_access_t::attach (actors, encoded_stream);
-    auto actor = actors
-                   .bind (detail::actor_ref_access_t::make (
-                     node_rid_t::from_string ("encoded-owner"), "encoded-actor", "encoded-id", 1))
-                   .async ()
-                   .result ()
-                   .value ();
+    auto actor =
+      actors
+        .bind (detail::actor_ref_access_t::make (node_rid_t::from_string ("encoded-owner"),
+                                                 "encoded-actor", "encoded-id", 1, {}))
+        .async ()
+        .result ()
+        .value ();
     std::vector<std::string> relayed_payloads;
     gateway.on_relay (
       [&] (const actor_ref_t &, actor_context_t, const detail::stream_header_t &,

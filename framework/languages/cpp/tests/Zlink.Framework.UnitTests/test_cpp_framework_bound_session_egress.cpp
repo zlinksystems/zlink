@@ -225,7 +225,7 @@ int reliable_bound_session_push_waits_for_source_admission (
         state->serializers = &serializers;
         actor_gateway_runtime_t gateway (state);
         const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("local-node"),
-                                                     "player", "ordered-close", 7);
+                                                     "player", "ordered-close", 7, {});
         auto submitted = std::make_shared<std::promise<void>> ();
         auto started = submitted->get_future ();
         auto admission = std::make_shared<task_completion_source_t<void>> ();
@@ -308,7 +308,7 @@ int reliable_bound_session_push_retires_only_unclaimed_work ()
         actor_gateway_runtime_t gateway;
         gateway.bind_serializers (serializers);
         const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("actor-owner"),
-                                                     "player", "queued-push", 7);
+                                                     "player", "queued-push", 7, {});
         auto entered = std::make_shared<std::promise<void>> ();
         auto started = entered->get_future ();
         std::promise<void> release;
@@ -374,7 +374,7 @@ int relocation_reply_precedes_later_push ()
         actor_gateway_runtime_t gateway;
         gateway.bind_serializers (serializers);
         const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("actor-owner"),
-                                                     "player", "replay-actor", 7);
+                                                     "player", "replay-actor", 7, {});
         auto submitted = std::make_shared<std::atomic_bool> (false);
         if (!gateway.bind_session_sink (
               actor, [submitted] (std::string, stream_codec_t, const zlink::message_t &) {
@@ -461,7 +461,7 @@ int session_actor_relay_requests_complete_with_bound_push ()
         actor_gateway_runtime_t gateway;
         gateway.bind_serializers (serializers);
         const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("local-node"),
-                                                     "player", "relay-push-actor", 7);
+                                                     "player", "relay-push-actor", 7, {});
         auto push_calls = std::make_shared<std::atomic_uint> (0);
         if (!gateway.bind_session_sink (
               actor,
@@ -890,7 +890,7 @@ int client_observes_push_before_eof (bool ordered = true)
         state->serializers = &serializers;
         actor_gateway_runtime_t gateway (state);
         const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("wire-node"),
-                                                     "player", "wire-actor", 7);
+                                                     "player", "wire-actor", 7, {});
         auto entered = std::make_shared<std::promise<void>> ();
         auto started = entered->get_future ();
         auto release = std::make_shared<task_completion_source_t<void>> ();
@@ -1625,7 +1625,7 @@ int captured_delivery_owns_pending_sink ()
     using namespace zlink::framework::detail;
     actor_gateway_runtime_t gateway;
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("lifetime-node"),
-                                                 "player", "lifetime-actor", 7);
+                                                 "player", "lifetime-actor", 7, {});
     auto admitted = std::make_shared<task_completion_source_t<void>> ();
     auto alive = std::make_shared<std::atomic_bool> (true);
     auto resource = std::make_shared<sink_resource_t> (alive);

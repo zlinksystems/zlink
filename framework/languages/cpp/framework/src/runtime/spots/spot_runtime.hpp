@@ -1444,6 +1444,7 @@ class spot_node_runtime_t
                           std::stop_source &cleanup_cancellation,
                           const std::function<void ()> &force_shutdown = {});
     node_rid_t node_rid () const;
+    std::string mesh_name () const;
     std::optional<std::string> spot_name_for (spot_id_t spot_id) const;
     std::optional<spot_route_t> resolve_spot (spot_id_t spot_id) const;
     std::optional<spot_id_t> actor_spot (const actor_ref_t &actor_ref) const;

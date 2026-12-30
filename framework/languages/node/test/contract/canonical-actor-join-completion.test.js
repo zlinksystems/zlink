@@ -75,7 +75,11 @@ function fixture({
   );
   const activation = {
     spot: { onJoinedActor: joined },
-    serial: { execute: (operation) => operation() }
+    runJoinedActor: (_actorId, operation) => operation(),
+    serial: {
+      execute: (operation) => operation(),
+      executeLifecycleOperation: (operation) => operation()
+    }
   };
   const manager = {
     formalRemoteActorAdmissions: {

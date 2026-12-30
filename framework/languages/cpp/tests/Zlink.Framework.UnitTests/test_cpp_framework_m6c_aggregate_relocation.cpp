@@ -481,7 +481,7 @@ static void verify_aggregate_session_publication (test_context_t &test,
                                                        attached.binding_generation};
     const auto application_actor_ref = ::zlink::framework::detail::actor_ref_access_t::make (
       framework::node_rid_t::from_string (joined_actor.node_id), "production.aggregate.actor",
-      joined_actor.key, joined_actor.object_generation);
+      joined_actor.key, joined_actor.object_generation, {});
     detail::actor_gateway_runtime_t source_actor_gateway;
     auto source_actor_context = source_actor_gateway.actor_context (application_actor_ref);
     std::shared_ptr<void> application_actor;

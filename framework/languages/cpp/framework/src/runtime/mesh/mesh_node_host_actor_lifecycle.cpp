@@ -66,7 +66,8 @@ task_t<std::optional<actor_ref_t>> mesh_node_host_service_t::find_actor (actor_i
     co_return result_t<std::optional<actor_ref_t>>::success (
       ::zlink::framework::detail::actor_ref_access_t::make (
         snapshot->allocation.target.node_rid, snapshot->allocation.stable_type,
-        std::string (actor_id.value ()), snapshot->object_generation));
+        std::string (actor_id.value ()), snapshot->object_generation,
+        snapshot->allocation.target.mesh_name));
 }
 
 task_t<std::optional<spot_ref_t>> mesh_node_host_service_t::find_actor_spot (actor_id_t actor_id)
@@ -89,15 +90,15 @@ task_t<std::optional<spot_ref_t>> mesh_node_host_service_t::find_actor_spot (act
 }
 
 task_t<std::shared_ptr<detail::mesh_node_runtime_t>>
-mesh_node_host_service_t::find_local_actor_node_async (node_rid_t actor_node)
+mesh_node_host_service_t::find_local_actor_node_async (std::string_view mesh_name,
+                                                       node_rid_t actor_node)
 {
-    for (const auto &node : _nodes) {
-        if (!node)
-            continue;
-        const auto rid = co_await node->routing_id_async ();
-        if (rid && rid->to_string () == actor_node.value ())
-            co_return node;
-    }
+    const auto node = find_mesh_node (mesh_name);
+    if (!node)
+        co_return nullptr;
+    const auto rid = co_await node->routing_id_async ();
+    if (rid && rid->to_string () == actor_node.value ())
+        co_return node;
     co_return nullptr;
 }
 
@@ -198,7 +199,7 @@ task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
                                                "Actor creation or transfer is in progress");
         }
         const auto &target = snapshot->allocation.target;
-        const auto node = co_await find_local_actor_node_async (target.node_rid);
+        const auto node = co_await find_local_actor_node_async (target.mesh_name, target.node_rid);
         const auto local_actor = [&] {
             return detail::actor_ref_access_t::make (target.node_rid,
                                                      snapshot->allocation.stable_type,

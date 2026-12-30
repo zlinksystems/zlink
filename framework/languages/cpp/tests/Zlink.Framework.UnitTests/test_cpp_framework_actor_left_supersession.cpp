@@ -35,7 +35,7 @@ class ActorLeftSupersession : public ::testing::Test
     static constexpr std::uint64_t new_owner_generation = 6;
     const zlink::routing_id_t target_node = zlink::routing_id_t::from ("target");
     const actor_ref_t actor =
-      actor_ref_access_t::make (node_rid_t::from_string ("source"), "player", "actor", 1);
+      actor_ref_access_t::make (node_rid_t::from_string ("source"), "player", "actor", 1, {});
     const runtime::protocol::actor_route_fence_t prior_target{"actor", 1, target_node.to_bytes (),
                                                               1,       5, 1};
 
