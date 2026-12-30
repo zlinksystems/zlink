@@ -671,89 +671,8 @@ export class ZLinkUserSpotCreationCoordinator {
     const encodeReply = this.options.encodeRemoteReply;
     let materializing: Promise<ZLinkLocalSpotCreateResult> | undefined;
     let materializingSettled = false;
-    try {
-      signal?.throwIfAborted();
-      const callbackDecision = this.options.admission?.checkExecutionTerm(creationTerm);
-      if (callbackDecision === 'paused' || callbackDecision === 'lost') {
-        await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
-      }
-      signal?.throwIfAborted();
-      invokingApplication = true;
-      materializing = materialize(requestPayload, creating, signal ?? new AbortController().signal);
-      const observed = materializing.then(
-        (materialized) => {
-          materializingSettled = true;
-          return materialized;
-        },
-        (err) => {
-          materializingSettled = true;
-          throw err;
-        }
-      );
-      local = signal === undefined ? await observed : await awaitWithAbort(observed, signal);
-      invokingApplication = false;
-      signal?.throwIfAborted();
-      if (
-        local.state !== ZLinkSpotCreateState.Rejected &&
-        BigInt(Date.now()) >= record.deadlineUnixMs
-      ) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
-          'User Spot creation deadline elapsed before Ready commit.',
-          true
-        );
-      }
-    } catch (error) {
-      if (materializing !== undefined && !materializingSettled) {
-        // Detached settlement: wait for in-flight materialize and local publication disposal
-        // BEFORE aborting the Store reservation so a subsequent creation of the same ID never
-        // observes a leftover local object.
-        void materializing
-          .then(
-            async (materialized) => {
-              await abortPublicationSafely(materialized.publication);
-              await discard?.().catch(() => undefined);
-            },
-            async () => {
-              await discard?.().catch(() => undefined);
-            }
-          )
-          .then(async () => {
-            const settled = await settleTargetCreationWithKey({
-              store: this.options.store,
-              authorityKey,
-              initialAuthority: creating,
-              reservationId,
-              operation,
-              ownsLive,
-              leaseLost: leaseSignal.signal,
-              submit: (authority) =>
-                this.options.store.abort({
-                  key,
-                  reservationId,
-                  expectedStoreVersion: authority.storeVersion.value,
-                  target
-                }),
-              isApplied: (res) => res.kind !== 'stale'
-            })
-              .catch(() => undefined)
-              .finally(() => leaseSignal.dispose());
-            if (settled?.kind === 'applied' || settled?.kind === 'terminalFound') {
-              tracker?.finishReservation(reservationId);
-            }
-          });
-        if (signal?.aborted === true) throw signal.reason ?? error;
-        throw error;
-      }
-      const recordFailure =
-        invokingApplication && signal?.aborted !== true && !isCreationPreparationError(error);
-      // Local discard MUST complete before reservation abort so the next creation of the same ID
-      // never observes a leftover local object.
-      await abortPublicationSafely(local?.publication);
-      await discard?.().catch(() => undefined);
-      // Rule 3: failure before callback OR cancellation during callback ONLY aborts reservation;
-      // NEVER write terminal Failed.
-      const settled = await settleTargetCreationWithKey({
+    const abortReservation = (recordFailure: boolean) =>
+      settleTargetCreationWithKey({
         store: this.options.store,
         authorityKey,
         initialAuthority: creating,
@@ -790,6 +709,73 @@ export class ZLinkUserSpotCreationCoordinator {
               }),
         isApplied: (res) => (recordFailure ? res.kind === 'failed' : res.kind !== 'stale')
       }).finally(() => leaseSignal.dispose());
+    try {
+      signal?.throwIfAborted();
+      const callbackDecision = this.options.admission?.checkExecutionTerm(creationTerm);
+      if (callbackDecision === 'paused' || callbackDecision === 'lost') {
+        await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
+      }
+      signal?.throwIfAborted();
+      invokingApplication = true;
+      materializing = materialize(requestPayload, creating, signal ?? new AbortController().signal);
+      const observed = materializing.then(
+        (materialized) => {
+          local = materialized;
+          materializingSettled = true;
+          return materialized;
+        },
+        (err) => {
+          materializingSettled = true;
+          throw err;
+        }
+      );
+      local = signal === undefined ? await observed : await awaitWithAbort(observed, signal);
+      invokingApplication = false;
+      signal?.throwIfAborted();
+      if (
+        local.state !== ZLinkSpotCreateState.Rejected &&
+        BigInt(Date.now()) >= record.deadlineUnixMs
+      ) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
+          'User Spot creation deadline elapsed before Ready commit.',
+          true
+        );
+      }
+    } catch (error) {
+      if (materializing !== undefined && !materializingSettled) {
+        // Detached settlement: wait for in-flight materialize and local publication disposal
+        // BEFORE aborting the Store reservation so a subsequent creation of the same ID never
+        // observes a leftover local object.
+        void materializing
+          .then(
+            async (materialized) => {
+              local = materialized;
+              await abortPublicationSafely(materialized.publication);
+              await discard?.().catch(() => undefined);
+            },
+            async () => {
+              await discard?.().catch(() => undefined);
+            }
+          )
+          .then(async () => {
+            const settled = await abortReservation(false).catch(() => undefined);
+            if (settled?.kind === 'applied' || settled?.kind === 'terminalFound') {
+              tracker?.finishReservation(reservationId);
+            }
+          });
+        if (signal?.aborted === true) throw signal.reason ?? error;
+        throw error;
+      }
+      const recordFailure =
+        invokingApplication && signal?.aborted !== true && !isCreationPreparationError(error);
+      // Local discard MUST complete before reservation abort so the next creation of the same ID
+      // never observes a leftover local object.
+      await abortPublicationSafely(local?.publication);
+      await discard?.().catch(() => undefined);
+      // Rule 3: failure before callback OR cancellation during callback ONLY aborts reservation;
+      // NEVER write terminal Failed.
+      const settled = await abortReservation(recordFailure);
 
       if (settled.kind === 'leaseEnded') {
         throw new TargetOutcomeUnconfirmedError();

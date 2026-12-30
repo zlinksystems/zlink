@@ -770,6 +770,7 @@ export class ZLinkActorPlacementCoordinator {
       materializing = materialize(requestPayload, creating, signal);
       const observed = materializing.then(
         (materialized) => {
+          local = materialized;
           materializingSettled = true;
           return materialized;
         },

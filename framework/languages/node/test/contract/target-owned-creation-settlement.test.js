@@ -3115,3 +3115,285 @@ test('User Spot creation falls back to another candidate without reserving when 
   assert.equal(created.result.state, ZLinkSpotCreateState.Created);
   assert.equal(String(created.spot.nodeRid), targetBRid);
 });
+
+test('actor target creation cancelled while materialize is held waits for discard before store.abort', async () => {
+  const { repo: store, owner } = await createRepoFixture();
+  const events = [];
+  let resolveAbortSeen;
+  const abortSeen = new Promise((resolve) => {
+    resolveAbortSeen = resolve;
+  });
+  const origAbort = store.abort.bind(store);
+  store.abort = async (req) => {
+    events.push('store.abort');
+    const result = await origAbort(req);
+    resolveAbortSeen();
+    return result;
+  };
+  const coord = new ZLinkActorPlacementCoordinator({
+    store,
+    leaseTracker: { async isOwnerTokenLive() { return true; } },
+    sourceNode: () => ({ nodeRid: SOURCE_RID, nodeGeneration: SOURCE_GEN }),
+    target: async () => undefined,
+    remoteCreate: async () => {
+      throw new Error('unused');
+    },
+    targetHost: () =>
+      makeTargetHost(
+        { value: owner },
+        { value: ZLinkFrameworkRuntimeState.Serving },
+        { value: TARGET_GEN }
+      )
+  });
+
+  let releaseMaterialize;
+  let markMaterializeStarted;
+  const materializeStarted = new Promise((resolve) => {
+    markMaterializeStarted = resolve;
+  });
+  const controller = new AbortController();
+  const record = makeActorRecord('actor-cancel-held', 'Player', makeOp(81n, 1n), {
+    meshName: MESH
+  });
+  const pending = coord.handleRemoteCreate(
+    record,
+    Buffer.from('req'),
+    async () => {
+      markMaterializeStarted();
+      await new Promise((resolve) => {
+        releaseMaterialize = resolve;
+      });
+      return {
+        result: 'created',
+        actor: {
+          actorId: 'actor-cancel-held',
+          objectGeneration: 1n,
+          meshName: MESH,
+          nodeRid: TARGET_RID
+        },
+        discard: async () => {
+          events.push('local.discard');
+        }
+      };
+    },
+    controller.signal,
+    MESH
+  );
+
+  await materializeStarted;
+  controller.abort(new Error('caller cancelled'));
+  await assert.rejects(pending, /caller cancelled/);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(events, [], 'store.abort must not run while materialize is still held');
+
+  releaseMaterialize();
+  await abortSeen;
+  assert.deepEqual(events, ['local.discard', 'store.abort']);
+});
+
+test('actor target creation cancelled in the same turn materialize resolves still discards before store.abort', async () => {
+  const { repo: store, owner } = await createRepoFixture();
+  const events = [];
+  const origAbort = store.abort.bind(store);
+  store.abort = async (req) => {
+    events.push('store.abort');
+    return origAbort(req);
+  };
+  const coord = new ZLinkActorPlacementCoordinator({
+    store,
+    leaseTracker: { async isOwnerTokenLive() { return true; } },
+    sourceNode: () => ({ nodeRid: SOURCE_RID, nodeGeneration: SOURCE_GEN }),
+    target: async () => undefined,
+    remoteCreate: async () => {
+      throw new Error('unused');
+    },
+    targetHost: () =>
+      makeTargetHost(
+        { value: owner },
+        { value: ZLinkFrameworkRuntimeState.Serving },
+        { value: TARGET_GEN }
+      )
+  });
+
+  let markMaterializeStarted;
+  const materializeStarted = new Promise((resolve) => {
+    markMaterializeStarted = resolve;
+  });
+  const controller = new AbortController();
+  const record = makeActorRecord('actor-cancel-same-turn', 'Player', makeOp(82n, 1n), {
+    meshName: MESH
+  });
+  const pending = coord.handleRemoteCreate(
+    record,
+    Buffer.from('req'),
+    (_payload, _creating, sig) =>
+      new Promise((resolve) => {
+        // Register abort listener BEFORE awaitWithAbort attaches its listener so materialize
+        // resolves in the same abort turn before catch runs.
+        sig.addEventListener(
+          'abort',
+          () => {
+            resolve({
+              result: 'created',
+              actor: {
+                actorId: 'actor-cancel-same-turn',
+                objectGeneration: 1n,
+                meshName: MESH,
+                nodeRid: TARGET_RID
+              },
+              discard: async () => {
+                events.push('local.discard');
+              }
+            });
+          },
+          { once: true }
+        );
+        markMaterializeStarted();
+      }),
+    controller.signal,
+    MESH
+  );
+
+  await materializeStarted;
+  controller.abort(new Error('same-turn cancel'));
+  await assert.rejects(pending, /same-turn cancel/);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(events, ['local.discard', 'store.abort']);
+});
+
+test('user spot target creation cancelled while materialize is held waits for publication abort and discard before store.abort', async () => {
+  const { repo: store, owner } = await createRepoFixture();
+  const events = [];
+  let resolveAbortSeen;
+  const abortSeen = new Promise((resolve) => {
+    resolveAbortSeen = resolve;
+  });
+  const origAbort = store.abort.bind(store);
+  store.abort = async (req) => {
+    events.push('store.abort');
+    const result = await origAbort(req);
+    resolveAbortSeen();
+    return result;
+  };
+  const coord = new ZLinkUserSpotCreationCoordinator({
+    store,
+    leaseTracker: { async isOwnerTokenLive() { return true; } },
+    sourceNode: () => ({ nodeRid: SOURCE_RID, nodeGeneration: SOURCE_GEN }),
+    target: async () => undefined,
+    remoteCreate: async () => {
+      throw new Error('unused');
+    },
+    targetHost: () =>
+      makeTargetHost(
+        { value: owner },
+        { value: ZLinkFrameworkRuntimeState.Serving },
+        { value: TARGET_GEN }
+      )
+  });
+
+  let releaseMaterialize;
+  let markMaterializeStarted;
+  const materializeStarted = new Promise((resolve) => {
+    markMaterializeStarted = resolve;
+  });
+  const controller = new AbortController();
+  const record = makeSpotRecord('spot-cancel-held', 'Room', makeOp(83n, 1n));
+  const pending = coord.handleRemoteCreate(
+    record,
+    Buffer.from('req'),
+    async () => {
+      markMaterializeStarted();
+      await new Promise((resolve) => {
+        releaseMaterialize = resolve;
+      });
+      return {
+        state: ZLinkSpotCreateState.Created,
+        publication: {
+          commit: async () => {},
+          abort: async () => {
+            events.push('publication.abort');
+          }
+        }
+      };
+    },
+    async () => {
+      events.push('local.discard');
+    },
+    controller.signal
+  );
+
+  await materializeStarted;
+  controller.abort(new Error('spot caller cancelled'));
+  await assert.rejects(pending, /spot caller cancelled/);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(events, [], 'store.abort must not run while materialize is still held');
+
+  releaseMaterialize();
+  await abortSeen;
+  assert.deepEqual(events, ['publication.abort', 'local.discard', 'store.abort']);
+});
+
+test('user spot target creation cancelled in the same turn materialize resolves still aborts publication and discards before store.abort', async () => {
+  const { repo: store, owner } = await createRepoFixture();
+  const events = [];
+  const origAbort = store.abort.bind(store);
+  store.abort = async (req) => {
+    events.push('store.abort');
+    return origAbort(req);
+  };
+  const coord = new ZLinkUserSpotCreationCoordinator({
+    store,
+    leaseTracker: { async isOwnerTokenLive() { return true; } },
+    sourceNode: () => ({ nodeRid: SOURCE_RID, nodeGeneration: SOURCE_GEN }),
+    target: async () => undefined,
+    remoteCreate: async () => {
+      throw new Error('unused');
+    },
+    targetHost: () =>
+      makeTargetHost(
+        { value: owner },
+        { value: ZLinkFrameworkRuntimeState.Serving },
+        { value: TARGET_GEN }
+      )
+  });
+
+  let markMaterializeStarted;
+  const materializeStarted = new Promise((resolve) => {
+    markMaterializeStarted = resolve;
+  });
+  const controller = new AbortController();
+  const record = makeSpotRecord('spot-cancel-same-turn', 'Room', makeOp(84n, 1n));
+  const pending = coord.handleRemoteCreate(
+    record,
+    Buffer.from('req'),
+    (_payload, _creating, sig) =>
+      new Promise((resolve) => {
+        sig.addEventListener(
+          'abort',
+          () => {
+            resolve({
+              state: ZLinkSpotCreateState.Created,
+              publication: {
+                commit: async () => {},
+                abort: async () => {
+                  events.push('publication.abort');
+                }
+              }
+            });
+          },
+          { once: true }
+        );
+        markMaterializeStarted();
+      }),
+    async () => {
+      events.push('local.discard');
+    },
+    controller.signal
+  );
+
+  await materializeStarted;
+  controller.abort(new Error('spot same-turn cancel'));
+  await assert.rejects(pending, /spot same-turn cancel/);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(events, ['publication.abort', 'local.discard', 'store.abort']);
+});
