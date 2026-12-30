@@ -418,7 +418,10 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
       }
     },
     spotManager: () => ({
-      executeActorTurn: (_mesh, _spotId, _actorId, operation) => operation()
+      executeActorTurn: (_mesh, _spotId, _actorId, operation) => operation(),
+      remoteActorAdmissions: {
+        discardUnclaimedAccepted() {}
+      }
     }),
     liveDescriptors: async () => [target],
     locationStore: () => ({
