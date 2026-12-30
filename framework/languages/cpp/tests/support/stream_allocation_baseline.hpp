@@ -256,8 +256,8 @@ class stream_allocation_test_access_t
                 if (found->second.source_session_rid
                     && found->second.source_binding_generation != 0) {
                     relay_source = detail::bound_session_relay_source_t{
-                      *found->second.source_session_rid,
-                      found->second.source_binding_generation, relay_sequence};
+                      *found->second.source_session_rid, found->second.source_binding_generation,
+                      relay_sequence};
                 }
                 auto metadata = header.metadata ().values ();
                 metadata.insert_or_assign (std::string (detail::bound_session_relay_binding_key),
@@ -420,8 +420,8 @@ class stream_allocation_test_access_t
                 if (found->second.source_session_rid
                     && found->second.source_binding_generation != 0) {
                     relay_source = detail::bound_session_relay_source_t{
-                      *found->second.source_session_rid,
-                      found->second.source_binding_generation, relay_sequence};
+                      *found->second.source_session_rid, found->second.source_binding_generation,
+                      relay_sequence};
                 }
                 auto metadata = header.metadata ().values ();
                 metadata.insert_or_assign (std::string (detail::bound_session_relay_binding_key),
