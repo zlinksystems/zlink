@@ -1268,22 +1268,26 @@ export class DefaultZLinkSpotManager {
   ): Promise<ZLinkLocalSpotCreateResult> {
     requireMeshName(meshName);
     const args = normalizeSpotCreateArgs(requestOrSignal, signal);
-    try {
-      throwIfAborted(args.signal);
-      if (authority === undefined) {
-        this.options.admission?.requireSpotCreate('SPOT create', meshName);
-      } else {
-        this.options.admission?.requireRequest('SPOT create', meshName);
+    const checkSpotCreateAdmission = () => {
+      try {
+        throwIfAborted(args.signal);
+        if (authority === undefined) {
+          this.options.admission?.requireSpotCreate('SPOT create', meshName);
+        } else {
+          this.options.admission?.requireRequest('SPOT create', meshName);
+        }
+      } catch (error) {
+        if (authority === undefined) throw error;
+        throw creationPreparationError(error);
       }
-    } catch (error) {
-      if (authority === undefined) throw error;
-      throw creationPreparationError(error);
-    }
+    };
+    checkSpotCreateAdmission();
     const spotAuthorityKey = encodeAuthorityKey('user_spot', String(spotId));
     const discardLifecycle = this.localDiscardLifecycle();
     const pendingDiscard = discardLifecycle?.awaitLocalDiscard?.(spotAuthorityKey, args.signal);
     if (pendingDiscard !== undefined) {
       await pendingDiscard;
+      checkSpotCreateAdmission();
     }
     const createdInTerm = this.options.admission?.captureExecutionTerm();
     const operation = this.activations.getOrBegin(meshName, spotType, spotId, async () => {
@@ -1314,7 +1318,14 @@ export class DefaultZLinkSpotManager {
       }
     });
     if (operation.owner) {
-      const unsubscribeLeaseEnded = discardLifecycle?.onOwnerLeaseEnded?.(() => {
+      let unsubscribeLeaseEnded: (() => void) | undefined;
+      const releaseLeaseListener = () => {
+        const unsubscribe = unsubscribeLeaseEnded;
+        unsubscribeLeaseEnded = undefined;
+        unsubscribe?.();
+      };
+      unsubscribeLeaseEnded = discardLifecycle?.onOwnerLeaseEnded?.(() => {
+        releaseLeaseListener();
         const finishDiscard = discardLifecycle.beginLocalDiscard?.(spotAuthorityKey);
         try {
           this.activations.detachDiscardedPending(meshName, spotId, operation.ready);
@@ -1323,8 +1334,8 @@ export class DefaultZLinkSpotManager {
         }
       });
       void operation.ready.then(
-        () => unsubscribeLeaseEnded?.(),
-        () => unsubscribeLeaseEnded?.()
+        () => releaseLeaseListener(),
+        () => releaseLeaseListener()
       );
     }
     return await awaitWithAbort(operation.ready, args.signal);

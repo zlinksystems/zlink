@@ -1367,7 +1367,9 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
             .ConfigureAwait(false);
     }
 
-    private void ScheduleDiscardOnTermChange(long term) =>
+    private void ScheduleDiscardOnTermChange(long term)
+    {
+        NotifyOwnerLeaseLost();
         _ = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
             _lane
                 .RunAsync(() =>
@@ -1377,6 +1379,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
                 })
                 .AsTask()
         );
+    }
 
     private void ScheduleResumeExecutions() =>
         _ = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>

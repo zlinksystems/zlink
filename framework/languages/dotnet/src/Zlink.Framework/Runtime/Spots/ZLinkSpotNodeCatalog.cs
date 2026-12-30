@@ -75,7 +75,7 @@ internal sealed class ZLinkSpotNodeCatalog(
     );
 
     private readonly Dictionary<ZLinkSpotId, string> _instanceSpotTypes = [];
-    private readonly Dictionary<ZLinkSpotId, Type> _preparedSpotTypes = [];
+    private readonly Dictionary<ZLinkSpotId, ZLinkSpotActivation> _preparedSpots = [];
     private readonly Dictionary<Type, int> _generatedSpotCreations = [];
     private readonly Dictionary<ZLinkSpotId, PendingSpotCreation> _pending = [];
     private readonly Dictionary<ZLinkSpotId, ZLinkSpotActivation> _spots = [];
@@ -92,7 +92,7 @@ internal sealed class ZLinkSpotNodeCatalog(
         AwaitStateLane(
             _lane.RunAsync(() =>
                 _pending
-                    .Keys.Concat(_preparedSpotTypes.Keys)
+                    .Keys.Concat(_preparedSpots.Keys)
                     .Any(id => keys.Contains(ZLinkAuthorityKeyCodec.EncodeSpot(id.Value)))
                 || _closes.Keys.Any(pair =>
                     keys.Contains(ZLinkAuthorityKeyCodec.EncodeSpot(pair.SpotId))
@@ -139,8 +139,8 @@ internal sealed class ZLinkSpotNodeCatalog(
                 var activating = _pending.Values.Count(pending =>
                     IsStableTypeLocked(pending.SpotType, stableType)
                 );
-                activating += _preparedSpotTypes.Values.Count(spotType =>
-                    IsStableTypeLocked(spotType, stableType)
+                activating += _preparedSpots.Values.Count(prepared =>
+                    IsStableTypeLocked(prepared.Spot.GetType(), stableType)
                 );
                 activating += _generatedSpotCreations
                     .Where(entry => IsStableTypeLocked(entry.Key, stableType))
@@ -1190,27 +1190,47 @@ internal sealed class ZLinkSpotNodeCatalog(
             return existingPrepared;
 
         IZLinkBackendSpot? unclaimedSpot = null;
+        IZLinkBackendSpot? createdNativeSpot = null;
         ZLinkSpotActivation? activation = null;
-        using var cancelPendingRegistration = cancellationToken.Register(() =>
+        var ownsPreparedRegistration = false;
+        var pendingDetached = 0;
+        IDisposable? leaseLostRegistration = null;
+        void DetachPending()
         {
+            if (Interlocked.Exchange(ref pendingDetached, 1) != 0)
+                return;
+            Interlocked.Exchange(ref leaseLostRegistration, null)?.Dispose();
             var discardSlot = lifecycle?.BeginLocalDiscard(authorityKey);
-            _ = _lane
-                .RunAsync(() =>
+            _ = Task.Run(async () =>
+            {
+                try
                 {
-                    if (
-                        _pending.TryGetValue(requestedSpotId, out var currentPending)
-                        && ReferenceEquals(currentPending, pending)
-                    )
-                        _pending.Remove(requestedSpotId);
-                })
-                .AsTask()
-                .ContinueWith(
-                    _ => discardSlot?.Dispose(),
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default
-                );
-        });
+                    await _lane
+                        .RunAsync(() =>
+                        {
+                            if (
+                                _pending.TryGetValue(requestedSpotId, out var currentPending)
+                                && ReferenceEquals(currentPending, pending)
+                            )
+                                _pending.Remove(requestedSpotId);
+                        })
+                        .ConfigureAwait(false);
+                    var nativeToDispose = Interlocked.Exchange(ref createdNativeSpot, null);
+                    if (nativeToDispose is not null)
+                        await nativeToDispose.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Best-effort local detach before releasing the discard slot.
+                }
+                finally
+                {
+                    discardSlot?.Dispose();
+                }
+            });
+        }
+        leaseLostRegistration = lifecycle?.OnOwnerLeaseLost(DetachPending);
+        using var cancelPendingRegistration = cancellationToken.Register(DetachPending);
         try
         {
             unclaimedSpot = node.GetOrCreateReservedSpot(
@@ -1224,6 +1244,19 @@ internal sealed class ZLinkSpotNodeCatalog(
                     ZLinkFrameworkErrorKind.Unavailable,
                     $"SPOT '{requestedSpotId}' is already materialized."
                 );
+            Volatile.Write(ref createdNativeSpot, unclaimedSpot);
+            if (Volatile.Read(ref pendingDetached) != 0)
+            {
+                var nativeToDispose = Interlocked.Exchange(ref createdNativeSpot, null);
+                unclaimedSpot = null;
+                if (nativeToDispose is not null)
+                    await nativeToDispose.DisposeAsync().ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"SPOT '{requestedSpotId}' creation was discarded before preparation completed."
+                );
+            }
             // The activation factory owns the native Spot once preparation starts.
             var nativeSpot = unclaimedSpot;
             unclaimedSpot = null;
@@ -1256,23 +1289,36 @@ internal sealed class ZLinkSpotNodeCatalog(
                     .ConfigureAwait(false);
                 response = null;
             }
-            await _lane
+            var stillOwned = await _lane
                 .RunAsync(() =>
                 {
                     if (
-                        _pending.TryGetValue(requestedSpotId, out var currentPending)
-                        && ReferenceEquals(currentPending, pending)
+                        !_pending.TryGetValue(requestedSpotId, out var currentPending)
+                        || !ReferenceEquals(currentPending, pending)
                     )
-                        _pending.Remove(requestedSpotId);
-                    _preparedSpotTypes.Add(requestedSpotId, activation!.Spot.GetType());
+                        return false;
+                    _pending.Remove(requestedSpotId);
+                    _preparedSpots.Add(requestedSpotId, activation!);
+                    return true;
                 })
                 .ConfigureAwait(false);
+            if (!stillOwned)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"SPOT '{requestedSpotId}' creation was discarded before preparation completed."
+                );
+            }
+            ownsPreparedRegistration = true;
+            Interlocked.Exchange(ref leaseLostRegistration, null)?.Dispose();
             await EndCreationAsync().ConfigureAwait(false);
             // The admission stays with the prepared Spot until publication or discard.
             return new PreparedReservedSpot(activation, false, response, Admission: admission);
         }
         catch
         {
+            Interlocked.Exchange(ref leaseLostRegistration, null)?.Dispose();
             await _lane
                 .RunAsync(() =>
                 {
@@ -1281,7 +1327,13 @@ internal sealed class ZLinkSpotNodeCatalog(
                         && ReferenceEquals(currentPending, pending)
                     )
                         _pending.Remove(requestedSpotId);
-                    _preparedSpotTypes.Remove(requestedSpotId);
+                    if (
+                        ownsPreparedRegistration
+                        && activation is not null
+                        && _preparedSpots.TryGetValue(requestedSpotId, out var currentPrepared)
+                        && ReferenceEquals(currentPrepared, activation)
+                    )
+                        _preparedSpots.Remove(requestedSpotId);
                 })
                 .ConfigureAwait(false);
             if (activation is not null)
@@ -1312,6 +1364,11 @@ internal sealed class ZLinkSpotNodeCatalog(
                 $"Instance Spot type '{stableType}' is not registered."
             );
 
+        var authorityKey = ZLinkAuthorityKeyCodec.EncodeSpot(requestedSpotId);
+        if (lifecycle is not null)
+            await lifecycle
+                .AwaitLocalDiscardAsync(authorityKey, cancellationToken)
+                .ConfigureAwait(false);
         var pending = new PendingSpotCreation(factory.SpotType);
         ZLinkActivationConcurrencyAdmission.Lease? admission = null;
         var existingPrepared = await _lane
@@ -1346,7 +1403,47 @@ internal sealed class ZLinkSpotNodeCatalog(
             return existingPrepared;
 
         IZLinkBackendSpot? nativeSpot = null;
+        IZLinkBackendSpot? createdNativeSpot = null;
         ZLinkSpotActivation? activation = null;
+        var ownsPreparedRegistration = false;
+        var pendingDetached = 0;
+        IDisposable? leaseLostRegistration = null;
+        void DetachPending()
+        {
+            if (Interlocked.Exchange(ref pendingDetached, 1) != 0)
+                return;
+            Interlocked.Exchange(ref leaseLostRegistration, null)?.Dispose();
+            var discardSlot = lifecycle?.BeginLocalDiscard(authorityKey);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await _lane
+                        .RunAsync(() =>
+                        {
+                            if (
+                                _pending.TryGetValue(requestedSpotId, out var currentPending)
+                                && ReferenceEquals(currentPending, pending)
+                            )
+                                _pending.Remove(requestedSpotId);
+                        })
+                        .ConfigureAwait(false);
+                    var nativeToDispose = Interlocked.Exchange(ref createdNativeSpot, null);
+                    if (nativeToDispose is not null)
+                        await nativeToDispose.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Best-effort local detach before releasing the discard slot.
+                }
+                finally
+                {
+                    discardSlot?.Dispose();
+                }
+            });
+        }
+        leaseLostRegistration = lifecycle?.OnOwnerLeaseLost(DetachPending);
+        using var cancelPendingRegistration = cancellationToken.Register(DetachPending);
         try
         {
             nativeSpot = node.GetOrCreateReservedSpot(
@@ -1360,6 +1457,19 @@ internal sealed class ZLinkSpotNodeCatalog(
                     ZLinkFrameworkErrorKind.Unavailable,
                     $"Instance Spot '{requestedSpotId}' is already materialized."
                 );
+            Volatile.Write(ref createdNativeSpot, nativeSpot);
+            if (Volatile.Read(ref pendingDetached) != 0)
+            {
+                var nativeToDispose = Interlocked.Exchange(ref createdNativeSpot, null);
+                nativeSpot = null;
+                if (nativeToDispose is not null)
+                    await nativeToDispose.DisposeAsync().ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"Instance Spot '{requestedSpotId}' creation was discarded before preparation completed."
+                );
+            }
             activation = await _activationFactory
                 .CreateInstanceAsync(
                     factory.SpotType,
@@ -1371,24 +1481,51 @@ internal sealed class ZLinkSpotNodeCatalog(
                     relocationTarget
                 )
                 .ConfigureAwait(false);
-            await _lane
+            var stillOwned = await _lane
                 .RunAsync(() =>
                 {
+                    if (
+                        !_pending.TryGetValue(requestedSpotId, out var currentPending)
+                        || !ReferenceEquals(currentPending, pending)
+                    )
+                        return false;
                     _pending.Remove(requestedSpotId);
-                    _preparedSpotTypes.Add(requestedSpotId, activation!.Spot.GetType());
+                    _preparedSpots.Add(requestedSpotId, activation!);
+                    return true;
                 })
                 .ConfigureAwait(false);
+            if (!stillOwned)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"Instance Spot '{requestedSpotId}' creation was discarded before preparation completed."
+                );
+            }
+            ownsPreparedRegistration = true;
+            Interlocked.Exchange(ref leaseLostRegistration, null)?.Dispose();
             await EndCreationAsync().ConfigureAwait(false);
             // The admission stays with the prepared Spot until publication or discard.
             return new PreparedReservedSpot(activation, false, null, stableType, admission);
         }
         catch
         {
+            Interlocked.Exchange(ref leaseLostRegistration, null)?.Dispose();
             await _lane
                 .RunAsync(() =>
                 {
-                    _pending.Remove(requestedSpotId);
-                    _preparedSpotTypes.Remove(requestedSpotId);
+                    if (
+                        _pending.TryGetValue(requestedSpotId, out var currentPending)
+                        && ReferenceEquals(currentPending, pending)
+                    )
+                        _pending.Remove(requestedSpotId);
+                    if (
+                        ownsPreparedRegistration
+                        && activation is not null
+                        && _preparedSpots.TryGetValue(requestedSpotId, out var currentPrepared)
+                        && ReferenceEquals(currentPrepared, activation)
+                    )
+                        _preparedSpots.Remove(requestedSpotId);
                 })
                 .ConfigureAwait(false);
             if (activation is not null)
@@ -1459,7 +1596,11 @@ internal sealed class ZLinkSpotNodeCatalog(
                 await _lane
                     .RunAsync(() =>
                     {
-                        _preparedSpotTypes.Remove(activation.SpotId);
+                        if (
+                            _preparedSpots.TryGetValue(activation.SpotId, out var currentPrepared)
+                            && ReferenceEquals(currentPrepared, activation)
+                        )
+                            _preparedSpots.Remove(activation.SpotId);
                         if (_closed)
                             return false;
                         if (_spots.ContainsKey(activation.SpotId))
@@ -1610,7 +1751,11 @@ internal sealed class ZLinkSpotNodeCatalog(
                         ZLinkFrameworkErrorKind.Unavailable,
                         $"SPOT '{prepared.Activation.SpotId}' became visible before relocation publication."
                     );
-                _preparedSpotTypes.Remove(prepared.Activation.SpotId);
+                if (
+                    _preparedSpots.TryGetValue(prepared.Activation.SpotId, out var currentPrepared)
+                    && ReferenceEquals(currentPrepared, prepared.Activation)
+                )
+                    _preparedSpots.Remove(prepared.Activation.SpotId);
                 PublishActivationLocked(prepared.Activation);
                 if (prepared.InstanceStableType is not null)
                     _instanceSpotTypes.Add(
@@ -1738,7 +1883,16 @@ internal sealed class ZLinkSpotNodeCatalog(
         try
         {
             await _lane
-                .RunAsync(() => _preparedSpotTypes.Remove(prepared.Activation.SpotId))
+                .RunAsync(() =>
+                {
+                    if (
+                        _preparedSpots.TryGetValue(
+                            prepared.Activation.SpotId,
+                            out var currentPrepared
+                        ) && ReferenceEquals(currentPrepared, prepared.Activation)
+                    )
+                        _preparedSpots.Remove(prepared.Activation.SpotId);
+                })
                 .ConfigureAwait(false);
             await prepared.Activation.DisposeAsync().ConfigureAwait(false);
         }
@@ -3135,7 +3289,7 @@ internal sealed class ZLinkSpotNodeCatalog(
         var total = checked(
             _spots.Count
             + _pending.Count
-            + _preparedSpotTypes.Count
+            + _preparedSpots.Count
             + _generatedSpotCreations.Values.Sum()
         );
         if (registration.SpotLimit > 0 && total >= registration.SpotLimit)
@@ -3165,10 +3319,10 @@ internal sealed class ZLinkSpotNodeCatalog(
             )
                 typeTotal++;
         }
-        foreach (var prepared in _preparedSpotTypes.Values)
+        foreach (var prepared in _preparedSpots.Values)
         {
             if (
-                TryGetStableTypeLimit(prepared, out var currentType, out _)
+                TryGetStableTypeLimit(prepared.Spot.GetType(), out var currentType, out _)
                 && StringComparer.Ordinal.Equals(currentType, stableType)
             )
                 typeTotal++;

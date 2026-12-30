@@ -42,6 +42,52 @@ internal sealed partial class ZLinkLocationRuntime
     private readonly Dictionary<string, List<TaskCompletionSource>> _localDiscards = new(
         StringComparer.Ordinal
     );
+    private readonly HashSet<Action> _ownerLeaseLostListeners = [];
+
+    internal IDisposable OnOwnerLeaseLost(Action callback)
+    {
+        lock (_localDiscardLock)
+            _ownerLeaseLostListeners.Add(callback);
+        return new OwnerLeaseLostSubscription(this, callback);
+    }
+
+    private void NotifyOwnerLeaseLost()
+    {
+        Action[] listeners;
+        lock (_localDiscardLock)
+        {
+            if (_ownerLeaseLostListeners.Count == 0)
+                return;
+            listeners = [.. _ownerLeaseLostListeners];
+            _ownerLeaseLostListeners.Clear();
+        }
+        foreach (var listener in listeners)
+        {
+            try
+            {
+                listener();
+            }
+            catch (Exception error)
+            {
+                DiscardExecutionFailed?.Invoke(error);
+            }
+        }
+    }
+
+    private sealed class OwnerLeaseLostSubscription(ZLinkLocationRuntime runtime, Action callback)
+        : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+            lock (runtime._localDiscardLock)
+                runtime._ownerLeaseLostListeners.Remove(callback);
+        }
+    }
+
     private volatile IsolationState? _isolatedAuthorities;
     internal Func<IReadOnlySet<ZLinkAuthorityKey>, bool>? HasPendingIsolatedCreation { get; set; }
 

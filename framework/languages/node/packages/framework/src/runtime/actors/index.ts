@@ -999,7 +999,14 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         }
       });
       if (operation.created) {
-        const unsubscribeLeaseEnded = discardLifecycle?.onOwnerLeaseEnded?.(() => {
+        let unsubscribeLeaseEnded: (() => void) | undefined;
+        const releaseLeaseListener = () => {
+          const unsubscribe = unsubscribeLeaseEnded;
+          unsubscribeLeaseEnded = undefined;
+          unsubscribe?.();
+        };
+        unsubscribeLeaseEnded = discardLifecycle?.onOwnerLeaseEnded?.(() => {
+          releaseLeaseListener();
           const finishDiscard = discardLifecycle.beginLocalDiscard?.(actorAuthorityKey);
           try {
             if (state.detachDiscardedCreation(operation.task)) {
@@ -1015,13 +1022,13 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         });
         void operation.task.then(
           (result) => {
-            unsubscribeLeaseEnded?.();
+            releaseLeaseListener();
             if (result.status !== 'created') {
               this.discardFailedState(actorId, state, operation.task);
             }
           },
           () => {
-            unsubscribeLeaseEnded?.();
+            releaseLeaseListener();
             this.discardFailedState(actorId, state, operation.task);
           }
         );
