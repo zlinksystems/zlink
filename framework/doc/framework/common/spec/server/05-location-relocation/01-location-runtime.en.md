@@ -876,15 +876,25 @@ Store outage alone does not change the state.
 every new callback.
 
 - Unstarted work already accepted into the local queue, and timer ticks already in the queue, are held.
-  When the gate opens again they run once and are not recreated or resent.
+  When the gate opens again they run once, except the work that the rules below say does not run, and are not recreated or resent.
 - An operation that arrives while closed is not accepted into the queue and ends with `ShuttingDown`.
   While closed, if this host starts to find a target whose location is unknown or to create an object, that
   also ends with `ShuttingDown`. `Unavailable` in the table above is the result while open.
 - A timer tick not yet queued is not queued. It is kept and delivered after the gate opens again, under
   the [Spot timer](../03-spot-actor/10-spot-timer.en.md) rules.
-- Holding does not extend an operation's deadline or delay its cancellation. If the deadline passes or the
-  operation is cancelled while held, it ends once with that result and does not run when the gate
-  opens again.
+- **Holding does not extend an operation's deadline or delay its cancellation.** The caller ends at its own deadline or
+  cancellation without waiting for the gate. When the gate opens again, this host decides for each held piece of work whether to run it.
+  Work whose deadline has already passed, or which is known to be cancelled, does not run and its permit is returned. It does not matter
+  whether the deadline passed before or while the gate was closed. The caller may have requested the same work again after it ended, so
+  running a request held for a long time easily runs it twice.
+  - A Spot or Actor request sent by another host is judged by `ChannelHeader.deadline`. The source writes the time at which the timeout
+    actually applied to that request ends, and the target reads it on receipt. The format and the reading rules of
+    [Spot address messaging §5](../03-spot-actor/06-spot-address-messaging.en.md#5-direct-call-to-an-existing-owner-and-the-completion-boundary) apply to both kinds of request. If the
+    value is absent, unreadable, or already past on receipt, the request has no deadline and therefore runs.
+  - A cancellation that was not delivered is unknown to this host and is not used.
+  - One-way sends and timer ticks have no deadline and run under the rules above.
+  - A request whose deadline passes after the gate opens runs in its existing order under
+    [Submit and completion §9](../01-execution/01-submit-and-completion.en.md#9-request-completion--the-completion-race-and-timeout-budget).
 - Processing and cleanup of results from work that already started can proceed within a separate
   deadline. No new Store change is made with owner eligibility that has become invalid.
 
@@ -2649,6 +2659,13 @@ store record golden fixture. Each item maps to one test.
   time, and raises it if it is larger than the current value.
 - When a renewal of the same token succeeds, execution continues without reading object authorities one by one.
   When every reason for closing is gone, held work runs once.
+- When the deadline of a request already accepted into the queue passes before the gate closes or while it is temporarily closed, its
+  handler never runs after the gate opens again and the permit it held is returned. The caller ends at its own deadline before the gate
+  opens. Requests with time left, one-way sends and timer ticks of the same Spot or Actor each run once in the order they entered the queue.
+  This holds for requests sent by the same host and for Spot and Actor requests sent by another host.
+- A request that another host sent with a timeout longer than the default request timeout runs once if its own deadline has time left, even
+  when the gate opens after the default timeout. A request whose deadline value is absent or already past on receipt also runs once.
+- A request whose deadline passes after the gate opens, while it waits for an earlier handler to finish, runs once in its existing order.
 - When a host resumes from a pause, one contact keeps its connection, the host is not paused again by the measure of rule 4 during the
   confirmation, and no other reason for closing exists, held
   work runs once at the earlier of two times, and has run 0 times before then. The first time is when the renewal has

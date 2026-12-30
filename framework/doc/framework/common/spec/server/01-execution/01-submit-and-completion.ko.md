@@ -407,7 +407,8 @@ job permit·capacity 대기)과 stale route 무효화를 끝낸다. Caller가 �
 Target queue가 이미 수락했지만 handler가 아직 시작하지 않은 request는 caller의 취소·deadline과 관계없이
 기존 FIFO 위치에서 실행한다. 보관하면서 permit을 반환했던 request는 실행 가능해질 때 기다리지 않고
 다시 얻는다([Application job queue §3](04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)). 원격 handler의 업무를
-되돌리지 않는 규칙과 같다.
+되돌리지 않는 규칙과 같다. Host가 실행권을 확인하느라 보류한 request만 예외다. 다시 열릴 때 deadline이 이미 지났으면
+[Location runtime §5](../05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)에 따라 실행하지 않는다.
 
 ## 10. Operation identity와 완료 자리 (구현)
 
