@@ -3794,34 +3794,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
                 actorJoinProfile.relayAccepted === true &&
                 actorJoinProfile.sourcePreservedNotified !== true
               ) {
-                actorJoinProfile.sourcePreservedNotified = true;
-                if (failure !== undefined) {
-                  this.diagnostic(
-                    'info',
-                    '[zlink.runtime.relocation.source_join_preserved_after_failure]',
-                    {
-                      detail: { actorId: actorJoinProfile.state.actorId },
-                      error: failure.error
-                    }
-                  );
-                }
-                try {
-                  await actorJoinProfile.actor.onJoinCompleted?.({
-                    status: 'failed',
-                    operationId: actorJoinProfile.operationId,
-                    kind: ZLinkFrameworkErrorKind.DeadlineExceeded
-                  });
-                } catch (callbackError) {
-                  this.diagnostic(
-                    'warn',
-                    '[zlink.runtime.relocation.source_join_completion_failed]',
-                    {
-                      detail: { actorId: actorJoinProfile.state.actorId },
-                      error: callbackError
-                    }
-                  );
-                }
-                actorJoinProfile.releaseClaim?.();
+                await notifySourcePreservedActorJoinFailure(
+                  actorJoinProfile,
+                  failure,
+                  (level, message, details) => this.diagnostic(level, message, details)
+                );
               }
               // Source restoration is authorized: captured queue, timers and held records
               // return in their accepted order, and source dispatch reopens.
@@ -10176,4 +10153,42 @@ function relocationReplyIdentity(
       nodeGeneration: source.nodeGeneration.toString()
     }
   };
+}
+
+async function notifySourcePreservedActorJoinFailure(
+  actorJoinProfile: Pick<
+    SourceActorJoinProfile,
+    'actor' | 'state' | 'operationId' | 'releaseClaim' | 'sourcePreservedNotified'
+  >,
+  failure: { readonly error: unknown } | undefined,
+  diagnostic: (
+    level: 'info' | 'warn',
+    message: string,
+    details: { readonly detail: { readonly actorId: string }; readonly error: unknown }
+  ) => void
+): Promise<void> {
+  actorJoinProfile.sourcePreservedNotified = true;
+  try {
+    if (!actorJoinProfile.state.canDeliverJoinCompletion(actorJoinProfile.actor)) return;
+    if (failure !== undefined) {
+      diagnostic('info', '[zlink.runtime.relocation.source_join_preserved_after_failure]', {
+        detail: { actorId: actorJoinProfile.state.actorId },
+        error: failure.error
+      });
+    }
+    try {
+      await actorJoinProfile.actor.onJoinCompleted?.({
+        status: 'failed',
+        operationId: actorJoinProfile.operationId,
+        kind: ZLinkFrameworkErrorKind.DeadlineExceeded
+      });
+    } catch (callbackError) {
+      diagnostic('warn', '[zlink.runtime.relocation.source_join_completion_failed]', {
+        detail: { actorId: actorJoinProfile.state.actorId },
+        error: callbackError
+      });
+    }
+  } finally {
+    actorJoinProfile.releaseClaim?.();
+  }
 }

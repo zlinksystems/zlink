@@ -84,6 +84,10 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
     this.authorityAbsentValue = true;
   }
 
+  canDeliverJoinCompletion(actor: ZLinkActor): boolean {
+    return this.state.canDeliverJoinCompletion(actor);
+  }
+
   get meshName(): string {
     // The membership resolves once per actor. A getter that re-entered the
     // application provider on every read would make an observable side effect
@@ -326,7 +330,7 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall, ZLinkActo
             result = await (turn === undefined ? admission : turn.yieldFrameworkPromise(admission));
           } catch (error) {
             await coordinator.abortDeferredJoin?.(actor, state).catch(reportFailure);
-            await notifyJoinFailure(actor, operationId, error, coordinator, releaseClaim);
+            await notifyJoinFailure(state, actor, operationId, error, coordinator, releaseClaim);
             return;
           } finally {
             closeRequest();
@@ -334,6 +338,7 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall, ZLinkActo
           await settleDeferredJoin(
             sourceNodeRid,
             turn,
+            state,
             actor,
             operationId,
             result,
@@ -476,6 +481,7 @@ function createJoinOperationId(): { readonly high: bigint; readonly low: bigint 
 async function settleDeferredJoin(
   sourceNodeRid: RoutingId | undefined,
   turn: ZLinkSpotSerialTurn | undefined,
+  state: ZLinkActorRuntimeState,
   actor: ZLinkActor,
   operationId: { readonly high: bigint; readonly low: bigint },
   result: ZLinkActorJoinRuntimeResult<Message>,
@@ -502,6 +508,7 @@ async function settleDeferredJoin(
       routingIdsEqual(sourceNodeRid, result.actor.nodeRid)
     ) {
       await notifyJoinCompletion(
+        state,
         actor,
         operationId,
         result,
@@ -526,6 +533,7 @@ async function settleDeferredJoin(
 }
 
 async function notifyJoinCompletion(
+  state: ZLinkActorRuntimeState,
   actor: ZLinkActor,
   operationId: { readonly high: bigint; readonly low: bigint },
   result: ZLinkActorJoinRuntimeResult<Message>,
@@ -533,32 +541,38 @@ async function notifyJoinCompletion(
   serializers: ReadonlyMap<string, ZLinkMessageSerializer> | undefined,
   releaseClaim: () => void
 ): Promise<void> {
-  const reply = result.reply === undefined ? undefined : joinReply(result.reply, serializers);
-  result.reply?.close();
-  // `reply`는 계약상 선택 항목이라 없을 때는 key 자체를 만들지 않는다.
-  const replyField = reply === undefined ? {} : { reply };
-  const completion: ZLinkActorJoinCompletion = result.accepted
-    ? {
-        status: 'accepted',
-        operationId,
-        actor: result.actor!,
-        ...replyField
-      }
-    : {
-        status: 'rejected',
-        operationId,
-        ...replyField
-      };
   try {
-    const callback = actor.onJoinCompleted?.(completion);
-    if (callback !== undefined) await callback;
-  } catch (error) {
-    if (
-      completion.status !== 'accepted' ||
-      coordinator.onAcceptedJoinCompletionFailure === undefined
-    )
-      throw error;
-    coordinator.onAcceptedJoinCompletionFailure(actor, error);
+    if (!state.canDeliverJoinCompletion(actor)) {
+      result.reply?.close();
+      return;
+    }
+    const reply = result.reply === undefined ? undefined : joinReply(result.reply, serializers);
+    result.reply?.close();
+    // `reply`는 계약상 선택 항목이라 없을 때는 key 자체를 만들지 않는다.
+    const replyField = reply === undefined ? {} : { reply };
+    const completion: ZLinkActorJoinCompletion = result.accepted
+      ? {
+          status: 'accepted',
+          operationId,
+          actor: result.actor!,
+          ...replyField
+        }
+      : {
+          status: 'rejected',
+          operationId,
+          ...replyField
+        };
+    try {
+      const callback = actor.onJoinCompleted?.(completion);
+      if (callback !== undefined) await callback;
+    } catch (error) {
+      if (
+        completion.status !== 'accepted' ||
+        coordinator.onAcceptedJoinCompletionFailure === undefined
+      )
+        throw error;
+      coordinator.onAcceptedJoinCompletionFailure(actor, error);
+    }
   } finally {
     releaseClaim();
   }
@@ -610,23 +624,25 @@ async function completeRelayedJoin(
 }
 
 async function notifyJoinFailure(
+  state: ZLinkActorRuntimeState,
   actor: ZLinkActor,
   operationId: { readonly high: bigint; readonly low: bigint },
   error: unknown,
   coordinator: ZLinkActorJoinCoordinator | undefined,
   releaseClaim: () => void
 ): Promise<void> {
-  const frameworkError =
-    error instanceof ZLinkFrameworkException
-      ? error
-      : createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RequestFailed,
-          'Deferred actor join failed.',
-          false,
-          error
-        );
-  traceJoinError(actor, error, coordinator, ZLinkDispatchErrorAction.ReplyError);
   try {
+    if (!state.canDeliverJoinCompletion(actor)) return;
+    const frameworkError =
+      error instanceof ZLinkFrameworkException
+        ? error
+        : createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.RequestFailed,
+            'Deferred actor join failed.',
+            false,
+            error
+          );
+    traceJoinError(actor, error, coordinator, ZLinkDispatchErrorAction.ReplyError);
     const callback = actor.onJoinCompleted?.({
       status: 'failed',
       operationId,

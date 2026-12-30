@@ -433,8 +433,16 @@ for (const outcome of ['accepted', 'publication', 'deadline', 'unavailable', 'or
       const fence = { nodeRid: '63757272656e74', nodeGeneration, ownerId, ownerLeaseGeneration };
       const next = { rid: 'next', lifecycleGeneration: 7n, applicationVersion: 1n };
       const completions = [];
+      const targetState = new ZLinkActorRuntimeState(actorId);
+      targetState.rememberMeshName('play');
       const targetActor = {
-        context: { actorId },
+        context: new DefaultZLinkActorContext(
+          targetState,
+          undefined,
+          undefined,
+          undefined,
+          () => 'play'
+        ),
         onJoinCompleted: (completion) => completions.push(completion)
       };
       const targetTransfer = new ZLinkActorTransferRuntime({ actorManager: () => undefined });
