@@ -696,6 +696,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         };
         std::vector<scan_t> snapshots;
         snapshots.reserve (_loops.size ());
+        std::optional<location_owner_token_t> published_owner;
         while (!stopped.stop_requested ()) {
             for (auto &loop : _loops) {
                 std::exception_ptr failure;
@@ -745,12 +746,43 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                 if (failure)
                     co_await handle_loop_failure (&loop, failure);
             }
+            // The completed scan informs isolation before publication opens the host.
             const auto [current, intent] = _runtime->descriptor_publication_observation (observed);
             observed = current;
+            const auto owner = _runtime->descriptor_publication_owner ();
             const bool published = co_await republish_after_store_recovery (intent);
             if (stopped.stop_requested ())
                 co_return;
+            // Ordinary lease renewals also advance the observation counter.
+            const bool refresh =
+              published && owner
+              && (!published_owner || published_owner->owner_id != owner->owner_id
+                  || published_owner->lease_generation != owner->lease_generation);
+            if (published)
+                published_owner = owner;
             for (auto &[loop, descriptors, defer_missing] : snapshots) {
+                if (refresh || (published && loop->recovering_from_store_failure)) {
+                    try {
+                        auto latest = co_await _live_store->observe_mesh_sources (
+                          loop->mesh_name,
+                          std::chrono::steady_clock::now ()
+                            + _runtime->options ().owner_lease_renew_timeout,
+                          stopped, [loop] (const auto &rid, auto generation) {
+                              return loop->retains_admission (rid, generation);
+                          });
+                        if (!defer_missing)
+                            _live_store->peer_owner_tracker ()->confirm_absence (
+                              loop->mesh_name, latest->read_identity);
+                        descriptors = {latest, &latest->sources};
+                    }
+                    catch (const std::exception &error) {
+                        // The first complete snapshot still supports this tick.
+                        trace_failure ("refresh", loop->mesh_name, {}, error.what ());
+                    }
+                    if (stopped.stop_requested ()
+                        || (_shutdown_delays && _shutdown_delays->stop_deadline ()))
+                        co_return;
+                }
                 std::exception_ptr failure;
                 try {
                     co_await reconcile (loop, std::move (descriptors), published, defer_missing);
@@ -975,8 +1007,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         std::set<std::string> claimed;
         for (const auto &[_, target] : desired)
             claimed.insert (target.endpoint);
-        // A replacement cannot use the previous registration until a later
-        // reconciliation, including when its owner moves to a new endpoint.
+        // Only registrations still held by the binding block another RID.
         std::set<std::string> reserved;
         for (auto it = loop.active.begin (); it != loop.active.end ();) {
             if (_stop_requested.stop_requested ())
@@ -992,11 +1023,12 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                     ++it;
                     continue;
                 }
-                reserved.insert (previous.endpoint);
                 if (co_await disconnect (state, it->second))
                     it = loop.active.erase (it);
-                else
+                else {
+                    reserved.insert (previous.endpoint);
                     ++it;
+                }
                 if (_stop_requested.stop_requested ())
                     co_return;
             } else {
@@ -1016,10 +1048,6 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                  * draining row must not create a new connection. */
                 if (!target.accepting_work)
                     continue;
-                /* The previous RID may still own a physical pair on this
-                 * endpoint. Disconnect and replacement are separate
-                 * reconciliation phases; let the binding observe teardown
-                 * before submitting the replacement on a later tick. */
                 if (reserved.contains (target.endpoint))
                     continue;
                 co_await connect (state, target);

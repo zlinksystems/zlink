@@ -432,7 +432,6 @@ class live_location_reader_t final
                                                    deadline_at, cancellation);
             auto listed = std::move (listing.value ());
             for (auto &descriptor : listed.items) {
-                polled_descriptors.push_back (descriptor);
                 if (!leases.contains (descriptor.owner_id)) {
                     check_can_read ();
                     const auto started = std::chrono::steady_clock::now ();
@@ -445,6 +444,12 @@ class live_location_reader_t final
                                     polled_lease_t{std::move (lease), started, lease_identity});
                 }
                 const auto &lease_observation = leases.at (descriptor.owner_id);
+                // Monitoring follows Store time, including the interval inside the admission fence.
+                if (owner_is_available (
+                      descriptor.lease_generation,
+                      std::get_if<owner_lease_found_t> (&lease_observation.result)))
+                    observation->listed_descriptors.push_back (descriptor);
+                polled_descriptors.push_back (descriptor);
                 const auto lifetime = admission_lifetime (
                   evaluate_owner_lease_window ({descriptor.owner_id, descriptor.lease_generation},
                                                lease_observation.result, fencing_margin));
@@ -464,7 +469,6 @@ class live_location_reader_t final
         for (const auto &[owner_id, lease_observation] : leases)
             tracker->on_owner_lease_read (owner_id, lease_observation.read_identity,
                                           lease_observation.result);
-        observation->listed_descriptors = std::move (polled_descriptors);
         std::sort (sources.begin (), sources.end (), [] (const auto &left, const auto &right) {
             return rid_less (left.descriptor.rid, right.descriptor.rid);
         });

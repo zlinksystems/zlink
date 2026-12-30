@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/shutdown_mesh_observation.hpp"
+#include "../support/location_runtime_test_access.hpp"
+#include "runtime/host/app_test_access.hpp"
+#include "runtime/locations/location_auto_connect_host_service.hpp"
 #include "../support/owner_lease_options.hpp"
 #include "host_lifecycle_tests.hpp"
 #include "runtime/host/host_relocation_test_probe.hpp"
@@ -681,10 +684,20 @@ bool verify_application_signaled_relocation (bool shutdown_during_move,
           && wait_until (
             [&] { return node->lane.run_sync ([&] { return staged->closed.has_value (); }); },
             ready_timeout);
+        if (hold_callback) {
+            // Join periodic Store producers before measuring the held callback alone.
+            zlink::framework::test::stop_mesh_observation (target);
+            auto services = target.advanced ().services ().build_provider ();
+            auto &locations = services.get_required<runtime::location_runtime_t> ();
+            runtime::location_runtime_test_access_t::stop_heartbeat (locations);
+            if (auto *discovery = detail::app_test_access_t::discovery (target))
+                discovery->stop ();
+            runtime::location_runtime_test_access_t::drain_repository_operations (locations)
+              .result ()
+              .value ();
+        }
         const auto started = std::chrono::steady_clock::now ();
         constexpr auto budget = std::chrono::seconds (1);
-        if (hold_callback)
-            zlink::framework::test::stop_mesh_observation (target);
         auto stopping_target = target.shutdown (hold_callback ? budget : shutdown_timeout);
         bool observed = false;
         if (staged) {

@@ -423,6 +423,7 @@ class ordered_coordinator_store_t final : public in_memory_location_repository_t
     zlink::framework::task_completion_source_t<write_result> writes[2];
     zlink::framework::task_completion_source_t<void> entered[2];
     zlink::framework::location_owner_token_t owner;
+    bool fail_refresh = false;
     std::atomic<unsigned> reads = 0;
     std::atomic<unsigned> publications = 0;
     std::mutex mutex;
@@ -445,6 +446,8 @@ class ordered_coordinator_store_t final : public in_memory_location_repository_t
         using namespace zlink::framework;
         const auto round = ++reads;
         record ("snapshot-" + std::to_string (round));
+        if (round == 2 && fail_refresh)
+            throw std::runtime_error ("snapshot unavailable");
         mesh_node_descriptor_t descriptor;
         descriptor.mesh_name = std::move (mesh);
         descriptor.rid = zlink::routing_id_t::from ("peer-" + std::to_string (round));
@@ -476,11 +479,13 @@ class ordered_coordinator_store_t final : public in_memory_location_repository_t
     }
 };
 
-void check_auto_connect_snapshot_order_and_late_completion (bool expire_first)
+void check_auto_connect_snapshot_order_and_late_completion (bool expire_first,
+                                                            bool fail_refresh = false)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::runtime;
     auto store = std::make_shared<ordered_coordinator_store_t> ();
+    store->fail_refresh = fail_refresh;
     location_options_t options;
     options.owner_lease_renew_timeout =
       expire_first ? std::chrono::milliseconds (200) : std::chrono::milliseconds (2000);
@@ -539,13 +544,15 @@ void check_auto_connect_snapshot_order_and_late_completion (bool expire_first)
     EXPECT_TRUE (second.has_value ());
     EXPECT_EQ ((std::vector<std::string>{"snapshot-1", "publish-1"}), before_completion);
     std::vector<std::string> ordered{"snapshot-1", "publish-1"};
-    if (!expire_first)
-        ordered.push_back ("connect-peer-1");
     ordered.push_back ("snapshot-2");
+    if (!expire_first) {
+        ordered.push_back (fail_refresh ? "connect-peer-1" : "connect-peer-2");
+        ordered.push_back ("snapshot-3");
+    }
     ordered.push_back ("publish-2");
     EXPECT_EQ (ordered, before_stop);
     EXPECT_EQ (std::future_status::ready, stop_status);
-    EXPECT_EQ (2u, store->reads.load ());
+    EXPECT_EQ (expire_first ? 2u : 3u, store->reads.load ());
     EXPECT_EQ (2u, store->publications.load ());
     auto expected = before_stop;
     if (!expire_first)
@@ -557,6 +564,11 @@ void check_auto_connect_snapshot_order_and_late_completion (bool expire_first)
 TEST (ZLinkFrameworkLocationRuntime, AutoConnectOrdersSnapshotsAndIgnoresLateStoreCompletion)
 {
     check_auto_connect_snapshot_order_and_late_completion (false);
+}
+
+TEST (ZLinkFrameworkLocationRuntime, AutoConnectUsesCompleteSnapshot)
+{
+    check_auto_connect_snapshot_order_and_late_completion (false, true);
 }
 
 TEST (ZLinkFrameworkLocationRuntime, AutoConnectPublicationTimeoutAllowsNextRenewal)
@@ -851,8 +863,8 @@ void check_discovery_reconcile_without_periodic_wait (bool request_during_initia
         // window; it cannot establish that none would occur at a later time.
         EXPECT_EQ (std::future_status::timeout,
                    connection_observed.wait_for (admission_observation_timeout));
-        EXPECT_EQ (1u, store->reads.load ());
-        EXPECT_TRUE (route.list_connection_targets ().empty ());
+        EXPECT_EQ (2u, store->reads.load ());
+        EXPECT_EQ (1u, route.list_connection_targets ().size ());
         request (requested_peer_rid.to_bytes ());
     }
     const auto observed = connection_observed.wait_for (heartbeat_observation_timeout);

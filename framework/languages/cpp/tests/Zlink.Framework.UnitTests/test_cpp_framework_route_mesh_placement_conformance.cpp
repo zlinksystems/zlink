@@ -560,6 +560,58 @@ class placement_projection_store_t final : public fw::location_store_t
     fw::runtime::in_memory_location_store_t _store;
 };
 
+bool first_publication_placement ()
+{
+    using namespace std::chrono_literals;
+    const nlohmann::json lease{{"renewIntervalMs", 60000},
+                               {"renewTimeoutMs", 1000},
+                               {"ttlMs", 180000},
+                               {"fencingMarginMs", 200}};
+    const auto nodes = nlohmann::json::array ({{{"meshName", "first-placement"},
+                                                {"endpoint", "tcp://127.0.0.1:0"},
+                                                {"actorLimit", 0},
+                                                {"spotLimit", 0},
+                                                {"activationConcurrency", 4},
+                                                {"actorFactory", true},
+                                                {"instanceSpotFactory", false}}});
+    host_t existing;
+    host_t joining;
+    joining.store = existing.store;
+    const auto stop = [] (host_t *host) { stop_host (*host); };
+    const std::unique_ptr<host_t, decltype (stop)> stop_existing (&existing, stop);
+    const std::unique_ptr<host_t, decltype (stop)> stop_joining (&joining, stop);
+    configure_host (existing, lease, nodes, "existing", 0, 30s, true);
+    start_host (existing);
+    if (!wait_for_host_ready (existing, operation_timeout))
+        return false;
+    configure_host (joining, lease, nodes, "joining", 100, 30s, true);
+    start_host (joining);
+    if (!wait_for_host_ready (joining, operation_timeout))
+        return false;
+    auto services = joining.app.advanced ().services ().build_provider ();
+    auto &actors = services.get_required<fw::actor_manager_t> ();
+    auto &spots = services.get_required<fw::spot_manager_t> ();
+    const auto start = std::chrono::steady_clock::now ();
+    auto actor = actors.get_or_create (fw::actor_id_t ("initial-actor"), "placement-actor")
+                   .in_mesh ("first-placement")
+                   .timeout (5s)
+                   .async ();
+    auto spot = spots.get_or_create (fw::spot_id_t ("initial-spot"), spot_type ("first-placement"))
+                  .in_mesh ("first-placement")
+                  .timeout (5s)
+                  .async ();
+    const auto created_actor = actor.result ();
+    const auto created_spot = spot.result ();
+    std::cerr << "First placement (poll=30s) "
+              << std::chrono::duration_cast<std::chrono::milliseconds> (
+                   std::chrono::steady_clock::now () - start)
+                   .count ()
+              << "ms\n";
+    return created_actor && created_spot
+           && std::holds_alternative<fw::actor_create_created_t> (created_actor.value ())
+           && created_spot.value ().state == fw::spot_create_state_t::created;
+}
+
 bool discovery_transitions (const nlohmann::json &scenarios)
 {
     using namespace std::chrono_literals;
@@ -1549,7 +1601,10 @@ int main (int argc, char **argv)
     if (argc == 2 && std::string_view (argv[1]) == "--6065-remote-handoff")
         return remote_actor_creation_deadline (fixture.at ("ownerLease")) ? 0 : 1;
     if (argc == 2 && std::string_view (argv[1]) == "--discovery")
-        return discovery_transitions (fixture.at ("discoveryTransitions")) ? 0 : 1;
+        return first_publication_placement ()
+                   && discovery_transitions (fixture.at ("discoveryTransitions"))
+                 ? 0
+                 : 1;
     int index = 0;
     int failures = 0;
     int scenarios = 0;

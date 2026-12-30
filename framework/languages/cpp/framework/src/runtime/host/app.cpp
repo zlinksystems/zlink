@@ -12,6 +12,7 @@
 #include "runtime/execution/task_result.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/host/app_test_access.hpp"
+#include "runtime/locations/location_auto_connect_host_service.hpp"
 #include "runtime/host/hosted_service_lifecycle.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/streams/stream_host_ingress.hpp"
@@ -223,6 +224,16 @@ app_t::app_t () : _state (std::make_unique<detail::app_state_t> ())
           return std::shared_ptr<detail::delay_owner_t> (owner, [] (auto *) noexcept {});
       },
       service_lifetime_t::singleton);
+}
+
+runtime::location_auto_connect_host_service_t *detail::app_test_access_t::discovery (app_t &app)
+{
+    for (const auto &service : app._state->hosted_services) {
+        if (auto *discovery =
+              dynamic_cast<runtime::location_auto_connect_host_service_t *> (service.get ()))
+            return discovery;
+    }
+    return nullptr;
 }
 
 runtime::mesh_node_host_service_t *detail::app_test_access_t::mesh_host (app_t &app)
