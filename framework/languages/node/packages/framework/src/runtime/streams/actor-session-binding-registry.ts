@@ -899,7 +899,7 @@ export class ZLinkActorSessionBindingRegistry<
     // A closed transport cannot participate in a new relocation while §7
     // retains its binding for a pending disconnect callback.
     const current = this.routes.get(actorId);
-    const route = current?.context.transportClosed ? undefined : current;
+    const route = current?.context.transportClosed === true ? undefined : current;
     const bindingResult = route?.sessionRelocationResult;
     const recorded =
       this.absentSessionRelocationResults.get(key)?.result ??
