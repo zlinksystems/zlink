@@ -138,6 +138,86 @@ bool verify_suspended_lifecycle_keeps_fifo_and_allows_application ()
     return application_progressed && lifecycle_waited && later_lifecycle_ran.load ();
 }
 
+bool verify_lifecycle_resume_delivery ()
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::runtime;
+
+    enum class order_t
+    {
+        release_first,
+        completion_first,
+        work_first,
+        active,
+        suspended,
+        closed
+    };
+    for (const auto order : {order_t::release_first, order_t::completion_first, order_t::work_first,
+                             order_t::active, order_t::suspended, order_t::closed}) {
+        manual_internal_scheduler_t worker;
+        serial_execution_queue_t queue (worker);
+        std::shared_ptr<detail::serial_turn_t> turn;
+        serial_execution_queue_t::async_completion_t finish;
+        std::vector<int> observed;
+        const auto submit = [&] {
+            auto resume = turn->resume_scheduler ();
+            resume ([&] {
+                const auto failure = detail::take_serial_resume_failure ();
+                observed.push_back (!failure                                                 ? 1
+                                    : failure->kind == framework_error_kind_t::shutting_down ? -1
+                                                                                             : 0);
+            });
+            if (order == order_t::active || order == order_t::suspended)
+                resume ([&] { observed.push_back (2); });
+        };
+        queue.post_async (
+          "lifecycle",
+          [&] (auto complete) {
+              turn = detail::capture_current_serial_turn ();
+              finish = std::move (complete);
+              if (order == order_t::active)
+                  submit ();
+          },
+          serial_work_options_t{serial_work_lane_t::lifecycle});
+        worker.run_all ();
+        serial_execution_queue_t::async_completion_t unblock;
+        if (order == order_t::work_first) {
+            queue.post_async ("application", [&] (auto done) { unblock = std::move (done); });
+            worker.run_all ();
+        }
+        if (order == order_t::work_first || order == order_t::suspended)
+            submit ();
+        if (order != order_t::active && order != order_t::suspended) {
+            if (!turn->release ())
+                throw std::logic_error ("lifecycle turn release failed");
+            if (unblock) {
+                worker.run_all ();
+                unblock ([] {});
+            }
+            if (order == order_t::completion_first)
+                worker.run_one ();
+            if (order == order_t::closed)
+                queue.close ();
+            if (order != order_t::work_first)
+                submit ();
+        }
+        worker.run_all ();
+        finish ([] {});
+        worker.run_all ();
+        queue.close ();
+        worker.run_all ();
+        const auto expected = order == order_t::active || order == order_t::suspended
+                                ? std::vector<int>{1, 2}
+                                : std::vector<int>{order == order_t::closed ? -1 : 1};
+        if (observed != expected) {
+            std::cerr << "lifecycle delivery case " << static_cast<int> (order) << " delivered "
+                      << observed.size () << '\n';
+            return false;
+        }
+    }
+    return true;
+}
+
 bool verify_suspended_lifecycle_resumes_at_original_fifo_head ()
 {
     using namespace zlink::framework;
@@ -1610,7 +1690,7 @@ bool verify_deferred_settlement_terminal (bool fail_work,
 
 // Handler turn and execution gate §3–4. A resume finishes one segment.
 // Only the callback terminal gives the next lifecycle operation its turn.
-bool verify_lifecycle_resumes (bool close_before_last)
+bool verify_lifecycle_resumes (bool close_before_last, bool suspend_first = false)
 {
     namespace fw = zlink::framework;
     namespace rt = fw::runtime;
@@ -1627,6 +1707,7 @@ bool verify_lifecycle_resumes (bool close_before_last)
     std::vector<int> order;
     queue_t::async_completion_t terminal;
     fw::detail::task_scheduler_t resume;
+    std::shared_ptr<fw::detail::serial_turn_t> suspended;
     const auto release = [&] {
         auto turn = fw::detail::capture_current_serial_turn ();
         resume = fw::detail::release_serial_turn_for_resume (*turn);
@@ -1635,18 +1716,30 @@ bool verify_lifecycle_resumes (bool close_before_last)
       "lifecycle",
       [&] (auto complete) {
           terminal = std::move (complete);
-          release ();
+          if (suspend_first)
+              suspended = fw::detail::capture_current_serial_turn ();
+          else
+              release ();
       },
       lifecycle);
     if (!close_before_last)
         queue->post ("next-join", [&] { order.push_back (4); }, lifecycle);
     worker.run_all ();
+    // Publish the release and its resume together before the shared Spot
+    // gate selects the Actor's suspended completion.
+    if (suspended)
+        resume = fw::detail::release_serial_turn_for_resume (*suspended);
     int shutdowns = 0;
     for (int step = 1; step <= 3; ++step) {
         if (close_before_last && step == 3)
             queue->close ();
         if (auto next = std::exchange (resume, {}))
             next ([&, step] {
+                if (suspended && step == 1) {
+                    const auto current = fw::detail::capture_current_serial_turn ();
+                    if (!current || current == suspended || !current->belongs_to (queue.get ()))
+                        order.push_back (-1);
+                }
                 const auto failure = fw::detail::take_serial_resume_failure ();
                 if (failure && failure->kind == fw::framework_error_kind_t::shutting_down
                     && step == 3)
@@ -1666,7 +1759,7 @@ bool verify_lifecycle_resumes (bool close_before_last)
     const bool passed = order == expected && shutdowns == int (close_before_last)
                         && queue->pending_count () == 0 && spot->pending_count () == 0;
     if (!passed) {
-        std::cerr << "lifecycle resume order=";
+        std::cerr << "lifecycle resume suspended=" << suspend_first << " order=";
         for (auto step : order)
             std::cerr << step;
         std::cerr << " pending=" << queue->pending_count () << '\n';
@@ -1682,6 +1775,7 @@ bool verify_deferred_extra_boundaries ()
     bool passed = verify_generic_defer_registered_after_yield ();
     passed = verify_lifecycle_resumes (false) && passed;
     passed = verify_lifecycle_resumes (true) && passed;
+    passed = verify_lifecycle_resumes (false, true) && passed;
     for (const bool fail_work : {false, true})
         for (const bool fail_settlement : {false, true})
             passed = verify_deferred_settlement_terminal (fail_work, fail_settlement) && passed;
