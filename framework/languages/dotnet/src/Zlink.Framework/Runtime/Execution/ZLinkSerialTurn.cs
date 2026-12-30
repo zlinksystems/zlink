@@ -20,6 +20,7 @@ internal sealed class ZLinkSerialTurn
 
     private int _suspendSignaled;
     private int _yieldUsed;
+    private Exception? _resumeRefusal;
 
     public ZLinkSerialTurn(
         Func<ZLinkSerialTurn, Task> postResume,
@@ -46,6 +47,12 @@ internal sealed class ZLinkSerialTurn
     {
         Volatile.Write(ref _ownerTask, ownerTask);
     }
+
+    internal void RecordResumeRefusal(Exception failure) =>
+        Volatile.Write(ref _resumeRefusal, failure);
+
+    internal bool IsResumeRefusal(Exception failure) =>
+        ReferenceEquals(Volatile.Read(ref _resumeRefusal), failure);
 
     public void ResetSuspension()
     {

@@ -57,30 +57,14 @@ public sealed class DiscardedActorJoinCompletionTests
 
         if (outcome == JoinOutcome.Accepted)
         {
-            // Hold inside OnJoinedActorAsync after the Actor membership authority commit has
-            // already applied so the Join itself genuinely returns Accepted right before
+            // Hold inside OnJoinedActorAsync after the Actor membership authority commit and
+            // yielded turn resume have finished so JoinActorAsync returns Accepted right before
             // OnJoinCompletedAsync.
             host.Probe.OnJoinedActor = async () =>
             {
                 joinReady.TrySetResult();
                 await releaseJoin.Task.WaitAsync(Wait);
             };
-        }
-        else if (outcome == JoinOutcome.Failed)
-        {
-            // Fail the membership Store write after discard so the Join enters the failure path
-            // without throwing from an application handler.
-            host.Store.InterceptNextActorAuthorityCommit(
-                () => joinReady.TrySetResult(),
-                async () =>
-                {
-                    await releaseJoin.Task.WaitAsync(Wait);
-                    throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.Unavailable,
-                        "Controlled Join failure."
-                    );
-                }
-            );
         }
         else
         {
@@ -91,6 +75,9 @@ public sealed class DiscardedActorJoinCompletionTests
                 return decided switch
                 {
                     JoinOutcome.Rejected => ZLinkSpotActorJoinResult.Reject(),
+                    JoinOutcome.Failed => throw new InvalidOperationException(
+                        "Controlled Join failure."
+                    ),
                     JoinOutcome.Canceled => throw new OperationCanceledException(
                         "Controlled Join cancellation."
                     ),
@@ -114,12 +101,66 @@ public sealed class DiscardedActorJoinCompletionTests
 
             MessageFlowDeliveryTests.WaitForDelivery();
             Assert.Empty(host.Probe.Completions);
-            Assert.Empty(host.Probe.UnhandledCallbackExceptions);
+            if (outcome == JoinOutcome.Failed)
+                Assert.IsType<InvalidOperationException>(
+                    Assert.Single(host.Probe.UnhandledCallbackExceptions)
+                );
+            else
+                Assert.Empty(host.Probe.UnhandledCallbackExceptions);
             Assert.Empty(host.Probe.JoinErrorFlowEvents);
         }
         finally
         {
             releaseJoin.TrySetResult(JoinOutcome.Rejected);
+        }
+    }
+
+    [Fact]
+    public async Task Discard_after_store_commit_before_turn_resume_omits_callback_and_releases_barrier()
+    {
+        await using var host = await DiscardedJoinHost.StartAsync();
+        await host.CreateSpotAsync();
+
+        var commitApplied = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseCommit = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var onJoinedActorCalls = 0;
+        host.Probe.OnJoinedActor = () =>
+        {
+            Interlocked.Increment(ref onJoinedActorCalls);
+            return Task.CompletedTask;
+        };
+        host.Store.HoldAfterNextActorAuthorityCommit(
+            () => commitApplied.TrySetResult(),
+            () => releaseCommit.Task.WaitAsync(Wait)
+        );
+
+        try
+        {
+            await host.DeferJoinAsync();
+            await commitApplied.Task.WaitAsync(Wait);
+
+            // Discard while the Spot's yielded Store-commit turn is suspended; resuming that turn
+            // fails with OwnershipLost before OnJoinedActorAsync can start, and the deferred Join
+            // omits OnJoinCompletedAsync and releases its barrier.
+            await host.LoseLeaseAndReclaimAsync(drainLocalExecutions: false);
+            Assert.False(host.HasLocalActor);
+
+            releaseCommit.TrySetResult();
+            await host.DrainDiscardedLocalExecutionsAsync();
+
+            MessageFlowDeliveryTests.WaitForDelivery();
+            Assert.Empty(host.Probe.Completions);
+            Assert.Equal(0, Volatile.Read(ref onJoinedActorCalls));
+            Assert.Empty(host.Probe.UnhandledCallbackExceptions);
+            Assert.Empty(host.Probe.JoinErrorFlowEvents);
+        }
+        finally
+        {
+            releaseCommit.TrySetResult();
         }
     }
 
@@ -212,7 +253,7 @@ public sealed class DiscardedActorJoinCompletionTests
         {
             joinEntered.TrySetResult();
             await releaseJoin.Task.WaitAsync(Wait);
-            throw new OperationCanceledException("Host stopping.");
+            return ZLinkSpotActorJoinResult.Accept();
         };
 
         try
@@ -220,13 +261,12 @@ public sealed class DiscardedActorJoinCompletionTests
             await host.DeferJoinAsync();
             await joinEntered.Task.WaitAsync(Wait);
 
-            var shutdownStarted = host.WhenShutdownRequested();
-            var stopTask = Task.Run(() => host.StopHostAsync());
-            await shutdownStarted.WaitAsync(Wait);
+            var stoppingStarted = host.WhenStoppingRequested();
+            var stopTask = host.StopHostAsync();
+            await stoppingStarted.WaitAsync(Wait);
             releaseJoin.TrySetResult();
             var completion = await host.Probe.NextCompletionAsync(Wait);
-            var failed = Assert.IsType<ZLinkActorJoinCompletion.Failed>(completion);
-            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failed.Kind);
+            Assert.IsType<ZLinkActorJoinCompletion.Accepted>(completion);
             await stopTask.WaitAsync(Wait);
         }
         finally
@@ -282,7 +322,7 @@ public sealed class DiscardedActorJoinCompletionTests
         private readonly ZLinkLocationRuntime _locations;
         private readonly ActivityListener _flowListener;
         private ActorRef _actorRef;
-        private bool _stopped;
+        private Task? _stopTask;
 
         private DiscardedJoinHost(
             IHost app,
@@ -405,9 +445,11 @@ public sealed class DiscardedActorJoinCompletionTests
                 .AsTask()
                 .WaitAsync(Wait);
 
-        internal Task WhenShutdownRequested()
+        internal Task WhenStoppingRequested()
         {
-            var token = _app.Services.GetRequiredService<ZLinkFrameworkRuntime>().ShutdownToken;
+            var token = _app
+                .Services.GetRequiredService<IHostApplicationLifetime>()
+                .ApplicationStopping;
             if (token.IsCancellationRequested)
                 return Task.CompletedTask;
             var signal = new TaskCompletionSource(
@@ -417,9 +459,14 @@ public sealed class DiscardedActorJoinCompletionTests
             return signal.Task;
         }
 
-        internal async Task StopHostAsync()
+        internal Task StopHostAsync()
         {
-            _stopped = true;
+            _stopTask ??= StopHostCoreAsync();
+            return _stopTask;
+        }
+
+        private async Task StopHostCoreAsync()
+        {
             using var deadline = new CancellationTokenSource(Wait);
             await _app.StopAsync(deadline.Token);
         }
@@ -462,7 +509,9 @@ public sealed class DiscardedActorJoinCompletionTests
         public async ValueTask DisposeAsync()
         {
             _flowListener.Dispose();
-            if (!_stopped)
+            if (_stopTask is not null)
+                await _stopTask;
+            else
             {
                 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                 await _app.StopAsync(deadline.Token);
@@ -474,12 +523,12 @@ public sealed class DiscardedActorJoinCompletionTests
     private sealed class JoinCommitGateStore(IZLinkLocationStore inner, string actorAuthorityKey)
         : IZLinkLocationStore
     {
-        private sealed record CommitGate(Action OnWrite, Func<Task> BeforeApply);
+        private sealed record CommitGate(Action OnApplied, Func<Task> WaitRelease);
 
         private CommitGate? _gate;
 
-        internal void InterceptNextActorAuthorityCommit(Action onWrite, Func<Task> beforeApply) =>
-            Volatile.Write(ref _gate, new CommitGate(onWrite, beforeApply));
+        internal void HoldAfterNextActorAuthorityCommit(Action onApplied, Func<Task> waitRelease) =>
+            Volatile.Write(ref _gate, new CommitGate(onApplied, waitRelease));
 
         public ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,
@@ -491,17 +540,19 @@ public sealed class DiscardedActorJoinCompletionTests
             CancellationToken cancellationToken = default
         )
         {
+            var result = await inner.WriteAsync(request, cancellationToken);
             if (
-                request
+                result is ZLinkStoreWriteResult.Applied
+                && request
                     .Mutations.OfType<ZLinkStoreMutation.Put>()
                     .Any(put => put.Key.Value == actorAuthorityKey)
                 && Interlocked.Exchange(ref _gate, null) is { } gate
             )
             {
-                gate.OnWrite();
-                await gate.BeforeApply();
+                gate.OnApplied();
+                await gate.WaitRelease();
             }
-            return await inner.WriteAsync(request, cancellationToken);
+            return result;
         }
 
         public ValueTask<ZLinkStoreScanResult> ScanAsync(

@@ -2570,21 +2570,22 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 resume.TrySetCanceled(executionToken);
                 break;
             default:
-                resume.TrySetException(
-                    new ZLinkFrameworkException(
-                        admission == ZLinkSerialPostAdmission.OwnershipLost
-                            ? ZLinkFrameworkErrorKind.NotFound
-                            : ZLinkFrameworkErrorKind.ShuttingDown,
-                        admission switch
-                        {
-                            ZLinkSerialPostAdmission.Sealed =>
-                                "The execution unit is sealed for relocation before a yielded turn can resume.",
-                            ZLinkSerialPostAdmission.OwnershipLost =>
-                                "The object no longer owns execution before a yielded turn can resume.",
-                            _ => "The Spot is closed before a yielded turn can resume.",
-                        }
-                    )
+                var refusal = new ZLinkFrameworkException(
+                    admission == ZLinkSerialPostAdmission.OwnershipLost
+                        ? ZLinkFrameworkErrorKind.NotFound
+                        : ZLinkFrameworkErrorKind.ShuttingDown,
+                    admission switch
+                    {
+                        ZLinkSerialPostAdmission.Sealed =>
+                            "The execution unit is sealed for relocation before a yielded turn can resume.",
+                        ZLinkSerialPostAdmission.OwnershipLost =>
+                            "The object no longer owns execution before a yielded turn can resume.",
+                        _ => "The Spot is closed before a yielded turn can resume.",
+                    }
                 );
+                if (admission == ZLinkSerialPostAdmission.OwnershipLost)
+                    turn.RecordResumeRefusal(refusal);
+                resume.TrySetException(refusal);
                 break;
         }
 
