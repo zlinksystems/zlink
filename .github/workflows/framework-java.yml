@@ -325,12 +325,6 @@ jobs:
           ZLINK_CI_TEST_PROGRESS: "true"
         run: bash ../../../scripts/ci/framework-java-test.sh "${{ matrix.target.name }}" "${{ matrix.group }}"
 
-      - name: Require live etcd contracts including authentication and TLS
-        if: steps.plan.outputs.etcd == 'true'
-        env:
-          ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
-        run: bash scripts/etcd/live-tests.sh java
-
       # The samples are compiled on another machine, or after the save. Without this the cache lacks
       # their compiled build scripts and dependencies, and the machine that compiles them takes almost
       # two minutes more on Windows in every run.
@@ -412,6 +406,15 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
           overwrite: true
+
+      # Run after summarizing and uploading sharded Gradle XMLs so `--rerun` of
+      # ZLinkAuthorityIsolationProviderTest.etcd on group b does not collide with
+      # the shard that owns ZLinkAuthorityIsolationProviderTest in framework-java-compare.
+      - name: Require live etcd contracts including authentication and TLS
+        if: steps.plan.outputs.etcd == 'true'
+        env:
+          ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
+        run: bash scripts/etcd/live-tests.sh java
 
       - name: Stop the Store clock and etcd
         if: always() && env.ZLINK_TEST_ETCD_CONTAINER != ''
