@@ -2715,6 +2715,33 @@ public sealed partial class SessionActorCoordinatorTests
         Assert.False(await AbortAsync());
         var lost = await table.AdmitOutboundAsync(targetTenure, ActorFrame([7, 8, 9]));
         Assert.Equal(ZLinkSessionOutboundAdmissionKind.NoBinding, lost.Kind);
+        var lostPush = await table.AdmitBoundSessionPushAsync(
+            new ZLinkSessionPushIdentity(route.Ref.ActorId, route.Ref.ObjectGeneration, 5),
+            ActorFrame([7, 8, 9]),
+            unreliableChannel: null
+        );
+        Assert.Equal(ZLinkSessionOutboundAdmissionKind.NoBinding, lostPush.Kind);
+        Assert.False((await table.AcceptAsync(route.Ref.ActorId, actor.BindingToken)).Accepted);
+        var oneWay = await table.AcceptOneWayAsync(
+            route.Ref.ActorId,
+            actor.BindingToken,
+            sequence => new ZLinkHeldSessionRelay(
+                sequence,
+                static _ => ValueTask.CompletedTask,
+                static _ => { },
+                static _ => { }
+            )
+        );
+        Assert.False(oneWay.Accepted);
+        var closingEntry = await table.GetEntryForSessionAsync(route.Ref.ActorId, context);
+        Assert.NotNull(closingEntry);
+        var lostReply = await table.DeliverReplyAsync(
+            route.Ref.ActorId,
+            closingEntry,
+            ActorFrame([7, 8, 9])
+        );
+        Assert.Equal(ZLinkSessionOutboundAdmissionKind.NoBinding, lostReply.Kind);
+        Assert.Null(await table.ReserveReplyAsync(route.Ref.ActorId, closingEntry));
         Assert.Single(stream.Writes);
 
         // This fixture owns the physical close callback. Drain the same snapshot as CleanupAsync.
