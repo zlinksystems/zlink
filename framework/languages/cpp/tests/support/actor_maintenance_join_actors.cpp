@@ -493,6 +493,8 @@ fw::task_t<void> room_t::on_closing (const fw::spot_closing_context_t &context, 
 
 fw::task_t<void> room_t::on_leave_actor (actor_t &)
 {
+    if (observations->on_room_leave)
+        observations->on_room_leave (std::string_view (_context.spot_id ()));
     if (_context.spot_id () == previous_spot) {
         {
             std::lock_guard lock (observations->mutex);

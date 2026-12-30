@@ -508,7 +508,12 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                                         canonicalJoin,
                                         payload,
                                         host::actorJoinPreparationTime,
-                                        actor -> host.notifySpotActorJoined(spot, actor),
+                                        actor ->
+                                                host.notifySpotActorJoined(
+                                                        spot,
+                                                        actor,
+                                                        java.util.UUID.fromString(
+                                                                request.transferId())),
                                         actorId ->
                                                 host.runWithOutbound(
                                                         context.dispatchOutbound(),

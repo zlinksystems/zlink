@@ -1089,10 +1089,20 @@ export class ZLinkSpotNodeRuntimeManager {
     return activation?.notifyCreateActor(actor, createRequest, signal);
   }
 
-  notifyEntrySpotActorJoined(actor: ZLinkActor, signal?: AbortSignal): Promise<void> {
-    const activation = this.resolveEntryActivation(actor.context.meshName);
-    if (activation === undefined) return Promise.resolve();
-    return activation.notifyJoinActor(actor, signal, (error) =>
+  async notifyEntrySpotActorJoined(actor: ZLinkActor, signal?: AbortSignal): Promise<void> {
+    let activation = this.resolveEntryActivation(actor.context.meshName);
+    if (activation === undefined) {
+      const targetMeshName = this.resolveMeshName(actor.context.meshName);
+      if (
+        targetMeshName !== undefined &&
+        this.options.registration.spotNodes.get(targetMeshName)?.entrySpotType !== undefined
+      ) {
+        await this.ensureEntryActivation(targetMeshName);
+        activation = this.resolveEntryActivation(targetMeshName);
+      }
+    }
+    if (activation === undefined) return;
+    await activation.notifyJoinActor(actor, signal, (error) =>
       reportActorJoinCallbackFailure(
         { closeErrorSink: this.options.errorSink, dispatchErrors: this.options.dispatchErrors },
         actor.context.meshName,
@@ -1521,12 +1531,15 @@ export class ZLinkSpotNodeRuntimeManager {
     return activation.admitActorPacketPrefix(actorId, records);
   }
 
-  executeEntryActor<T>(
+  async executeEntryActor<T>(
     meshName: string,
     actorId: string,
     operation: () => Promise<T>,
     onFailure?: (error: unknown) => T
   ): Promise<T> {
+    if (this.options.registration.spotNodes.get(meshName)?.entrySpotType !== undefined) {
+      await this.ensureEntryActivation(meshName);
+    }
     const activation = this.entryActivations.get(meshName);
     if (activation === undefined) {
       throw new ZLinkConfigurationException(

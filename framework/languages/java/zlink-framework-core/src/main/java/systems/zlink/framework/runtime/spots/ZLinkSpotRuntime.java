@@ -5246,13 +5246,19 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     /** Runs the target OnJoinedActor; the Join waits for it. */
-    @SuppressWarnings({"rawtypes", "unchecked"})
     CompletionStage<Void> notifySpotActorJoined(Object spotSurface, ZLinkActor actor) {
+        return notifySpotActorJoined(spotSurface, actor, null);
+    }
+
+    /** Runs the target OnJoinedActor; the Join waits for it. */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    CompletionStage<Void> notifySpotActorJoined(
+            Object spotSurface, ZLinkActor actor, UUID relocationId) {
         if (spotSurface instanceof ZLinkSpot spot) {
             if (!(spot.context() instanceof DefaultSpotContext context))
                 return spotContextUnavailable(spot);
             Supplier<CompletionStage<Void>> joined =
-                    () -> context.runJoined(actor, () -> spot.onJoinedActor(actor));
+                    () -> context.runJoined(actor, relocationId, () -> spot.onJoinedActor(actor));
             return context.enqueueLifecycle(
                     () -> withCurrentOutbound(context.dispatchOutbound(), joined));
         }
@@ -5430,7 +5436,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return joinLocalActor(actor, targetSpotId, requestPart, contentType, deadlineNanos, null);
     }
 
-    private record Leave(String source, boolean joining, CompletableFuture<Void> committed) {}
+    private record Leave(
+            String source,
+            boolean joining,
+            Supplier<UUID> joiningRelocationId,
+            CompletableFuture<Void> committed) {}
 
     @SuppressWarnings({"rawtypes", "unchecked"})
     private CompletionStage<ZLinkSpotActorJoinResult> joinLocalActor(
@@ -5533,7 +5543,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                             routeMeshNodesByName
                                                                     .get(actor.context().meshName())
                                                                     .lifecycleGeneration(),
-                                                            deadlineNanos);
+                                                            deadlineNanos,
+                                                            leave == null
+                                                                    ? null
+                                                                    : leave.joiningRelocationId());
                                         }
                                         return ZLinkSerialExecutionQueue.yieldCurrent(commit)
                                                 .thenCompose(
@@ -6509,7 +6522,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     @Override
-    CompletionStage<Void> leaveActor(ZLinkActor actor, String source, boolean joining) {
+    CompletionStage<Void> leaveActor(
+            ZLinkActor actor, String source, boolean joining, Supplier<UUID> joiningRelocationId) {
         if (actor == null) {
             return CompletableFuture.failedFuture(
                     new ZLinkConfigurationException("actor is required"));
@@ -6534,7 +6548,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             // The Actor returns to the Entry Spot of this node through the same-node Join path,
             // also when it was created on another node.
             boolean insideJoin = joining && actorSessions.runtime().isMoving(actor);
-            Leave leave = new Leave(source, insideJoin, new CompletableFuture<>());
+            Leave leave =
+                    new Leave(
+                            source,
+                            insideJoin,
+                            insideJoin ? joiningRelocationId : null,
+                            new CompletableFuture<>());
             try (Message request = Message.from(new byte[0]);
                     var ignored = ZLinkSuspendInvocationContext.enterApplicationExecution(null)) {
                 var move =

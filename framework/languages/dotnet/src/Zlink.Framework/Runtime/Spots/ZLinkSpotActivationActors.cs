@@ -358,7 +358,7 @@ internal abstract partial class ZLinkSpotActivation
         }
     }
 
-    internal ValueTask CompleteTransferredActorJoinLifecycleAsync(
+    internal async ValueTask CompleteTransferredActorJoinLifecycleAsync(
         ZLinkActorRuntimeState actorState,
         string handoffId,
         ZLinkRemoteActorJoinReply reply,
@@ -371,28 +371,6 @@ internal abstract partial class ZLinkSpotActivation
                 ZLinkFrameworkErrorKind.NotFound,
                 $"Actor '{actorState.ActorId}' has no transferred instance at commit."
             );
-        return _serial.ExecuteApplicationCallbackAsync(
-            static (activation, state, ct) =>
-                activation.CompleteTransferredActorJoinLifecycleCoreAsync(
-                    state.Actor,
-                    state.ActorState,
-                    state.HandoffId,
-                    state.Reply,
-                    ct
-                ),
-            (Actor: actor, ActorState: actorState, HandoffId: handoffId, Reply: reply),
-            cancellationToken
-        );
-    }
-
-    private async ValueTask CompleteTransferredActorJoinLifecycleCoreAsync(
-        IZLinkActor actor,
-        ZLinkActorRuntimeState actorState,
-        string handoffId,
-        ZLinkRemoteActorJoinReply reply,
-        CancellationToken cancellationToken
-    )
-    {
         if (!actorState.Handoff.TryBeginJoinedNotification(handoffId))
         {
             _ = await actorState
@@ -402,12 +380,21 @@ internal abstract partial class ZLinkSpotActivation
         }
         try
         {
-            await _runtime
-                .NotifyCommittedJoinAsync(
-                    actor,
-                    SpotId,
-                    ZLinkDispatchErrorSurface.ActorRelocation,
-                    ct => NotifyJoinedActorOnOwnedTurnAsync(actor, actorState, ct),
+            await _serial
+                .ExecuteLifecycleAsync(
+                    (activation, ct) =>
+                        activation._runtime.NotifyCommittedJoinAsync(
+                            actor,
+                            activation.SpotId,
+                            ZLinkDispatchErrorSurface.ActorRelocation,
+                            token =>
+                                activation.NotifyJoinedActorOnOwnedTurnAsync(
+                                    actor,
+                                    actorState,
+                                    token
+                                ),
+                            ct
+                        ),
                     cancellationToken
                 )
                 .ConfigureAwait(false);
