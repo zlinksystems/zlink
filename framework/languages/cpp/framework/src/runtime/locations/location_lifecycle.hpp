@@ -2,7 +2,7 @@
 #pragma once
 
 #include "runtime/locations/location_key_codec.hpp"
-#include "runtime/locations/legacy_location_rows.hpp"
+#include "runtime/locations/location_rows.hpp"
 #include "runtime/locations/location_repository_values.hpp"
 #include "runtime/execution/state_lane.hpp"
 
