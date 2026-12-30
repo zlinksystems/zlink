@@ -181,15 +181,13 @@ class worker_scheduler_t
     void finish_work ()
     {
         std::shared_ptr<task_completion_source_t<void>> drained;
-        std::function<void ()> on_finish;
         {
             std::lock_guard lock (_gate);
-            on_finish = _on_finish;
+            if (_on_finish)
+                _on_finish ();
             if (--_running == 0)
                 drained = std::move (_drained);
         }
-        if (on_finish)
-            on_finish ();
         if (drained)
             drained->complete (result_t<void>::success ());
     }

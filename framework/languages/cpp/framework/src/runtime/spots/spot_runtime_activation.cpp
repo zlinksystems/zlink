@@ -432,7 +432,7 @@ spot_node_runtime_t::begin_close_all_spots (std::chrono::steady_clock::time_poin
                                              closing_deadline, cleanup_cancellation.get_token ()));
     {
         std::lock_guard lock (_state->detached_relocation_mutex);
-        for (auto &detached : _state->detached_relocation_cleanups)
+        for (auto &[id, detached] : _state->detached_relocation_cleanups)
             running_closes.push_back (std::move (detached));
         _state->detached_relocation_cleanups.clear ();
     }

@@ -154,7 +154,8 @@ class spot_node_builder_state_t
     std::chrono::system_clock::time_point shutdown_closing_deadline{};
     std::stop_token shutdown_closing_cancellation{};
     std::mutex detached_relocation_mutex;
-    std::vector<std::pair<std::string, task_t<bool>>> detached_relocation_cleanups;
+    std::uint64_t next_detached_relocation_id = 0;
+    std::map<std::uint64_t, std::pair<std::string, task_t<bool>>> detached_relocation_cleanups;
     struct pending_spot_creation_t
     {
         std::string spot_name;

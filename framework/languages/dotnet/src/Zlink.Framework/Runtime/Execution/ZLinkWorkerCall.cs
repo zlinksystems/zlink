@@ -32,13 +32,13 @@ internal sealed class ZLinkSpotWorkers(string spotId, Action? onFinish = null)
         TaskCompletionSource? drained = null;
         lock (this)
         {
+            onFinish?.Invoke();
             if (--_running == 0)
             {
                 drained = _drained;
                 _drained = null;
             }
         }
-        onFinish?.Invoke();
         drained?.TrySetResult();
     }
 

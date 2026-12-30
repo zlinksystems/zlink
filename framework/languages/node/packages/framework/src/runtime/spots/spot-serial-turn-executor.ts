@@ -407,7 +407,7 @@ export class ZLinkSpotSerialTurnExecutor {
     operation: () => Promise<T> | T,
     workOptions?: ZLinkSerialWorkOptions
   ): Promise<T> {
-    if (workOptions?.lane !== 'lifecycle') this.lastActivityAtMs = performance.now();
+    this.lastActivityAtMs = performance.now();
     // Application admission crosses the async barrier boundary before it
     // reaches the scheduler. Give an already-authorized framework turn that
     // same boundary so it cannot overtake admitted application records.
@@ -537,7 +537,7 @@ export class ZLinkSpotSerialTurnExecutor {
     );
     this.depth += 1;
     const started = performance.now();
-    if (work?.lane !== 'lifecycle') this.lastActivityAtMs = started;
+    this.lastActivityAtMs = started;
     turn.started = started;
     turn.nextRunning = this.running;
     if (this.running !== undefined) this.running.previousRunning = turn;
@@ -545,7 +545,6 @@ export class ZLinkSpotSerialTurnExecutor {
     const owner = this.runSegment(turn, () => runZLinkSpotSerialTurn(this, turn, operation));
     turn.bindOwner(owner);
     const releaseOwner = () => {
-      if (work?.lane !== 'lifecycle') this.lastActivityAtMs = performance.now();
       if (turn.previousRunning !== undefined) turn.previousRunning.nextRunning = turn.nextRunning;
       else this.running = turn.nextRunning;
       if (turn.nextRunning !== undefined) turn.nextRunning.previousRunning = turn.previousRunning;

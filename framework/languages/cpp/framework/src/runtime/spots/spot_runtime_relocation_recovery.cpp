@@ -540,17 +540,26 @@ task_t<void> spot_node_runtime_t::retire_relocation_source_in (
         catch (...) {
             report_failure (source);
         }
+        auto closed = std::make_shared<task_completion_source_t<bool>> ();
+        std::uint64_t cleanup_id = 0;
+        const auto release_detached = [state = self._state, closed] (std::uint64_t id) {
+            {
+                std::lock_guard lock (state->detached_relocation_mutex);
+                state->detached_relocation_cleanups.erase (id);
+            }
+            closed->complete (result_t<bool>::success (true));
+        };
         try {
-            auto closed = std::make_shared<task_completion_source_t<bool>> ();
             auto close_task = closed->task ();
             {
                 std::lock_guard lock (self._state->detached_relocation_mutex);
-                self._state->detached_relocation_cleanups.emplace_back (source.key,
-                                                                        std::move (close_task));
+                cleanup_id = ++self._state->next_detached_relocation_id;
+                self._state->detached_relocation_cleanups.emplace (
+                  cleanup_id, std::make_pair (source.key, std::move (close_task)));
             }
             context->request_close (
               spot_context_state_t::local_close_step (),
-              [self, source, closed] (result_t<bool> result) mutable {
+              [self, source, cleanup_id, release_detached] (result_t<bool> result) mutable {
                   if (!result) {
                       try {
                           std::rethrow_exception (result.exception ());
@@ -565,11 +574,12 @@ task_t<void> spot_node_runtime_t::retire_relocation_source_in (
                             "source_cleanup_failed", std::current_exception ());
                       }
                   }
-                  closed->complete (result_t<bool>::success (true));
+                  release_detached (cleanup_id);
               },
               spot_close_reason_t::relocation_out);
         }
         catch (...) {
+            release_detached (cleanup_id);
             report_failure (source);
         }
     }

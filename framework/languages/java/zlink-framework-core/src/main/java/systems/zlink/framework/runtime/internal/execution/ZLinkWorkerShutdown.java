@@ -37,26 +37,28 @@ public abstract class ZLinkWorkerShutdown implements Runnable {
         private void finish() {
             CompletableFuture<Void> signal = null;
             synchronized (this) {
+                Runnable callback = onFinish;
+                if (callback != null) callback.run();
                 if (--running == 0) {
                     signal = drained;
                     drained = null;
                 }
             }
-            Runnable callback = onFinish;
-            if (callback != null) callback.run();
             if (signal != null) signal.complete(null);
         }
 
         public CompletionStage<Void> beforeClosing(Supplier<CompletionStage<Void>> callback) {
-            CompletableFuture<Void> waiting;
+            CompletableFuture<Void> waiting = null;
             synchronized (this) {
-                if (running == 0) {
-                    return callback.get();
+                if (running != 0) {
+                    if (drained == null) {
+                        drained = new CompletableFuture<>();
+                    }
+                    waiting = drained;
                 }
-                if (drained == null) {
-                    drained = new CompletableFuture<>();
-                }
-                waiting = drained;
+            }
+            if (waiting == null) {
+                return callback.get();
             }
             return ZLinkSerialExecutionQueue.yieldCurrent(waiting.copy())
                     .thenCompose(ignored -> beforeClosing(callback));
