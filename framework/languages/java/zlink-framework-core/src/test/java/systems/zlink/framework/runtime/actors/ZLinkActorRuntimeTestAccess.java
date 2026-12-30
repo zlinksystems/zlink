@@ -10,7 +10,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollo
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 
 import java.time.Duration;
-import java.util.ArrayDeque;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
@@ -21,18 +20,13 @@ public final class ZLinkActorRuntimeTestAccess {
     private ZLinkActorRuntimeTestAccess() {}
 
     /** Hold the real snapshot between the registry lookup and the Actor queue claim. */
-    @SuppressWarnings("unchecked")
     public static void holdClaim(
             ZLinkActorRuntime runtime,
             CompletableFuture<Void> start,
             CompletableFuture<Void> resume,
             Duration timeout)
             throws Exception {
-        var field = ZLinkActorDispatchSerials.class.getDeclaredField("targetResolver");
-        field.setAccessible(true);
-        var resolver =
-                (Function<String, CompletionStage<ZLinkActorDispatchTarget.ActivationSnapshot>>)
-                        field.get(runtime.dispatches);
+        var resolver = runtime.actorDispatchTargetResolver;
         var selected = new CompletableFuture<Void>();
         Function<String, CompletionStage<ZLinkActorDispatchTarget.ActivationSnapshot>> gate =
                 id ->
@@ -43,12 +37,12 @@ public final class ZLinkActorRuntimeTestAccess {
                                                         ? resume.thenApply(ignored -> snapshot)
                                                         : CompletableFuture.completedFuture(
                                                                 snapshot));
-        field.set(runtime.dispatches, gate);
+        runtime.setActorDispatchTargetResolver(gate);
         try {
             start.complete(null);
             selected.get(timeout.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
         } finally {
-            field.set(runtime.dispatches, resolver);
+            runtime.setActorDispatchTargetResolver(resolver);
         }
     }
 
@@ -60,21 +54,13 @@ public final class ZLinkActorRuntimeTestAccess {
             CompletableFuture<Void> release,
             Duration timeout)
             throws Exception {
-        var context = runtime.actorRegistry.currentContext(id);
-        var field = context.getClass().getDeclaredField("arrivals");
-        field.setAccessible(true);
-        var line = (ZLinkActorArrivalLine) field.get(context);
-        var waiting = ZLinkActorArrivalLine.class.getDeclaredField("waiting");
-        waiting.setAccessible(true);
+        var line = runtime.actorRegistry.currentContext(id).arrivals;
         var head = new CompletableFuture<ZLinkActorDispatchTarget.QueuedTurn>();
         line.add(() -> head, ignored -> CompletableFuture.completedFuture(null));
         release.thenRun(() -> head.complete(null));
         resume.complete(null);
         long start = System.nanoTime();
-        for (; ; ) {
-            synchronized (line) {
-                if (((ArrayDeque<?>) waiting.get(line)).size() >= 2) return;
-            }
+        while (!line.hasFollower()) {
             if (System.nanoTime() - start > timeout.toNanos())
                 throw new AssertionError("No Actor arrival");
             Thread.sleep(1);
