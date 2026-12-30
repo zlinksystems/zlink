@@ -459,7 +459,9 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
         relocation: request.relocation,
         targetAttemptGeneration: request.targetAttemptGeneration,
         coordinator: request.coordinator,
-        target: request.target
+        target: request.target,
+        object: request.object,
+        senderRole: 'target'
       };
     }
     cutoverEntered.resolve();
