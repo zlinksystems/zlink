@@ -532,8 +532,7 @@ void check_auto_connect_snapshot_order_and_late_completion (bool expire_first,
       },
       service_lifetime_t::singleton);
     services.add_factory<live_location_reader_t> (
-      [reader] (service_provider_t &) { return reader; },
-      service_lifetime_t::singleton);
+      [reader] (service_provider_t &) { return reader; }, service_lifetime_t::singleton);
     services.add_factory<location_runtime_t> ([runtime] (service_provider_t &) { return runtime; },
                                               service_lifetime_t::singleton);
     auto provider = services.build_provider ();
@@ -564,10 +563,9 @@ void check_auto_connect_snapshot_order_and_late_completion (bool expire_first,
               EXPECT_NE (row, view->sources.end ());
               if (row != view->sources.end ()) {
                   const auto offers = [&] (placement_object_kind_t kind) {
-                      return std::ranges::any_of (row->descriptor.object_capabilities,
-                                                  [kind] (const auto &item) {
-                                                      return item.object_kind == kind;
-                                                  });
+                      return std::ranges::any_of (
+                        row->descriptor.object_capabilities,
+                        [kind] (const auto &item) { return item.object_kind == kind; });
                   };
                   EXPECT_TRUE (offers (placement_object_kind_t::actor));
                   EXPECT_TRUE (offers (placement_object_kind_t::user_spot));

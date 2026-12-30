@@ -622,8 +622,7 @@ bool first_publication_placement ()
               << std::chrono::duration_cast<std::chrono::milliseconds> (
                    std::chrono::steady_clock::now () - start)
                    .count ()
-              << "ms"
-              << " actor=" << (created_actor ? "created" : created_actor.error ()->what ())
+              << "ms" << " actor=" << (created_actor ? "created" : created_actor.error ()->what ())
               << " spot=" << (created_spot ? "created" : created_spot.error ()->what ()) << "\n";
     return created_actor && created_spot
            && std::holds_alternative<fw::actor_create_created_t> (created_actor.value ())
