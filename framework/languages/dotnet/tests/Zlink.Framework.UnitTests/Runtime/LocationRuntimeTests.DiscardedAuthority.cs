@@ -615,6 +615,7 @@ public sealed partial class LocationRuntimeTests
         var flaky = new OutageLeaseStore(store);
         await using var first = await DiscardedAuthorityHost.Start(flaky, time);
         var locations = first.Locations;
+        var defaultOptions = new ZLinkLocationOptions();
         var renewal = new OwnerLeaseRenewalProbe(locations);
         await first
             .Provider.GetRequiredService<IZLinkSpotManager>()
@@ -651,7 +652,6 @@ public sealed partial class LocationRuntimeTests
             renewal.Arm();
             // Advance to isolation so the host records alone-closed, then past AloneDiscardDelay
             // (or expire via confirmed Store time).
-            var defaultOptions = new ZLinkLocationOptions();
             var isolation = ZLinkLocationTimeRules.IsolationTimeout(defaultOptions);
             if (expired)
             {
@@ -690,7 +690,7 @@ public sealed partial class LocationRuntimeTests
         {
             renewal.Arm();
             flaky.Fail = false;
-            OwnerLeaseRenewalProbe.MakeHeartbeatDue(time, new ZLinkLocationOptions());
+            OwnerLeaseRenewalProbe.MakeHeartbeatDue(time, defaultOptions);
             await renewal.RenewedAsync();
         }
         else

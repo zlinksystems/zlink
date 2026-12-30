@@ -172,7 +172,6 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                     var acceptedAt = proxy.Accepted.Task;
                     output.WriteLine(
                         attempts.Diagnostics(
-                            attempts.Snapshot(out _),
                             available,
                             acceptedAt.IsCompletedSuccessfully ? await acceptedAt : null
                         )

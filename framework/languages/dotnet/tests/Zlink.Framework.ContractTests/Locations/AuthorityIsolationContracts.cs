@@ -80,8 +80,7 @@ public sealed class AuthorityIsolationContracts
         );
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-        Assert.True(await runtime.RenewOwnerLeaseOnceAsync(deadline.Token));
-        await AwaitCleanupAsync();
+        await RenewAndWaitForCleanupAsync();
         var key = ZLinkAuthorityKeyCodec.EncodeActor("lost");
         var raw = ZLinkProviderLocationRepository.AuthorityMetaKey(key);
         var marker = new ZLinkStoreKey("authority-isolation\0actor\0lost");
@@ -106,9 +105,8 @@ public sealed class AuthorityIsolationContracts
         );
         // Exercise the lease boundary without a wall-clock delay.
         time?.Advance(options.OwnerLeaseTtl);
-        Assert.True(await runtime.RenewOwnerLeaseOnceAsync(deadline.Token));
+        await RenewAndWaitForCleanupAsync();
         var owner = runtime.OwnerToken;
-        await AwaitCleanupAsync();
         var ack = new ZLinkStoreKey(
             $"authority-isolation-ack\0actor\0lost\0{generation}\0{owner.OwnerId}\0{owner.LeaseGeneration}"
         );
@@ -124,8 +122,7 @@ public sealed class AuthorityIsolationContracts
                 await Task.Delay(options.OwnerLeaseRenewInterval, deadline.Token);
             else
                 time.Advance(options.OwnerLeaseRenewInterval);
-            Assert.True(await runtime.RenewOwnerLeaseOnceAsync(deadline.Token));
-            await AwaitCleanupAsync();
+            await RenewAndWaitForCleanupAsync();
         }
         Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(raw));
         Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(ack));
@@ -133,8 +130,9 @@ public sealed class AuthorityIsolationContracts
             await repository.ReadTypedAuthorityAsync(key)
         );
 
-        async Task AwaitCleanupAsync()
+        async Task RenewAndWaitForCleanupAsync()
         {
+            Assert.True(await runtime.RenewOwnerLeaseOnceAsync(deadline.Token));
             if (repository.IsolationCleanupTask is { } cleanup)
                 await cleanup.WaitAsync(deadline.Token);
         }
