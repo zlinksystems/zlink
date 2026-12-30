@@ -132,7 +132,6 @@ class ZLinkStreamReaderLivenessTest {
         var afterIdleHeartbeat = new ReadBarrier();
         var beforeLimit = new ReadBarrier();
         var afterLimit = new ReadBarrier();
-        var lastPoll = new ReadBarrier();
         var stream =
                 new ZLinkStreamRuntimeIngressTest.FakeStream() {
                     private final AtomicLong attempts = new AtomicLong();
@@ -157,7 +156,6 @@ class ZLinkStreamReaderLivenessTest {
                         }
                         if (attempt == 128) beforeLimit.pause();
                         if (attempt == 129) afterLimit.pause();
-                        if (scenario.equals("turn") && attempt == 130) lastPoll.pause();
                         if (scenario.equals("early")) {
                             if (attempt == 1) earlyEmpty.pause();
                             return null;
@@ -249,7 +247,8 @@ class ZLinkStreamReaderLivenessTest {
                         assertEquals(0, stream.sessionClosingSends.get());
                         assertEquals(List.of(), reasons);
                         afterLimit.release();
-                        lastPoll.awaitEntry();
+                        // A new batch may observe an empty queue without another recv.
+                        assertTrue(closed.await(5, TimeUnit.SECONDS));
                     }
                     if (!heartbeat) {
                         assertEquals(List.of("heartbeat_timeout"), reasons);
@@ -271,7 +270,6 @@ class ZLinkStreamReaderLivenessTest {
                 afterIdleHeartbeat.release();
                 beforeLimit.release();
                 afterLimit.release();
-                lastPoll.release();
                 fixture.resetSessionProbe();
             }
         }

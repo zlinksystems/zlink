@@ -398,9 +398,20 @@ public sealed partial class StreamSessionForcedCleanupTests
         for (var index = 0; index < 4097; index++)
             fixture.EmitDisconnected(RoutingId.From($"closed-{index}"));
         await fixture.ConnectAsync(RoutingId.From("barrier"));
+        // Each admission uses an unidentified packet as a marker. Releasing its
+        // permit precedes reporting the error, so wait for both reports.
+        var markers = new ConcurrentQueue<Exception>();
+        fixture.Runtime.ErrorSink.UnhandledCallbackException += markers.Enqueue;
         await fixture.AdmitAsync(peer, "one");
         await fixture.AdmitAsync(peer, "two");
         await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 2);
+        await WaitUntilAsync(() => markers.Count >= 2);
+        fixture.Runtime.ErrorSink.UnhandledCallbackException -= markers.Enqueue;
+        Assert.Collection(
+            markers,
+            error => Assert.IsType<InvalidDataException>(error),
+            error => Assert.IsType<InvalidDataException>(error)
+        );
         var callbacks = new ConcurrentQueue<Exception>();
         fixture.Runtime.ErrorSink.UnhandledCallbackException += callbacks.Enqueue;
         time.Advance(TimeSpan.FromSeconds(5));
