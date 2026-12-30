@@ -728,19 +728,14 @@ export class ZLinkActorPlacementCoordinator {
       host.shutdownSignal
     );
     let local: Awaited<ReturnType<typeof materialize>> | undefined;
-    let localDiscarded = false;
-    let materializing: Promise<Awaited<ReturnType<typeof materialize>>> | undefined;
-    const materializeState = { settled: false };
-    const discardOnce = async (
-      candidate?: Awaited<ReturnType<typeof materialize>>
-    ): Promise<void> => {
+    let discardPromise: Promise<void> | undefined;
+    const discardOnce = (candidate?: Awaited<ReturnType<typeof materialize>>): Promise<void> => {
       const item = candidate ?? local;
-      if (item === undefined || item.result === 'failed' || localDiscarded) return;
-      localDiscarded = true;
+      if (item === undefined || item.result === 'failed') return Promise.resolve();
       const fn = item.discard ?? item.onDiscarded;
-      if (fn !== undefined) {
-        await Promise.resolve(fn()).catch(() => undefined);
-      }
+      if (fn === undefined) return Promise.resolve();
+      discardPromise ??= Promise.resolve(fn()).catch(() => undefined);
+      return discardPromise;
     };
     const abortReservation = () =>
       settleTargetCreationWithKey({
@@ -767,18 +762,16 @@ export class ZLinkActorPlacementCoordinator {
         await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
       }
       signal.throwIfAborted();
-      materializing = materialize(requestPayload, creating, signal);
-      const observed = materializing.then(
-        (materialized) => {
-          local = materialized;
-          materializeState.settled = true;
-          return materialized;
-        },
-        (err) => {
-          materializeState.settled = true;
-          throw err;
+      const materializing = materialize(requestPayload, creating, signal);
+      const observed = materializing.then(async (materialized) => {
+        local = materialized;
+        if (signal.aborted) {
+          await discardOnce(materialized);
         }
-      );
+        return materialized;
+      });
+      // Prevent unhandled rejection if materialize rejects after caller cancellation.
+      observed.catch(() => undefined);
       local = await awaitWithAbort(observed, signal);
       signal.throwIfAborted();
       if (local.result !== 'failed' && BigInt(Date.now()) >= record.deadlineUnixMs) {
@@ -789,28 +782,9 @@ export class ZLinkActorPlacementCoordinator {
         );
       }
     } catch (error) {
-      if (materializing !== undefined && !materializeState.settled) {
-        // Detached settlement: wait for in-flight materialize and local discard BEFORE
-        // aborting the Store reservation so a subsequent creation of the same ID never
-        // observes a leftover local object.
-        void materializing
-          .then(
-            async (materialized) => {
-              await discardOnce(materialized);
-            },
-            () => undefined
-          )
-          .then(async () => {
-            const aborted = await abortReservation().catch(() => undefined);
-            if (aborted?.kind === 'applied' || aborted?.kind === 'terminalFound') {
-              tracker?.finishReservation(reservationId);
-            }
-          });
-        if (signal.aborted) throw signal.reason ?? error;
-        throw error;
-      }
-      // Local discard MUST complete before reservation abort so the next creation of the same ID
-      // never observes a leftover local object.
+      // If materialize already finished (including same-turn cancel), discard local object
+      // before aborting the Store reservation. If materialize is still running, release the
+      // Store reservation immediately and let observed discard the late result once it finishes.
       await discardOnce();
       // Rule 3: failure before callback OR cancellation during callback ONLY aborts reservation;
       // NEVER write terminal Failed.

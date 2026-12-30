@@ -3395,8 +3395,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         // Capture its owner once here; the accepted record is consumed after dispatch and may
         // outlive the registry entry when the handler destroys its Actor.
         DefaultActorContext context = actorRegistry.currentContext(actor.actorId());
-        ZLinkInternalSpotNode owner =
-                context != null ? ownerNode(context.meshName()) : ownerNodeForActor(actor);
+        ZLinkInternalSpotNode owner = ownerNode(context != null ? context.meshName() : null);
         return owner.encodeLocalSessionActorAccepted(
                 actor,
                 sourceNodeRid,
@@ -5293,14 +5292,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         if (mesh != null) return mesh.node().spotNode();
         if (creationMeshes.isEmpty()) return primarySpotNode;
         throw new ZLinkConfigurationException("Actor Mesh SpotNode is not configured: " + name);
-    }
-
-    private ZLinkInternalSpotNode ownerNodeForActor(ZLinkBackendActorRef actor) {
-        for (var mesh : creationMeshes.values()) {
-            var spotNode = mesh.node().spotNode();
-            if (spotNode.routingId().equals(actor.nodeRid())) return spotNode;
-        }
-        return ownerNode(null);
     }
 
     ZLinkInternalSpotNode actorSpotNode(String name) {

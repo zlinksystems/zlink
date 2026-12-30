@@ -669,8 +669,16 @@ export class ZLinkUserSpotCreationCoordinator {
     let local: ZLinkLocalSpotCreateResult | undefined;
     let invokingApplication = false;
     const encodeReply = this.options.encodeRemoteReply;
-    let materializing: Promise<ZLinkLocalSpotCreateResult> | undefined;
-    const materializeState = { settled: false };
+    let cleanupPromise: Promise<void> | undefined;
+    const cleanupOnce = (candidate?: ZLinkLocalSpotCreateResult): Promise<void> => {
+      const targetLocal = candidate ?? local;
+      if (targetLocal === undefined && discard === undefined) return Promise.resolve();
+      cleanupPromise ??= (async () => {
+        await abortPublicationSafely(targetLocal?.publication);
+        await discard?.().catch(() => undefined);
+      })();
+      return cleanupPromise;
+    };
     const abortReservation = (recordFailure: boolean) =>
       settleTargetCreationWithKey({
         store: this.options.store,
@@ -717,18 +725,20 @@ export class ZLinkUserSpotCreationCoordinator {
       }
       signal?.throwIfAborted();
       invokingApplication = true;
-      materializing = materialize(requestPayload, creating, signal ?? new AbortController().signal);
-      const observed = materializing.then(
-        (materialized) => {
-          local = materialized;
-          materializeState.settled = true;
-          return materialized;
-        },
-        (err) => {
-          materializeState.settled = true;
-          throw err;
-        }
+      const materializing = materialize(
+        requestPayload,
+        creating,
+        signal ?? new AbortController().signal
       );
+      const observed = materializing.then(async (materialized) => {
+        local = materialized;
+        if (signal?.aborted === true) {
+          await cleanupOnce(materialized);
+        }
+        return materialized;
+      });
+      // Prevent unhandled rejection if materialize rejects after caller cancellation.
+      observed.catch(() => undefined);
       local = signal === undefined ? await observed : await awaitWithAbort(observed, signal);
       invokingApplication = false;
       signal?.throwIfAborted();
@@ -743,36 +753,16 @@ export class ZLinkUserSpotCreationCoordinator {
         );
       }
     } catch (error) {
-      if (materializing !== undefined && !materializeState.settled) {
-        // Detached settlement: wait for in-flight materialize and local publication disposal
-        // BEFORE aborting the Store reservation so a subsequent creation of the same ID never
-        // observes a leftover local object.
-        void materializing
-          .then(
-            async (materialized) => {
-              local = materialized;
-              await abortPublicationSafely(materialized.publication);
-              await discard?.().catch(() => undefined);
-            },
-            async () => {
-              await discard?.().catch(() => undefined);
-            }
-          )
-          .then(async () => {
-            const settled = await abortReservation(false).catch(() => undefined);
-            if (settled?.kind === 'applied' || settled?.kind === 'terminalFound') {
-              tracker?.finishReservation(reservationId);
-            }
-          });
-        if (signal?.aborted === true) throw signal.reason ?? error;
-        throw error;
-      }
       const recordFailure =
         invokingApplication && signal?.aborted !== true && !isCreationPreparationError(error);
-      // Local discard MUST complete before reservation abort so the next creation of the same ID
-      // never observes a leftover local object.
-      await abortPublicationSafely(local?.publication);
-      await discard?.().catch(() => undefined);
+      // If materialize already finished (including same-turn cancel), clean up local publication
+      // before aborting the Store reservation. If materialize is still running, release the Store
+      // reservation immediately and let observed clean up the late result once it finishes.
+      if (local !== undefined) {
+        await cleanupOnce(local);
+      } else if (signal?.aborted !== true) {
+        await discard?.().catch(() => undefined);
+      }
       // Rule 3: failure before callback OR cancellation during callback ONLY aborts reservation;
       // NEVER write terminal Failed.
       const settled = await abortReservation(recordFailure);

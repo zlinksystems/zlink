@@ -3116,19 +3116,17 @@ test('User Spot creation falls back to another candidate without reserving when 
   assert.equal(String(created.spot.nodeRid), targetBRid);
 });
 
-test('actor target creation cancelled while materialize is held waits for discard before store.abort', async () => {
+test('actor target creation cancelled while materialize is held aborts immediately and discards once when released', async () => {
   const { repo: store, owner } = await createRepoFixture();
   const events = [];
-  let resolveAbortSeen;
-  const abortSeen = new Promise((resolve) => {
-    resolveAbortSeen = resolve;
+  let resolveDiscardSeen;
+  const discardSeen = new Promise((resolve) => {
+    resolveDiscardSeen = resolve;
   });
   const origAbort = store.abort.bind(store);
   store.abort = async (req) => {
     events.push('store.abort');
-    const result = await origAbort(req);
-    resolveAbortSeen();
-    return result;
+    return origAbort(req);
   };
   const coord = new ZLinkActorPlacementCoordinator({
     store,
@@ -3173,6 +3171,7 @@ test('actor target creation cancelled while materialize is held waits for discar
         },
         discard: async () => {
           events.push('local.discard');
+          resolveDiscardSeen();
         }
       };
     },
@@ -3183,12 +3182,12 @@ test('actor target creation cancelled while materialize is held waits for discar
   await materializeStarted;
   controller.abort(new Error('caller cancelled'));
   await assert.rejects(pending, /caller cancelled/);
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(events, [], 'store.abort must not run while materialize is still held');
+  assert.deepEqual(events, ['store.abort'], 'store.abort must run immediately while materialize is still held');
 
   releaseMaterialize();
-  await abortSeen;
-  assert.deepEqual(events, ['local.discard', 'store.abort']);
+  await discardSeen;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(events, ['store.abort', 'local.discard']);
 });
 
 test('actor target creation cancelled in the same turn materialize resolves still discards before store.abort', async () => {
@@ -3261,19 +3260,17 @@ test('actor target creation cancelled in the same turn materialize resolves stil
   assert.deepEqual(events, ['local.discard', 'store.abort']);
 });
 
-test('user spot target creation cancelled while materialize is held waits for publication abort and discard before store.abort', async () => {
+test('user spot target creation cancelled while materialize is held aborts immediately and cleans up once when released', async () => {
   const { repo: store, owner } = await createRepoFixture();
   const events = [];
-  let resolveAbortSeen;
-  const abortSeen = new Promise((resolve) => {
-    resolveAbortSeen = resolve;
+  let resolveDiscardSeen;
+  const discardSeen = new Promise((resolve) => {
+    resolveDiscardSeen = resolve;
   });
   const origAbort = store.abort.bind(store);
   store.abort = async (req) => {
     events.push('store.abort');
-    const result = await origAbort(req);
-    resolveAbortSeen();
-    return result;
+    return origAbort(req);
   };
   const coord = new ZLinkUserSpotCreationCoordinator({
     store,
@@ -3318,6 +3315,7 @@ test('user spot target creation cancelled while materialize is held waits for pu
     },
     async () => {
       events.push('local.discard');
+      resolveDiscardSeen();
     },
     controller.signal
   );
@@ -3325,12 +3323,12 @@ test('user spot target creation cancelled while materialize is held waits for pu
   await materializeStarted;
   controller.abort(new Error('spot caller cancelled'));
   await assert.rejects(pending, /spot caller cancelled/);
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(events, [], 'store.abort must not run while materialize is still held');
+  assert.deepEqual(events, ['store.abort'], 'store.abort must run immediately while materialize is still held');
 
   releaseMaterialize();
-  await abortSeen;
-  assert.deepEqual(events, ['publication.abort', 'local.discard', 'store.abort']);
+  await discardSeen;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(events, ['store.abort', 'publication.abort', 'local.discard']);
 });
 
 test('user spot target creation cancelled in the same turn materialize resolves still aborts publication and discards before store.abort', async () => {

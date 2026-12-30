@@ -348,6 +348,7 @@ internal sealed class ZLinkUserSpotOperationTarget(
             if (!preparation.IsCompleted)
             {
                 abortedWhilePreparing = true;
+                StartDetachedAbortReservation(reservation, operationId, IsTargetLive);
                 catalog.Runtime.TryRunDetached(
                     "user-spot-prepare-discard",
                     async _ =>
@@ -360,10 +361,6 @@ internal sealed class ZLinkUserSpotOperationTarget(
                         catch
                         {
                             // Factory failed or canceled after caller deadline elapsed.
-                        }
-                        finally
-                        {
-                            StartDetachedAbortReservation(reservation, operationId, IsTargetLive);
                         }
                     }
                 );
