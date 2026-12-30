@@ -385,13 +385,16 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
     meshNode: () => ({
       status: () => ({ routingId: 'node-a', lifecycleGeneration: 1n })
     }),
+    currentOwner: () => ({ ownerId: 'source-owner', leaseGeneration: 1n }),
     actorTransfer: {
       async prepareMaintenanceSession() {
         return {
           handoffBacklog: [],
-          abort: async () => {
+          rollback: async () => {
             sourceAborted += 1;
-          }
+          },
+          commit: async () => {},
+          discard: async () => {}
         };
       }
     },
