@@ -33,6 +33,7 @@ template <typename Provider> class store_call_boundary_t
     store_call_boundary_t for_renewal () const
     {
         auto result = *this;
+        result._renewal_deadline = _shutdown;
         result._shutdown = _renewal;
         return result;
     }
@@ -46,7 +47,8 @@ template <typename Provider> class store_call_boundary_t
             provider = std::shared_ptr<Provider> (std::shared_ptr<Provider>{}, _borrowed);
         if (!provider)
             return task_t<T> (expired<T> ());
-        return invoke_owned<T> (std::move (provider), _shutdown, _handed_off, std::move (start));
+        return invoke_owned<T> (std::move (provider), _shutdown, _renewal_deadline, _handed_off,
+                                std::move (start));
     }
 
   private:
@@ -97,6 +99,7 @@ template <typename Provider> class store_call_boundary_t
                 const auto previous = active->phase.exchange (call_phase_t::terminal);
                 if (previous == call_phase_t::terminal)
                     return;
+                active->phase.notify_all ();
                 if (previous == call_phase_t::submitted)
                     handed_off->store (true);
                 if (auto result = active->result.lock ())
@@ -104,9 +107,33 @@ template <typename Provider> class store_call_boundary_t
             }
         };
 
+        // Stop admission before releasing the owner. A submitted renewal still
+        // owns its provider call until its reply or the host cleanup deadline.
+        struct drain_t
+        {
+            expire_t expire;
+            std::stop_token deadline;
+
+            void operator() () const
+            {
+                const auto active = expire.call.lock ();
+                if (!active)
+                    return;
+                auto waiting = call_phase_t::waiting;
+                if (active->phase.compare_exchange_strong (waiting, call_phase_t::terminal)) {
+                    if (auto result = active->result.lock ())
+                        result->complete (expired<T> ());
+                    return;
+                }
+                std::stop_callback cutoff (deadline, expire);
+                active->phase.wait (call_phase_t::submitted);
+            }
+        };
+
         std::atomic<call_phase_t> phase{call_phase_t::waiting};
         std::weak_ptr<detail::application_task_shared_state_t<T>> result;
         std::optional<std::stop_callback<expire_t>> expire;
+        std::optional<std::stop_callback<drain_t>> drain;
     };
 
     template <typename T> struct observer_t : detail::application_task_shared_state_t<T>
@@ -120,6 +147,7 @@ template <typename Provider> class store_call_boundary_t
     template <typename T, typename Start>
     static task_t<T> invoke_owned (std::shared_ptr<Provider> provider,
                                    std::stop_token shutdown,
+                                   std::stop_token renewal_deadline,
                                    std::shared_ptr<std::atomic_bool> handed_off,
                                    Start start)
     {
@@ -127,7 +155,11 @@ template <typename Provider> class store_call_boundary_t
         auto call = std::make_shared<call_t<T>> ();
         auto observer = std::make_shared<observer_t<T>> (call);
         call->result = observer;
-        call->expire.emplace (shutdown, typename call_t<T>::expire_t{call, std::move (handed_off)});
+        typename call_t<T>::expire_t expire{call, std::move (handed_off)};
+        if (renewal_deadline.stop_possible ())
+            call->drain.emplace (shutdown, typename call_t<T>::drain_t{expire, renewal_deadline});
+        else
+            call->expire.emplace (shutdown, expire);
         auto waiting = call_phase_t::waiting;
         if (call->phase.compare_exchange_strong (waiting, call_phase_t::submitted)) {
             const auto ambient = detail::enter_ambient_context ({}, false);
@@ -137,6 +169,7 @@ template <typename Provider> class store_call_boundary_t
                         call = std::move (call)] (const result_t<T> &terminal) {
                   if (call->phase.exchange (call_phase_t::terminal) != call_phase_t::submitted)
                       return;
+                  call->phase.notify_all ();
                   if (auto result = call->result.lock ())
                       result->complete (provider_terminal (terminal));
               });
@@ -148,6 +181,7 @@ template <typename Provider> class store_call_boundary_t
     Provider *_borrowed = nullptr;
     std::stop_token _shutdown;
     std::stop_token _renewal;
+    std::stop_token _renewal_deadline;
     std::shared_ptr<std::atomic_bool> _handed_off;
 };
 

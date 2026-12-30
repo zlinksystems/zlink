@@ -155,10 +155,9 @@ void configure_relocation_app (
   zlink::framework::app_t &app,
   const std::shared_ptr<zlink::framework::runtime::in_memory_location_store_t> &location_store,
   const std::shared_ptr<zlink::framework::runtime::in_memory_relocation_store_t> &relocation_store,
-  std::string routing_id,
-  bool isolate_callback = false)
+  std::string routing_id)
 {
-    app.add_zlink_framework ([location_store, relocation_store, isolate_callback,
+    app.add_zlink_framework ([location_store, relocation_store,
                               routing_id = std::move (routing_id)] (
                                zlink::framework::zlink_framework_options_t &options) {
         options.configure_dispatch ().message_flow (
@@ -169,13 +168,6 @@ void configure_relocation_app (
         options.add_location_store (location_store);
         options.add_relocation_store (relocation_store);
         options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
-        if (isolate_callback) {
-            // Keep renewals enabled while the accepted callback owns the shutdown wait.
-            options.configure_locations ().owner_lease_renew_interval = std::chrono::seconds (10);
-            options.configure_locations ().owner_lease_renew_timeout = std::chrono::seconds (1);
-            options.configure_locations ().owner_lease_ttl = std::chrono::seconds (30);
-            options.configure_locations ().polling_interval = std::chrono::minutes (1);
-        }
         auto mesh = options.add_route_mesh (host_relocation_mesh_name);
         mesh.channel_name ("host-relocation-channel").server ();
         mesh.set_object_role (zlink::framework::object_role_t::server)
@@ -611,8 +603,8 @@ bool verify_application_signaled_relocation (bool shutdown_during_move,
     }
 
     auto target = zlink::framework::app_t::create ();
-    configure_relocation_app (target, location_store, relocation_store, "aa-host-relocation-target",
-                              hold_callback);
+    configure_relocation_app (target, location_store, relocation_store,
+                              "aa-host-relocation-target");
     if (shutdown_during_move) {
         target.set_message_flow_mode (zlink::framework::message_flow_log_mode_t::normal);
         target.logging ()

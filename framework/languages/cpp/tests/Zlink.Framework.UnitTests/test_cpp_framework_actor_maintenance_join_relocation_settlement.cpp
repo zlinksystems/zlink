@@ -632,9 +632,14 @@ void settlement_after_target_destroy (bool drain)
     const auto actor_key = std::string (actor_type) + ":" + actor_id;
     if (drain) {
         evidence.release_leave.complete (fw::result_t<void>::success ());
+        const auto stop_started = std::chrono::steady_clock::now ();
         const auto target_stopped = target.app.shutdown (wait_budget).result ();
         ASSERT_TRUE (target_stopped);
-        ASSERT_EQ (target_stopped.value ().outcome, fw::termination_outcome_t::stopped);
+        ASSERT_EQ (target_stopped.value ().outcome, fw::termination_outcome_t::stopped)
+          << "reason=" << static_cast<int> (target_stopped.value ().reason) << " elapsed_ms="
+          << std::chrono::duration_cast<std::chrono::milliseconds> (
+               std::chrono::steady_clock::now () - stop_started)
+               .count ();
         fw::detail::handoff_packet_t request;
         request.packet_name = probe_t::packet_name;
         request.is_request = true;

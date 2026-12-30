@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cstddef>
 #include <future>
+#include <thread>
 #include <functional>
 #include <limits>
 #include <span>
@@ -77,6 +78,68 @@ class delayed_renew_write_store_t final : public location_store_t
     task_completion_source_t<store_write_result_t> pending;
     std::optional<store_write_request_t> pending_request;
 };
+
+TEST (ZLinkFrameworkOpaqueStoreProviders, SubmittedRenewalDrainsBeforeOwnerCleanup)
+{
+    auto store = std::make_shared<delayed_renew_write_store_t> ();
+    std::stop_source deadline;
+    std::stop_source seal;
+    auto handed_off = std::make_shared<std::atomic_bool> (false);
+    provider_location_repository_t repository (
+      store_call_boundary_t<location_store_t> (store, deadline.get_token (), handed_off,
+                                               seal.get_token ()),
+      {});
+    const auto claimed = repository.claim_owner_lease ("owner", 30s).result ().value ();
+    const auto owner = std::get<owner_lease_claimed_t> (claimed).token;
+    auto entered = store->write_called.get_future ();
+    store->delay_write = true;
+    auto pending = repository.renew_owner_lease (owner, 30s);
+    ASSERT_EQ (std::future_status::ready, entered.wait_for (3s));
+    auto stopping = std::async (std::launch::async, [&] { seal.request_stop (); });
+    while (!seal.stop_requested ())
+        std::this_thread::yield ();
+    EXPECT_FALSE (repository.renew_owner_lease (owner, 30s).result ());
+    store->delay_write = false;
+    store->finish_write ();
+    stopping.get ();
+    EXPECT_TRUE (pending.result ());
+    EXPECT_FALSE (handed_off->load ());
+    EXPECT_TRUE (repository.release_owner_lease (owner).result ());
+}
+
+TEST (ZLinkFrameworkOpaqueStoreProviders, RenewalSealWaitsForBothRepliesAndRejectsNewCalls)
+{
+    auto store = std::make_shared<delayed_renew_write_store_t> ();
+    std::stop_source deadline;
+    std::stop_source seal;
+    auto handed_off = std::make_shared<std::atomic_bool> (false);
+    auto renewals = store_call_boundary_t<location_store_t> (store, deadline.get_token (),
+                                                             handed_off, seal.get_token ())
+                      .for_renewal ();
+    task_completion_source_t<void> first;
+    task_completion_source_t<void> second;
+    std::atomic<int> submitted{0};
+    auto send = [&] (task_completion_source_t<void> &response) {
+        return renewals.invoke<void> ([&response, &submitted] (location_store_t &) {
+            ++submitted;
+            return response.task ();
+        });
+    };
+    auto a = send (first);
+    auto b = send (second);
+    auto closing = std::async (std::launch::async, [&] { seal.request_stop (); });
+    while (!seal.stop_requested ())
+        std::this_thread::yield ();
+    EXPECT_FALSE (send (first).result ());
+    EXPECT_EQ (2, submitted.load ());
+    first.complete (result_t<void>::success ());
+    EXPECT_TRUE (a.result ());
+    EXPECT_FALSE (b.await_ready ());
+    second.complete (result_t<void>::success ());
+    closing.get ();
+    EXPECT_TRUE (b.result ());
+    EXPECT_FALSE (handed_off->load ());
+}
 
 TEST (ZLinkFrameworkOpaqueStoreProviders, HostRelocationSection14)
 {

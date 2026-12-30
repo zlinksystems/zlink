@@ -607,7 +607,6 @@ bool first_publication_placement ()
         std::this_thread::yield ();
     if (!observed_both ())
         return false;
-    const auto scans = store->scans.load ();
     const auto start = std::chrono::steady_clock::now ();
     auto actor = actors.get_or_create (fw::actor_id_t ("initial-actor"), "placement-actor")
                    .in_mesh ("first-placement")
@@ -623,7 +622,7 @@ bool first_publication_placement ()
               << std::chrono::duration_cast<std::chrono::milliseconds> (
                    std::chrono::steady_clock::now () - start)
                    .count ()
-              << "ms, scans=" << scans << "/" << store->scans.load ()
+              << "ms"
               << " actor=" << (created_actor ? "created" : created_actor.error ()->what ())
               << " spot=" << (created_spot ? "created" : created_spot.error ()->what ()) << "\n";
     return created_actor && created_spot

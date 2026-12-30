@@ -441,6 +441,7 @@ class ordered_coordinator_store_t final : public in_memory_location_repository_t
     zlink::framework::task_completion_source_t<void> entered[2];
     zlink::framework::location_owner_token_t owner;
     bool fail_refresh = false;
+    std::atomic<bool> published_local = false;
     std::atomic<unsigned> reads = 0;
     std::atomic<unsigned> publications = 0;
     std::mutex mutex;
@@ -475,6 +476,16 @@ class ordered_coordinator_store_t final : public in_memory_location_repository_t
         descriptor.lease_generation = owner.lease_generation;
         descriptor.state = framework_runtime_state_t::serving;
         location_page_t<mesh_node_descriptor_t> page;
+        if (published_local) {
+            auto local = descriptor;
+            local.rid = zlink::routing_id_t::from ("local");
+            local.endpoint = "inproc://local";
+            local.object_role = object_role_t::server;
+            local.object_capabilities = {
+              {.object_kind = placement_object_kind_t::actor, .stable_type = "placement-actor"},
+              {.object_kind = placement_object_kind_t::user_spot, .stable_type = "room"}};
+            page.items.push_back (std::move (local));
+        }
         page.items.push_back (std::move (descriptor));
         return task_t<decltype (page)> (result_t<decltype (page)>::success (std::move (page)));
     }
@@ -509,6 +520,7 @@ void check_auto_connect_snapshot_order_and_late_completion (bool expire_first,
     options.owner_lease_renew_interval = std::chrono::hours (1);
     options.owner_lease_ttl = std::chrono::hours (3);
     options.polling_interval = std::chrono::hours (1);
+    auto reader = std::make_shared<live_location_reader_t> (*store, options);
     auto runtime = std::make_shared<location_runtime_t> (*store, options);
     runtime->start (zlink::routing_id_t::from ("ordered-local"));
     store->owner = runtime->current_owner_token ().value ();
@@ -520,9 +532,7 @@ void check_auto_connect_snapshot_order_and_late_completion (bool expire_first,
       },
       service_lifetime_t::singleton);
     services.add_factory<live_location_reader_t> (
-      [store, options] (service_provider_t &) {
-          return std::make_shared<live_location_reader_t> (*store, options);
-      },
+      [reader] (service_provider_t &) { return reader; },
       service_lifetime_t::singleton);
     services.add_factory<location_runtime_t> ([runtime] (service_provider_t &) { return runtime; },
                                               service_lifetime_t::singleton);
@@ -536,11 +546,36 @@ void check_auto_connect_snapshot_order_and_late_completion (bool expire_first,
                std::chrono::steady_clock::time_point deadline) -> task_t<bool> {
           const auto result =
             co_await observe_until (store->update_mesh_node ({}, intent), deadline, cancellation);
-          co_return result &&result.value ().status == location_write_status_t::stored;
+          const bool stored = result && result.value ().status == location_write_status_t::stored;
+          if (stored)
+              store->published_local = true;
+          co_return stored;
       });
     location_auto_connect_test_access_t::add_test_loop (
-      service, [store] (std::string rid) { store->record ("connect-" + rid); },
-      [store] { store->record ("disconnect"); });
+      service,
+      [store, reader] (std::string rid) {
+          // Observe the first reconcile before a peer request or a placement fallback can refresh it.
+          const auto view = reader->mesh_observation ("ordered-mesh");
+          const auto local = zlink::routing_id_t::from ("local");
+          const auto row = std::ranges::find_if (view->sources, [&] (const auto &source) {
+              return source.descriptor.rid == local && source.available ();
+          });
+          if (!store->fail_refresh) {
+              EXPECT_NE (row, view->sources.end ());
+              if (row != view->sources.end ()) {
+                  const auto offers = [&] (placement_object_kind_t kind) {
+                      return std::ranges::any_of (row->descriptor.object_capabilities,
+                                                  [kind] (const auto &item) {
+                                                      return item.object_kind == kind;
+                                                  });
+                  };
+                  EXPECT_TRUE (offers (placement_object_kind_t::actor));
+                  EXPECT_TRUE (offers (placement_object_kind_t::user_spot));
+              }
+          }
+          store->record ("connect-" + rid);
+      },
+      [store] { store->record ("disconnect"); }, true);
     service.start (provider).result ().value ();
     const auto first = store->entered[0].task ().result_for (std::chrono::seconds (5));
     const auto request = runtime->peer_reconcile_requester ();
