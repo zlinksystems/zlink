@@ -4954,7 +4954,14 @@ public sealed partial class StatefulServiceRuntimeTests
             (uint)RequestResult.Ok,
             Pb.FrameworkErrorCode.Unspecified
         );
-        using var row = new ZLinkManagedMeshNode.BindingRelay(("actor", 5));
+        using var row = new ZLinkManagedMeshNode.BindingRelay(
+            new ZLinkManagedMeshNode.BoundSessionOrderKey(
+                "actor",
+                target.RoutingId,
+                RoutingId.From("session"),
+                5
+            )
+        );
         using var part = Message.From(new byte[] { 7, 8, 9 });
         var delivery = source
             .RelayRelocationReplyAsync(
@@ -4988,7 +4995,15 @@ public sealed partial class StatefulServiceRuntimeTests
             5
         );
         Task PushAsync() =>
-            source.SendBoundSessionDirectAsync(target.RoutingId, send, [42], token).AsTask();
+            source
+                .SendBoundSessionDirectAsync(
+                    target.RoutingId,
+                    send,
+                    [42],
+                    token,
+                    RoutingId.From("session")
+                )
+                .AsTask();
         var request = new Pb.BoundSessionClose
         {
             Correlation = 41,
@@ -5022,6 +5037,7 @@ public sealed partial class StatefulServiceRuntimeTests
                     new(71, 72),
                     new Pb.BoundSessionTail
                     {
+                        SourceSessionRid = ByteString.CopyFrom("session"u8.ToArray()),
                         SourceBindingGeneration = 5,
                         SourceSessionSequence = 3,
                     },
@@ -5036,7 +5052,12 @@ public sealed partial class StatefulServiceRuntimeTests
                 )
             );
             await source.ScheduleBindingSubmissionAsync(
-                ("actor", 6),
+                new ZLinkManagedMeshNode.BoundSessionOrderKey(
+                    "actor",
+                    target.RoutingId,
+                    RoutingId.From("session"),
+                    6
+                ),
                 _ => ValueTask.CompletedTask,
                 token
             );

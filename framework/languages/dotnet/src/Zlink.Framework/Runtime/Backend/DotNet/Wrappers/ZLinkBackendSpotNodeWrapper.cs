@@ -82,6 +82,15 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         CancellationToken cancellationToken
     ) => _node.CloseBoundSessionAsync(request, timeout, cancellationToken);
 
+    public void SetBoundSessionUnboundHandler(
+        Func<Pb.BoundSessionUnbound, CancellationToken, ValueTask> handler
+    ) => _node.SetBoundSessionUnboundHandler(handler);
+
+    public ValueTask SendBoundSessionUnboundAsync(
+        Pb.BoundSessionUnbound request,
+        CancellationToken cancellationToken
+    ) => _node.SendBoundSessionUnboundAsync(request, cancellationToken);
+
     public void SetBoundSessionSendHandler(
         Func<RoutingId, Pb.BoundSessionSend, byte[], ValueTask> handler
     ) => _node.SetBoundSessionSendHandler(handler);
@@ -90,15 +99,24 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         RoutingId sessionNodeRid,
         Pb.BoundSessionSend record,
         byte[] frame,
-        CancellationToken cancellationToken
-    ) => _node.SendBoundSession(sessionNodeRid, record, frame, cancellationToken);
+        CancellationToken cancellationToken,
+        RoutingId sessionRid = default
+    ) => _node.SendBoundSession(sessionNodeRid, record, frame, cancellationToken, sessionRid);
 
     public ValueTask SendBoundSessionAsync(
         RoutingId sessionNodeRid,
         Pb.BoundSessionSend record,
         byte[] frame,
-        CancellationToken cancellationToken
-    ) => _node.SendBoundSessionDirectAsync(sessionNodeRid, record, frame, cancellationToken);
+        CancellationToken cancellationToken,
+        RoutingId sessionRid = default
+    ) =>
+        _node.SendBoundSessionDirectAsync(
+            sessionNodeRid,
+            record,
+            frame,
+            cancellationToken,
+            sessionRid
+        );
 
     internal ZLinkManagedMeshNode NativeNode => _node;
     public ZLinkManagedMeshNode RequestOperations => _node;

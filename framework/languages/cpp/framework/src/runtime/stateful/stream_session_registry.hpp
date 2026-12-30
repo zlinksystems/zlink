@@ -160,6 +160,12 @@ class stream_session_registry_t
       std::optional<task_t<void>> outbound_ready = std::nullopt,
       std::shared_ptr<void> outbound_ticket = nullptr,
       bool wait_for_active_ingress = true);
+    task_t<void>
+    admit_unbound_current (protocol::bound_session_unbound_t request,
+                           protocol::retired_bound_session_route_fence_t owner,
+                           std::function<task_t<void> (const stream_binding_t &)> on_unbound = {},
+                           std::optional<task_t<void>> outbound_ready = std::nullopt,
+                           std::shared_ptr<void> outbound_ticket = nullptr);
 
     std::vector<stream_binding_t> bindings (const stream_connection_t &connection) const;
     std::pair<stateful_error_t, stream_binding_t> bind (const stream_connection_t &connection,

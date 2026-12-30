@@ -1738,6 +1738,19 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     }
 
     @Override
+    public CompletionStage<Void> sendActorBoundSessionUnboundAsync(ZLinkBackendActorRef actor) {
+        BindingEntry entry = actorBindings.get(actor.actorId());
+        if (entry == null || !entry.binding().actor().equals(actor)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        actorBindings.remove(actor.actorId(), entry);
+        var binding = entry.binding();
+        return owner.sendBoundSessionUnbound(
+                new ZLinkServiceM6BWireCodec.BoundSessionUnbound(
+                        actor.actorId(), actor.generation(), sessionOwnerFence(binding)));
+    }
+
+    @Override
     public void closeActorBoundSession(ZLinkBackendActorRef actor, Duration timeout) {
         closeActorBoundSession(actor, null, actorAuthorityOwnerGeneration(actor), timeout);
     }

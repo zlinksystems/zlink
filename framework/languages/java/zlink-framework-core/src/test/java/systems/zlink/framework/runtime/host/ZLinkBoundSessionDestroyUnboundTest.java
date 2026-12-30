@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.host;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -17,9 +16,9 @@ import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.streams.ZLinkStreamActorControl;
-import systems.zlink.framework.runtime.streams.ZLinkStreamFrame;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
+import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -173,10 +172,7 @@ final class ZLinkBoundSessionDestroyUnboundTest {
     }
 
     private static DefaultZLinkFrameworkOptions actorOptions(
-            String mesh,
-            String rid,
-            ZLinkInMemoryLocationStore locations,
-            boolean withStream) {
+            String mesh, String rid, ZLinkInMemoryLocationStore locations, boolean withStream) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -186,7 +182,8 @@ final class ZLinkBoundSessionDestroyUnboundTest {
                         .setRoutingId(RoutingId.from(rid));
         var objects = node.objects().server();
         objects.addEntrySpot(Lobby.class);
-        objects.addActorFactory("player", Player.class, PlayerFactory.class, f -> {});
+        objects.addActorFactory(
+                "player", Player.class, PlayerFactory.class, f -> f.disableRelocation());
         if (withStream) {
             var stream = options.addStreamNode("gateway");
             stream.bind("tcp://127.0.0.1:0");
@@ -197,10 +194,7 @@ final class ZLinkBoundSessionDestroyUnboundTest {
     }
 
     private static DefaultZLinkFrameworkOptions gatewayOptions(
-            String mesh,
-            String rid,
-            ZLinkInMemoryLocationStore locations,
-            String peerEndpoint) {
+            String mesh, String rid, ZLinkInMemoryLocationStore locations, String peerEndpoint) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -217,7 +211,7 @@ final class ZLinkBoundSessionDestroyUnboundTest {
         return options;
     }
 
-    private static ZLinkStreamFrame readStreamFrame(InputStream in) throws Exception {
+    private static ZLinkStreamHeader readStreamFrameHeader(InputStream in) throws Exception {
         DataInputStream data = new DataInputStream(in);
         byte[] prefix = new byte[6];
         data.readFully(prefix);
@@ -230,7 +224,10 @@ final class ZLinkBoundSessionDestroyUnboundTest {
         byte[] frame = new byte[6 + headerLen + bodyLen];
         System.arraycopy(prefix, 0, frame, 0, 6);
         data.readFully(frame, 6, headerLen + bodyLen);
-        return ZLinkStreamFrameCodec.decode(frame);
+        var decoded =
+                ZLinkStreamFrameCodec.tryDecode(frame)
+                        .orElseThrow(() -> new AssertionError("invalid STREAM frame"));
+        return ZLinkStreamHeaderCodec.decodeOrPlain(decoded.header());
     }
 
     private static <T> Observation<T> observe(
@@ -284,7 +281,8 @@ final class ZLinkBoundSessionDestroyUnboundTest {
             boolean twoNodes) throws Exception {
         connected = new CompletableFuture<>();
         sessionDisconnected = new AtomicBoolean(false);
-        var mesh = "du-" + (twoNodes ? "2n-" : "1n-") + UUID.randomUUID().toString().substring(0, 8);
+        var mesh =
+                "du-" + (twoNodes ? "2n-" : "1n-") + UUID.randomUUID().toString().substring(0, 8);
         var locations = new ZLinkInMemoryLocationStore();
 
         try (var actorHost =
@@ -325,7 +323,10 @@ final class ZLinkBoundSessionDestroyUnboundTest {
                             readyHost(
                                     ZLinkFrameworkRuntimeTestAccess.start(
                                             gatewayOptions(
-                                                    mesh, "session-node", locations, peerEndpoint)));
+                                                    mesh,
+                                                    "session-node",
+                                                    locations,
+                                                    peerEndpoint)));
                     streamRuntime = gatewayHost.runtime();
                     try (var ready =
                             observe(
@@ -360,9 +361,9 @@ final class ZLinkBoundSessionDestroyUnboundTest {
                     // Read $zlink.actor.bound for actor-1 and actor-2
                     var boundFrames = new ArrayList<String>();
                     while (boundFrames.size() < 2) {
-                        var f = readStreamFrame(client.getInputStream());
-                        if (ZLinkStreamActorControl.BOUND.equals(f.header().packetName())) {
-                            boundFrames.add(f.header().packetName());
+                        var f = readStreamFrameHeader(client.getInputStream());
+                        if (ZLinkStreamActorControl.BOUND.equals(f.packetName())) {
+                            boundFrames.add(f.packetName());
                         }
                     }
 
@@ -391,32 +392,30 @@ final class ZLinkBoundSessionDestroyUnboundTest {
                             actorRuntime
                                     .actorManager()
                                     .destroy(actor1)
-                                    .submit()
                                     .toCompletableFuture()
                                     .get(WAIT.toSeconds(), TimeUnit.SECONDS));
 
-                    // Expect PushNotice, then Response, then $zlink.actor.unbound (connection stays open!)
+                    // Expect PushNotice, then Response, then $zlink.actor.unbound (connection stays
+                    // open!)
                     List<String> observed = new ArrayList<>();
                     while (observed.size() < 3) {
-                        ZLinkStreamFrame frame;
+                        ZLinkStreamHeader header;
                         try {
-                            frame = readStreamFrame(client.getInputStream());
+                            header = readStreamFrameHeader(client.getInputStream());
                         } catch (EOFException eof) {
                             fail(
                                     "STREAM connection was closed on Actor destroy! observed="
                                             + observed);
                             return;
                         }
-                        if (ZLinkStreamActorControl.GENERATION.equals(frame.header().packetName())) {
+                        if (ZLinkStreamActorControl.GENERATION.equals(header.packetName())) {
                             continue;
                         }
-                        if (ZLinkStreamActorControl.UNBOUND.equals(frame.header().packetName())) {
+                        if (ZLinkStreamActorControl.UNBOUND.equals(header.packetName())) {
                             observed.add("unbound");
-                        } else if (frame.header().kind() == ZLinkStreamMessageKind.RESPONSE) {
+                        } else if (header.kind() == ZLinkStreamMessageKind.RESPONSE) {
                             observed.add("reply");
-                        } else if (PushNotice.class
-                                .getSimpleName()
-                                .equals(frame.header().packetName())) {
+                        } else if (PushNotice.class.getSimpleName().equals(header.packetName())) {
                             observed.add("push");
                         }
                     }
@@ -446,8 +445,8 @@ final class ZLinkBoundSessionDestroyUnboundTest {
                     } finally {
                         sessionActors.exitRelayDispatch();
                     }
-                    var pingResp = readStreamFrame(client.getInputStream());
-                    assertEquals(ZLinkStreamMessageKind.RESPONSE, pingResp.header().kind());
+                    var pingResp = readStreamFrameHeader(client.getInputStream());
+                    assertEquals(ZLinkStreamMessageKind.RESPONSE, pingResp.kind());
                     assertFalse(sessionDisconnected.get());
                 }
             } finally {

@@ -200,6 +200,144 @@ stream_session_registry_t::admit_close_current (protocol::bound_session_close_t 
       wait_for_active_ingress));
 }
 
+task_t<void> stream_session_registry_t::admit_unbound_current (
+  protocol::bound_session_unbound_t request,
+  protocol::retired_bound_session_route_fence_t owner,
+  std::function<task_t<void> (const stream_binding_t &)> on_unbound,
+  std::optional<task_t<void>> outbound_ready,
+  std::shared_ptr<void> outbound_ticket)
+{
+    if (!outbound_ready && !outbound_ticket) {
+        auto state = co_await _lane.run_task (
+          [this, actor_id = request.actor_id, object_generation = request.object_generation,
+           binding_generation = request.session.retired_binding_generation] ()
+            -> std::shared_ptr<stream_outbound_order_state_t> {
+              auto *aggregate = current_aggregate_unlocked (actor_id);
+              if (!aggregate || aggregate->binding.actor.kind != object_kind_t::actor
+                  || aggregate->binding.actor.object_generation != object_generation
+                  || aggregate->binding.binding_generation != binding_generation)
+                  return nullptr;
+              return aggregate->ingress_drain->outbound_order;
+          });
+        auto reserved = reserve_outbound_state (std::move (state), {}, true);
+        if (reserved.ready)
+            outbound_ready.emplace (reserved.ready->task ());
+        outbound_ticket = std::move (reserved.ticket);
+    }
+    if (outbound_ready && !outbound_ready->await_ready ())
+        co_await *outbound_ready;
+
+    const auto session_rid =
+      connection_key (zlink::routing_id_t::from (request.session.session_routing_id));
+    struct unbound_outcome_t
+    {
+        std::optional<stream_binding_t> removed;
+        retired_ingress_t retired;
+        std::vector<stream_held_relay_t> discarded;
+        std::shared_ptr<task_completion_source_t<std::optional<stream_binding_t>>> pending;
+    };
+    auto outcome = co_await _lane.run_task (
+      [this, request = std::move (request), owner = std::move (owner),
+       session_rid = std::move (session_rid)] () mutable -> std::shared_ptr<unbound_outcome_t> {
+          auto result = std::make_shared<unbound_outcome_t> ();
+          const auto &session = request.session;
+          if (!protocol::same_session_owner_identity (session, owner))
+              return result;
+          const auto found = _connections.find (session_rid);
+          if (found == _connections.end ())
+              return result;
+          const auto try_unbind_unlocked = [&] (unbound_outcome_t &target) {
+              const auto conn = _connections.find (session_rid);
+              const auto idx = _actor_bindings.find (request.actor_id);
+              if (conn == _connections.end () || idx == _actor_bindings.end ()
+                  || idx->second.connection != conn->second.connection
+                  || idx->second.binding_generation != session.retired_binding_generation)
+                  return false;
+              const auto agg = conn->second.bindings.find (request.actor_id);
+              if (agg == conn->second.bindings.end ()
+                  || agg->second.binding.actor.object_generation != request.object_generation)
+                  return false;
+              target.removed = agg->second.binding;
+              retire_ingress_unlocked (*agg->second.ingress_drain, target.retired);
+              for (auto &settle : take_held_relays_unlocked (agg->second))
+                  target.discarded.push_back (std::move (settle));
+              conn->second.bindings.erase (agg);
+              _actor_bindings.erase (idx);
+              notify_changed ();
+              return true;
+          };
+          if (try_unbind_unlocked (*result))
+              return result;
+          const auto pending = _pending_bindings.find (
+            std::make_pair (request.actor_id, session.retired_binding_generation));
+          if (pending != _pending_bindings.end ()
+              && pending->second.connection == found->second.connection
+              && pending->second.object_generation == request.object_generation) {
+              auto completion =
+                std::make_shared<task_completion_source_t<std::optional<stream_binding_t>>> ();
+              pending->second.operations.emplace_back (pending_submission_t::operation_record_t{
+                [this, request, session_rid,
+                 completion] (const stream_binding_t *binding,
+                              pending_submission_t::completion_list_t &completions) {
+                    if (binding == nullptr) {
+                        completions.emplace_back ([completion] {
+                            completion->complete (
+                              result_t<std::optional<stream_binding_t>>::success (std::nullopt));
+                        });
+                        return;
+                    }
+                    std::optional<stream_binding_t> removed;
+                    retired_ingress_t retired;
+                    std::vector<stream_held_relay_t> discarded;
+                    const auto conn = _connections.find (session_rid);
+                    const auto idx = _actor_bindings.find (request.actor_id);
+                    if (conn != _connections.end () && idx != _actor_bindings.end ()
+                        && idx->second.connection == conn->second.connection
+                        && idx->second.binding_generation
+                             == request.session.retired_binding_generation) {
+                        const auto agg = conn->second.bindings.find (request.actor_id);
+                        if (agg != conn->second.bindings.end ()
+                            && agg->second.binding.actor.object_generation
+                                 == request.object_generation) {
+                            removed = agg->second.binding;
+                            retire_ingress_unlocked (*agg->second.ingress_drain, retired);
+                            for (auto &settle : take_held_relays_unlocked (agg->second))
+                                discarded.push_back (std::move (settle));
+                            conn->second.bindings.erase (agg);
+                            _actor_bindings.erase (idx);
+                            notify_changed ();
+                        }
+                    }
+                    auto retired_ptr = std::make_shared<retired_ingress_t> (std::move (retired));
+                    completions.emplace_back ([completion, removed = std::move (removed),
+                                               retired_ptr = std::move (retired_ptr),
+                                               discarded = std::move (discarded)] () mutable {
+                        settle_retired_ingress (std::move (*retired_ptr));
+                        settle_held_relays (std::move (discarded),
+                                            message_flow_reason_t::target_closed);
+                        completion->complete (
+                          result_t<std::optional<stream_binding_t>>::success (std::move (removed)));
+                    });
+                },
+                std::nullopt});
+              notify_changed ();
+              result->pending = std::move (completion);
+          }
+          return result;
+      });
+    settle_retired_ingress (std::move (outcome->retired));
+    settle_held_relays (std::move (outcome->discarded), message_flow_reason_t::target_closed);
+    std::optional<stream_binding_t> removed = std::move (outcome->removed);
+    if (outcome->pending) {
+        const auto awaited = co_await await_result (outcome->pending->task ());
+        if (awaited)
+            removed = std::move (awaited.value ());
+    }
+    if (removed && on_unbound)
+        (void) co_await await_result (on_unbound (*removed));
+    outbound_ticket.reset ();
+}
+
 task_t<stream_session_registry_t::close_step_t>
 stream_session_registry_t::request_close_step (protocol::bound_session_close_t request,
                                                protocol::retired_bound_session_route_fence_t owner,

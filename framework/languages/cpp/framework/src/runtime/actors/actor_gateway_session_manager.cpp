@@ -339,7 +339,7 @@ request_call_t<session_actor_t> session_actor_manager_t::bind (actor_ref_t actor
                   framework_error_kind_t::type_mismatch,
                   "actor id is already bound to another type");
             }
-            if (found->second.ref.object_generation () != actor_ref.object_generation ()) {
+            if (actor_ref.object_generation () < found->second.ref.object_generation ()) {
                 return result_t<session_actor_t>::failure (
                   framework_error_kind_t::invalid_operation, "actor generation is stale");
             }
@@ -455,6 +455,7 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
     stream_codec_t codec = stream_codec_t::message_pack;
     struct publication_t
     {
+        std::optional<task_t<void>> unbound_submitted;
         std::optional<task_t<void>> submitted;
         std::optional<task_t<void>> generation_submitted;
     };
@@ -470,7 +471,7 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
             if (!actor_types_compatible (found->second.ref, actor_ref))
                 throw framework_exception_t (framework_error_kind_t::type_mismatch,
                                              "actor id is already bound to another type");
-            if (found->second.ref.object_generation () != actor_ref.object_generation ())
+            if (actor_ref.object_generation () < found->second.ref.object_generation ())
                 throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                              "actor generation changed during Session binding");
             found->second.ref = merge_actor_type (actor_ref, found->second.ref);
@@ -553,9 +554,36 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
                                              "Session Actor binding publication is stale");
             }
             auto &binding = attempt->second;
+            std::uint16_t previous_same_session_slot = 0;
+            if (const auto existing = state->actors_by_id.find (actor_id);
+                existing != state->actors_by_id.end () && existing->second.bound
+                && !existing->second.disconnected
+                && existing->second.binding_session_id == session_id
+                && existing->second.actor_slot != 0
+                && existing->second.ref.object_generation () != actor_ref.object_generation ()) {
+                previous_same_session_slot = existing->second.actor_slot;
+                state->session_owner_unbound_targets.erase (
+                  std::make_tuple (actor_id, existing->second.ref.object_generation (),
+                                   existing->second.binding_token));
+            }
             binding.previous = detail::actor_gateway_runtime_t::bind_session_stream_owned (
               state, actor_id, stream, codec, session_id, token, actor_ref, actor_slot,
-              [stream, actor_slot, actor_id, publication] () mutable {
+              [stream, actor_slot, actor_id, publication, previous_same_session_slot] () mutable {
+                  if (previous_same_session_slot != 0) {
+                      const auto unbound_payload =
+                        detail::stream_runtime_t::encode_actor_unbound_payload (
+                          previous_same_session_slot);
+                      stream_header_t unbound_header (
+                        stream_message_kind_t::control, stream_codec_t::raw,
+                        stream_header_flags_t::none, std::nullopt, "$zlink.actor.unbound", {});
+                      publication->unbound_submitted.emplace (
+                        stream
+                          .write_packet_with_header (
+                            std::move (unbound_header),
+                            zlink::message_t::from (
+                              std::string (unbound_payload.begin (), unbound_payload.end ())))
+                          .async ());
+                  }
                   const auto payload =
                     detail::stream_runtime_t::encode_actor_bound_payload (actor_slot, actor_id);
                   stream_header_t header (stream_message_kind_t::control, stream_codec_t::raw,
@@ -579,6 +607,10 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
                                                  zlink::message_t::from (generation))
                       .async ());
               });
+            state->session_owner_unbound_targets.insert_or_assign (
+              std::make_tuple (actor_id, actor_ref.object_generation (), token),
+              detail::actor_gateway_state_t::session_owner_unbound_target_t{
+                stream, actor_slot, binding_context, session_id});
             if (binding.previous->record) {
                 const auto previous = pending.find (binding.previous->record->binding_token);
                 if (previous != pending.end ())
@@ -594,6 +626,9 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
             return session_actor_t (state, actor_ref, token, binding_context)
               .notify_disconnected ();
         };
+        if (publication->unbound_submitted)
+            observe_binding_notification (state, actor_id, disconnect_binding,
+                                          std::move (*publication->unbound_submitted));
         if (publication->submitted)
             observe_binding_notification (state, actor_id, disconnect_binding,
                                           std::move (*publication->submitted));

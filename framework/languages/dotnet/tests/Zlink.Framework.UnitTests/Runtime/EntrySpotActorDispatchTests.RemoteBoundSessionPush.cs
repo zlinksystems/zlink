@@ -115,6 +115,15 @@ public sealed partial class EntrySpotActorDispatchTests
             BoundSessionCloses.Add(request);
             return ValueTask.CompletedTask;
         }
+
+        public void SetBoundSessionUnboundHandler(
+            Func<Pb.BoundSessionUnbound, CancellationToken, ValueTask> handler
+        ) { }
+
+        public ValueTask SendBoundSessionUnboundAsync(
+            Pb.BoundSessionUnbound request,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
     }
 
     [Theory]

@@ -215,12 +215,13 @@ static task_t<result_t<void>> cleanup_actor_resources (
   std::optional<service_provider_t> services,
   actor_ref_t actor,
   decltype (&runtime::host::mesh_node_t::destroy_application_actor_async) remove_native,
-  std::optional<std::uint64_t> discarded_owner = std::nullopt)
+  std::optional<std::uint64_t> discarded_owner = std::nullopt,
+  bool emit_bound_session_unbound = false)
 {
     if (services) {
         if (auto gateway = services->get<actor_gateway_runtime_t> ()) {
-            const auto cleaned =
-              co_await gateway->get ().destroy_actor_async (actor, discarded_owner);
+            const auto cleaned = co_await gateway->get ().destroy_actor_async (
+              actor, discarded_owner, emit_bound_session_unbound);
             if (!cleaned)
                 co_return cleaned;
         }
@@ -307,7 +308,8 @@ task_t<result_t<bool>> spot_node_runtime_t::discard_local_actor_async (
     discard_slot.reset ();
     if (services) {
         if (auto gateway = services->get<actor_gateway_runtime_t> ()) {
-            const auto cleaned = co_await gateway->get ().destroy_actor_async (actor, std::nullopt);
+            const auto cleaned =
+              co_await gateway->get ().destroy_actor_async (actor, std::nullopt, false);
             if (!cleaned)
                 co_return detail::propagate_failure<bool> (cleaned, "Local Actor cleanup failed");
         }
@@ -336,9 +338,9 @@ task_t<void> spot_node_runtime_t::finish_actor_destroy (
         return std::tuple{state->native_node.lock (), state->root_services,
                           state->delete_actor_authority};
     });
-    const auto cleaned =
-      co_await cleanup_actor_resources (std::move (native), std::move (services), actor,
-                                        &runtime::host::mesh_node_t::finish_closing_actor_async);
+    const auto cleaned = co_await cleanup_actor_resources (
+      std::move (native), std::move (services), actor,
+      &runtime::host::mesh_node_t::finish_closing_actor_async, std::nullopt, true);
     cleaned.value ();
     co_await release_actor_location_async (state, actor);
     co_await state->lane.run_task ([state, &actor, &remove_authority] {

@@ -549,6 +549,42 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     bound_session_operations.replaced (replacement);
                 continue;
             }
+            if (wire.kind == protocol::service_command_t::kBoundSessionUnbound) {
+                const auto unbound = protocol::read_bound_session_unbound (
+                  mailbox_record.service_control->record.bound_session_unbound ());
+                const auto local = status ();
+                const auto owner =
+                  session_route_owner_resolver ? session_route_owner_resolver () : std::nullopt;
+                if (owner && owner->lease_generation > 0) {
+                    if (auto reservation = reserve_owned_infrastructure_task ()) {
+                        auto on_unbound = bound_session_operations.unbound;
+                        auto owner_fence = protocol::retired_bound_session_route_fence_t{
+                          local.routing_id ().to_bytes (),
+                          local.lifecycle_generation (),
+                          owner->owner_id,
+                          static_cast<std::uint64_t> (owner->lease_generation),
+                          {},
+                          0};
+                        auto run =
+                          [] (stateful::stream_session_registry_t &sessions,
+                              protocol::bound_session_unbound_t req,
+                              protocol::retired_bound_session_route_fence_t fence,
+                              std::function<task_t<void> (const stateful::stream_binding_t &)> cb,
+                              std::optional<task_t<void>> ready, std::shared_ptr<void> ticket,
+                              std::shared_ptr<void> hold) -> task_t<void> {
+                            (void) hold;
+                            co_await sessions.admit_unbound_current (
+                              std::move (req), std::move (fence), std::move (cb), std::move (ready),
+                              std::move (ticket));
+                        };
+                        observe_owned_infrastructure_task (run (
+                          _sessions, unbound, std::move (owner_fence), std::move (on_unbound),
+                          std::move (mailbox_record.outbound_ready),
+                          std::move (mailbox_record.outbound_ticket), std::move (reservation)));
+                    }
+                }
+                continue;
+            }
             if (wire.kind == protocol::service_command_t::kRelocationPrepare) {
                 if (!mailbox_record.reply_token () || !session_route_owner_resolver) {
                     (void) _transport->mailbox ().take (slot);

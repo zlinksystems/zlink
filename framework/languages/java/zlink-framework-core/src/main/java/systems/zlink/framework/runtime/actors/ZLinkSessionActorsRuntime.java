@@ -1892,6 +1892,44 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 });
     }
 
+    public CompletionStage<Void> unbindCurrentBinding(
+            ZLinkServiceM6BWireCodec.BoundSessionUnbound request,
+            BooleanSupplier matchesPhysicalSession) {
+        return pushRoutes.unbind(
+                request,
+                matchesPhysicalSession,
+                () ->
+                        stateLane
+                                .runNowOrQueue(
+                                        () -> {
+                                            var route = bindingRoutes.get(request.actorId());
+                                            if (route == null
+                                                    || route.objectGeneration()
+                                                            != request.objectGeneration()
+                                                    || route.bindingGeneration()
+                                                            != request.session()
+                                                                    .retiredBindingGeneration()) {
+                                                return null;
+                                            }
+                                            return bound.stream()
+                                                    .filter(
+                                                            candidate ->
+                                                                    candidate
+                                                                            .actorId()
+                                                                            .equals(
+                                                                                    request
+                                                                                            .actorId()))
+                                                    .findFirst()
+                                                    .orElse(null);
+                                        })
+                                .thenCompose(
+                                        binding ->
+                                                binding == null
+                                                        ? CompletableFuture.completedFuture(null)
+                                                        : removeBindingCore(binding)
+                                                                .thenApply(ignored -> null)));
+    }
+
     /**
      * Admits command 36 by current binding identity and submits it to the physical STREAM owner.
      * Session-Actor binding §8.1 seals ingress only; outbound pushes never wait for command 44.

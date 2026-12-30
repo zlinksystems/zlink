@@ -1960,5 +1960,296 @@ TEST (BoundSessionReplyOrderTest, OutboundOrderTicketReleaseDrainsLongChainItera
     EXPECT_EQ (max_depth, 1);
 }
 
+TEST (BoundSessionDestroyUnboundTest, Unbound57OrdersAfterPriorTurnWithoutClosingStream)
+{
+    namespace proto = zlink::framework::runtime::protocol;
+    namespace stateful = zlink::framework::runtime::stateful;
+
+    const auto owner_rid = zlink::routing_id_t::from ("unbound-owner");
+    const auto client_rid = zlink::routing_id_t::from ("unbound-client");
+    stateful::stream_session_registry_t registry (
+      [] (const std::string &) -> std::optional<stateful::object_ref_t> { return std::nullopt; });
+    std::atomic_int physical_closes{0};
+    const auto connection = registry.open (
+      client_rid.to_hex (), {}, owner_rid, 1, [&] () -> zlink::framework::task_t<void> {
+          physical_closes.fetch_add (1, std::memory_order_acq_rel);
+          co_return;
+      });
+    const stateful::object_ref_t actor{
+      stateful::object_kind_t::actor, "destroy-actor", 2, 1, "mesh", "actor-node"};
+    const auto [bind_error, binding] = registry.bind_remote (connection, actor, 3, 1, {}, 7);
+    ASSERT_EQ (bind_error, stateful::stateful_error_t::none);
+
+    const proto::retired_bound_session_route_fence_t owner_fence{
+      owner_rid.to_bytes (), 1, "owner-id", 10, {}, 0};
+    const proto::retired_bound_session_route_fence_t session_fence{
+      owner_rid.to_bytes (), 1, "owner-id", 10, client_rid.to_bytes (), 7};
+
+    // Stale 57 (wrong object_generation / binding_generation / owner) must be silently ignored.
+    int unbound_calls = 0;
+    auto on_unbound = [&] (const stateful::stream_binding_t &) -> zlink::framework::task_t<void> {
+        ++unbound_calls;
+        co_return;
+    };
+    registry
+      .admit_unbound_current (proto::bound_session_unbound_t{"destroy-actor", 1, session_fence},
+                              owner_fence, on_unbound)
+      .result ()
+      .value ();
+    auto stale_session = session_fence;
+    stale_session.retired_binding_generation = 6;
+    registry
+      .admit_unbound_current (proto::bound_session_unbound_t{"destroy-actor", 2, stale_session},
+                              owner_fence, on_unbound)
+      .result ()
+      .value ();
+    auto wrong_owner = session_fence;
+    wrong_owner.session_owner_lease_generation = 99;
+    registry
+      .admit_unbound_current (proto::bound_session_unbound_t{"destroy-actor", 2, wrong_owner},
+                              owner_fence, on_unbound)
+      .result ()
+      .value ();
+    EXPECT_EQ (unbound_calls, 0);
+    EXPECT_TRUE (registry.current_binding ("destroy-actor").has_value ());
+
+    // Reserve an earlier outbound turn (representing an in-flight push or reply), then admit 57.
+    std::vector<std::string> order;
+    auto [push_ready, push_ticket] = registry.reserve_outbound_turn (
+      actor.key, actor.object_generation, binding.binding_generation, {});
+    ASSERT_TRUE (push_ready);
+    auto unbound_task = registry.admit_unbound_current (
+      proto::bound_session_unbound_t{"destroy-actor", 2, session_fence}, owner_fence,
+      [&] (const stateful::stream_binding_t &removed) -> zlink::framework::task_t<void> {
+          EXPECT_EQ (removed.actor.key, "destroy-actor");
+          EXPECT_EQ (removed.binding_generation, 7u);
+          order.push_back ("unbound");
+          co_return;
+      });
+    EXPECT_TRUE (order.empty ());
+    EXPECT_TRUE (registry.current_binding ("destroy-actor").has_value ());
+
+    order.push_back ("push");
+    push_ticket.reset ();
+    unbound_task.result ().value ();
+
+    ASSERT_EQ (order.size (), 2u);
+    EXPECT_EQ (order[0], "push");
+    EXPECT_EQ (order[1], "unbound");
+    EXPECT_FALSE (registry.current_binding ("destroy-actor").has_value ());
+    EXPECT_EQ (physical_closes.load (std::memory_order_acquire), 0);
+}
+
+TEST (BoundSessionDestroyUnboundTest, Unbound57HoldsDuringPendingBindAndDropsOnBindFailure)
+{
+    namespace proto = zlink::framework::runtime::protocol;
+    namespace stateful = zlink::framework::runtime::stateful;
+
+    const auto owner_rid = zlink::routing_id_t::from ("pending-owner");
+    const auto client_rid = zlink::routing_id_t::from ("pending-client");
+    stateful::stream_session_registry_t registry (
+      [] (const std::string &) -> std::optional<stateful::object_ref_t> { return std::nullopt; });
+    const auto connection = registry.open (client_rid.to_hex (), {}, owner_rid, 1);
+    const proto::retired_bound_session_route_fence_t owner_fence{
+      owner_rid.to_bytes (), 1, "owner-id", 10, {}, 0};
+
+    // Case 1: 57 arrives while bind is pending, then bind commits -> unbinds after commit.
+    ASSERT_EQ (registry.begin_bind (connection, "pending-actor", 4, 11),
+               stateful::stateful_error_t::none);
+    const proto::retired_bound_session_route_fence_t session_fence_1{
+      owner_rid.to_bytes (), 1, "owner-id", 10, client_rid.to_bytes (), 11};
+    int unbound_committed = 0;
+    auto held_commit = registry.admit_unbound_current (
+      proto::bound_session_unbound_t{"pending-actor", 4, session_fence_1}, owner_fence,
+      [&] (const stateful::stream_binding_t &) -> zlink::framework::task_t<void> {
+          ++unbound_committed;
+          co_return;
+      });
+    EXPECT_EQ (unbound_committed, 0);
+    const stateful::object_ref_t actor1{
+      stateful::object_kind_t::actor, "pending-actor", 4, 1, "mesh", "actor-node"};
+    const auto [err1, bound1] = registry.bind_remote (connection, actor1, 2, 1, {}, 11);
+    ASSERT_EQ (err1, stateful::stateful_error_t::none);
+    held_commit.result ().value ();
+    EXPECT_EQ (unbound_committed, 1);
+    EXPECT_FALSE (registry.current_binding ("pending-actor").has_value ());
+
+    // Case 2: 57 arrives while bind is pending, then bind fails -> 57 silently dropped.
+    ASSERT_EQ (registry.begin_bind (connection, "failed-actor", 5, 12),
+               stateful::stateful_error_t::none);
+    const proto::retired_bound_session_route_fence_t session_fence_2{
+      owner_rid.to_bytes (), 1, "owner-id", 10, client_rid.to_bytes (), 12};
+    int unbound_failed = 0;
+    auto held_fail = registry.admit_unbound_current (
+      proto::bound_session_unbound_t{"failed-actor", 5, session_fence_2}, owner_fence,
+      [&] (const stateful::stream_binding_t &) -> zlink::framework::task_t<void> {
+          ++unbound_failed;
+          co_return;
+      });
+    registry.cancel_bind (connection, "failed-actor", 12);
+    held_fail.result ().value ();
+    EXPECT_EQ (unbound_failed, 0);
+}
+
+TEST (BoundSessionDestroyUnboundTest, DestroyDrainsQueuedPushBeforeUnbound57AndRejectsPostDestroy)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+
+    auto state = std::make_shared<actor_gateway_state_t> ();
+    serializer_registry_t serializers;
+    state->serializers = &serializers;
+    actor_gateway_runtime_t gateway (state);
+    const auto actor =
+      actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player", "drain-actor", 3);
+    const auto session_owner = zlink::routing_id_t::from ("session-owner");
+    const auto session_rid = zlink::routing_id_t::from ("session-rid");
+
+    auto push_gate = std::make_shared<task_completion_source_t<void>> ();
+    auto unbound_done = std::make_shared<task_completion_source_t<void>> ();
+    std::vector<std::string> events;
+    std::mutex events_mutex;
+    auto record = [&] (std::string event) {
+        std::lock_guard lock (events_mutex);
+        events.push_back (std::move (event));
+    };
+
+    gateway.on_bound_session_send (
+      [&, push_gate] (const actor_ref_t &, const actor_bound_session_route_t &,
+                      const stream_header_t &, const zlink::message_t &,
+                      std::optional<std::uint8_t>) -> task_t<result_t<void>> {
+          record ("push-start");
+          co_await push_gate->task ();
+          record ("push-done");
+          co_return result_t<void>::success ();
+      });
+    gateway.on_bound_session_unbound (
+      [&, unbound_done] (actor_ref_t unbound_actor,
+                         actor_bound_session_route_t route) -> task_t<bool> {
+          EXPECT_EQ (unbound_actor.actor_id ().value (), "drain-actor");
+          EXPECT_EQ (unbound_actor.object_generation (), 3u);
+          EXPECT_EQ (route.binding_generation, 9u);
+          record ("unbound-57");
+          unbound_done->complete (result_t<void>::success ());
+          co_return true;
+      });
+
+    state->sync ([&] {
+        actor_record_t rec{actor};
+        rec.bound = true;
+        rec.bound_session_route = actor_bound_session_route_t{
+          session_owner, session_rid, 3, 1, 1, 1, 9, 0, 0, true, "owner-id", 10};
+        state->actors_by_id.emplace ("drain-actor", std::move (rec));
+    });
+
+    auto ctx = gateway.actor_context (actor);
+    auto push_task = ctx.bound_session ().send (std::string ("hi")).async ();
+
+    // Destroy while push is in flight: push must NOT be cancelled; 57 must queue behind it.
+    ASSERT_TRUE (gateway.destroy_actor (actor));
+
+    // Any push after destroy (after 57 is enqueued) must fail immediately without entering queue.
+    auto post_destroy = ctx.bound_session ().send (std::string ("no")).async ();
+    const auto post_result = post_destroy.result ();
+    EXPECT_FALSE (post_result.has_value ());
+
+    // Release the in-flight push; push finishes first, then 57 runs.
+    push_gate->complete (result_t<void>::success ());
+    ASSERT_TRUE (push_task.result ().has_value ());
+    ASSERT_TRUE (unbound_done->task ().result ().has_value ());
+    ASSERT_EQ (events.size (), 3u);
+    EXPECT_EQ (events[0], "push-start");
+    EXPECT_EQ (events[1], "push-done");
+    EXPECT_EQ (events[2], "unbound-57");
+}
+
+TEST (BoundSessionDestroyUnboundTest, HostShutdownFailsDrainingQueueAndClearsUnboundTargets)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+
+    auto state = std::make_shared<actor_gateway_state_t> ();
+    serializer_registry_t serializers;
+    state->serializers = &serializers;
+    actor_gateway_runtime_t gateway (state);
+    const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player",
+                                                 "shutdown-actor", 1);
+    const auto session_owner = zlink::routing_id_t::from ("session-owner");
+    const auto session_rid = zlink::routing_id_t::from ("session-rid");
+
+    auto blocked_gate = std::make_shared<task_completion_source_t<void>> ();
+    gateway.on_bound_session_send (
+      [blocked_gate] (const actor_ref_t &, const actor_bound_session_route_t &,
+                      const stream_header_t &, const zlink::message_t &,
+                      std::optional<std::uint8_t>) -> task_t<result_t<void>> {
+          co_await blocked_gate->task ();
+          co_return result_t<void>::success ();
+      });
+    gateway.on_bound_session_unbound (
+      [] (actor_ref_t, actor_bound_session_route_t) -> task_t<bool> { co_return true; });
+
+    state->sync ([&] {
+        actor_record_t rec{actor};
+        rec.bound = true;
+        rec.bound_session_route = actor_bound_session_route_t{
+          session_owner, session_rid, 1, 1, 1, 1, 5, 0, 0, true, "owner-id", 10};
+        state->actors_by_id.emplace ("shutdown-actor", std::move (rec));
+    });
+
+    auto ctx = gateway.actor_context (actor);
+    auto first = ctx.bound_session ().send (std::string ("1")).async ();
+    auto second = ctx.bound_session ().send (std::string ("2")).async ();
+    ASSERT_TRUE (gateway.destroy_actor (actor));
+
+    gateway.stop_bound_session_sends ();
+    const auto second_res = second.result ();
+    ASSERT_FALSE (second_res.has_value ());
+    EXPECT_EQ (second_res.error ()->kind (), framework_error_kind_t::shutting_down);
+    blocked_gate->complete (result_t<void>::success ());
+    (void) first.result ();
+}
+
+TEST (BoundSessionDestroyUnboundTest, RecreateRebindEmitsUnboundBeforeBoundWhen57WasLost)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+
+    auto state = std::make_shared<actor_gateway_state_t> ();
+    actor_gateway_runtime_t gateway (state);
+    auto session_manager = gateway.manager ();
+    zlink_builder_t builder;
+    builder.stream ("recreate-rebind").bind ("tcp://127.0.0.1:0");
+    auto runtime = stream_runtime_t::from (builder);
+    auto stream = runtime.open_session ("recreate-rebind");
+    session_actor_manager_access_t::attach (session_manager, stream);
+
+    std::vector<std::string> control_packets;
+    std::mutex control_mutex;
+    runtime.attach_transport_writer (
+      stream, [&] (const stream_header_t &header, const zlink::message_t &) -> task_t<void> {
+          std::lock_guard lock (control_mutex);
+          control_packets.emplace_back (header.packet_name ());
+          co_return;
+      });
+
+    const auto gen1 =
+      actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player", "recreated", 1);
+    const auto gen2 =
+      actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player", "recreated", 2);
+
+    ASSERT_TRUE (session_manager.bind (gen1).async ().result ().has_value ());
+    {
+        std::lock_guard lock (control_mutex);
+        control_packets.clear ();
+    }
+
+    // Bind new ObjectGeneration on the SAME Session without 57 having arrived for gen1.
+    ASSERT_TRUE (session_manager.bind (gen2).async ().result ().has_value ());
+    std::lock_guard lock (control_mutex);
+    ASSERT_GE (control_packets.size (), 2u);
+    EXPECT_EQ (control_packets[0], "$zlink.actor.unbound");
+    EXPECT_EQ (control_packets[1], "$zlink.actor.bound");
+}
+
 } // namespace
 } // namespace zlink::framework::test::bound_session_reply_order

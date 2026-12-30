@@ -32,6 +32,7 @@ export class BoundSessionOrder {
   private readonly replays = new Map<string, Promise<void>>();
   readonly retained = new Map<string, Map<string, OutstandingRelay>>();
   readonly confirmations = new Map<string, Set<() => void>>();
+  private readonly ended = new Set<string>();
 
   watchRoute(node: string, lost: () => void): () => void {
     const key = encodeRoutingIdStorageHex(node);
@@ -95,6 +96,12 @@ export class BoundSessionOrder {
     }
     this.retained.clear();
     this.lanes.clear();
+    this.ended.clear();
+  }
+
+  /** Seals the binding lane after command 57 so no subsequent push or reply can enter behind it. */
+  seal(binding: BoundSessionKey): void {
+    this.ended.add(bindingKey(binding));
   }
 
   /** Reserve during the turn. The first admission releases the lane independently of the ACK. */
@@ -103,6 +110,15 @@ export class BoundSessionOrder {
     work: (admitted: () => void) => Promise<T>,
     durable = true
   ): Promise<T> {
+    const key = bindingKey(binding);
+    if (this.ended.has(key)) {
+      return Promise.reject(
+        createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+          'The bound Session already ended.'
+        )
+      );
+    }
     let release!: () => void;
     const slot = new Promise<void>((resolve) => {
       release = resolve;
@@ -113,13 +129,20 @@ export class BoundSessionOrder {
       void result.then(release, release);
       return slot;
     };
-    const admission = durable
-      ? this.enqueue(bindingKey(binding), reserve)
-      : this.submit(binding, reserve);
+    const admission = durable ? this.enqueue(key, reserve) : this.submit(binding, reserve);
     return admission.then(() => result);
   }
 
   submit<T>(binding: BoundSessionKey, work: () => Promise<T>): Promise<T> {
+    const key = bindingKey(binding);
+    if (this.ended.has(key)) {
+      return Promise.reject(
+        createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+          'The bound Session already ended.'
+        )
+      );
+    }
     // The transport can observe route loss only after the queued turn starts.
     return new Promise<T>((resolve, reject) => {
       let lost = false;
@@ -132,7 +155,7 @@ export class BoundSessionOrder {
           )
         );
       });
-      void this.enqueue(bindingKey(binding), async () => {
+      void this.enqueue(key, async () => {
         const replay = this.replayBeforeSubmit(binding);
         if (replay !== undefined) await replay;
         unwatch();

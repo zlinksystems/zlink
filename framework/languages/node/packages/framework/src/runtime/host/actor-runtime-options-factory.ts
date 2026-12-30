@@ -351,8 +351,9 @@ export class ZLinkActorRuntimeOptionsFactory {
           ActorRef | undefined;
         if (actorRef !== undefined) {
           this.options.rememberDestroyedActorRef(actorId, actorRef);
+        } else {
+          await this.options.streamBindingRuntime.unbindActor(actorId);
         }
-        await this.options.streamBindingRuntime.unbindActor(actorId);
       },
       publishActorAuthority: this.options.publishActorAuthority
     };

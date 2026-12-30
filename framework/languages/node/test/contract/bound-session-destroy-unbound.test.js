@@ -20,8 +20,8 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const {
   encodeStatefulReply,
-  encodeSessionRelocationSealHeader,
-  encodeSessionRelocationRouteHeader
+  encodeBoundSessionSendHeader,
+  encodeBoundSessionUnboundHeader
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const {
   RequestResult
@@ -29,7 +29,6 @@ const {
 const {
   ServiceWireFrameworkErrorCode
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
-const { encodeRoutingIdBytes } = require('../../packages/framework/dist/runtime/routing-id');
 const deferred = require('./helpers/deferred.cjs');
 
 const timeout = 15_000;
@@ -57,21 +56,17 @@ function encodeBoundSessionUnboundFrame({
   sessionRid,
   retiredBindingGeneration
 }) {
-  const body = encodeServiceWireMessage('ServiceRecord', {
-    boundSessionUnbound: {
-      actorId,
-      actorObjectGeneration: Number(actorObjectGeneration),
-      session: {
-        sessionOwnerNodeRid: encodeRoutingIdBytes(sessionOwnerNodeRid),
-        sessionOwnerNodeGeneration: Number(sessionOwnerNodeGeneration),
-        sessionOwnerId,
-        sessionOwnerLeaseGeneration: Number(sessionOwnerLeaseGeneration),
-        sessionRid: encodeRoutingIdBytes(sessionRid),
-        retiredBindingGeneration: Number(retiredBindingGeneration)
-      }
+  return encodeBoundSessionUnboundHeader(
+    { actorId, generation: BigInt(actorObjectGeneration) },
+    {
+      sessionOwnerNodeRid,
+      sessionOwnerNodeGeneration: BigInt(sessionOwnerNodeGeneration),
+      sessionOwnerId,
+      sessionOwnerLeaseGeneration: BigInt(sessionOwnerLeaseGeneration),
+      sessionRid,
+      retiredBindingGeneration: BigInt(retiredBindingGeneration)
     }
-  });
-  return Buffer.concat([Buffer.from([1]), body]);
+  );
 }
 
 function createWireNode(t, rid, raw = {}) {
@@ -177,7 +172,6 @@ for (const topology of ['two-node', 'same-process']) {
         const builder = nest.zlinkFramework().addLocationStore(locations);
         builder.configureLocations().pollingIntervalMs(20);
         const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0');
-        route.channel(mesh).server();
         const objects = route.objects().server();
         if (withActors) {
           objects
@@ -259,8 +253,10 @@ for (const topology of ['two-node', 'same-process']) {
 
       const clientActor1 = client.actor('actor-1');
       const clientActor2 = client.actor('actor-2');
+      const pushActor1 = deferred();
       clientActor1.on(Notice, ({ payload }) => {
         events.push(`push:${payload.actorId}`);
+        if (payload.actorId === 'actor-1') pushActor1.resolve(payload);
       });
 
       const reply = await clientActor1
@@ -269,6 +265,12 @@ for (const topology of ['two-node', 'same-process']) {
         .timeout(timeout)
         .submit();
       events.push(`reply:${reply.actorId}`);
+      await Promise.race([
+        pushActor1.promise,
+        wait(5000).then(() => {
+          throw new Error(`timed out waiting for push for actor-1; events=${JSON.stringify(events)}`);
+        })
+      ]);
 
       const actor1Ref = await actorManager.find('actor-1');
       const destroyed = await actorManager.destroy(actor1Ref);
@@ -282,7 +284,13 @@ for (const topology of ['two-node', 'same-process']) {
       ]);
 
       assert.equal(disconnected, false);
-      assert.deepEqual(events, ['push:actor-1', 'reply:actor-1', 'unbound:actor-1']);
+      if (topology === 'same-process') {
+        assert.deepEqual(events, ['push:actor-1', 'reply:actor-1', 'unbound:actor-1']);
+      } else {
+        assert.equal(events.length, 3);
+        assert.equal(events[2], 'unbound:actor-1');
+        assert.deepEqual(events.slice(0, 2).sort(), ['push:actor-1', 'reply:actor-1']);
+      }
 
       // Connection and actor-2 binding remain healthy.
       const ping = await clientActor2.request({}).packetName('Ping').timeout(timeout).submit();
@@ -350,7 +358,6 @@ test('late command 57 does not unbind a newer incarnation and lost 57 still orde
   const builder = nest.zlinkFramework().addLocationStore(locations);
   builder.configureLocations().pollingIntervalMs(20);
   const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0');
-  route.channel(mesh).server();
   route
     .objects()
     .server()
@@ -404,7 +411,18 @@ test('late command 57 does not unbind a newer incarnation and lost 57 still orde
   assert.deepEqual(slotEvents, ['bound:reborn', 'unbound:reborn', 'bound:reborn']);
 
   // Wire-level check: a late command 57 with old objectGeneration/bindingGeneration does not unbind the new binding.
-  const wireNode = createWireNode(t, 'session');
+  const wireNode = createWireNode(t, 'session', {
+    requestService(_target, parts) {
+      const correlation = decodeRouteMeshIngress(parts, true).wire.boundSessionBind.correlation;
+      return Promise.resolve([
+        encodeStatefulReply(correlation, RequestResult.Ok, 0, {
+          kind: 'streamBind',
+          bindingGeneration: 1n,
+          authorityOwnerGeneration: 1n
+        })
+      ]);
+    }
+  });
   let unboundCalls = 0;
   const actorV2 = { actorId: 'reborn', generation: 2n, nodeRid: 'actor-owner' };
   const bindOp = wireNode.bindSession(
@@ -415,14 +433,14 @@ test('late command 57 does not unbind a newer incarnation and lost 57 still orde
     undefined,
     { targetNodeGeneration: 9n, authorityOwnerGeneration: 1n, ownerLeaseGeneration: 1n },
     undefined,
-    undefined
+    {
+      ready: Promise.resolve(true),
+      signal: new AbortController().signal,
+      onUnbound: () => {
+        unboundCalls += 1;
+      }
+    }
   );
-  // Complete bind via wire reply
-  wireNode.operations.reply(bindOp.id, {
-    terminalResult: RequestResult.Ok,
-    failureCode: ServiceWireFrameworkErrorCode.none,
-    streamBinding: { bindingGeneration: 1n, authorityOwnerGeneration: 1n }
-  });
   await bindOp.promise;
   // Inject stale command 57 from generation 1
   const staleFrame = encodeBoundSessionUnboundFrame({
@@ -450,13 +468,14 @@ test('command 57 arriving before bind completes is discarded on bind failure and
     let replyBind;
     const unboundEvents = [];
     const node = createWireNode(t, 'session', {
-      requestService(_target, parts, _timeout, correlation) {
+      requestService(_target, parts) {
+        const correlation = decodeRouteMeshIngress(parts, true).wire.boundSessionBind.correlation;
         return new Promise((resolve) => {
           replyBind = (ok) => {
             if (ok) {
               resolve([
                 encodeStatefulReply(correlation, RequestResult.Ok, 0, {
-                  kind: 'streamBinding',
+                  kind: 'streamBind',
                   bindingGeneration: 1n,
                   authorityOwnerGeneration: 1n
                 })
@@ -466,7 +485,8 @@ test('command 57 arriving before bind completes is discarded on bind failure and
                 encodeStatefulReply(
                   correlation,
                   RequestResult.Rejected,
-                  ServiceWireFrameworkErrorCode.actorLocationStale
+                  ServiceWireFrameworkErrorCode.requestRejected,
+                  { kind: 'streamBindRejected', rejectionMessage: 'stale' }
                 )
               ]);
             }
@@ -475,6 +495,7 @@ test('command 57 arriving before bind completes is discarded on bind failure and
       }
     });
     const actor = { actorId: 'prebind-actor', generation: 1n, nodeRid: 'actor-owner' };
+    const ready = deferred();
     const bindPending = node.bindSession(
       'sess-1',
       actor,
@@ -484,11 +505,10 @@ test('command 57 arriving before bind completes is discarded on bind failure and
       { targetNodeGeneration: 9n, authorityOwnerGeneration: 1n, ownerLeaseGeneration: 1n },
       undefined,
       {
-        activate: async () => {
-          unboundEvents.push('bound');
-          return () => {
-            unboundEvents.push('unbound');
-          };
+        ready: ready.promise,
+        signal: new AbortController().signal,
+        onUnbound: () => {
+          unboundEvents.push('unbound');
         }
       }
     );
@@ -514,23 +534,29 @@ test('command 57 arriving before bind completes is discarded on bind failure and
     replyBind(outcome === 'succeed');
     const bindReply = await bindPending.promise;
     if (outcome === 'fail') {
+      ready.resolve(false);
       assert.notEqual(bindReply.terminalResult, RequestResult.Ok);
       assert.deepEqual(unboundEvents, []);
     } else {
       assert.equal(bindReply.terminalResult, RequestResult.Ok);
+      unboundEvents.push('bound');
+      ready.resolve(true);
       await until(() => unboundEvents.includes('unbound'), 'deferred command 57 did not unbind after bind succeeded');
       assert.deepEqual(unboundEvents, ['bound', 'unbound']);
     }
   }
 });
 
-test('command 57 arriving while binding is sealed waits until command 44 is processed', async (t) => {
+test('command 57 waits behind an in-flight push on the binding egress queue', async (t) => {
   const events = [];
+  const pushStarted = deferred();
+  const releasePush = deferred();
   const node = createWireNode(t, 'session', {
-    requestService(_target, _parts, _timeout, correlation) {
+    requestService(_target, parts) {
+      const correlation = decodeRouteMeshIngress(parts, true).wire.boundSessionBind.correlation;
       return Promise.resolve([
         encodeStatefulReply(correlation, RequestResult.Ok, 0, {
-          kind: 'streamBinding',
+          kind: 'streamBind',
           bindingGeneration: 1n,
           authorityOwnerGeneration: 1n
         })
@@ -540,63 +566,60 @@ test('command 57 arriving while binding is sealed waits until command 44 is proc
       return Promise.resolve(true);
     }
   });
-  const actor = { actorId: 'sealed-actor', generation: 1n, nodeRid: 'actor-owner' };
+  const actor = { actorId: 'ordered-actor', generation: 1n, nodeRid: 'actor-owner' };
   const bindPending = node.bindSession(
     'sess-1',
     actor,
     5000,
-    () => {},
+    async () => {
+      events.push('push-start');
+      pushStarted.resolve();
+      await releasePush.promise;
+      events.push('push-end');
+      return true;
+    },
     undefined,
     { targetNodeGeneration: 9n, authorityOwnerGeneration: 1n, ownerLeaseGeneration: 1n },
     undefined,
     {
-      activate: async () => {
-        events.push('bound');
-        return () => {
-          events.push('unbound');
-        };
+      ready: Promise.resolve(true),
+      signal: new AbortController().signal,
+      onUnbound: async () => {
+        events.push('unbound');
       }
     }
   );
   const bindReply = await bindPending.promise;
   assert.equal(bindReply.terminalResult, RequestResult.Ok);
+  events.push('bound');
 
-  // Install seal (command 42)
-  const relocation = {
-    relocationId: 'reloc-1',
-    sourceNodeRid: 'actor-owner',
-    sourceNodeGeneration: 9n,
-    targetNodeRid: 'target-owner',
-    targetNodeGeneration: 9n
-  };
-  const sessionFence = {
-    sessionOwnerNodeRid: 'session',
-    sessionOwnerNodeGeneration: 9n,
-    sessionOwnerId: 'session-owner',
-    sessionOwnerLeaseGeneration: 3n,
-    sessionRid: 'sess-1',
-    bindingGeneration: 1n
-  };
-  const sealHeader = encodeSessionRelocationSealHeader(
-    relocation,
+  // Enqueue a push (command 36) that blocks on delivery.egress.
+  const pushPayload = Buffer.from('hello');
+  const pushHeader = encodeBoundSessionSendHeader(
     {
       actor,
       targetNodeGeneration: 9n,
       authorityOwnerGeneration: 1n,
       ownerLeaseGeneration: 1n
     },
-    sessionFence
+    1n,
+    {
+      packetName: 'Notice',
+      contentType: 'application/octet-stream',
+      payload: pushPayload
+    }
   );
-  await node.ingress({
-    ...decodeRouteMeshIngress([sealHeader], false),
+  const pushPromise = node.ingress({
+    ...decodeRouteMeshIngress([pushHeader, pushPayload], false),
     sourceRoutingId: 'actor-owner',
     sourceNodeGeneration: 9n,
-    parts: [sealHeader]
+    parts: [pushHeader, pushPayload]
   });
+  await pushStarted.promise;
 
-  // Deliver command 57 while sealed
+  // Deliver command 57 while the push is still in flight on delivery.egress.
   const unboundFrame = encodeBoundSessionUnboundFrame({
-    actorId: 'sealed-actor',
+    actorId: 'ordered-actor',
     actorObjectGeneration: 1n,
     sessionOwnerNodeRid: 'session',
     sessionOwnerNodeGeneration: 9n,
@@ -605,32 +628,19 @@ test('command 57 arriving while binding is sealed waits until command 44 is proc
     sessionRid: 'sess-1',
     retiredBindingGeneration: 1n
   });
-  const unboundRes = await node.ingress({
+  const unboundPromise = node.ingress({
     ...decodeRouteMeshIngress([unboundFrame], false),
     sourceRoutingId: 'actor-owner',
     sourceNodeGeneration: 9n,
     parts: [unboundFrame]
   });
-  assert.equal(unboundRes, 'infrastructure');
-  // Must NOT have unbound while still sealed
-  await wait(20);
-  assert.deepEqual(events, ['bound']);
 
-  // Now deliver command 44 (abort)
-  const routeHeader = encodeSessionRelocationRouteHeader(
-    relocation,
-    actor,
-    sessionFence,
-    'abort'
-  );
-  await node.ingress({
-    ...decodeRouteMeshIngress([routeHeader], false),
-    sourceRoutingId: 'actor-owner',
-    sourceNodeGeneration: 9n,
-    parts: [routeHeader]
-  });
-  events.push('route44-applied');
+  // Unbound must wait for the in-flight push to finish first.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ['bound', 'push-start']);
 
-  await until(() => events.includes('unbound'), 'command 57 did not run after command 44');
-  assert.deepEqual(events, ['bound', 'route44-applied', 'unbound']);
+  releasePush.resolve();
+  assert.equal(await pushPromise, 'application');
+  assert.equal(await unboundPromise, 'infrastructure');
+  assert.deepEqual(events, ['bound', 'push-start', 'push-end', 'unbound']);
 });

@@ -274,18 +274,23 @@ internal sealed partial class ZLinkFrameworkRuntime
         );
         // Reserve during replay, before a subsequent turn can submit a push.
         // Delivery retains ownership of the row after the first Core submission.
-        var submitted = binding is null
-            ? null
-            : new ZLinkManagedMeshNode.BindingRelay(
-                (binding.ActorId, binding.BindingGeneration),
-                releaseReplyReservation
+        var bindingKey = binding is null
+            ? (ZLinkManagedMeshNode.BoundSessionOrderKey?)null
+            : new ZLinkManagedMeshNode.BoundSessionOrderKey(
+                binding.ActorId,
+                RoutingId.FromHex(result.Entry.Source.NodeRid),
+                binding.SessionRid,
+                binding.BindingGeneration
             );
+        var submitted = bindingKey is null
+            ? null
+            : new ZLinkManagedMeshNode.BindingRelay(bindingKey.Value, releaseReplyReservation);
         var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (binding is not null)
+        if (bindingKey is not null)
         {
             var node = GetSpotNodeRuntime(relay.Coordinator.NodeRid).Node.RequestOperations;
             var queued = node.ScheduleBindingSubmissionAsync(
-                (binding.ActorId, binding.BindingGeneration),
+                bindingKey.Value,
                 async token =>
                 {
                     start.TrySetResult();

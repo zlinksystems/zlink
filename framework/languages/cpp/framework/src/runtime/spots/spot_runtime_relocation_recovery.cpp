@@ -507,7 +507,7 @@ task_t<void> spot_node_runtime_t::retire_relocation_source_in (
             if (self._state->root_services) {
                 const auto removed =
                   co_await self._state->root_services->get_required<actor_gateway_runtime_t> ()
-                    .destroy_actor_async (actor);
+                    .destroy_actor_async (actor, std::nullopt, false);
                 if (!removed)
                     throw *removed.error ();
             }

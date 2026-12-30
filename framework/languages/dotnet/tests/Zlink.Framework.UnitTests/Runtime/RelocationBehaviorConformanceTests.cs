@@ -5931,11 +5931,12 @@ internal sealed class CanonicalRelocationTransportProbe
         RoutingId target,
         Pb.BoundSessionSend record,
         byte[] frame,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        RoutingId sessionRid = default
     )
     {
         await transport
-            .SendBoundSessionAsync(target, record, frame, cancellationToken)
+            .SendBoundSessionAsync(target, record, frame, cancellationToken, sessionRid)
             .ConfigureAwait(false);
         RecordRemoteSessionPush(target, record);
     }
@@ -6309,7 +6310,8 @@ internal class ProbedBackendSpotNode : DispatchProxy
                 (RoutingId)args[0]!,
                 (Pb.BoundSessionSend)args[1]!,
                 (byte[])args[2]!,
-                (CancellationToken)args[3]!
+                (CancellationToken)args[3]!,
+                (RoutingId)args[4]!
             );
         if (
             targetMethod.Name

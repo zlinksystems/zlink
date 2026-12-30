@@ -265,13 +265,23 @@ export class ZLinkActorSessionBindingRegistry<
     let slotAnnouncement = sameBinding ? previous.slotAnnouncement : undefined;
 
     try {
+      let sameSessionPreviousSlot: number | undefined;
       if (previous !== undefined && !sameBinding) {
+        const sameSession =
+          previous.context === context &&
+          previous.actorSlot !== undefined &&
+          previous.slotAnnouncement !== undefined;
         const unbound = this.unbindCore(
           actor.actorId,
           previous.context,
           previous.bindingToken,
-          ZLinkActorSessionBindingTermination.BindingEnd
+          sameSession
+            ? ZLinkActorSessionBindingTermination.PhysicalDisconnect
+            : ZLinkActorSessionBindingTermination.BindingEnd
         );
+        if (sameSession) {
+          sameSessionPreviousSlot = previous.actorSlot;
+        }
         void unbound?.catch((error) =>
           this.errorSink?.()?.reportRuntimeTaskException('retired session actor unbound', error)
         );
@@ -281,6 +291,17 @@ export class ZLinkActorSessionBindingRegistry<
         // Session–Actor binding §5-2: `$zlink.actor.bound` enters the ordered
         // STREAM queue before the slot is published; transport completion is
         // not awaited inside the state lane (execution gate).
+        // §5: When the same Session binds a new incarnation of the same ActorId
+        // while an earlier binding is still present, enqueue `$zlink.actor.unbound`
+        // for the retired slot synchronously ahead of `$zlink.actor.bound` on the
+        // same ordered STREAM queue before publishing the new slot.
+        if (sameSessionPreviousSlot !== undefined) {
+          void controls!
+            .enqueueUnbound(sameSessionPreviousSlot)
+            .catch((error) =>
+              this.errorSink?.()?.reportRuntimeTaskException('retired session actor unbound', error)
+            );
+        }
         slotAnnouncement = controls!.enqueueBound(actorSlot, actor.actorId, generation);
         void slotAnnouncement.catch(async (error) => {
           this.errorSink?.()?.reportRuntimeTaskException('session actor bound', error);

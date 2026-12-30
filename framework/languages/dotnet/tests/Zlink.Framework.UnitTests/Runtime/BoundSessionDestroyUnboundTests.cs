@@ -39,9 +39,16 @@ public sealed class BoundSessionDestroyUnboundTests
 
     public sealed record PingResponse(string ActorId);
 
-    public sealed class DestroyEntrySpot(IZLinkEntrySpotContext context) : IZLinkEntrySpot<DestroyPlayer>
+    public sealed class DestroyEntrySpot(IZLinkEntrySpotContext context)
+        : IZLinkEntrySpot<DestroyPlayer>
     {
         public IZLinkEntrySpotContext Context { get; } = context;
+
+        public void Configure()
+        {
+            Context.Handlers.AddActorPacket<PushAndReplyHandler, DestroyPlayer>();
+            Context.Handlers.AddActorPacket<PingHandler, DestroyPlayer>();
+        }
 
         public ValueTask OnJoinedActorAsync(DestroyPlayer actor, CancellationToken ct) =>
             ValueTask.CompletedTask;
@@ -131,7 +138,8 @@ public sealed class BoundSessionDestroyUnboundTests
                     await actorManager.FindAsync(req.ActorId, ct)
                     ?? throw new InvalidOperationException($"Actor '{req.ActorId}' not found.");
                 await Context.Actors.BindAsync(actorRef, ct);
-                await Context.Client.Reply(new BindReply(req.ActorId, actorRef.ObjectGeneration))
+                await Context
+                    .Client.Reply(new BindReply(req.ActorId, actorRef.ObjectGeneration))
                     .Async();
                 return;
             }
@@ -151,7 +159,7 @@ public sealed class BoundSessionDestroyUnboundTests
         {
             options.DisableImplicitHandlerAutoRegistration();
             options.AddLocationStore(store);
-            options.ConfigureLocations(loc => loc.PollingInterval = TimeSpan.FromMilliseconds(20));
+            options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(20);
             var mesh = options.AddRouteMesh(meshName).Listen("tcp://127.0.0.1:0");
             mesh.Channel(meshName).Server();
             var objects = mesh.Objects().Server();
@@ -162,20 +170,6 @@ public sealed class BoundSessionDestroyUnboundTests
                     "player",
                     f => f.DisableRelocation()
                 );
-                options.AddEntrySpotActorRequestHandler<
-                    DestroyEntrySpot,
-                    DestroyPlayer,
-                    PushAndReplyRequest,
-                    PushAndReplyResponse,
-                    PushAndReplyHandler
-                >();
-                options.AddEntrySpotActorRequestHandler<
-                    DestroyEntrySpot,
-                    DestroyPlayer,
-                    PingRequest,
-                    PingResponse,
-                    PingHandler
-                >();
             }
             if (withStream)
             {
@@ -229,21 +223,14 @@ public sealed class BoundSessionDestroyUnboundTests
         {
             if (sessionHost is not null)
             {
-                await WaitUntilAsync(
-                    () =>
-                        Task.FromResult(
-                            actorHost
-                                .Services.GetRequiredService<IZLinkRouteMeshRuntime>()
-                                .GetSnapshot(mesh)
-                                .ReadyPeerCount > 0
-                            && sessionHost
-                                .Services.GetRequiredService<IZLinkRouteMeshRuntime>()
-                                .GetSnapshot(mesh)
-                                .ReadyPeerCount > 0
-                        ),
-                    "Hosts did not admit each other.",
-                    ct
-                );
+                var actorMesh = actorHost.Services.GetRequiredService<IZLinkRouteMeshRuntime>();
+                await foreach (var update in actorMesh.ObserveAsync(mesh, ct))
+                    if (update.Status.ReadyPeerCount > 0)
+                        break;
+                var sessionMesh = sessionHost.Services.GetRequiredService<IZLinkRouteMeshRuntime>();
+                await foreach (var update in sessionMesh.ObserveAsync(mesh, ct))
+                    if (update.Status.ReadyPeerCount > 0)
+                        break;
             }
 
             var actorManager = actorHost.Services.GetRequiredService<IZLinkActorManager>();
@@ -259,8 +246,9 @@ public sealed class BoundSessionDestroyUnboundTests
                 .GetListenerStatus(ZLinkListenerKind.Stream, "clients")
                 .Endpoint;
             await using var client = ZlinkStreamConnectorFactory.Create(
-                new ZlinkStreamConnectorOptions(endpoint)
+                new ZlinkStreamConnectorOptions
                 {
+                    Endpoint = new Uri(endpoint),
                     Reconnect = new() { Enabled = false },
                     DispatchMode = ZlinkStreamDispatchMode.Immediate,
                 }
@@ -270,32 +258,54 @@ public sealed class BoundSessionDestroyUnboundTests
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
             var disconnected = 0;
-            client.Disconnected += (_, _) => Interlocked.Increment(ref disconnected);
-            client.ActorUnbound += (_, info) =>
-            {
-                events.Enqueue($"unbound:{info.ActorId}");
-                if (info.ActorId == "actor-1")
-                    unboundActor1.TrySetResult();
-            };
+            using var disconnectSub = client.OnDisconnected(
+                (_, _) =>
+                {
+                    Interlocked.Increment(ref disconnected);
+                    return ValueTask.CompletedTask;
+                }
+            );
+            using var unboundSub = client.OnActorUnbound(
+                (info, _) =>
+                {
+                    events.Enqueue($"unbound:{info.ActorId}");
+                    if (info.ActorId == "actor-1")
+                        unboundActor1.TrySetResult();
+                    return ValueTask.CompletedTask;
+                }
+            );
 
-            await client.ConnectAsync(ct);
-            await client.Request<BindRequest, BindReply>(new("actor-1")).Async(ct);
-            await client.Request<BindRequest, BindReply>(new("actor-2")).Async(ct);
+            await client.Connect.Async().AsTask().WaitAsync(ct);
+            await client
+                .Request(new BindRequest("actor-1"))
+                .Async<BindReply>()
+                .AsTask()
+                .WaitAsync(ct);
+            await client
+                .Request(new BindRequest("actor-2"))
+                .Async<BindReply>()
+                .AsTask()
+                .WaitAsync(ct);
 
             var actor1 = client.Actor("actor-1");
             var actor2 = client.Actor("actor-2");
             var pushReceived = new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
-            actor1.On<PushNotice>(msg =>
-            {
-                events.Enqueue($"push:{msg.Payload.ActorId}");
-                pushReceived.TrySetResult();
-            });
+            using var pushSub = actor1.On<PushNotice>(
+                (msg, _) =>
+                {
+                    events.Enqueue($"push:{msg.Payload.ActorId}");
+                    pushReceived.TrySetResult();
+                    return ValueTask.CompletedTask;
+                }
+            );
 
             var reply = await actor1
-                .Request<PushAndReplyRequest, PushAndReplyResponse>(new())
-                .Async(ct);
+                .Request(new PushAndReplyRequest())
+                .Async<PushAndReplyResponse>()
+                .AsTask()
+                .WaitAsync(ct);
             await pushReceived.Task.WaitAsync(ct);
             events.Enqueue($"reply:{reply.ActorId}");
 
@@ -310,7 +320,11 @@ public sealed class BoundSessionDestroyUnboundTests
                 events.ToArray()
             );
 
-            var ping = await actor2.Request<PingRequest, PingResponse>(new()).Async(ct);
+            var ping = await actor2
+                .Request(new PingRequest())
+                .Async<PingResponse>()
+                .AsTask()
+                .WaitAsync(ct);
             Assert.Equal("actor-2", ping.ActorId);
             Assert.Equal(0, Volatile.Read(ref disconnected));
             Assert.Single(events, e => e == "unbound:actor-1");
@@ -344,18 +358,35 @@ public sealed class BoundSessionDestroyUnboundTests
                 .GetListenerStatus(ZLinkListenerKind.Stream, "clients")
                 .Endpoint;
             await using var client = ZlinkStreamConnectorFactory.Create(
-                new ZlinkStreamConnectorOptions(endpoint)
+                new ZlinkStreamConnectorOptions
                 {
+                    Endpoint = new Uri(endpoint),
                     Reconnect = new() { Enabled = false },
                     DispatchMode = ZlinkStreamDispatchMode.Immediate,
                 }
             );
             var slotEvents = new ConcurrentQueue<string>();
-            client.ActorBound += (_, info) => slotEvents.Enqueue($"bound:{info.ActorId}");
-            client.ActorUnbound += (_, info) => slotEvents.Enqueue($"unbound:{info.ActorId}");
-            await client.ConnectAsync(ct);
+            using var boundSub = client.OnActorBound(
+                (info, _) =>
+                {
+                    slotEvents.Enqueue($"bound:{info.ActorId}");
+                    return ValueTask.CompletedTask;
+                }
+            );
+            using var unboundSub = client.OnActorUnbound(
+                (info, _) =>
+                {
+                    slotEvents.Enqueue($"unbound:{info.ActorId}");
+                    return ValueTask.CompletedTask;
+                }
+            );
+            await client.Connect.Async().AsTask().WaitAsync(ct);
 
-            var bind1 = await client.Request<BindRequest, BindReply>(new("reborn")).Async(ct);
+            var bind1 = await client
+                .Request(new BindRequest("reborn"))
+                .Async<BindReply>()
+                .AsTask()
+                .WaitAsync(ct);
             Assert.Equal(created1.Actor.ObjectGeneration, bind1.ObjectGeneration);
 
             Assert.True(await actorManager.DestroyAsync(created1.Actor, ct));
@@ -370,7 +401,11 @@ public sealed class BoundSessionDestroyUnboundTests
             );
             Assert.NotEqual(created1.Actor.ObjectGeneration, created2.Actor.ObjectGeneration);
 
-            var bind2 = await client.Request<BindRequest, BindReply>(new("reborn")).Async(ct);
+            var bind2 = await client
+                .Request(new BindRequest("reborn"))
+                .Async<BindReply>()
+                .AsTask()
+                .WaitAsync(ct);
             Assert.Equal(created2.Actor.ObjectGeneration, bind2.ObjectGeneration);
             Assert.Equal(
                 new[] { "bound:reborn", "unbound:reborn", "bound:reborn" },
@@ -378,16 +413,15 @@ public sealed class BoundSessionDestroyUnboundTests
             );
 
             // Wire-level: delivering a late BoundSessionUnbound (57) for old objectGeneration must not unbind new binding.
-            var runtime = (ZLinkFrameworkRuntime)
-                host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
-            var coordinator = runtime._actorBoundSessionCoordinator;
+            var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+            var node = runtime.GetMeshNodeRuntime(mesh).Node;
             var stale = new Pb.BoundSessionUnbound
             {
                 ActorId = "reborn",
                 ActorObjectGeneration = created1.Actor.ObjectGeneration,
                 Session = new()
                 {
-                    SessionOwnerNodeRid = ByteString.CopyFrom("owner"u8.ToArray()),
+                    SessionOwnerNodeRid = ByteString.CopyFrom(node.RoutingId.ToBytes()),
                     SessionOwnerNodeGeneration = 1,
                     SessionOwnerId = "owner",
                     SessionOwnerLeaseGeneration = 1,
@@ -395,10 +429,17 @@ public sealed class BoundSessionDestroyUnboundTests
                     RetiredBindingGeneration = 1,
                 },
             };
-            // Verify the new binding still works even after stale 57 check.
-            var ping = await client.Actor("reborn").Request<PingRequest, PingResponse>(new()).Async(ct);
+            await (
+                (Zlink.Framework.Runtime.Backend.Contracts.IZLinkBackendBoundSessionClose)node
+            ).SendBoundSessionUnboundAsync(stale, ct);
+            // Verify the new binding still works after late stale 57.
+            var ping = await client
+                .Actor("reborn")
+                .Request(new PingRequest())
+                .Async<PingResponse>()
+                .AsTask()
+                .WaitAsync(ct);
             Assert.Equal("reborn", ping.ActorId);
-            Assert.NotNull(stale);
         }
         finally
         {

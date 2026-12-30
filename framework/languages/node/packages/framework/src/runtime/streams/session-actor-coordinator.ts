@@ -14,6 +14,7 @@ import { routingIdsEqual } from '../routing-id';
 import type { ZLinkRuntimeMetrics } from '../diagnostics';
 import {
   ZLinkActorSessionBindingRegistry,
+  ZLinkActorSessionBindingTermination,
   type ZLinkActorSessionAuthorityFence
 } from './actor-session-binding-registry';
 import { ZLinkActorSessionLifecycleCoordinator } from './actor-session-lifecycle-coordinator';
@@ -148,9 +149,15 @@ export class ZLinkSessionActorCoordinator {
       signal,
       context.stream instanceof ZLinkManagedStream ? bindTarget : undefined
     );
-    await this.bindNativeActor(context, actorRef, authorityFence, ready, signal);
-
     const bindingToken = reuseActor?.bindingToken ?? createBindingToken();
+    await this.bindNativeActor(context, actorRef, authorityFence, ready, signal, () =>
+      this.routes.unbind(
+        actorRef.actorId,
+        context,
+        bindingToken,
+        ZLinkActorSessionBindingTermination.BindingEnd
+      )
+    );
     const boundActorRef = withBindingGeneration(
       actorRef,
       context.stream instanceof ZLinkManagedStream
@@ -468,7 +475,8 @@ export class ZLinkSessionActorCoordinator {
     actorRef: ActorRef,
     authorityFence: ZLinkActorSessionAuthorityFence | undefined,
     ready: Promise<boolean>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onBindingUnbound?: () => Promise<void>
   ): Promise<void> {
     if (!(context.stream instanceof ZLinkManagedStream)) {
       return;
@@ -480,7 +488,8 @@ export class ZLinkSessionActorCoordinator {
         signal,
         context.actorBindingReplacedHandler,
         authorityFence,
-        ready
+        ready,
+        onBindingUnbound
       );
     } catch (error) {
       if (error instanceof ZLinkFrameworkException) {

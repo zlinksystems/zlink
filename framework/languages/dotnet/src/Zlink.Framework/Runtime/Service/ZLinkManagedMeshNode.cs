@@ -93,8 +93,14 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     internal readonly ConcurrentExclusiveSchedulerPair _routedSubmitScheduler;
 
     // Accessed only in exclusive routed scheduler turns.
-    private readonly Dictionary<(string ActorId, ulong Generation), Task> _boundSessionSendTails =
-        new();
+    internal readonly record struct BoundSessionOrderKey(
+        string ActorId,
+        RoutingId SessionOwnerNodeRid,
+        RoutingId SessionRid,
+        ulong Generation
+    );
+
+    private readonly Dictionary<BoundSessionOrderKey, Task> _boundSessionSendTails = new();
     private readonly Func<ISocketMonitor, ISocketMonitor>? _decorateSocketMonitor;
     private readonly Func<IPoller> _receivePollerFactory;
     private readonly Dictionary<ZLinkChannelName, uint> _channels = new();
@@ -1166,6 +1172,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     }
 
     private Func<Pb.BoundSessionClose, CancellationToken, ValueTask>? _boundSessionCloseHandler;
+    private Func<Pb.BoundSessionUnbound, CancellationToken, ValueTask>? _boundSessionUnboundHandler;
 
     private Func<
         RoutingId,
@@ -1445,6 +1452,77 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         Func<Pb.BoundSessionClose, CancellationToken, ValueTask> handler
     ) => RunState(() => _boundSessionCloseHandler = handler);
 
+    internal void SetBoundSessionUnboundHandler(
+        Func<Pb.BoundSessionUnbound, CancellationToken, ValueTask> handler
+    ) => RunState(() => _boundSessionUnboundHandler = handler);
+
+    internal async ValueTask SendBoundSessionUnboundAsync(
+        Pb.BoundSessionUnbound request,
+        CancellationToken cancellationToken
+    )
+    {
+        var target = RoutingId.From(request.Session.SessionOwnerNodeRid.Span);
+        var sessionRid = RoutingId.From(request.Session.SessionRid.Span);
+        var bindingKey = new BoundSessionOrderKey(
+            request.ActorId,
+            target,
+            sessionRid,
+            request.Session.RetiredBindingGeneration
+        );
+        if (target == _routingId)
+        {
+            await ScheduleBindingSubmissionAsync(
+                    bindingKey,
+                    token => AcceptBoundSessionUnboundAsync(request, token),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            return;
+        }
+        var peer = RequireDirectPeer(target);
+        var encoded = ZLinkServiceWireCodec.EncodeBoundSessionUnbound(request);
+        var wire = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, encoded);
+        try
+        {
+            await SubmitOrderedBoundSessionAsync(peer, bindingKey, wire, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            wire.Dispose();
+            throw;
+        }
+    }
+
+    private ValueTask AcceptBoundSessionUnboundAsync(
+        Pb.BoundSessionUnbound request,
+        CancellationToken cancellationToken
+    )
+    {
+        var handler = RunState(() => _boundSessionUnboundHandler);
+        return handler is null ? ValueTask.CompletedTask : handler(request, cancellationToken);
+    }
+
+    private void ProcessBoundSessionUnbound(Pb.BoundSessionUnbound request)
+    {
+        RunRoutedOperation(async () =>
+        {
+            try
+            {
+                await AcceptBoundSessionUnboundAsync(
+                        request,
+                        _stop?.Token ?? CancellationToken.None
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (Exception error)
+                when (error is OperationCanceledException or ObjectDisposedException)
+            {
+                // Shutdown or canceled delivery.
+            }
+        });
+    }
+
     internal async ValueTask CloseBoundSessionAsync(
         Pb.BoundSessionClose request,
         TimeSpan timeout,
@@ -1494,7 +1572,12 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         var started = _deadlineTimeProvider.GetTimestamp();
         Task<IReadOnlyList<Message>>? response = null;
         var queued = ScheduleBindingSubmissionAsync(
-            (request.ActorId, request.Session.RetiredBindingGeneration),
+            new BoundSessionOrderKey(
+                request.ActorId,
+                target,
+                RoutingId.From(request.Session.SessionRid.Span),
+                request.Session.RetiredBindingGeneration
+            ),
             async token =>
             {
                 var operation = ZLinkRequestAdmission.Run<IReadOnlyList<Message>>(admission =>
@@ -1675,7 +1758,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         RoutingId sessionNodeRid,
         Pb.BoundSessionSend record,
         byte[] frame,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        RoutingId sessionRid = default
     )
     {
         if (BoundSessionSubmissionClosed || cancellationToken.IsCancellationRequested)
@@ -1705,7 +1789,12 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             {
                 await SubmitOrderedBoundSessionAsync(
                         peer,
-                        (record.Actor.ActorId, record.ExpectedBindingGeneration),
+                        new BoundSessionOrderKey(
+                            record.Actor.ActorId,
+                            sessionNodeRid,
+                            sessionRid,
+                            record.ExpectedBindingGeneration
+                        ),
                         wire,
                         cancellationToken
                     )
@@ -1731,7 +1820,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         RoutingId sessionNodeRid,
         Pb.BoundSessionSend record,
         byte[] frame,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        RoutingId sessionRid = default
     )
     {
         var stopping = ReceiveStopToken;
@@ -1747,7 +1837,12 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                 ScheduleRoutedOperation(() =>
                     SubmitOrderedBoundSessionAsync(
                         peer,
-                        (record.Actor.ActorId, record.ExpectedBindingGeneration),
+                        new BoundSessionOrderKey(
+                            record.Actor.ActorId,
+                            sessionNodeRid,
+                            sessionRid,
+                            record.ExpectedBindingGeneration
+                        ),
                         wire,
                         cancellationToken
                     )
@@ -1803,7 +1898,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     // Core admission completes, including any wait for a writable route.
     private async Task SubmitOrderedBoundSessionAsync(
         ZLinkMeshDirectPeer peer,
-        (string ActorId, ulong Generation) binding,
+        BoundSessionOrderKey binding,
         Message wire,
         CancellationToken cancellationToken
     )
@@ -1822,11 +1917,11 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             .ConfigureAwait(false);
     }
 
-    internal Task? BindingSubmissionTail((string ActorId, ulong Generation) binding) =>
+    internal Task? BindingSubmissionTail(BoundSessionOrderKey binding) =>
         _boundSessionSendTails.GetValueOrDefault(binding);
 
     private async Task InBindingOrderAsync(
-        (string ActorId, ulong Generation) binding,
+        BoundSessionOrderKey binding,
         Func<CancellationToken, ValueTask> submit,
         CancellationToken cancellationToken
     )
@@ -8156,6 +8251,11 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         if (wire.BoundSessionClose is { } close)
         {
             ProcessBoundSessionClose(sourceRid, captureNativeReply(), close);
+            return true;
+        }
+        if (wire.BoundSessionUnbound is { } unbound)
+        {
+            ProcessBoundSessionUnbound(unbound);
             return true;
         }
         if (wire.BoundSessionReplaced is { } replacement)
@@ -16584,7 +16684,12 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             CancellationToken cancellationToken
         ) =>
             node.ScheduleBindingSubmissionAsync(
-                (request.Actor.Actor.ActorId, request.Session.BindingGeneration),
+                new BoundSessionOrderKey(
+                    request.Actor.Actor.ActorId,
+                    request.Session.SessionOwnerNodeRid,
+                    request.Session.SessionRid,
+                    request.Session.BindingGeneration
+                ),
                 async token =>
                 {
                     await send(token, SetSubmissionState);

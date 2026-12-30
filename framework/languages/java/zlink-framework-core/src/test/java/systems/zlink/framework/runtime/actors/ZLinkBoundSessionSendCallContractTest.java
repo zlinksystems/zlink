@@ -221,19 +221,11 @@ final class ZLinkBoundSessionSendCallContractTest {
                                 Map.of());
         if (failure != null) closeTerminal.completeExceptionally(failure);
         else closeTerminal.complete(null);
-        if (hasCurrentBinding
-                && (failureKind == ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED
-                        || failureKind == ZLinkFrameworkErrorKind.SHUTTING_DOWN)) {
-            assertSame(
-                    failure, assertThrows(CompletionException.class, destroyed::join).getCause());
-            assertFalse(destroyStarted.isDone());
-            assertSame(actor, actors.localActor(ref.actorId()).orElseThrow());
-            assertTrue(actors.find(ref.actorId()).toCompletableFuture().join().isEmpty());
-        } else {
-            destroyed.join();
-            assertTrue(destroyStarted.isDone());
-            assertTrue(actors.localActor(ref.actorId()).isEmpty());
-        }
+        // §5: destroy ends the binding via one-way BoundSessionUnbound (command 57);
+        // unbound delivery failure does not block or fail Actor destruction.
+        destroyed.join();
+        assertTrue(destroyStarted.isDone());
+        assertTrue(actors.localActor(ref.actorId()).isEmpty());
     }
 
     @Test
@@ -1558,6 +1550,14 @@ final class ZLinkBoundSessionSendCallContractTest {
                                     case "destroyActor" -> {
                                         destroyStarted.complete(null);
                                         yield CompletableFuture.completedFuture(null);
+                                    }
+                                    case "sendActorBoundSessionUnboundAsync" -> {
+                                        if (!hasBoundSessionRoute.get()) {
+                                            yield CompletableFuture.completedFuture(null);
+                                        }
+                                        closeRequests.incrementAndGet();
+                                        closeStarted.complete(null);
+                                        yield closeTerminal;
                                     }
                                     case "closeActorBoundSessionAsync" -> {
                                         if (!hasBoundSessionRoute.get()) {

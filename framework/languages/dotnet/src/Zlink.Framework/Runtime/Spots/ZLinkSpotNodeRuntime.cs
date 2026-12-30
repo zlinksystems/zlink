@@ -138,10 +138,16 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     runtime.AdmitBoundSessionSendAsync(sourceNodeRid, record, frame)
             );
         if (node is IZLinkBackendBoundSessionClose boundSessionClose)
+        {
             boundSessionClose.SetBoundSessionCloseHandler(
                 (request, cancellationToken) =>
                     runtime.CloseSessionBindingAsync(LocalSessionOwner, request, cancellationToken)
             );
+            boundSessionClose.SetBoundSessionUnboundHandler(
+                (request, cancellationToken) =>
+                    runtime.UnbindSessionBindingAsync(LocalSessionOwner, request, cancellationToken)
+            );
+        }
         if (locationLifecycle is not null)
         {
             if (node is not IZLinkBackendAuthorityObserver)

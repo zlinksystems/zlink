@@ -634,7 +634,12 @@ public sealed class RemoteBoundSessionOrderTests
         node.SetBind($"inproc://local-reply-before-ack-{Guid.NewGuid():N}");
         node.Start();
         using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var binding = (ActorId: "actor", Generation: 7UL);
+        var binding = new ZLinkManagedMeshNode.BoundSessionOrderKey(
+            "actor",
+            node.RoutingId,
+            RoutingId.From("session"),
+            7UL
+        );
         using var relay = new ZLinkManagedMeshNode.BindingRelay(binding);
         var order = new ConcurrentQueue<string>();
         var replyStarted = new TaskCompletionSource(
@@ -1117,7 +1122,9 @@ public sealed class RemoteBoundSessionOrderTests
             (uint)RequestResult.Ok,
             default
         );
-        using var row = new ZLinkManagedMeshNode.BindingRelay(("actor", 5));
+        using var row = new ZLinkManagedMeshNode.BindingRelay(
+            new ZLinkManagedMeshNode.BoundSessionOrderKey("actor", session.RoutingId, default, 5)
+        );
         using var frame = Message.From(new byte[] { 7, 8 });
         var result = target
             .RelayRelocationReplyAsync(
@@ -1275,7 +1282,7 @@ public sealed class RemoteBoundSessionOrderTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var order = new List<int>();
         var head = node.ScheduleBindingSubmissionAsync(
-            ("actor", 1UL),
+            new ZLinkManagedMeshNode.BoundSessionOrderKey("actor", default, default, 1UL),
             async token =>
             {
                 entered.SetResult();
@@ -1288,7 +1295,7 @@ public sealed class RemoteBoundSessionOrderTests
         {
             await entered.Task;
             var tail = node.ScheduleBindingSubmissionAsync(
-                ("actor", 1UL),
+                new ZLinkManagedMeshNode.BoundSessionOrderKey("actor", default, default, 1UL),
                 _ =>
                 {
                     order.Add(second);
@@ -1297,7 +1304,7 @@ public sealed class RemoteBoundSessionOrderTests
                 CancellationToken.None
             );
             await node.ScheduleBindingSubmissionAsync(
-                ("actor", 2UL),
+                new ZLinkManagedMeshNode.BoundSessionOrderKey("actor", default, default, 2UL),
                 _ => ValueTask.CompletedTask,
                 CancellationToken.None
             );
@@ -1341,7 +1348,14 @@ public sealed class RemoteBoundSessionOrderTests
         var request = new Pb.ActorRequest
         {
             Operation = new() { High = 9, Low = (ulong)priorCommand },
-            BoundSessionTail = new() { SourceBindingGeneration = 5, SourceSessionSequence = 3 },
+            BoundSessionTail = new()
+            {
+                SourceSessionRid = Google.Protobuf.ByteString.CopyFrom(
+                    RoutingId.From("session").ToBytes()
+                ),
+                SourceBindingGeneration = 5,
+                SourceSessionSequence = 3,
+            },
         };
         node.RegisterBoundRequest(
             request,
@@ -1390,7 +1404,13 @@ public sealed class RemoteBoundSessionOrderTests
                     51,
                     5
                 );
-                await owner.SendBoundSessionDirectAsync(node.RoutingId, send, [42], token);
+                await owner.SendBoundSessionDirectAsync(
+                    node.RoutingId,
+                    send,
+                    [42],
+                    token,
+                    sessionRid: RoutingId.From("session")
+                );
             }
             else if (priorCommand == 54)
             {
@@ -1432,7 +1452,12 @@ public sealed class RemoteBoundSessionOrderTests
             // The same peer sends this fence after the prior submission. Its notification
             // runs on the receive loop, so it can acknowledge ingress while routing is held.
             await owner.ScheduleBindingSubmissionAsync(
-                ("actor", 5),
+                new ZLinkManagedMeshNode.BoundSessionOrderKey(
+                    "actor",
+                    node.RoutingId,
+                    RoutingId.From("session"),
+                    5
+                ),
                 _ => ValueTask.CompletedTask,
                 token
             );
@@ -1492,7 +1517,7 @@ public sealed class RemoteBoundSessionOrderTests
         using var middle = new CancellationTokenSource();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = new List<string>();
-        var binding = ("actor", 1UL);
+        var binding = new ZLinkManagedMeshNode.BoundSessionOrderKey("actor", default, default, 1UL);
         var head = node.ScheduleBindingSubmissionAsync(
             binding,
             async token =>
@@ -1517,7 +1542,7 @@ public sealed class RemoteBoundSessionOrderTests
         Task? predecessor = null;
         // Read the exact task C will await on the exclusive submission scheduler.
         var inspect = node.ScheduleBindingSubmissionAsync(
-            ("actor", 2UL),
+            new ZLinkManagedMeshNode.BoundSessionOrderKey("actor", default, default, 2UL),
             _ =>
             {
                 predecessor = node.BindingSubmissionTail(binding);
@@ -1530,7 +1555,7 @@ public sealed class RemoteBoundSessionOrderTests
         {
             await inspect.WaitAsync(deadline.Token);
             await node.ScheduleBindingSubmissionAsync(
-                ("actor", 2UL),
+                new ZLinkManagedMeshNode.BoundSessionOrderKey("actor", default, default, 2UL),
                 _ => ValueTask.CompletedTask,
                 deadline.Token
             );
@@ -1560,7 +1585,7 @@ public sealed class RemoteBoundSessionOrderTests
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var blocked = node.ScheduleBindingSubmissionAsync(
-            ("actor", 1UL),
+            new ZLinkManagedMeshNode.BoundSessionOrderKey("actor", default, default, 1UL),
             async token =>
             {
                 entered.SetResult();
@@ -1570,7 +1595,7 @@ public sealed class RemoteBoundSessionOrderTests
         );
         await entered.Task;
         var next = node.ScheduleBindingSubmissionAsync(
-            ("actor", 1UL),
+            new ZLinkManagedMeshNode.BoundSessionOrderKey("actor", default, default, 1UL),
             _ => ValueTask.CompletedTask,
             CancellationToken.None
         );

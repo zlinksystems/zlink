@@ -59,6 +59,7 @@ const actorJoinCommand = serviceWireCase(COMMANDS.actor_join);
 const boundSessionSendCommand = serviceWireCase(COMMANDS.bound_session_send);
 const boundSessionBindCommand = serviceWireCase(COMMANDS.bound_session_bind);
 const boundSessionCloseCommand = serviceWireCase(COMMANDS.bound_session_close);
+const boundSessionUnboundCommand = serviceWireCase(COMMANDS.bound_session_unbound);
 const sessionRelocationSealedCommand = serviceWireCase(COMMANDS.session_relocation_sealed);
 const sessionRelocationRouteCommand = serviceWireCase(COMMANDS.session_relocation_route);
 const instanceSpotCommand = serviceWireCase(COMMANDS.instance_spot);
@@ -804,6 +805,11 @@ export type ServiceStatefulWireRecord =
       readonly session: ServiceRetiredBoundSessionRouteFence;
     }
   | {
+      readonly kind: 'boundSessionUnbound';
+      readonly actor: { readonly actorId: string; readonly generation: bigint };
+      readonly session: ServiceRetiredBoundSessionRouteFence;
+    }
+  | {
       readonly kind: 'boundSessionReplaced';
       readonly actorAuthority: ServiceBoundSessionActorAuthority;
       readonly retiredSession: ServiceRetiredBoundSessionRouteFence;
@@ -1143,6 +1149,17 @@ export function encodeBoundSessionCloseHeader(
 ): Buffer {
   return encodeServiceRecord(boundSessionCloseCommand, {
     correlation,
+    actorId: actor.actorId,
+    actorObjectGeneration: actor.generation,
+    session: generatedRetiredSession(session)
+  });
+}
+
+export function encodeBoundSessionUnboundHeader(
+  actor: Pick<ServiceActorRef, 'actorId' | 'generation'>,
+  session: ServiceRetiredBoundSessionRouteFence
+): Buffer {
+  return encodeServiceRecord(boundSessionUnboundCommand, {
     actorId: actor.actorId,
     actorObjectGeneration: actor.generation,
     session: generatedRetiredSession(session)
@@ -1546,6 +1563,17 @@ export function decodeStatefulHeader(value: ServiceWireValue): ServiceStatefulWi
       return {
         kind,
         correlation,
+        actor: {
+          actorId: body.actorId as string,
+          generation: body.actorObjectGeneration as bigint
+        },
+        session: fromGeneratedRetiredSession(
+          body.session as ReturnType<typeof generatedRetiredSession>
+        )
+      };
+    case boundSessionUnboundCommand:
+      return {
+        kind,
         actor: {
           actorId: body.actorId as string,
           generation: body.actorObjectGeneration as bigint

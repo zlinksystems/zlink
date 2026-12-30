@@ -167,6 +167,9 @@ result_t<void> enqueue_bound_session_send (
         if (state->bound_session_sends_stopped)
             return result_t<void>::failure (framework_error_kind_t::shutting_down,
                                             "bound Session egress is stopping");
+        if (state->ended_bound_session_queues.contains (queue_key))
+            return detail::boundary_failure<void> (detail::boundary_error_t::disconnected,
+                                                   "bound Session already ended");
         if (stream_binding_token || expected_sink || expected_route) {
             const auto current = state->actors_by_id.find (actor_id);
             const auto current_sink = state->bound_session_sinks.find (actor_id);
@@ -224,6 +227,25 @@ bound_session_send_queue_key (const std::string &actor_id, const detail::actor_r
             record.binding_token,
             true};
 }
+
+} // namespace
+
+result_t<void> detail::actor_gateway_state_t::drain_bound_session_sends (
+  const std::shared_ptr<actor_gateway_state_t> &state,
+  const bound_session_send_queue_key_t &queue_key)
+{
+    return ::zlink::framework::drain_bound_session_sends (state, queue_key);
+}
+
+detail::actor_gateway_state_t::bound_session_send_queue_key_t
+detail::actor_gateway_state_t::bound_session_send_queue_key (const std::string &actor_id,
+                                                             const actor_record_t &record)
+{
+    return ::zlink::framework::bound_session_send_queue_key (actor_id, record);
+}
+
+namespace
+{
 
 enum class bound_session_push_path_t
 {

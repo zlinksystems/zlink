@@ -1264,6 +1264,45 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                 state.routingId(), actorSlot, closePending));
     }
 
+    public CompletionStage<Void> handleBoundSessionUnbound(
+            String receivingMeshName,
+            RoutingId receivingNodeRid,
+            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
+                            .BoundSessionUnbound
+                    request) {
+        var ownerFence = request.session();
+        ZLinkInternalMeshNode receivingNode =
+                localSessionOwnerNode(receivingMeshName, receivingNodeRid);
+        SessionState state =
+                inStateLane(
+                        () ->
+                                registeredSessions().stream()
+                                        .filter(
+                                                candidate ->
+                                                        candidate
+                                                                .routingId()
+                                                                .equals(ownerFence.sessionRid()))
+                                        .findFirst()
+                                        .orElse(null));
+        if (state == null
+                || state.actorRuntime() == null
+                || receivingNode == null
+                || !matchesLocalSessionOwner(receivingNode, ownerFence)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return state.actorRuntime()
+                .unbindCurrentBinding(
+                        request,
+                        () ->
+                                matchesLocalSessionOwner(receivingNode, request.session())
+                                        && !state.matchesReplacement(
+                                                new ReplacementIdentity(
+                                                        request.actorId(),
+                                                        request.session().sessionRid(),
+                                                        request.session()
+                                                                .retiredBindingGeneration())));
+    }
+
     public CompletionStage<Boolean> unbindActorForDestroy(
             String actorMeshName,
             ZLinkBackendActorRef actor,

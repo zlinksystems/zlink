@@ -3461,24 +3461,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
     CompletionStage<Void> closeNativeSessionBindingForDestroy(
             ZLinkActor actor, ZLinkInternalSpotNode node, Duration timeout) {
-        return closeNativeSessionBinding(
-                timeout,
-                remaining -> {
-                    var actorRef = requireContext(actor).actorRef();
-                    var route = node.boundSessionRoute(actorRef);
-                    if (route.isEmpty()) {
-                        return closeNativeSessionForDestroy(actorRef, node, remaining);
-                    }
-                    return localSessionBindingDestroyer
-                            .destroy(
-                                    requireContext(actor).meshName(), actorRef, route.orElseThrow())
-                            .thenCompose(
-                                    handled ->
-                                            handled
-                                                    ? CompletableFuture.completedFuture(null)
-                                                    : closeNativeSessionForDestroy(
-                                                            actorRef, node, remaining));
-                });
+        var actorRef = requireContext(actor).actorRef();
+        var unbound = node.sendActorBoundSessionUnboundAsync(actorRef);
+        return unbound == null
+                ? CompletableFuture.completedFuture(null)
+                : unbound.handle((ignored, failure) -> (Void) null);
     }
 
     private CompletionStage<Void> closeNativeSessionForDestroy(

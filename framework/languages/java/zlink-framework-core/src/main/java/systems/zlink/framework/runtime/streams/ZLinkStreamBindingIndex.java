@@ -417,6 +417,39 @@ public final class ZLinkStreamBindingIndex {
                     .thenCompose(terminal -> terminal);
         }
 
+        public CompletionStage<Void> unbind(
+                ZLinkServiceM6BWireCodec.BoundSessionUnbound request,
+                BooleanSupplier matchesPhysicalSession,
+                Supplier<CompletionStage<Void>> unbind) {
+            return lane.<CompletionStage<Void>>runNowOrQueue(
+                            () -> {
+                                if (!sessionRid.equals(request.session().sessionRid())
+                                        || !matchesPhysicalSession.getAsBoolean()
+                                        || retired) {
+                                    return CompletableFuture.completedFuture(null);
+                                }
+                                var route =
+                                        resolve(
+                                                request.actorId(),
+                                                request.objectGeneration(),
+                                                request.session().retiredBindingGeneration(),
+                                                this);
+                                if (route instanceof Binding) return unbind.get();
+                                if (!(route instanceof Attempt attempt)) {
+                                    return CompletableFuture.completedFuture(null);
+                                }
+                                return attempt.enqueue(
+                                        binding -> {
+                                            if (binding == null
+                                                    || !matchesPhysicalSession.getAsBoolean()) {
+                                                return CompletableFuture.completedFuture(null);
+                                            }
+                                            return unbind.get();
+                                        });
+                            })
+                    .thenCompose(terminal -> terminal);
+        }
+
         public CompletionStage<Void> retire(String actorId, long bindingGeneration) {
             return update(
                     () -> {

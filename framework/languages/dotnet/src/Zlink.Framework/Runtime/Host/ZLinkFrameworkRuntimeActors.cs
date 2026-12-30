@@ -4209,7 +4209,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                 push.SessionNodeRid,
                 push.Record,
                 frame,
-                BoundSessionShutdownToken
+                BoundSessionShutdownToken,
+                push.SessionRid
             ) == SubmitResult.Ok;
     }
 
@@ -4229,7 +4230,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                     push.SessionNodeRid,
                     push.Record,
                     frame,
-                    cancellationToken
+                    cancellationToken,
+                    push.SessionRid
                 )
                 .ConfigureAwait(false);
             return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
@@ -4277,12 +4279,18 @@ internal sealed partial class ZLinkFrameworkRuntime
         };
         if (unreliableChannel is { } channel)
             record.Channel = channel;
-        return new RemoteBoundSessionPushSubmission(sender, sessionNodeRid, record);
+        return new RemoteBoundSessionPushSubmission(
+            sender,
+            sessionNodeRid,
+            session.SessionRid,
+            record
+        );
     }
 
     private readonly record struct RemoteBoundSessionPushSubmission(
         IZLinkBackendBoundSessionSend Node,
         RoutingId SessionNodeRid,
+        RoutingId SessionRid,
         Pb.BoundSessionSend Record
     );
 
@@ -4826,6 +4834,23 @@ internal sealed partial class ZLinkFrameworkRuntime
     {
         return _actorBoundSessionCoordinator.CloseAsync(actorId, session, cancellationToken);
     }
+
+    internal ValueTask UnbindSessionBindingAsync(
+        ZLinkServiceWireCodec.RequestSourceFence? sessionOwner,
+        Pb.BoundSessionUnbound request,
+        CancellationToken cancellationToken
+    ) =>
+        _actorBoundSessionCoordinator.UnbindSessionBindingAsync(
+            sessionOwner,
+            request,
+            cancellationToken
+        );
+
+    internal ValueTask SendActorBoundSessionUnboundAsync(
+        string actorId,
+        ZLinkActorBoundSession session,
+        CancellationToken cancellationToken
+    ) => _actorBoundSessionCoordinator.SendUnboundAsync(actorId, session, cancellationToken);
 }
 
 internal readonly record struct ZLinkRelocationTargetSelection(

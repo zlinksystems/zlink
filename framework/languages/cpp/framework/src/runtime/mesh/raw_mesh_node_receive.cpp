@@ -398,8 +398,9 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             return raw_mesh_pump_result_t::infrastructure;
         }
         if (control.has_actor_left () || control.has_actor_destroy ()
-            || control.has_bound_session_replaced () || control.has_session_relocation_route ()
-            || control.has_reply_relay () || control.has_reply_relay_ack ()) {
+            || control.has_bound_session_replaced () || control.has_bound_session_unbound ()
+            || control.has_session_relocation_route () || control.has_reply_relay ()
+            || control.has_reply_relay_ack ()) {
             if (control.has_reply_relay ()) {
                 const auto relay = protocol::read_reply_relay (control.reply_relay ());
                 std::optional<std::tuple<std::string, std::uint64_t, std::uint64_t>> target_binding;

@@ -289,6 +289,22 @@ void configure_app_actor_gateway (
                     std::move (complete));
               });
       });
+    actor_gateway_runtime.on_bound_session_unbound (
+      [weak_application_mesh = std::weak_ptr (application_mesh)] (
+        actor_ref_t actor, detail::actor_bound_session_route_t route) -> task_t<bool> {
+          const auto application_mesh = weak_application_mesh.lock ();
+          if (!application_mesh || !route.session_rid || route.session_owner_id.empty ()
+              || route.session_owner_lease_generation == 0)
+              co_return false;
+          co_return co_await application_mesh->native_node ()
+            .transport ()
+            .send_bound_session_unbound (runtime::protocol::bound_session_unbound_t{
+              std::string (actor.actor_id ().value ()),
+              actor.object_generation (),
+              {route.node_rid.to_bytes (), route.node_generation, route.session_owner_id,
+               route.session_owner_lease_generation, route.session_rid->to_bytes (),
+               route.binding_generation}});
+      });
     const auto native_owner = [weak_application_mesh = std::weak_ptr (application_mesh)] {
         return detail::lock_runtime_owner (weak_application_mesh)
           ->native_node ()
@@ -648,6 +664,14 @@ void configure_app_actor_gateway (
           auto actor_gateway_runtime = detail::actor_gateway_runtime_t (
             detail::lock_runtime_owner (weak_actor_gateway_runtime));
           (void) actor_gateway_runtime.dispatch_bound_session_replaced (replacement);
+      },
+      [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state ()] (
+        const runtime::stateful::stream_binding_t &binding) -> task_t<void> {
+          auto state = weak_actor_gateway_runtime.lock ();
+          if (!state)
+              co_return;
+          auto actor_gateway_runtime = detail::actor_gateway_runtime_t (std::move (state));
+          co_await actor_gateway_runtime.submit_session_owner_unbound (binding);
       },
       [weak_actor_gateway_runtime = actor_gateway_runtime.weak_state ()] (
         const runtime::protocol::session_relocation_route_t &route,

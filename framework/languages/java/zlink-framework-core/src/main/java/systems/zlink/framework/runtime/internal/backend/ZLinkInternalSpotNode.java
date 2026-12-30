@@ -523,6 +523,10 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
                 new UnsupportedOperationException("Session close is unavailable"));
     }
 
+    default CompletionStage<Void> sendActorBoundSessionUnboundAsync(ZLinkBackendActorRef actor) {
+        return java.util.concurrent.CompletableFuture.completedFuture(null);
+    }
+
     void closeActorBoundSession(ZLinkBackendActorRef actor, Duration timeout);
 
     /** Closes only the binding of the supplied source stay and, when supplied, Session. */
