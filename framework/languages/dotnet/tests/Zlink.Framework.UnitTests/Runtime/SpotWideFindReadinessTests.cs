@@ -208,9 +208,8 @@ public sealed partial class RelocationBehaviorConformanceTests
             .AsTask();
         try
         {
-            var first = await Task.WhenAny(initializing.Task, relocation).WaitAsync(timeout);
-            if (first == relocation)
-                Assert.Fail($"Relocation ended before target initialization: {await relocation}");
+            // Host relocation §13 allows the source to finish before target initialization.
+            await initializing.Task.WaitAsync(timeout);
             var committed = Assert
                 .IsType<ZLinkAuthorityReadResult.Found>(
                     await authorityStore.ReadAuthorityAsync(key)

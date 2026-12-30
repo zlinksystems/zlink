@@ -6,6 +6,59 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed partial class StandaloneActorRelocationPrecommitTests
 {
+    [Fact]
+    public async Task Target_disposal_follows_host_relocation_section_fourteen()
+    {
+        var inner = new ZLinkInMemoryLocationStore();
+        var source = await PrepareCapturedSourceAsync(inner);
+        var prepared = await new ZLinkStandaloneActorRelocationPrecommitCoordinator(
+            inner
+        ).PrepareTargetAsync(
+            source.Captured,
+            source.Envelope,
+            source.Prepare,
+            CancellationToken.None
+        );
+        var store = new PendingTargetStore();
+        using var stop = new CancellationTokenSource();
+        var pending = new ZLinkStandaloneActorRelocationPrecommitCoordinator(store)
+            .AbortTargetAsync(
+                prepared,
+                source.Envelope,
+                source.Prepare,
+                static () => true,
+                TimeSpan.Zero,
+                stop.Token
+            )
+            .AsTask();
+        Assert.Equal(1, store.Calls);
+        Assert.False(pending.IsCompleted);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await pending.WaitAsync(ReadBarrierTimeout)
+        );
+        store.Response.SetException(new IOException());
+        Assert.Equal(1, store.Calls);
+    }
+
+    private sealed class PendingTargetStore : ZLinkLocationStoreTestDouble
+    {
+        internal int Calls;
+        internal TaskCompletionSource<ZLinkAuthorityCompareExchangeResult> Response { get; } =
+            new();
+
+        public override ValueTask<ZLinkAuthorityCompareExchangeResult> CompareExchangeAuthorityAsync(
+            ZLinkAuthorityKey key,
+            string expectedStoreVersion,
+            ZLinkAuthorityMutation mutation,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Interlocked.Increment(ref Calls);
+            return new(Response.Task);
+        }
+    }
+
     // Host relocation §14 (#5797): a stop deadline that passes while the Preserve
     // fence cannot be decided ends the settlement. The source changes nothing in
     // the Store and never calls it again for that unit.

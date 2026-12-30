@@ -68,10 +68,11 @@ void test_relocation_ready_boundary (test_context_t &test, ready_boundary_case_t
         -> f::task_t<std::optional<accepted_record_authority_t>> { co_return std::nullopt; });
     auto restoring = std::make_shared<f::task_completion_source_t<void>> ();
     f::task_completion_source_t<bool> restore_release;
-    std::atomic<unsigned> aborts{0};
+    std::atomic<unsigned> restores{0}, aborts{0};
     std::stop_token restore_cancellation;
     target->objects ().configure_relocation_materialization (
       [&] (const auto &, const auto &, const auto &, std::stop_token token) -> f::task_t<bool> {
+          ++restores;
           restore_cancellation = token;
           restoring->complete (f::result_t<void>::success ());
           if (stop_restore)
@@ -285,9 +286,12 @@ void test_relocation_ready_boundary (test_context_t &test, ready_boundary_case_t
               response.failed->failure_code
                 == static_cast<std::uint32_t> (p::pb::FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT),
               "an expired source deadline must preserve DeadlineExceeded");
-        test.require (aborts == 1
-                        && target->objects ().inventory_async ().result ().value ().empty (),
-                      "failed target readiness must discard staging exactly once");
+        // Relocation flow §4.3 bounds preparation by the source deadline.
+        const unsigned expected = expired ? 0 : 1;
+        test.require (restores == expected && aborts == expected,
+                      "each started Restore must discard staging exactly once");
+        test.require (target->objects ().inventory_async ().result ().value ().empty (),
+                      "failed readiness must leave no target inventory");
     } else {
         test.require (response.ready.has_value (),
                       "ready must complete after Session peer admission");

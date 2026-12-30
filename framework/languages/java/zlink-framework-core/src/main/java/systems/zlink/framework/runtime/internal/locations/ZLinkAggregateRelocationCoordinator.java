@@ -542,6 +542,16 @@ public final class ZLinkAggregateRelocationCoordinator {
                 cancellation);
     }
 
+    private static boolean canReplaceAborted(
+            ZLinkAuthoritySnapshot primary, int participants, String phase, UUID relocationId) {
+        var previous = primary.relocation();
+        return phase.equals("preparing")
+                && isMarkerlessActor(primary, participants)
+                && previous.aborted()
+                && !previous.relocationId().equals(relocationId)
+                && previous.source().equals(ZLinkAuthorityRelocation.fence(primary));
+    }
+
     private CompletionStage<ZLinkAuthoritySnapshot> sourcePhase(
             List<ExpectedParticipant> participants,
             String primaryKey,
@@ -639,7 +649,12 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                                     "Source capture owner differs"));
                                                 }
                                                 var previous = primary.relocation();
-                                                if (previous != null) {
+                                                if (previous != null
+                                                        && !canReplaceAborted(
+                                                                primary,
+                                                                participants.size(),
+                                                                phase,
+                                                                relocationId)) {
                                                     if (!previous.relocationId()
                                                                     .equals(relocationId)
                                                             || !previous.sourceInventorySha256()

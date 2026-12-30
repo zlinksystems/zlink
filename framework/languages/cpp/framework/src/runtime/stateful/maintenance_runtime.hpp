@@ -215,6 +215,11 @@ class authority_relocation_port_t
                  ? relocation_authority_t::target_committed
                  : relocation_authority_t::unsettled;
     }
+    virtual relocation_authority_t
+    observe_contended_relocation (const relocation_authority_fence_t &fence)
+    {
+        return observe_relocation (fence);
+    }
     /* Source-side historical commit and current first-target Follow decision
      * (Location runtime §10), shared by observation and Preserve conflicts. */
     virtual task_t<source_relocation_settlement_t>
@@ -284,9 +289,15 @@ class authority_relocation_port_t
         co_return;
     }
     virtual task_t<bool> record_target_prepared (const object_ref_t &,
-                                                 const protocol::relocation_prepare_t &)
+                                                 const protocol::relocation_prepare_t &,
+                                                 std::string * = nullptr)
     {
         co_return true;
+    }
+    virtual task_t<relocation_authority_t> abort_prepared_actor (
+      const relocation_authority_fence_t &, const std::string &, std::stop_token)
+    {
+        co_return relocation_authority_t::source_preserved;
     }
     virtual relocation_completion::repository_t *relocation_replies () noexcept { return nullptr; }
     virtual task_t<bool> cancel_source_capture (const relocation_authority_fence_t &)

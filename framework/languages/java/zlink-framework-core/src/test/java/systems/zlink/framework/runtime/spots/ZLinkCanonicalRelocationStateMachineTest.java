@@ -46,6 +46,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTest;
@@ -447,6 +448,56 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
+    void standaloneActorTargetFollowsHostRelocationSectionFourteen() {
+        assertActorTargetDisposal(true);
+    }
+
+    @Test
+    void standaloneActorTargetFollowsLocationRuntimeSectionTen() {
+        assertActorTargetDisposal(false);
+    }
+
+    private void assertActorTargetDisposal(boolean deadline) {
+        var delegate = markerlessLocations(new CopyOnWriteArrayList<>());
+        var submissions = new AtomicInteger();
+        var pending = new CompletableFuture<Object>();
+        var locations =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) -> {
+                                    if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                            .isStandaloneAbort(method, args)) {
+                                        submissions.incrementAndGet();
+                                        return pending;
+                                    }
+                                    return method.invoke(delegate, args);
+                                });
+        var fixture = markerlessFixture(new CountingEndpoint(), locations);
+        var request = fixture.request(new byte[] {1});
+        fixture.source()
+                .stage(fixture.targetRid(), request, Duration.ofSeconds(2), STAGE_DEADLINE)
+                .toCompletableFuture()
+                .join();
+        var drain = fixture.target().sealAcceptedTargetRelocations().toCompletableFuture();
+        assertEquals(1, submissions.get());
+        assertFalse(drain.isDone());
+        if (deadline) fixture.target().stopAt(ZLinkDrainDeadline.after(Duration.ZERO));
+        else
+            pending.completeExceptionally(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.DATA_LOST, "Store failure"));
+        drain.handle((ignored, failure) -> failure)
+                .orTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                .join();
+        if (deadline) pending.completeExceptionally(new IllegalStateException());
+        assertEquals(1, submissions.get());
+        assertEquals(1, fixture.endpoint().aborted.get());
+        assertTrue(readActorAuthority(fixture).relocation().prepared());
+    }
+
+    @Test
     void standaloneActorStopsSubmittingAbortCasAfterTargetLeaseLoss() {
         assertStandaloneAbortSettlement(true);
     }
@@ -508,6 +559,32 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 () -> assertEquals(1, endpoint.aborted.get(), "target staging must be discarded"),
                 () -> assertEquals(0, endpoint.published.get(), "target dispatch must stay closed"),
                 () -> assertEquals(!loseLease, authority.relocation().aborted()));
+        if (!loseLease) {
+            var nextId = UUID.randomUUID();
+            var coordinator = new ZLinkAggregateRelocationCoordinator(locations, ignored -> true);
+            ZLinkSealedActorInventoryFixture.seal(
+                    coordinator,
+                    nextId,
+                    fixture.authorityKey(),
+                    authority,
+                    authority.payload(),
+                    OPEN);
+            coordinator
+                    .clearStandaloneSourceProgress(
+                            new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                                    fixture.authorityKey(),
+                                    authority.objectGeneration(),
+                                    authority.authorityOwnerGeneration()),
+                            fixture.relocationId(),
+                            authority.ownerId(),
+                            authority.ownerLeaseGeneration(),
+                            OPEN)
+                    .toCompletableFuture()
+                    .join();
+            var next = readActorAuthority(fixture).relocation();
+            assertEquals(nextId, next.relocationId());
+            assertEquals("preparing", next.phase());
+        }
     }
 
     @Test
@@ -763,6 +840,47 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 .join();
 
         assertEquals(1, fixture.endpoint().published.get());
+    }
+
+    @Test
+    void actorAttemptFollowsLocationRuntimeSectionTen() {
+        var fixture =
+                fixture(
+                        new CountingEndpoint() {
+                            @Override
+                            public CompletionStage<Void> stage(
+                                    ZLinkSpotRetireControl.StageRequest request) {
+                                if (request.fence().aggregateGeneration() == 2) {
+                                    return CompletableFuture.failedFuture(
+                                            new IllegalStateException("Restore failed"));
+                                }
+                                return super.stage(request);
+                            }
+                        });
+        fixture.source()
+                .stage(
+                        fixture.targetRid(),
+                        fixture.request(new byte[] {1}, 1),
+                        Duration.ofSeconds(2),
+                        STAGE_DEADLINE)
+                .toCompletableFuture()
+                .join();
+        var first = readActorAuthority(fixture);
+        assertTrue(first.relocation().prepared());
+        assertThrows(
+                CompletionException.class,
+                () ->
+                        fixture.source()
+                                .stage(
+                                        fixture.targetRid(),
+                                        fixture.request(new byte[] {1}, 2),
+                                        Duration.ofSeconds(2),
+                                        STAGE_DEADLINE)
+                                .toCompletableFuture()
+                                .join());
+        var ended = readActorAuthority(fixture).relocation();
+        assertEquals(first.relocation().target(), ended.target());
+        assertTrue(ended.aborted());
     }
 
     @Test
