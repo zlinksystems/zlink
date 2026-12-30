@@ -3573,7 +3573,7 @@ test('concurrent Relocate joins the running operation while a reply row is pendi
 
 function recoverableHostScenario(
   ownerLeaseRenewIntervalMs = 20,
-  ownerLeaseRenewTimeoutMs = 5
+  ownerLeaseRenewTimeoutMs = 250
 ) {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
   const inner = new framework.ZLinkInMemoryProviderLocationStore(now);

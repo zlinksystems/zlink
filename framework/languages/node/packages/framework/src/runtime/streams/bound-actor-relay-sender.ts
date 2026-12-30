@@ -315,7 +315,10 @@ export class ZLinkBoundActorRelaySender {
     const detail = { sessionId: physical?.stream.sessionId, actorId, timeoutMs };
     const capture = async () => {
       if (physical === undefined) await this.routes.requireCurrentToken(actorId, bindingToken);
-      const route = await this.routes.route(actorId);
+      const route =
+        physical !== undefined && typeof this.routes.routeForPhysicalDisconnect === 'function'
+          ? await this.routes.routeForPhysicalDisconnect(actorId)
+          : await this.routes.route(actorId);
       if (
         route === undefined ||
         (physical !== undefined && route.context !== physical) ||

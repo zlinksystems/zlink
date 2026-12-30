@@ -2095,8 +2095,10 @@ async function verifyBilateralEndpointRequests(
     'm6a-endpoint-right',
     endpoint(`zlink-m6a-endpoint-right-${endpointNonce}`)
   );
-  const left = rawServiceRuntime({ descriptor: leftDescriptor });
-  const right = rawServiceRuntime({ descriptor: rightDescriptor });
+  // MeshNode §7.1: a route switch may drop the first HELLO on the promoted
+  // standby pipe, so retry uses the liveness probe interval (default 5s > pollUntil 2s).
+  const left = rawServiceRuntime({ descriptor: leftDescriptor, probeIntervalMs: 50 });
+  const right = rawServiceRuntime({ descriptor: rightDescriptor, probeIntervalMs: 50 });
   const progress = async (): Promise<void> => {
     for (const runtime of [right, left]) {
       await runtime.pumpBatch(false, false, true);

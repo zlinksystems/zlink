@@ -369,9 +369,20 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                                             ? finishRelayedCompletion(
                                                     operationId, relayed, barrierTurn)
                                             : notifyCompletion(
-                                                    (ZLinkActorJoinCompletion) terminal,
-                                                    barrierTurn));
+                                                            (ZLinkActorJoinCompletion) terminal,
+                                                            barrierTurn)
+                                                    .thenCompose(
+                                                            done ->
+                                                                    awaitMoveCompletionInBarrier()));
         }
+    }
+
+    private CompletionStage<Void> awaitMoveCompletionInBarrier() {
+        CompletionStage<Void> moving = context.moveCompletion();
+        if (moving.toCompletableFuture().isDone()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return ZLinkSerialExecutionQueue.yieldCurrent(moving).handle((ignored, failure) -> null);
     }
 
     CompletionStage<Void> finishRelayedCompletion(
