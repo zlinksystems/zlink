@@ -9,6 +9,7 @@
 
 #include <array>
 #include <windows.h>
+#include <iostream>
 #include <chrono>
 #include <cstdlib>
 #include <future>
@@ -33,6 +34,7 @@ bool exercise (std::string_view name)
         });
         auto task = detail::submit_logical_multicast_task (
           [end = std::move (end), done, held] {
+              std::cout << "complete\n";
               if (held) {
                   HANDLE gate = CreateEventW (nullptr, TRUE, FALSE, nullptr);
                   if (gate) {

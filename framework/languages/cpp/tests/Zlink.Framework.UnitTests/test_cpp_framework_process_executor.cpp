@@ -42,6 +42,5 @@ int main (int argc, char **argv)
       GetProcAddress (fixture, "run_process_executor"));
     if (!invoke) return 6;
     auto rc = invoke (argv[1], false);
-    std::cout << "complete\n";
     return rc;
 }
