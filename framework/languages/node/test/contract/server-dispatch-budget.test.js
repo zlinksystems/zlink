@@ -552,7 +552,9 @@ test('permits return once on normal, sync throw, async rejection, and stop paths
   assert.equal(realReleases, 3, 'every waiting job leaves the count once');
 });
 
-test('10ms dispatch time budget yields via setImmediate before finishing all 10x3ms sync handlers', async () => {
+test('10ms dispatch time budget yields via setImmediate before finishing all 10x3ms sync handlers', async (t) => {
+  let now = performance.now();
+  t.mock.method(performance, 'now', () => now);
   const queue = new ApplicationJobQueue(
     resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 32n }, () => 1n)
   );
@@ -576,10 +578,11 @@ test('10ms dispatch time budget yields via setImmediate before finishing all 10x
         {
           handler: {
             handle() {
-              const until = performance.now() + 3;
-              while (performance.now() < until) {
-                // simulate 3ms synchronous work
-              }
+              if (handled === 0)
+                setImmediate(() => {
+                  immediateRanAt = handled;
+                });
+              now += 3;
               handled += 1;
               if (handled === 10) allDoneResolve();
             }
@@ -615,13 +618,16 @@ test('10ms dispatch time budget yields via setImmediate before finishing all 10x
     }
   };
 
-  const loop = new ZLinkChannelReceiveLoop('orders', router, dispatcher, undefined, undefined, poller, queue);
+  const loop = new ZLinkChannelReceiveLoop(
+    'orders',
+    router,
+    dispatcher,
+    undefined,
+    undefined,
+    poller,
+    queue
+  );
   const running = loop.run();
-  setImmediate(() => {
-    setImmediate(() => {
-      immediateRanAt = handled;
-    });
-  });
   await allDone;
   await loop.stop();
   await running;
