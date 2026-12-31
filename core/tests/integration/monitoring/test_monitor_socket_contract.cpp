@@ -5,6 +5,7 @@
 #include "testutil_unity.hpp"
 
 #include <chrono>
+#include <memory>
 #include <condition_variable>
 #include <mutex>
 #include <string>
@@ -1202,10 +1203,14 @@ void test_pubsub_delivery_ready_reaches_1000_subscribers ()
     TEST_ASSERT_NOT_NULL (pub_ready_monitor);
     configure_pair_socket (pub_ready_monitor);
 
-    delivery_ready_value_probe_t pub_probe;
+    std::unique_ptr<delivery_ready_value_probe_t> pub_probe (
+      new delivery_ready_value_probe_t ());
     test_monitor_pull_dispatch_t pub_dispatch;
-    TEST_ASSERT_TRUE (
-      pub_dispatch.start (pub_ready_monitor, &delivery_ready_value_handler, &pub_probe));
+    TEST_ASSERT_TRUE (pub_dispatch.start (
+      pub_ready_monitor, &delivery_ready_value_handler, pub_probe.get (),
+      [] (void *ptr_) {
+          delete static_cast<delivery_ready_value_probe_t *> (ptr_);
+      }));
 
     TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (pub, "tcp://127.0.0.1:*"));
     char endpoint[MAX_SOCKET_STRING];
@@ -1222,9 +1227,9 @@ void test_pubsub_delivery_ready_reaches_1000_subscribers ()
         subs.push_back (sub);
     }
 
-    TEST_ASSERT_TRUE (
-      wait_for_pub_delivery_ready_value_at_least (&pub_probe, expected_subscribers, timeout_ms));
-    TEST_ASSERT_EQUAL_UINT64 (expected_subscribers, pub_probe.last_value);
+    TEST_ASSERT_TRUE (wait_for_pub_delivery_ready_value_at_least (
+      pub_probe.get (), expected_subscribers, timeout_ms));
+    TEST_ASSERT_EQUAL_UINT64 (expected_subscribers, pub_probe->last_value);
 
     zlink_monitor_status_t status;
     memset (&status, 0, sizeof (status));
