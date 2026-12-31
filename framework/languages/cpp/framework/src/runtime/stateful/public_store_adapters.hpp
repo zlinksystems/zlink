@@ -377,7 +377,8 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                                      fence.expected_store_version, fence.source_node_routing_id,
                                      fence.source_node_generation))
                 co_return false;
-            const auto result = co_await preserve_source (key, *snapshot, fence);
+            const auto result =
+              co_await preserve_source (key, *snapshot, fence.kind, fence.relocation);
             co_return std::holds_alternative<authority_stored_t> (result);
         }
         catch (const std::exception &) {
@@ -456,8 +457,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
         }
         const auto result =
           infrastructure_result ([&] {
-              return preserve_source (key, completed,
-                                      relocation_authority_fence_t::from_prepare (target, prepare));
+              return preserve_source (key, completed, target.kind, prepare.relocation);
           }).value ();
         if (std::holds_alternative<authority_stored_t> (result))
             return true;
@@ -572,8 +572,8 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                     co_return source_relocation_settlement_t{
                       relocation_authority_t::source_lease_expired, {}};
                 const auto &snapshot = std::get<authority_snapshot_t> (read);
-                const auto exchanged =
-                  co_await preserve_source (key, snapshot, fence, cancellation);
+                const auto exchanged = co_await preserve_source (key, snapshot, fence.kind,
+                                                                 fence.relocation, cancellation);
                 // exchange_relocation_authority checks the deadline at the CAS
                 // reply. Subsequent inventory cleanup cannot undo that decision.
                 if (std::holds_alternative<authority_stored_t> (exchanged))
@@ -720,7 +720,8 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
     task_t<authority_compare_exchange_result_t>
     preserve_source (const authority_key_t &key,
                      const authority_snapshot_t &snapshot,
-                     const relocation_authority_fence_t &fence,
+                     object_kind_t kind,
+                     protocol::relocation_id_t relocation,
                      location_store_cancellation_t cancellation = {})
     {
         authority_put_t preserved{snapshot.payload};
@@ -730,8 +731,8 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
         } else {
             clear_legacy_capture (preserved.payload);
         }
-        co_return co_await exchange_relocation_authority (
-          key, snapshot, std::move (preserved), fence.kind, fence.relocation, cancellation);
+        co_return co_await exchange_relocation_authority (key, snapshot, std::move (preserved),
+                                                          kind, relocation, cancellation);
     }
 
     static bool same_owner (const location_owner_token_t &left,
@@ -863,7 +864,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
                                    const authority_snapshot_t &snapshot,
                                    Mutation mutation,
                                    object_kind_t kind,
-                                   const protocol::relocation_id_t &relocation,
+                                   protocol::relocation_id_t relocation,
                                    location_store_cancellation_t cancellation = {})
     {
         const bool removes_progress =
@@ -889,7 +890,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
 
     task_t<void> delete_relocation_inventory_after_progress_removal (
       object_kind_t kind,
-      const protocol::relocation_id_t &relocation,
+      protocol::relocation_id_t relocation,
       location_store_cancellation_t cancellation = {})
     {
         if (kind == object_kind_t::actor)
