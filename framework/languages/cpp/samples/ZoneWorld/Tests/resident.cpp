@@ -20,7 +20,8 @@ int main ()
     node["player"] = {current};
     leave_if_current (south, "player", old);
     leave_if_current (node, "player", old);
-    if (!south.empty () || node.at ("player").entry != current)
+    const auto active = node.find ("player");
+    if (!south.empty () || active == node.end () || active->second.entry != current)
         return 1;
 
     south["player"] = {current};
@@ -31,7 +32,8 @@ int main ()
         leave_if_current (*roster, "player", current);
         leave_if_current (*roster, "player", {});
         leave_if_current (*roster, "missing", returned);
-        if (roster->size () != 1 || roster->at ("player").entry != returned)
+        const auto found = roster->find ("player");
+        if (roster->size () != 1 || found == roster->end () || found->second.entry != returned)
             return 2;
         leave_if_current (*roster, "player", returned);
         leave_if_current (*roster, "player", returned);
