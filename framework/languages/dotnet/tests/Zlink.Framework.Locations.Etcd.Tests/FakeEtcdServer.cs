@@ -1,3 +1,4 @@
+extern alias etcdprovider;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
@@ -16,6 +17,8 @@ using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Mvccpb;
+
+using ZLinkEtcdLocationOptions = etcdprovider::Zlink.Framework.Locations.Etcd.ZLinkEtcdLocationOptions;
 
 namespace Zlink.Framework.Locations.Etcd.Tests;
 
@@ -91,17 +94,19 @@ internal sealed class FakeEtcdServer : IAsyncDisposable
         string ns = "test",
         TimeSpan? timeout = null,
         ZLinkEtcdCredentials? credentials = null,
+        TimeProvider? clock = null,
         params string[] followingEndpoints
-    ) =>
-        new(options =>
-        {
-            options.Namespace = ns;
-            options.Endpoints.Add(Endpoint);
-            foreach (var endpoint in followingEndpoints)
-                options.Endpoints.Add(endpoint);
-            options.OperationTimeout = timeout ?? TimeSpan.FromSeconds(5);
-            options.Credentials = credentials;
-        });
+    )
+    {
+        var options = new ZLinkEtcdLocationOptions();
+        options.Namespace = ns;
+        options.Endpoints.Add(Endpoint);
+        foreach (var endpoint in followingEndpoints)
+            options.Endpoints.Add(endpoint);
+        options.OperationTimeout = timeout ?? TimeSpan.FromSeconds(5);
+        options.Credentials = credentials;
+        return new ZLinkEtcdLocationStore(options, clock);
+    }
 
     internal static byte[] Key(string ns, string part, string? key = null) =>
         Encoding.UTF8.GetBytes(ns + "\0" + part + (key is null ? "" : "\0" + key));
