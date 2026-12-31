@@ -64,7 +64,12 @@ public sealed class InstanceSpotArrivalOrderTests
         }
         target.Store.BeforeRead = key =>
         {
-            if (key.Value.EndsWith("\0" + SpotId, StringComparison.Ordinal) && ++reads == 1 && duringRead)
+            if (
+                key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+                && key.Value.EndsWith("\0" + SpotId, StringComparison.Ordinal)
+                && Interlocked.Increment(ref reads) == 1
+                && duringRead
+            )
                 Pause();
             return Task.CompletedTask;
         };
@@ -75,11 +80,14 @@ public sealed class InstanceSpotArrivalOrderTests
             await caller.RequestInstanceAsync(SpotId, "initial", Limit)
         );
         Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
+        // A single authority lookup can resolve more than one provider row.
+        var afterRequest = reads;
+        Assert.Equal(duringRead, afterRequest > 0);
         await caller.SendInstanceAsync(SpotId, "paused");
         await dropped.Task.WaitAsync(limit.Token);
         global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
         Assert.Equal(1, drops);
-        Assert.Equal(duringRead ? 1 : 0, reads);
+        Assert.Equal(afterRequest, reads);
         Assert.Equal(0, factories);
         Assert.Empty(target.State.InitializedGenerations);
         Assert.Equal(0, target.Store.MissingPlacementCalls);
