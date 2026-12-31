@@ -969,6 +969,12 @@ var ZlinkStreamConnectorBundle = (() => {
     }
   }
 
+  // packages/stream-wire/src/internal/json-contract.ts
+  var ZLINK_PACKET_JSON_CONTRACTS = Symbol.for("@zlink-systems/framework:packet-json-contracts");
+  function isPrototypeKey(name) {
+    return name === "__proto__" || name === "prototype" || name === "constructor";
+  }
+
   // packages/stream-wire/src/internal/protobuf-message-type.ts
   function createProtobufMessageTypes(onProbeFailed) {
     const probed = /* @__PURE__ */ new WeakMap();
@@ -1273,13 +1279,42 @@ var ZlinkStreamConnectorBundle = (() => {
     }
     return item;
   }
-  function parseFrameworkJsonV1(text, options = {}, schema, reviver, decodeBytes = decodeBase64) {
+  var DEFAULT_PARSE_OPTIONS = Object.freeze({});
+  function parseFrameworkJsonV1(text, options = DEFAULT_PARSE_OPTIONS, schema, reviver, decodeBytes = decodeBase64) {
     if (text.charCodeAt(0) === 65279) {
       throw new SyntaxError("framework-json-v1 does not allow a UTF-8 BOM.");
+    }
+    if (schema === void 0 && reviver === void 0 && typeof text === "string" && options.onDuplicateProperty === void 0 && (options.rejectPropertyName === void 0 || options.rejectPropertyName === isPrototypeKey)) {
+      const scanner = new JsonPropertyScanner(text, options, true);
+      try {
+        scanner.scan();
+        const value = JSON.parse(text);
+        if (scanner.keyCount === 0 || countParsedKeys(value, options.rejectPropertyName) === scanner.keyCount) {
+          return value;
+        }
+      } catch (error) {
+        if (!(error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError))
+          throw error;
+      }
     }
     new JsonPropertyScanner(text, options).scan(schema);
     const parsed = JSON.parse(text, reviver);
     return schema === void 0 ? parsed : visitJsonWireValue(parsed, schema, "$", decodeBytes);
+  }
+  function countParsedKeys(value, reject) {
+    if (value === null || typeof value !== "object") return 0;
+    let count = 0;
+    if (Array.isArray(value)) {
+      for (const item of value) count += countParsedKeys(item, reject);
+    } else {
+      const properties = Object.keys(value);
+      count = properties.length;
+      for (const name of properties) {
+        if (reject == null ? void 0 : reject(name)) return Number.NEGATIVE_INFINITY;
+        count += countParsedKeys(value[name], reject);
+      }
+    }
+    return count;
   }
   var NUMBER_TOKEN_PATTERN = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/uy;
   var BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
@@ -1432,11 +1467,13 @@ var ZlinkStreamConnectorBundle = (() => {
     return plan;
   }
   var JsonPropertyScanner = class {
-    constructor(text, options) {
+    constructor(text, options, countOnly = false) {
       this.text = text;
       this.options = options;
+      this.countOnly = countOnly;
       __publicField(this, "index", 0);
       __publicField(this, "firstEscape");
+      __publicField(this, "keyCount", 0);
       const escape = text.indexOf("\\");
       this.firstEscape = escape === -1 ? text.length : escape;
     }
@@ -1475,35 +1512,38 @@ var ZlinkStreamConnectorBundle = (() => {
       let other;
       for (; ; ) {
         if (this.text[this.index] !== '"') this.fail("object property name");
-        const property = this.scanString(true);
-        const known = plan == null ? void 0 : plan.get(property);
-        const mask = (_a = known == null ? void 0 : known.mask) != null ? _a : 0;
-        let duplicate;
-        if (mask === 0) {
-          other != null ? other : other = /* @__PURE__ */ new Set();
-          duplicate = other.has(property);
-          other.add(property);
+        const property = this.scanString(!this.countOnly);
+        let childSchema = recordValue;
+        if (this.countOnly) {
+          this.keyCount++;
         } else {
-          duplicate = (seen & mask) !== 0;
-          seen |= mask;
-        }
-        if (duplicate) {
-          if (this.options.onDuplicateProperty !== void 0) {
-            this.options.onDuplicateProperty(property, path != null ? path : []);
+          const known = plan == null ? void 0 : plan.get(property);
+          const mask = (_a = known == null ? void 0 : known.mask) != null ? _a : 0;
+          let duplicate;
+          if (mask === 0) {
+            other != null ? other : other = /* @__PURE__ */ new Set();
+            duplicate = other.has(property);
+            other.add(property);
           } else {
-            throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
+            duplicate = (seen & mask) !== 0;
+            seen |= mask;
           }
-        }
-        if (((_c = (_b = this.options).rejectPropertyName) == null ? void 0 : _c.call(_b, property)) === true) {
-          throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
+          if (duplicate) {
+            if (this.options.onDuplicateProperty !== void 0) {
+              this.options.onDuplicateProperty(property, path != null ? path : []);
+            } else {
+              throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
+            }
+          }
+          if (((_c = (_b = this.options).rejectPropertyName) == null ? void 0 : _c.call(_b, property)) === true) {
+            throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
+          }
+          childSchema = (_d = known == null ? void 0 : known.schema) != null ? _d : recordValue;
         }
         this.skipWhitespace();
         if (this.text[this.index] !== ":") this.fail("':' after object property");
         this.index++;
-        this.scanValue(
-          path === void 0 ? void 0 : [...path, property],
-          (_d = known == null ? void 0 : known.schema) != null ? _d : recordValue
-        );
+        this.scanValue(path === void 0 ? void 0 : [...path, property], childSchema);
         this.skipWhitespace();
         const delimiter = this.text[this.index++];
         if (delimiter === "}") return;
@@ -1605,12 +1645,6 @@ var ZlinkStreamConnectorBundle = (() => {
     const bytes = new Uint8Array(binary.length);
     for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
     return bytes;
-  }
-
-  // packages/stream-wire/src/internal/json-contract.ts
-  var ZLINK_PACKET_JSON_CONTRACTS = Symbol.for("@zlink-systems/framework:packet-json-contracts");
-  function isPrototypeKey(name) {
-    return name === "__proto__" || name === "prototype" || name === "constructor";
   }
 
   // packages/stream-wire/src/internal/packet-json-contract.ts

@@ -1,4 +1,4 @@
-import type { ZLinkJsonSchema } from './json-contract';
+import { isPrototypeKey, type ZLinkJsonSchema } from './json-contract';
 import {
   protobufMessageTypes,
   rejectProtobufAt,
@@ -315,9 +315,11 @@ function frameworkJsonV1Value(source: unknown, item: unknown, policy: JsonValueP
   return item;
 }
 
+const DEFAULT_PARSE_OPTIONS = Object.freeze({});
+
 export function parseFrameworkJsonV1(
   text: string,
-  options: FrameworkJsonParseOptions = {},
+  options: FrameworkJsonParseOptions = DEFAULT_PARSE_OPTIONS,
   schema?: ZLinkJsonSchema,
   reviver?: (this: unknown, key: string, value: unknown) => unknown,
   decodeBytes: (value: string) => Uint8Array = decodeBase64
@@ -325,9 +327,54 @@ export function parseFrameworkJsonV1(
   if (text.charCodeAt(0) === 0xfeff) {
     throw new SyntaxError('framework-json-v1 does not allow a UTF-8 BOM.');
   }
+  if (
+    schema === undefined &&
+    reviver === undefined &&
+    typeof text === 'string' &&
+    options.onDuplicateProperty === undefined &&
+    (options.rejectPropertyName === undefined || options.rejectPropertyName === isPrototypeKey)
+  ) {
+    const scanner = new JsonPropertyScanner(text, options, true);
+    try {
+      scanner.scan();
+      const value = JSON.parse(text);
+      // A duplicate, even an escaped alias, removes at least one key from the
+      // parsed tree. No reviver or schema projection can add a replacement.
+      if (
+        scanner.keyCount === 0 ||
+        countParsedKeys(value, options.rejectPropertyName) === scanner.keyCount
+      ) {
+        return value;
+      }
+    } catch (error) {
+      if (!(
+        error instanceof SyntaxError ||
+        error instanceof TypeError ||
+        error instanceof RangeError
+      ))
+        throw error;
+    }
+    // Replay malformed or ambiguous input in wire order so the earliest failure wins.
+  }
   new JsonPropertyScanner(text, options).scan(schema);
   const parsed = JSON.parse(text, reviver);
   return schema === undefined ? parsed : visitJsonWireValue(parsed, schema, '$', decodeBytes);
+}
+
+function countParsedKeys(value: unknown, reject?: (name: string) => boolean): number {
+  if (value === null || typeof value !== 'object') return 0;
+  let count = 0;
+  if (Array.isArray(value)) {
+    for (const item of value) count += countParsedKeys(item, reject);
+  } else {
+    const properties = Object.keys(value);
+    count = properties.length;
+    for (const name of properties) {
+      if (reject?.(name)) return Number.NEGATIVE_INFINITY;
+      count += countParsedKeys((value as Record<string, unknown>)[name], reject);
+    }
+  }
+  return count;
 }
 
 //  Sticky pattern shared across scans; matching happens synchronously so the
@@ -513,10 +560,12 @@ function knownProperties(
 class JsonPropertyScanner {
   private index = 0;
   private readonly firstEscape: number;
+  keyCount = 0;
 
   constructor(
     private readonly text: string,
-    private readonly options: FrameworkJsonParseOptions
+    private readonly options: FrameworkJsonParseOptions,
+    private readonly countOnly = false
   ) {
     const escape = text.indexOf('\\');
     this.firstEscape = escape === -1 ? text.length : escape;
@@ -560,35 +609,38 @@ class JsonPropertyScanner {
     let other: Set<string> | undefined;
     for (;;) {
       if (this.text[this.index] !== '"') this.fail('object property name');
-      const property = this.scanString(true)!;
-      const known = plan?.get(property);
-      const mask = known?.mask ?? 0;
-      let duplicate: boolean;
-      if (mask === 0) {
-        other ??= new Set();
-        duplicate = other.has(property);
-        other.add(property);
+      const property = this.scanString(!this.countOnly);
+      let childSchema = recordValue;
+      if (this.countOnly) {
+        this.keyCount++;
       } else {
-        duplicate = (seen & mask) !== 0;
-        seen |= mask;
-      }
-      if (duplicate) {
-        if (this.options.onDuplicateProperty !== undefined) {
-          this.options.onDuplicateProperty(property, path ?? []);
+        const known = plan?.get(property!);
+        const mask = known?.mask ?? 0;
+        let duplicate: boolean;
+        if (mask === 0) {
+          other ??= new Set();
+          duplicate = other.has(property!);
+          other.add(property!);
         } else {
-          throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
+          duplicate = (seen & mask) !== 0;
+          seen |= mask;
         }
-      }
-      if (this.options.rejectPropertyName?.(property) === true) {
-        throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
+        if (duplicate) {
+          if (this.options.onDuplicateProperty !== undefined) {
+            this.options.onDuplicateProperty(property!, path ?? []);
+          } else {
+            throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
+          }
+        }
+        if (this.options.rejectPropertyName?.(property!) === true) {
+          throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
+        }
+        childSchema = known?.schema ?? recordValue;
       }
       this.skipWhitespace();
       if (this.text[this.index] !== ':') this.fail("':' after object property");
       this.index++;
-      this.scanValue(
-        path === undefined ? undefined : [...path, property],
-        known?.schema ?? recordValue
-      );
+      this.scanValue(path === undefined ? undefined : [...path, property!], childSchema);
       this.skipWhitespace();
       const delimiter = this.text[this.index++];
       if (delimiter === '}') return;
