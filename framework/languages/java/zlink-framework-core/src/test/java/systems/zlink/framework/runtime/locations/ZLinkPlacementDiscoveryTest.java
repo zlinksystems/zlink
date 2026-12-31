@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.RepeatedTest;
+import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.*;
@@ -83,6 +84,38 @@ final class ZLinkPlacementDiscoveryTest {
                             runtime.lists.get());
                 }
             }
+        }
+    }
+
+    @Test
+    void theFirstRequestExcludesOnlyTheRefusingRunAcrossDiscoveryRefresh() {
+        try (var fixture = new Fixture(ZLinkPlacementObjectKind.INSTANCE_SPOT)) {
+            fixture.state = ZLinkFrameworkRuntimeState.SERVING;
+            fixture.refresh();
+            var first = fixture.descriptor();
+            var excluded = Set.of(ZLinkPlacementTarget.of(first));
+            fixture.revision++;
+            var sameRun = fixture.descriptor();
+            fixture.rid = RoutingId.from("next");
+            var next = fixture.descriptor();
+            fixture.heldPage =
+                    CompletableFuture.completedFuture(
+                            new ZLinkLocationPage<>(List.of(sameRun, next), null));
+
+            var selected =
+                    fixture.resolver
+                            .selectInstancePlacement(
+                                    "mesh",
+                                    "type",
+                                    Set.of(first.rid(), next.rid()),
+                                    Optional.empty(),
+                                    null,
+                                    excluded)
+                            .toCompletableFuture()
+                            .join();
+
+            assertEquals(next.rid(), selected.descriptor().rid());
+            assertEquals(2, fixture.lists.get());
         }
     }
 

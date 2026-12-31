@@ -708,6 +708,44 @@ final class InstanceSpotColdActivationTest {
     }
 
     @Test
+    void firstRequestReturnsTheHandlerFailureOnce() throws Exception {
+        handled = new AtomicInteger();
+        initialized = new AtomicInteger();
+        var store = new ZLinkInMemoryLocationStore();
+        var options = new DefaultZLinkFrameworkOptions();
+        options.configureDispatch()
+                .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
+        options.addLocationStore(store);
+        options.addRouteMesh("cold-test")
+                .listen("inproc://cold-" + UUID.randomUUID())
+                .objects()
+                .server()
+                .addInstanceSpotFactory(
+                        "cold", Instance.class, factory -> factory.disableRelocation());
+        String spotId = "cold-" + UUID.randomUUID();
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            var reply =
+                    runtime.route()
+                            .requestToSpot(spotId, new Echo("closed"))
+                            .instanceSpot("cold")
+                            .timeout(Duration.ofSeconds(5))
+                            .submit(Echo.class)
+                            .toCompletableFuture();
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> reply.get(6, TimeUnit.SECONDS));
+            var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
+            assertEquals("room closed", error.getMessage());
+            assertEquals(1, handled.get());
+        }
+    }
+
+    @Test
     void firstMessageRunsOnceAndLeavesNoPendingCreation() throws Exception {
         handled = new AtomicInteger();
         entered = new CompletableFuture<>();
@@ -802,6 +840,11 @@ final class InstanceSpotColdActivationTest {
 
     public static final class EchoHandler implements ZLinkSpotRequestHandler<Instance, Echo, Echo> {
         public CompletionStage<Echo> handle(Instance spot, Echo request) {
+            if ("closed".equals(request.value())) {
+                handled.incrementAndGet();
+                throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE, "room closed");
+            }
             echoHandled.complete(null);
             return echoRelease.thenApply(ignored -> request);
         }
