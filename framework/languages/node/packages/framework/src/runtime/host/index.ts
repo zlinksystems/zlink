@@ -4045,7 +4045,8 @@ export class ZLinkFrameworkRuntimeHost
       record.kind,
       onRejected,
       receiver,
-      context
+      context,
+      record.acceptedObjectWork
     );
   }
 

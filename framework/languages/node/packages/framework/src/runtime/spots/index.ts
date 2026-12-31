@@ -414,8 +414,13 @@ export class DefaultZLinkSpotManager {
       claimApplicationWork:
         options.admission === undefined
           ? undefined
-          : (meshName) =>
-              options.admission!.claim(meshName, 'Spot route dispatch', ReceiveKind.SpotRequest),
+          : (meshName, queued) =>
+              options.admission!.claim(
+                meshName,
+                'Spot route dispatch',
+                ReceiveKind.SpotRequest,
+                queued
+              ),
       providerResolver: options.providerResolver,
       dispatchErrors: options.dispatchErrors
     });
@@ -2161,6 +2166,7 @@ export class DefaultZLinkSpotManager {
       inboundFlow,
       sourceRid: record.sourceNodeRid === null ? undefined : String(record.sourceNodeRid),
       relocationAdmission,
+      queued: record.acceptedObjectWork,
       ...(relocationAdmission !== undefined && envelope.header.deadline !== null
         ? {
             relocationDeadlineUnixMs: Date.parse(envelope.header.deadline)

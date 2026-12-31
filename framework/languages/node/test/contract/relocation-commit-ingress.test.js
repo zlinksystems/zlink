@@ -3,6 +3,8 @@
 // Relocation flow §4.4: a message that reaches the target around its commit runs once at the target.
 
 const assert = require('node:assert/strict');
+const { inspect } = require('node:util');
+const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const { randomUUID } = require('node:crypto');
 const test = require('node:test');
 const { setTimeout: wait, setImmediate: turn } = require('node:timers/promises');
@@ -42,6 +44,7 @@ const {
   decodeRouteMeshIngress
 } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const deferred = require('./helpers/deferred.cjs');
+const { holdObjectTurn } = require('./helpers/hold-object-turn');
 const telemetry = require('./helpers/telemetry-log-capture');
 
 const { PerActor, SpotWide } = framework.ZLinkUserSpotExecutionMode;
@@ -88,6 +91,7 @@ async function startMove(
     afterRound,
     followMs,
     storeReplyMs = 0,
+    onStep,
     deadlineMs = 20_000
   } = {}
 ) {
@@ -156,6 +160,7 @@ async function startMove(
     class SpotStep {
       handle(_spot, packet) {
         record(packet.value);
+        return onStep?.(packet.value);
       }
     }
     class SpotStepRequest {
@@ -168,6 +173,7 @@ async function startMove(
     class MemberStep {
       handle(_spot, _actor, _context, packet) {
         record(packet.value);
+        return onStep?.(packet.value);
       }
     }
     class MemberStepRequest {
@@ -255,9 +261,23 @@ async function startMove(
     const app = await NestFactory.createApplicationContext(App, {
       logger: false,
       abortOnError: false
+    }).catch((error) => {
+      t.diagnostic(`${host} startup: ${inspect(error, { depth: null })}`);
+      throw error;
     });
     const runtime = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
     running.push({ app });
+    const location = runtime.locationOwner.runtime;
+    const events = [];
+    const detach = location.onOwnerAdmissionChanged((open) => {
+      const snapshot = location[inspectRuntime]();
+      events.push({ open, ...snapshot, lastError: location.lastError });
+      if (events.length > 8) events.shift();
+    });
+    t.after(() => {
+      detach();
+      if (!t.passed) t.diagnostic(`${host} ${inspect(events, { depth: null })}`);
+    });
     await until(
       () => framework.ZLinkFrameworkRuntimeState[runtime.status.state] === 'Serving',
       `${host} did not reach Serving`
@@ -396,14 +416,14 @@ async function startMove(
         unit.kind === 'instance_spot' ? call.instanceSpot('instance-room').inMesh(mesh) : call
       ).submit();
     },
-    request(value) {
+    request(value, sender = caller) {
       if (isActor)
-        return caller.app
+        return sender.app
           .get(nest.ZLINK_ACTOR_CLIENT)
           .requestToActor(actorId, new StepRequest(value))
           .timeout(8_000)
           .submit();
-      const call = caller.app
+      const call = sender.app
         .get(nest.ZLINK_SPOT_OUTBOUND)
         .requestToSpot(spotId, new StepRequest(value));
       return (
@@ -608,6 +628,123 @@ async function describe(t, name, move, received, reply) {
   t.diagnostic(
     `RESULT ${name} steps=${JSON.stringify(move.steps)} ingress=${received?.command}/${received?.result} ` +
       `caller=${answer} diagnostics=${JSON.stringify(await move.drops())}`
+  );
+}
+
+for (const end of ['lost', 'local']) {
+  test(`SpotWide ${end} follows Location runtime §5`, { timeout: 30_000 }, async (t) => {
+    const move = await startMove(t, 'SpotWide');
+    const gate = holdObjectTurn(t, move.source.host);
+    const reply = move.request('held', end === 'local' ? move.source : move.caller);
+    void reply.catch(() => {});
+    try {
+      await gate.held;
+      assert.deepEqual(move.steps, []);
+    } finally {
+      gate.release(end === 'lost' ? 'lost' : undefined);
+    }
+    if (end === 'lost') {
+      await assert.rejects(reply, (error) => {
+        return error.kind === framework.ZLinkFrameworkErrorKind.NotFound;
+      });
+    }
+    if (end === 'local') assert.equal((await reply).host, 'source');
+    await move.source.host.admission.awaitZero(move.mesh);
+    assert.deepEqual(move.steps, end === 'lost' ? [] : ['source:held']);
+  });
+}
+
+for (const name of ['SpotWide', 'EntryActor', 'SpotWideMember']) {
+  test(`${name} shutdown follows Location runtime §5`, { timeout: 30_000 }, async (t) => {
+    const move = await startMove(t, name);
+    const host = move.source.host;
+    const gate = holdObjectTurn(t, host, { afterAdmission: true });
+    try {
+      await move.send('held');
+      await gate.held;
+      const closing = host.shutdown({ deadlineMs: 5_000 });
+      await until(() => host.shutdownRequested.signal.aborted, 'shutdown did not start');
+      gate.release('lost');
+      await host.admission.awaitZero(move.mesh);
+      await closing;
+      assert.deepEqual(move.steps, []);
+    } finally {
+      gate.release();
+    }
+  });
+}
+
+for (const name of ['SpotWide', 'EntryActor', 'SpotWideMember']) {
+  test(`${name} holds its admission until the handler returns`, { timeout: 30_000 }, async (t) => {
+    const began = deferred();
+    const finish = deferred();
+    const move = await startMove(t, name, {
+      onStep: () => {
+        began.resolve();
+        return finish.promise;
+      }
+    });
+    const gate = move.source.host.admission;
+    try {
+      await move.send('running');
+      await began.promise;
+      gate.seal(move.mesh);
+      assert.ok(gate.pending(move.mesh) > 0);
+    } finally {
+      finish.resolve();
+    }
+    await gate.awaitZero(move.mesh);
+    assert.deepEqual(move.steps, ['source:running']);
+  });
+}
+
+test('SpotWide new work follows Location runtime §5', { timeout: 30_000 }, async (t) => {
+  const move = await startMove(t, 'SpotWide');
+  assert.equal((await move.request('')).host, 'source');
+  const runtime = move.source.host.locationOwner.runtime;
+  const gate = t.mock.getter(runtime, 'ownerAdmissionOpen', () => false);
+  try {
+    const atSource = move.source.log.length;
+    await move.send('new');
+    const received = await move.received(move.source, move.caller, atSource);
+    assert.equal(received.result, 'dropped');
+    assert.ok((await move.drops()).some((event) => event.includes('handler_exception/drop')));
+    await assert.rejects(move.request('new'), (error) => {
+      return error.kind === framework.ZLinkFrameworkErrorKind.ShuttingDown;
+    });
+  } finally {
+    gate.mock.restore();
+  }
+  assert.deepEqual(move.steps, []);
+});
+
+for (const [name, request] of [
+  ['SpotWide', false],
+  ['SpotWide', true],
+  ['EntryActor', false],
+  ['EntryActor', true],
+  ['SpotWideMember', false],
+  ['SpotWideMember', true]
+]) {
+  test(
+    `${name} ${request ? 'request' : 'send'} follows Location runtime §5`,
+    { timeout: 30_000 },
+    async (t) => {
+      const move = await startMove(t, name);
+      const gate = holdObjectTurn(t, move.source.host);
+      const reply = request ? move.request('held') : move.send('held');
+      void reply.catch(() => {});
+      try {
+        await gate.held;
+        assert.deepEqual(move.steps, []);
+      } finally {
+        gate.release();
+      }
+      if (request) assert.equal((await reply).host, 'source');
+      else await reply;
+      assert.equal((await move.request('')).host, 'source');
+      assert.deepEqual(move.steps, ['source:held']);
+    }
   );
 }
 
@@ -889,6 +1026,24 @@ for (const name of ['SpotWide', 'PerActor', 'Instance', 'EntryActor', 'SpotWideM
     { timeout: 60_000 },
     async (t) => {
       const move = await startMove(t, name, { deadlineMs: 4_000 });
+      const stateful = move.source.node.stateful;
+      const restore = stateful.abortSpotMessageFollowIngress.bind(stateful);
+      let restored = false;
+      if (name === 'SpotWide') {
+        t.mock.method(stateful, 'abortSpotMessageFollowIngress', (seal) => {
+          const admission = t.mock.getter(
+            move.source.host.locationOwner.runtime,
+            'ownerAdmissionOpen',
+            () => false
+          );
+          try {
+            restored = restore(seal);
+            return restored;
+          } finally {
+            admission.mock.restore();
+          }
+        });
+      }
       const previous = await move.authority();
       const moved = move.relocate();
       await move.committing;
@@ -918,6 +1073,7 @@ for (const name of ['SpotWide', 'PerActor', 'Instance', 'EntryActor', 'SpotWideM
       );
       t.diagnostic(`relocation=${result.outcome}/${result.reason}`);
       await describe(t, name, move);
+      if (name === 'SpotWide') assert.equal(restored, true);
       assert.deepEqual(move.steps, ['source:held']);
       // An answer would be the result of a request that the source still has.
       assert.equal(answered, undefined);
