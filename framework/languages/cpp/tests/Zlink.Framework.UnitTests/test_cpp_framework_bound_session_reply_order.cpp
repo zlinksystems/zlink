@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/host_lifecycle_wait.hpp"
-#include "../support/owner_lease_options.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
@@ -245,6 +244,20 @@ class member_factory_t final : public fw::actor_factory_t<member_actor_t>
     std::shared_ptr<observation_t> _obs;
 };
 
+fw::task_t<void> run_concurrent_relay (fw::stream_t stream,
+                                       fw::session_actor_t actor,
+                                       std::string packet_name,
+                                       fw::message_t payload_copy)
+{
+    try {
+        const auto reply = co_await actor.relay_request (packet_name, payload_copy).async ();
+        co_await stream.reply_packet (reply).async ();
+    }
+    catch (...) {
+    }
+    co_return;
+}
+
 class relay_session_t final : public fw::packet_stream_session_t
 {
   public:
@@ -314,32 +327,22 @@ class relay_session_t final : public fw::packet_stream_session_t
             _obs->changed.notify_all ();
         }
         if (dispatch.can_reply) {
+            if (_obs->concurrent_relay) {
+                auto task = std::make_shared<fw::task_t<void>> (run_concurrent_relay (
+                  stream, bound.front (), std::string (dispatch.packet_name), payload));
+                {
+                    std::lock_guard lock (_obs->mutex);
+                    _obs->concurrent_relays.push_back (std::move (task));
+                    ++_obs->relay_requests_entered;
+                }
+                _obs->changed.notify_all ();
+                co_return;
+            }
             {
                 std::lock_guard lock (_obs->mutex);
                 ++_obs->relay_requests_entered;
             }
             _obs->changed.notify_all ();
-            if (_obs->concurrent_relay) {
-                auto actor_ref = bound.front ();
-                auto packet_name = std::string (dispatch.packet_name);
-                auto payload_copy = payload;
-                auto task = std::make_shared<fw::task_t<void>> (
-                  [&stream, actor_ref = std::move (actor_ref),
-                   packet_name = std::move (packet_name),
-                   payload_copy = std::move (payload_copy)] () mutable -> fw::task_t<void> {
-                      try {
-                          const auto reply =
-                            co_await actor_ref.relay_request (packet_name, payload_copy).async ();
-                          co_await stream.reply_packet (reply).async ();
-                      }
-                      catch (...) {
-                      }
-                      co_return;
-                  }());
-                std::lock_guard lock (_obs->mutex);
-                _obs->concurrent_relays.push_back (std::move (task));
-                co_return;
-            }
             const auto reply = co_await bound.front ()
                                  .relay_request (std::string (dispatch.packet_name), payload)
                                  .async ();
@@ -560,9 +563,6 @@ struct two_node_fixture_t
         {
             auto &options = actor_host.app.add_zlink_framework ();
             options.configure_locations ().route_cache_max_age = 0ms;
-            options.configure_locations ().owner_lease_renew_interval = 10ms;
-            options.configure_locations ().owner_lease_fencing_margin =
-              zlink::framework::test::short_owner_lease_fencing_margin;
             options.add_location_store (store);
             auto mesh = options.add_route_mesh (mesh_name);
             mesh.set_object_role (fw::object_role_t::server)
@@ -602,9 +602,6 @@ struct two_node_fixture_t
               fw::service_lifetime_t::scoped);
             auto &options = session_host.app.add_zlink_framework ();
             options.configure_locations ().route_cache_max_age = 0ms;
-            options.configure_locations ().owner_lease_renew_interval = 10ms;
-            options.configure_locations ().owner_lease_fencing_margin =
-              zlink::framework::test::short_owner_lease_fencing_margin;
             options.add_location_store (store);
             options.add_route_mesh (mesh_name)
               .set_object_role (fw::object_role_t::client)

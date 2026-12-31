@@ -154,7 +154,7 @@ struct serial_application_target_t
 
 struct admitted_bound_session_reply_target_t
 {
-    std::vector<std::uint8_t> session_owner_rid;
+    std::optional<zlink::routing_id_t> session_owner_rid;
     std::uint64_t binding_token = 0;
 };
 
@@ -295,9 +295,6 @@ struct serial_application_record_t
     // Original native terminal follows the accepted payload across local
     // handoffs; the raw dispatcher remains its sole reply owner.
     std::function<bool (std::optional<protocol::application_payload_t>)> native_reply;
-    // Settles a remote Actor request reply before the Actor turn releases its
-    // serial queue so a following turn cannot enqueue push/close ahead of it.
-    std::function<void (const result_t<zlink::message_t> &)> settle_before_turn_end;
     struct local_bound_session_origin_t
     {
         std::shared_ptr<detail::stream_reply_submission_t> reply_submission;

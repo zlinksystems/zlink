@@ -1163,8 +1163,7 @@ result_t<actor_context_t> actor_gateway_runtime_t::admit_session_relay_context (
                                                        "bound Session relay actor is not current");
         }
         if (reply_target && found->second.bound_session_route) {
-            reply_target->session_owner_rid =
-              found->second.bound_session_route->node_rid.to_bytes ();
+            reply_target->session_owner_rid = found->second.bound_session_route->node_rid;
             reply_target->binding_token = found->second.bound_session_route->binding_token;
         }
         found->second.source_binding_generation = binding_generation;

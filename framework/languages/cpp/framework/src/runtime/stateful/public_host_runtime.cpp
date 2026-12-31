@@ -508,7 +508,7 @@ stateful::raw_stateful_dispatch_t::bound_session_reply_handler_t make_bound_sess
              mesh::service_mailbox_record_t mailbox_record,
              std::optional<protocol::application_payload_t> reply) -> bool {
         if (!frozen.source_session_routing_id || frozen.source_binding_generation == 0
-            || frozen.source_session_sequence == 0 || target.session_owner_rid.empty ())
+            || frozen.source_session_sequence == 0 || !target.session_owner_rid)
             return false;
         const auto session_rid = zlink::routing_id_t::from (*frozen.source_session_routing_id);
         auto retained_transport =
@@ -528,8 +528,8 @@ stateful::raw_stateful_dispatch_t::bound_session_reply_handler_t make_bound_sess
         // accepted or rejected (e.g., host shutting down), so ownership of the
         // wire reply is always consumed here.
         (void) enqueue (
-          actor.key, target.session_owner_rid, session_rid, frozen.source_binding_generation,
-          target.binding_token,
+          actor.key, target.session_owner_rid->to_bytes (), session_rid,
+          frozen.source_binding_generation, target.binding_token,
           [transport, wire_reply,
            shared_reply] (std::vector<std::uint8_t> session_owner_rid) -> task_t<result_t<void>> {
               const auto result = co_await transport->send_bound_session_reply_result (
