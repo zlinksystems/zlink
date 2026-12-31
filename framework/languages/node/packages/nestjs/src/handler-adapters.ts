@@ -31,12 +31,12 @@ export function createDiscoveredRequestHandlers(
     'request',
     moduleRef,
     factories,
-    (_metadata, invoke) => ({
+    (metadata, invoke) => ({
       async handle(payload: Buffer, context: ZLinkMessageContext) {
         const result = await invoke(payload, context);
-        return _metadata.encodeResult === undefined
+        return metadata.encodeResult === undefined
           ? result
-          : _metadata.encodeResult(result, context);
+          : metadata.encodeResult(result, context);
       }
     })
   );
@@ -289,9 +289,10 @@ function prepareInvocation(
       if (typeof method !== 'function')
         throw new framework.ZLinkConfigurationException(invalidMethod);
       result = method.call(instance, decodePayload(metadata, payload, context), context);
-      if (framework.isPromiseLike(result)) {
+      const pending = pendingCompletion(result);
+      if (pending !== undefined) {
         // Resolve cleanup only after the handler settles, even if it installed a hook late.
-        return Promise.resolve(result).then(
+        return pending.then(
           (value) => settleHandler(instance, value, false),
           (error: unknown) => settleHandler(instance, error, true)
         );
@@ -311,12 +312,21 @@ function prepareInvocation(
   };
 }
 
+// Capture a user-defined then accessor once, as await does. Native promises need no wrapper.
+function pendingCompletion(value: unknown): Promise<unknown> | undefined {
+  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return;
+  const then = (value as { then?: unknown }).then;
+  if (typeof then !== 'function') return;
+  if (value instanceof Promise && then === Promise.prototype.then) return value;
+  return Promise.resolve({ then: then.bind(value) } as PromiseLike<unknown>);
+}
+
 function settleHandler(instance: HandlerInstance, value: unknown, failed: boolean): unknown {
   const cleanup = framework.handlerInstanceCleanup(instance);
   if (cleanup !== undefined) {
-    const disposed = cleanup.call(instance);
-    if (framework.isPromiseLike(disposed)) {
-      return Promise.resolve(disposed).then(() => handlerResult(value, failed));
+    const disposed = pendingCompletion(cleanup.call(instance));
+    if (disposed !== undefined) {
+      return disposed.then(() => handlerResult(value, failed));
     }
   }
   return handlerResult(value, failed);
