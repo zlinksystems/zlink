@@ -486,6 +486,16 @@ public sealed class TicTacToeClientScenario(ILogger logger)
 
         await reconnectedClient.Send(new LeaveGameMsg(room.RoomId)).Async(cancellationToken);
         await client2.Send(new LeaveGameMsg(room.RoomId)).Async(cancellationToken);
+
+        // A one-way write does not acknowledge leave. Keep both connections open until
+        // the runner observes both leave and destroy callbacks.
+        if (options.LifecycleCompletionFile is { } completionFile)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromMinutes(2));
+            while (!File.Exists(completionFile))
+                await Task.Delay(100, deadline.Token);
+        }
     }
 
     private static async ValueTask<JoinGameNotify> JoinGameAsync(
