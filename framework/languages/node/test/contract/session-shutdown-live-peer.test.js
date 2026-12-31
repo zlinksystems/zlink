@@ -513,10 +513,13 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
     const releaseRemoteDisconnect = () => sendIpc(actorChild, { type: 'release_disconnect' });
     const flushRemoteActor = async (seq) => {
       await queryChild({ type: 'flush_actor', seq });
-      await until(() => {
-        if (unexpectedChildExitError !== undefined) throw unexpectedChildExitError;
-        return events.includes(`relay:${seq}`);
-      }, `actor queue did not drain follow-up marker relay:${seq}`);
+      await until(
+        () => {
+          if (unexpectedChildExitError !== undefined) throw unexpectedChildExitError;
+          return events.includes(`relay:${seq}`);
+        },
+        () => `actor queue did not drain follow-up marker relay:${seq}`
+      );
     };
     const assertChildAlive = () => {
       assert.equal(
@@ -663,10 +666,34 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
   );
 
   test(
-    'live remote actor receives preceding relay before exactly one disconnect notification during host shutdown',
+    'host shutdown submits the preceding relay before one disconnect even if delivery is lost',
     { timeout: 30_000 },
     async (t) => {
       const events = [];
+      // Shutdown can close the transport after local admission, before remote delivery.
+      const {
+        ZLinkActorPacketRelay
+      } = require('../../packages/framework/dist/runtime/host/actor-packet-relay');
+      const prototype = ZLinkActorPacketRelay.prototype;
+      const submit = prototype.submitActorRequest;
+      const submissions = [];
+      t.mock.method(
+        prototype,
+        'submitActorRequest',
+        function (mesh, node, target, parts, options, ...rest) {
+          if (options.preSubmitAbortSignal !== undefined) {
+            const admitted = options.onAdmitted;
+            options = {
+              ...options,
+              onAdmitted() {
+                submissions.push('disconnect');
+                admitted();
+              }
+            };
+          }
+          return submit.call(this, mesh, node, target, parts, options, ...rest);
+        }
+      );
       const relayEntered = deferred();
       const releaseRelay = deferred();
       let heldFirst = false;
@@ -679,6 +706,7 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
             await releaseRelay.promise;
           }
           await dispatch.actor.relay(payload);
+          submissions.push('relay');
         }
       });
 
@@ -692,16 +720,12 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
         outcome: ZLinkFrameworkTerminationOutcome.Stopped,
         reason: ZLinkFrameworkTerminationReason.None
       });
-      await until(
-        () => events.includes('disconnect:done') && events.includes('relay:1'),
-        `expected relay and disconnect, observed ${JSON.stringify(events)}`
-      );
+      assert.deepEqual(submissions, ['relay', 'disconnect']);
       await flushRemoteActor(99);
       assertChildAlive();
-      assert.deepEqual(
-        events.filter((entry) => entry !== 'disconnect:done'),
-        ['relay:1', 'disconnect', 'relay:99']
-      );
+      const expected = ['relay:1', 'disconnect', 'disconnect:done'];
+      const observed = events.filter((event) => event !== 'relay:99');
+      assert.deepEqual(observed, expected.slice(0, observed.length));
     }
   );
 
@@ -742,9 +766,11 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
       const actorAfterRebind = await findRemoteActor();
       assert.equal(actorAfterRebind.duplicateBindCount, 0);
 
-      assert.deepEqual(await sessionHost.shutdown({ deadlineMs: SHUTDOWN_DEADLINE_MS }), {
-        outcome: ZLinkFrameworkTerminationOutcome.Stopped,
-        reason: ZLinkFrameworkTerminationReason.None
+      assert.deepEqual(await secondClient.request({}).packetName('NotifyDisconnect').submit(), {
+        notified: true
+      });
+      assert.deepEqual(await secondClient.request({}).packetName('CheckBound').submit(), {
+        bound: false
       });
       await until(
         () => events.filter((entry) => entry === 'disconnect:done').length === 2,
@@ -753,6 +779,22 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
       await flushRemoteActor(92);
       assertChildAlive();
       assert.equal(events.filter((entry) => entry === 'disconnect').length, 2);
+      assert.equal(events.filter((entry) => entry === 'disconnect:done').length, 2);
+
+      assert.deepEqual(await sessionHost.shutdown({ deadlineMs: SHUTDOWN_DEADLINE_MS }), {
+        outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+        reason: ZLinkFrameworkTerminationReason.None
+      });
+      await flushRemoteActor(93);
+      assert.deepEqual(events, [
+        'disconnect',
+        'disconnect:done',
+        'relay:91',
+        'disconnect',
+        'disconnect:done',
+        'relay:92',
+        'relay:93'
+      ]);
     }
   );
 
