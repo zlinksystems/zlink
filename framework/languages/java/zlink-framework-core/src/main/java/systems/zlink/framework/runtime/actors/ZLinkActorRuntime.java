@@ -5041,11 +5041,19 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
     CompletionStage<Void> deliverActorJoinCompletion(
             DefaultActorContext context, ZLinkActorJoinCompletion completion) {
+        return deliverActorJoinCompletion(context, completion, () -> {});
+    }
+
+    CompletionStage<Void> deliverActorJoinCompletion(
+            DefaultActorContext context,
+            ZLinkActorJoinCompletion completion,
+            Runnable beforeCallback) {
         ZLinkActor actor = context.actor();
         if (actor == null) {
             // Discarded Actor retires without invoking unstarted completion callbacks (§5.1).
             return CompletableFuture.completedFuture(null);
         }
+        beforeCallback.run();
         CompletionStage<Void> callback =
                 ZLinkSerialExecutionQueue.manageCurrent(
                         invokeActorLifecycle(
