@@ -43,6 +43,59 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
         }
     }
 
+    private sealed class StallWatch : IDisposable
+    {
+        private readonly object gate = new();
+        private readonly ManualResetEventSlim stop = new();
+        private readonly Stopwatch clock;
+        private readonly Thread thread;
+        private TimeSpan maxGap;
+        private TimeSpan maxGapAt;
+        private int stalls;
+
+        internal StallWatch(Stopwatch clock)
+        {
+            this.clock = clock;
+            thread = new Thread(Run) { IsBackground = true, Name = "etcd-recovery-stall-watch" };
+            thread.Start();
+        }
+
+        private void Run()
+        {
+            var last = Stopwatch.GetTimestamp();
+            while (!stop.Wait(25))
+            {
+                var now = Stopwatch.GetTimestamp();
+                var gap = Stopwatch.GetElapsedTime(last, now);
+                last = now;
+                var at = clock.Elapsed;
+                lock (gate)
+                {
+                    if (gap > maxGap)
+                    {
+                        maxGap = gap;
+                        maxGapAt = at;
+                    }
+                    if (gap > TimeSpan.FromMilliseconds(200))
+                        stalls++;
+                }
+            }
+        }
+
+        internal string Summary()
+        {
+            lock (gate)
+                return $"stallMax={maxGap.TotalMilliseconds:F1}ms at={maxGapAt.TotalSeconds:F3}s stalls(>200ms)={stalls}";
+        }
+
+        public void Dispose()
+        {
+            stop.Set();
+            thread.Join(TimeSpan.FromSeconds(1));
+            stop.Dispose();
+        }
+    }
+
     private sealed class Reads : IAsyncDisposable
     {
         internal record Completion(
@@ -113,7 +166,15 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
     )
     {
         var limit = TimeSpan.FromSeconds(seconds);
-        var read = await reads.Result.Task.WaitAsync(limit - (proxy.Clock.Elapsed - start));
+        var waited = proxy.Clock.Elapsed - start;
+        var remaining = limit - waited;
+        if (!reads.Result.Task.IsCompleted && remaining <= TimeSpan.Zero)
+            throw new TimeoutException(
+                $"Recovery deadline {limit.TotalSeconds:F3}s already elapsed ({waited.TotalSeconds:F3}s) before waiting for read."
+            );
+        var read = reads.Result.Task.IsCompleted
+            ? await reads.Result.Task
+            : await reads.Result.Task.WaitAsync(remaining);
         var elapsed = read.Completed - start;
         output.WriteLine(
             $"read={elapsed.TotalSeconds:F3}s connections={proxy.Count} pings={proxy.Pings}"
@@ -156,6 +217,7 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                 var address = (IPEndPoint)reservation.LocalEndPoint!;
                 await using var store = Open(ns, address);
                 var clock = Stopwatch.StartNew();
+                using var stall = new StallWatch(clock);
                 using var attempts = new EtcdConnectionTests.Attempts(address, clock);
                 await using var reads = new Reads(store, clock, 100);
                 await Task.Delay(TimeSpan.FromSeconds(60));
@@ -172,7 +234,8 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                     var acceptedAt = proxy.Accepted.Task;
                     output.WriteLine(
                         $"now={clock.Elapsed.TotalSeconds:F3}s proxyCount={proxy.Count} "
-                            + $"proxyReads={proxy.Reads.Count} readCompleted={reads.Result.Task.IsCompleted}"
+                            + $"proxyReads={proxy.Reads.Count} readCompleted={reads.Result.Task.IsCompleted} "
+                            + stall.Summary()
                     );
                     output.WriteLine(
                         attempts.Diagnostics(
@@ -186,12 +249,20 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                 await attempts.WaitForIdleAsync(TimeSpan.FromSeconds(4), available, accepted);
                 // Per-attempt 1s upper bounds across 60 retries are verified deterministically
                 // on a controllable clock in EtcdConnectionTests.
-                attempts.AssertSchedule(
-                    minimumFailures: 50,
-                    available,
-                    accepted,
-                    assertPerAttemptUpperBound: false
-                );
+                try
+                {
+                    attempts.AssertSchedule(
+                        minimumFailures: 50,
+                        available,
+                        accepted,
+                        assertPerAttemptUpperBound: false
+                    );
+                }
+                catch
+                {
+                    output.WriteLine(stall.Summary());
+                    throw;
+                }
             }
         );
 
