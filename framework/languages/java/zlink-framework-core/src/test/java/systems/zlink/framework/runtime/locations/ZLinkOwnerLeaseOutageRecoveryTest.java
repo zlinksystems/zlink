@@ -557,7 +557,10 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 assertFalse(next.isDone());
                 registration.release().complete(null);
                 assertEquals(1, get(next).handled());
-                assertEquals(0, f.locations.localGenerationCount());
+                // The reply and removal are independent continuations of the same release.
+                RetainedHost.awaitCondition(
+                        "the preceding local generation remained after release",
+                        () -> f.locations.localGenerationCount() == 0);
             } finally {
                 registration.release().complete(null);
             }

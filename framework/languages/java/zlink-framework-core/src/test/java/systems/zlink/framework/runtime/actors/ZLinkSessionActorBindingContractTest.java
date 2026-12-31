@@ -1996,6 +1996,7 @@ final class ZLinkSessionActorBindingContractTest {
             release.completeExceptionally(failure);
             assertEquals(
                     failure, assertThrows(CompletionException.class, applied::join).getCause());
+            stream.sessionCleanup.get(5, TimeUnit.SECONDS);
             assertEquals(1, stream.disconnectedPeers, "accepted commit failure closes its Session");
             assertEquals(
                     1,
@@ -2833,6 +2834,7 @@ final class ZLinkSessionActorBindingContractTest {
                         failure -> {
                             stream.disconnectPeer(SESSION);
                             owner.get().notifyDisconnectedAll().toCompletableFuture().join();
+                            stream.sessionCleanup.complete(null);
                         });
         owner.set(runtime);
         stream.runtime = runtime;
@@ -3076,6 +3078,7 @@ final class ZLinkSessionActorBindingContractTest {
         private int disconnectNotifications;
         private RuntimeException disconnectSubmissionFailure;
         private RuntimeException unbindFailure;
+        private final CompletableFuture<Void> sessionCleanup = new CompletableFuture<>();
         private int disconnectedPeers;
         private final CompletableFuture<Void> peerDisconnected = new CompletableFuture<>();
         private long nextIngressSequence = 1;
