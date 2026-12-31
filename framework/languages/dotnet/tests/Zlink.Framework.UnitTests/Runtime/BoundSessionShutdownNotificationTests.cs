@@ -336,11 +336,17 @@ public sealed class BoundSessionShutdownNotificationTests
 
             // Host relocation §14: expire the deadline only while no Store call is in flight,
             // so the test deterministically observes DeadlineExceeded and checks mesh close linger.
-            var elapsed = Stopwatch.StartNew();
+            var elapsed = new Stopwatch();
             await StopDeadlineExpiry.ExpireWhenStoreIsIdleAsync(
                 gatewayRuntime.Registration.Locations,
                 () =>
-                    gatewayClock.AdvanceMonotonicAndFireTimerAsync(shutdownTimeout, shutdownTimeout)
+                {
+                    elapsed.Start();
+                    return gatewayClock.AdvanceMonotonicAndFireTimerAsync(
+                        shutdownTimeout,
+                        shutdownTimeout
+                    );
+                }
             );
             var result = await shutdown.WaitAsync(ObserveTimeout);
             elapsed.Stop();

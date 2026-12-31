@@ -97,7 +97,7 @@ namespace Zlink.Framework.UnitTests.Runtime
                     clock.Advance(renewInterval);
                     await renewalObserved.WaitAsync(ObservationLimit);
                 }
-                var renewalsBeforeCleanup = store.RenewalCallsAfterArmed;
+                var renewalsBeforeCleanup = store.RenewalCountAfterArmed;
                 if (hold == SpotStopHold.UncooperativeReplay)
                     handler.Release.TrySetResult();
                 var stopped = await shutdown.WaitAsync(ObservationLimit);
@@ -115,20 +115,14 @@ namespace Zlink.Framework.UnitTests.Runtime
                             ZLinkSpotId.FromBoundary(spotId, RelocationBehaviorHost.SpotType)
                         )
                 );
-                Assert.True(
-                    store.NonRenewalCallsAfterArmed == 0,
-                    string.Join(" | ", store.NonRenewalRecordsAfterArmed)
-                );
+                Assert.Empty(store.NonRenewalWritesAfterArmed);
                 // Host relocation §14: renewal stops once forced-stop cleanup starts, so no
                 // renewal runs during cleanup and the renewal timer is disposed.
-                Assert.Equal(renewalsBeforeCleanup, store.RenewalCallsAfterArmed);
+                Assert.Equal(renewalsBeforeCleanup, store.RenewalCountAfterArmed);
                 Assert.False(clock.HasTimerDueIn(renewInterval));
                 store.Arm();
                 clock.Advance(renewInterval);
-                Assert.True(
-                    store.CallsAfterArmed == 0,
-                    string.Join(" | ", store.RecordsAfterArmed)
-                );
+                Assert.Empty(store.WritesAfterArmed);
             }
             finally
             {
@@ -206,14 +200,12 @@ namespace Zlink.Framework.UnitTests.Runtime
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                     drain.WaitAsync(ObservationLimit)
                 );
+                var nonRenewalWrites = store.NonRenewalWritesAfterArmed;
                 output.WriteLine(
-                    $"storeCallsAfterArm={store.NonRenewalCallsAfterArmed}: "
-                        + string.Join(" | ", store.NonRenewalRecordsAfterArmed)
+                    $"storeCallsAfterArm={nonRenewalWrites.Length}: "
+                        + string.Join(" | ", nonRenewalWrites)
                 );
-                Assert.True(
-                    store.NonRenewalCallsAfterArmed == 0,
-                    string.Join(" | ", store.NonRenewalRecordsAfterArmed)
-                );
+                Assert.Empty(nonRenewalWrites);
                 Assert.False(handler.Release.Task.IsCompleted);
                 // The cancelled host-shutdown close leaves the Spot tracked and
                 // its location claimed, so forced-stop cleanup can close it.
@@ -555,34 +547,27 @@ namespace Zlink.Framework.UnitTests.Runtime
     internal sealed class CountingLocationStore : IZLinkLocationStore
     {
         private readonly ZLinkInMemoryProviderLocationStore _inner = new();
-        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _records = new();
-        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _nonRenewalRecords =
-            new();
-        private int _callsAfterArmed;
-        private int _nonRenewalCallsAfterArmed;
-        private int _renewalCallsAfterArmed;
-        private volatile bool _armed;
+        private System.Collections.Concurrent.ConcurrentQueue<(
+            string Description,
+            bool IsOwnerLeaseRenewal
+        )>? _writes;
         private TaskCompletionSource? _nextRenewal;
 
-        internal int CallsAfterArmed => Volatile.Read(ref _callsAfterArmed);
+        internal string[] WritesAfterArmed =>
+            Volatile.Read(ref _writes)?.Select(write => write.Description).ToArray() ?? [];
 
-        internal string[] RecordsAfterArmed => _records.ToArray();
+        internal string[] NonRenewalWritesAfterArmed =>
+            Volatile
+                .Read(ref _writes)
+                ?.Where(write => !write.IsOwnerLeaseRenewal)
+                .Select(write => write.Description)
+                .ToArray()
+            ?? [];
 
-        internal int NonRenewalCallsAfterArmed => Volatile.Read(ref _nonRenewalCallsAfterArmed);
+        internal int RenewalCountAfterArmed =>
+            Volatile.Read(ref _writes)?.Count(write => write.IsOwnerLeaseRenewal) ?? 0;
 
-        internal int RenewalCallsAfterArmed => Volatile.Read(ref _renewalCallsAfterArmed);
-
-        internal string[] NonRenewalRecordsAfterArmed => _nonRenewalRecords.ToArray();
-
-        internal void Arm()
-        {
-            Volatile.Write(ref _callsAfterArmed, 0);
-            Volatile.Write(ref _nonRenewalCallsAfterArmed, 0);
-            Volatile.Write(ref _renewalCallsAfterArmed, 0);
-            _records.Clear();
-            _nonRenewalRecords.Clear();
-            _armed = true;
-        }
+        internal void Arm() => Volatile.Write(ref _writes, new());
 
         internal Task WaitForNextOwnerLeaseRenewalAsync()
         {
@@ -602,22 +587,8 @@ namespace Zlink.Framework.UnitTests.Runtime
                 condition is ZLinkStoreCondition.Version version && version.Key == put.Key
             );
 
-        private void Count(string description, bool isOwnerLeaseRenewal)
-        {
-            if (!_armed)
-                return;
-            Interlocked.Increment(ref _callsAfterArmed);
-            _records.Enqueue(description);
-            if (isOwnerLeaseRenewal)
-            {
-                Interlocked.Increment(ref _renewalCallsAfterArmed);
-            }
-            else
-            {
-                Interlocked.Increment(ref _nonRenewalCallsAfterArmed);
-                _nonRenewalRecords.Enqueue(description);
-            }
-        }
+        private void Count(string description, bool isOwnerLeaseRenewal) =>
+            Volatile.Read(ref _writes)?.Enqueue((description, isOwnerLeaseRenewal));
 
         public ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,
