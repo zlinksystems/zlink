@@ -781,6 +781,23 @@ TEST (InstanceSpotFirstMessageStoreAnswer, AStoppingHostRefusesTheFirstRequestBe
     EXPECT_EQ (0, host->factories);
 }
 
+TEST (InstanceSpotFirstMessageStoreAnswer, AStoppingHostCannotExcludeItsRunAfterAReadFailure)
+{
+    first_message_world_t world{true};
+    const auto host = world.start ("host");
+    world.opaque->offline = true;
+    host->seal->store (true);
+    auto reply = host->submit ();
+    ASSERT_TRUE (
+      host->pump_until ([&] { return reply.wait_for (0s) == std::future_status::ready; }));
+    EXPECT_EQ (rt::protocol::pb::REQUEST_TERMINAL_RESULT_TERMINATED,
+               reply.get ().header.terminal_result);
+    EXPECT_EQ (rt::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+               reply.get ().header.failure_code);
+    EXPECT_EQ (0, world.opaque->reserve_writes);
+    EXPECT_EQ (0, host->factories);
+}
+
 TEST (InstanceSpotFirstMessageStoreAnswer, AFactoryFailureIsAnApplicationReply)
 {
     first_message_world_t world{true};

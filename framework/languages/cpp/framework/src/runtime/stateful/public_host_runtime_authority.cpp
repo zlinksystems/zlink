@@ -1121,12 +1121,12 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
             // A first request needs a Missing read to prove that this run can be excluded (§7.1).
             const bool first_request =
               header.request && header.target.authority_owner_generation == 0;
+            const auto found = _instance_spot_activation_admissions.find (spot_id);
             if (_closing || !_started
-                || (!first_request
-                    && _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire)))
+                || (_options.mesh.shutdown_admission_seal->load (std::memory_order_acquire)
+                    && (!first_request || found != _instance_spot_activation_admissions.end ())))
                 throw framework_exception_t (framework_error_kind_t::shutting_down,
                                              "Instance Spot activation target stopped");
-            const auto found = _instance_spot_activation_admissions.find (spot_id);
             std::shared_ptr<instance_activation_operation_t> tail;
             if (found != _instance_spot_activation_admissions.end ()) {
                 tail = found->second;

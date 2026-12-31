@@ -622,7 +622,12 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
           co_await observe_until (std::move (reading), read_deadline, attempt.stop ());
         current = result.value ();
     } else {
-        current = co_await std::move (reading);
+        const auto result = co_await runtime::await_result (std::move (reading));
+        if (!result && cold_request && result.error_kind () == framework_error_kind_t::unavailable
+            && _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire))
+            throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                         "Cannot confirm a missing reservation during shutdown");
+        current = result.value ();
     }
     if (settled ())
         co_return;
