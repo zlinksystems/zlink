@@ -531,6 +531,15 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             .ConfigureAwait(false);
     }
 
+    private void EnsureActivationOpen()
+    {
+        if (!catalog.Runtime.IsOwnerAdmissionOpen)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                "Instance Spot owner admission is closed."
+            );
+    }
+
     private async ValueTask<Activation?> StartAsync(Arrival arrival)
     {
         var operation = arrival.Operation;
@@ -538,6 +547,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         ZLinkAuthorityReadResult read;
         try
         {
+            EnsureActivationOpen();
             read = await authorityStore
                 .ReadAuthorityAsync(key, arrival.Ended)
                 .ConfigureAwait(false);
@@ -743,6 +753,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         var operation = first.Operation;
         var creationTerm = catalog.Runtime.CurrentLocationExecutionTerm;
         var createdAttempt = catalog.Runtime.CurrentLocationAttemptNumber;
+        EnsureActivationOpen();
         var reserve = await reservations
             .ReserveAsync(
                 new ZLinkObjectReservationRequest(

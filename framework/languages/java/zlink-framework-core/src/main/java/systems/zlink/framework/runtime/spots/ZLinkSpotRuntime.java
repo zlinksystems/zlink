@@ -3689,7 +3689,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     private void requireInstanceCreationOpen(
             ZLinkInstanceActivationRequest envelope, ZLinkAuthoritySnapshot current) {
-        if (current == null && envelope.request()) ensureOwnerAdmissionOpen();
+        if (current == null) ensureOwnerAdmissionOpen();
         // A relocation keeps the admission already held.
         if (!activationAdmission(envelope.targetMeshName()).isShuttingDown()) return;
         if (current != null && !ownerOf(current).equals(currentLocationOwnerToken())) {
@@ -3709,7 +3709,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     CompletionStage<ZLinkAuthorityReadResult> readInstanceSpotActivationTarget(
             ZLinkInstanceActivationRequest envelope) {
-        if (envelope.request()) ensureOwnerAdmissionOpen();
+        ensureOwnerAdmissionOpen();
         var store = requireUserSpotLocationStore();
         ZLinkStoreCancellation cancellation =
                 () -> instanceSpotActivationExpired(envelope.deadlineUnixMs());

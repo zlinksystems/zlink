@@ -66,8 +66,8 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     this.tracker = options.tracker ?? new ZLinkUnconfirmedReservationTracker();
   }
 
-  private requireNewRequestAdmission(firstRequest?: boolean): void {
-    if (firstRequest && this.options.ownerAdmissionOpen?.() === false) {
+  private requireOwnerAdmission(): void {
+    if (this.options.ownerAdmissionOpen?.() === false) {
       throw new ZLinkFrameworkException(
         ZLinkFrameworkErrorKind.ShuttingDown,
         'Owner admission is closed.'
@@ -115,7 +115,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     acceptsLocal?: (route: ServiceInstanceRouteFence) => boolean,
     firstRequest?: boolean
   ): Promise<ServiceInstanceAuthorityRead> {
-    this.requireNewRequestAdmission(firstRequest);
+    this.requireOwnerAdmission();
     const key = authorityKey(target.targetSpotId);
     const current = await this.options.store.readAuthority(key);
     if (instanceIntent)
@@ -182,7 +182,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     firstRequest?: boolean
   ): Promise<ServiceInstanceAuthorityReserve> {
     this.requireActivationOpen(target, undefined, firstRequest);
-    this.requireNewRequestAdmission(firstRequest);
+    this.requireOwnerAdmission();
     const owner = this.requireOwner();
     // §7.1: made before the first request, reused across retries, tracked by shared state machine.
     const reservationId = randomUUID();
