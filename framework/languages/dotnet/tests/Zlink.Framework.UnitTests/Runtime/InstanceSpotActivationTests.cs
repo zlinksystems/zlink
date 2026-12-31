@@ -77,7 +77,7 @@ public sealed class InstanceSpotActivationTests
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 request.WaitAsync(TestTimeouts.Hang)
             );
-            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
         }
         await last!.WaitAsync(TestTimeouts.Hang);
         Assert.Null(host.Entering);

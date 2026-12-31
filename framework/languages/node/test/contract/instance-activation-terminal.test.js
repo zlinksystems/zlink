@@ -399,7 +399,7 @@ test('Location runtime §7.1 (1)', { timeout: 10000 }, async (t) => {
   assert.equal((await f.read()).kind, 'missing');
   for (const result of results) {
     assert.equal(result.status, 'rejected');
-    assert.equal(result.reason.kind, framework.ZLinkFrameworkErrorKind.ShuttingDown);
+    assert.equal(result.reason.kind, framework.ZLinkFrameworkErrorKind.Unavailable);
   }
 });
 

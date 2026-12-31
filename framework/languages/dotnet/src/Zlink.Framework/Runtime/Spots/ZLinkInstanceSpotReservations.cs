@@ -48,7 +48,10 @@ internal sealed class ZLinkInstanceSpotReservations(
                         .ConfigureAwait(false);
                     if (result is ZLinkObjectReserveResult.Reserved)
                         submission.AnswerLost = false;
-                    if (!submission.AnswerLost || result is not ZLinkObjectReserveResult.Conflict)
+                    if (
+                        !submission.AnswerLost
+                        || result is not (ZLinkObjectReserveResult.Conflict or ZLinkObjectReserveResult.PlacementCapacityExhausted)
+                    )
                         return result;
                 }
                 catch (Exception error) when (submission.ObjectGeneration != 0)

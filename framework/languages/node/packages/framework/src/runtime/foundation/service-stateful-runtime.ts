@@ -616,11 +616,13 @@ export interface ServiceAsyncInstanceActivationAuthority {
   read(
     target: ServiceInstanceActivationTarget,
     instanceIntent?: true,
-    acceptsLocal?: (route: ServiceInstanceRouteFence) => boolean
+    acceptsLocal?: (route: ServiceInstanceRouteFence) => boolean,
+    firstRequest?: boolean
   ): Promise<ServiceInstanceAuthorityRead>;
   reserve(
     target: ServiceInstanceActivationTarget,
-    deadlineUnixMs: bigint
+    deadlineUnixMs: bigint,
+    firstRequest?: boolean
   ): Promise<ServiceInstanceAuthorityReserve>;
   commit(
     target: ServiceInstanceActivationTarget,
@@ -3907,7 +3909,11 @@ export class ServiceStatefulRuntime {
       if (record.deadlineUnixMs <= BigInt(Date.now())) return;
       if (error instanceof InstanceMaterializationFailure && payloadFrame !== undefined) {
         const header = decodeChannelHeader(decodeMultipartParts(payloadFrame, ZLinkBufferMessage.fromOwned));
-        const parts = encodeChannelErrorReplyParts(header, error.failure);
+        const cause = error.failure;
+        const parts = encodeChannelErrorReplyParts(
+          header,
+          cause instanceof AggregateError && cause.errors.length > 0 ? cause.errors[0] : cause
+        );
         const reply = localReply ?? this.replyPort(ingress, record.replyRouteId);
         writeTerminalErrorReply(ingress.applicationJobOwner, () =>
           reply(RequestResult.Ok, 0, {
@@ -4447,7 +4453,12 @@ export class ServiceStatefulRuntime {
     }
 
     const current = await this.readInstanceAuthority(requestDeadline, () =>
-      authority.read(target, true, (route) => this.localReadyInstance(target, route) !== undefined)
+      authority.read(
+        target,
+        true,
+        (route) => this.localReadyInstance(target, route) !== undefined,
+        record.operationKind === 'request'
+      )
     );
     if (isActive?.() === false) return;
     const local = this.registry.spot(target.targetSpotId);
@@ -4557,7 +4568,11 @@ export class ServiceStatefulRuntime {
           throw new ServiceStaleGenerationError('spot', target.targetSpotId);
         }
       }
-      const { reservation } = await authority.reserve(target, record.deadlineUnixMs);
+      const { reservation } = await authority.reserve(
+        target,
+        record.deadlineUnixMs,
+        record.operationKind === 'request'
+      );
       if (this.closed || deadline.signal.aborted) {
         await authority.abort(target, reservation);
         throw new ZLinkFrameworkException(
@@ -4576,6 +4591,7 @@ export class ServiceStatefulRuntime {
         try {
           await this.instanceApplicationLifecycle?.materialize(target, reservation.attempt);
         } catch (error) {
+          if (record.operationKind !== 'request') throw error;
           throw new InstanceMaterializationFailure(error);
         }
         if (isActive?.() === false) {

@@ -258,7 +258,7 @@ export class ZLinkUserSpotCreationCoordinator {
           signal.throwIfAborted();
           reselect = false;
         }
-        const spot = await this.awaitReady(request, signal);
+        const spot = await this.awaitReady(request, signal, excluded);
         if (spot !== undefined) {
           return { result: { spot, state: ZLinkSpotCreateState.Existing }, spot };
         }
@@ -1198,13 +1198,15 @@ export class ZLinkUserSpotCreationCoordinator {
 
   private async awaitReady(
     request: ZLinkUserSpotCreationRequest,
-    signal: AbortSignal
+    signal: AbortSignal,
+    excluded: ZLinkPlacementExclusions
   ): Promise<SpotRef | undefined> {
     const key = encodeAuthorityKey('user_spot', String(request.spotId));
     for (;;) {
       signal.throwIfAborted();
       const current = await this.options.store.readAuthority(key, signal);
       if (current.kind === 'missing') return undefined;
+      excluded.clear();
       if (request.generatedIdentity === true) throw spotIdConflict(request.spotId);
       if (
         current.allocation.objectKind !== 'user_spot' ||

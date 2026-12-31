@@ -324,6 +324,7 @@ export async function reserveTargetCreation(
     ...ctx.request,
     reservationId
   };
+  let unansweredReserve = false;
   let retryDelayMs = RETRY_DELAY_MS;
 
   for (;;) {
@@ -385,6 +386,7 @@ export async function reserveTargetCreation(
         throw error;
       }
       attemptState.write.unanswered();
+      unansweredReserve = true;
       failure = error;
     }
 
@@ -433,6 +435,10 @@ export async function reserveTargetCreation(
           );
         }
         return result;
+      }
+      if (unansweredReserve && result.kind === 'placementCapacityExhausted') {
+        tracked.finishProcessing();
+        throw new TargetOutcomeUnconfirmedError('An earlier reservation may still land.');
       }
       if (result.kind !== 'conflict') {
         tracked.finishProcessing();

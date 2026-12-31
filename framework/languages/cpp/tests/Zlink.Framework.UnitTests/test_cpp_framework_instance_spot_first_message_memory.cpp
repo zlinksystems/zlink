@@ -193,6 +193,9 @@ class first_message_host_t
         materializer.prepare = [this] (const auto &, const auto &,
                                        auto &preparation) -> fw::task_t<bool> {
             ++factories;
+            if (fail_factory)
+                throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                                 "room factory refused");
             preparation = [this] (bool ready) -> fw::task_t<void> {
                 local_prepared_results.push_back (ready);
                 co_return;
@@ -218,7 +221,8 @@ class first_message_host_t
             co_return;
         };
         _target->configure_instance_spot_operations (
-          std::move (store), [this] { return owner; }, std::move (materializer));
+          std::move (store), [this] { return closed ? std::nullopt : std::optional{owner}; },
+          std::move (materializer));
         _target->configure_location_execution (
           [] { return std::chrono::steady_clock::now (); },
           [this] (rt::stateful::object_ref_t)
@@ -327,6 +331,8 @@ class first_message_host_t
     }
 
     fw::location_owner_token_t owner;
+    std::atomic_bool closed{false};
+    std::atomic_bool fail_factory{false};
     std::atomic_bool fail_prepare_ready{false};
     std::atomic_int factories{0};
     std::atomic_int handled{0};
@@ -740,6 +746,36 @@ TEST (InstanceSpotFirstMessageStoreAnswer, AnUnknownReservationIsWatchedUntilItI
     EXPECT_EQ (std::nullopt, host->ask ());
     EXPECT_EQ (1, host->factories);
     EXPECT_EQ (2, host->handled);
+}
+
+TEST (InstanceSpotFirstMessageStoreAnswer, AClosedOwnerRefusesTheFirstRequestBeforeReserve)
+{
+    first_message_world_t world{true};
+    const auto host = world.start ("host");
+    host->closed = true;
+    auto reply = host->submit ();
+    ASSERT_TRUE (
+      host->pump_until ([&] { return reply.wait_for (0s) == std::future_status::ready; }));
+    EXPECT_EQ (rt::protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED,
+               reply.get ().header.failure_code);
+    EXPECT_EQ (0, world.opaque->reserve_writes);
+    EXPECT_EQ (0, host->factories);
+}
+
+TEST (InstanceSpotFirstMessageStoreAnswer, AFactoryFailureIsAnApplicationReply)
+{
+    first_message_world_t world{true};
+    const auto host = world.start ("host");
+    host->fail_factory = true;
+    auto reply = host->submit ();
+    ASSERT_TRUE (
+      host->pump_until ([&] { return reply.wait_for (0s) == std::future_status::ready; }));
+    EXPECT_EQ (rt::protocol::pb::REQUEST_TERMINAL_RESULT_OK, reply.get ().header.terminal_result);
+    EXPECT_EQ (rt::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+               reply.get ().header.failure_code);
+    EXPECT_EQ (1, host->factories);
+    EXPECT_EQ (0, host->handled);
+    EXPECT_TRUE (world.missing ());
 }
 
 TEST (InstanceSpotFirstMessageStoreAnswer, AnOldWatchLeavesTheNextOwnersReservationAlone)

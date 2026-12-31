@@ -203,10 +203,12 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     };
     const auto attempt = _begin_creation ? _begin_creation () : object_creation_t{};
     const auto instance_owner = instance_owner_resolver ? instance_owner_resolver () : std::nullopt;
-    if (instance_owner_resolver && !instance_owner)
+    const bool cold_request = request.request && request.target.authority_owner_generation == 0;
+    const bool owner_closed = instance_owner_resolver && !instance_owner;
+    if (owner_closed && !cold_request)
         throw framework_exception_t (framework_error_kind_t::shutting_down,
                                      "Instance Spot activation is closed on this host");
-    if (!store || !instance_materializer || !instance_owner) {
+    if (!store || !instance_materializer || !instance_owner_resolver) {
         reply_terminal (
           {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
            static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
@@ -622,19 +624,20 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         co_return;
     // Only the lifecycle lane reads started/closing. The seal is visible across lanes.
     const auto require_creation_open = [&] (bool stopped) {
-        if (!stopped && !_options.mesh.shutdown_admission_seal->load (std::memory_order_acquire))
+        if (!owner_closed && !stopped
+            && !_options.mesh.shutdown_admission_seal->load (std::memory_order_acquire))
             return;
         if (const auto *snapshot = std::get_if<authority_snapshot_t> (&current)) {
             if (snapshot->allocation.object_kind != placement_object_kind_t::instance_spot
                 || snapshot->allocation.stable_type != request.target.stable_type)
                 throw framework_exception_t (framework_error_kind_t::type_mismatch,
                                              "Instance Spot type does not match");
-            if (snapshot->owner.owner_id != instance_owner->owner_id
+            if (!instance_owner || snapshot->owner.owner_id != instance_owner->owner_id
                 || snapshot->owner.lease_generation != instance_owner->lease_generation)
                 throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "Instance Spot activation conflicted");
         }
-        if (request.request && std::holds_alternative<authority_missing_t> (current))
+        if (cold_request && std::holds_alternative<authority_missing_t> (current))
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Instance Spot creation admission is closed");
         throw framework_exception_t (framework_error_kind_t::shutting_down,
@@ -767,6 +770,14 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
       *reserve_result && std::holds_alternative<object_reserved_t> (reserve_result->value ());
     if (can_land && !holds_reservation && instance_materializer->cleanup_reservation)
         co_await instance_materializer->cleanup_reservation (own_reservation);
+    // A capacity refusal on resubmission cannot settle an earlier unanswered write.
+    if (can_land && *reserve_result
+        && std::holds_alternative<object_placement_capacity_exhausted_t> (reserve_result->value ())) {
+        reject_activation (instance_spot_activation_result_t{
+          protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+          protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED, std::nullopt});
+        co_return;
+    }
     const auto &reserved = reserve_result->value ();
     const auto *reservation = std::get_if<object_reserved_t> (&reserved);
     if (!reservation) {

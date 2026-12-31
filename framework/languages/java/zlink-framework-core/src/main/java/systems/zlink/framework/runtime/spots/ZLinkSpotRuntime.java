@@ -3058,20 +3058,20 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     java.util.function.Function<List<Message>, ?> replyDecoder,
                     CompletableFuture<Void> requestAdmission,
                     Set<ZLinkPlacementTarget> excluded) {
-                return resolver.observeTerminal(
+                return resolveInstanceSpotRoute(
                                 spotId,
-                                resolveInstanceSpotRoute(
-                                                spotId,
-                                                stableType,
-                                                meshName,
-                                                deadlineUnixMs,
-                                                OptionalLong.of(deadlineUnixMs),
-                                                null,
-                                                operation,
-                                                readyRoute,
-                                                excluded)
-                                        .thenCompose(
-                                                activation ->
+                                stableType,
+                                meshName,
+                                deadlineUnixMs,
+                                OptionalLong.of(deadlineUnixMs),
+                                null,
+                                operation,
+                                readyRoute,
+                                excluded)
+                        .thenCompose(
+                                activation ->
+                                        resolver.observeTerminal(
+                                                        spotId,
                                                         activation
                                                                 .source()
                                                                 .requestInstanceSpot(
@@ -3132,57 +3132,80 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                             failure);
                                                                         },
                                                                         ZLinkExecutionSubmission
-                                                                                .infrastructureExecutor())))
-                        .exceptionallyComposeAsync(
-                                failure -> {
-                                    var next = excluded;
-                                    if (activation.route()
-                                                    instanceof
-                                                    systems.zlink.framework.runtime.internal.service
-                                                                    .ZLinkServiceM6BWireCodec
-                                                                    .InstanceColdActivation
-                                                            cold
-                                            && placementRefusal(failure)
-                                                    == ZLinkPlacementTarget.Refusal.EXCLUDE_RUN) {
-                                        var refused = new java.util.HashSet<>(excluded);
-                                        refused.add(
-                                                new ZLinkPlacementTarget(
-                                                        cold.targetMeshName(),
-                                                        cold.targetNodeRid(),
-                                                        cold.targetNodeGeneration()));
-                                        next = Set.copyOf(refused);
-                                    } else if (!isInstanceSpotAuthorityRefusal(failure))
-                                        return CompletableFuture.failedFuture(failure);
-                                    if (operationOwner.remainingTimeout(operation.id()).isZero())
-                                        return operation.thenApply(ignored -> null);
-                                    operationOwner.releaseRelocationReplyAfterRefusal(operation);
-                                    var omitted = next;
-                                    CompletionStage<Void> refresh =
-                                            placementRefusal(failure)
-                                                            == ZLinkPlacementTarget.Refusal
-                                                                    .READ_AUTHORITY
-                                                    ? delayForAuthorityPoll(
-                                                            OptionalLong.of(deadlineUnixMs),
-                                                            operation)
-                                                    : CompletableFuture.completedFuture(null);
-                                    return refresh.thenCompose(
-                                            unused ->
-                                                    requestInstanceSpot(
-                                                            spotId,
-                                                            stableType,
-                                                            meshName,
-                                                            null,
-                                                            resolver,
-                                                            applicationMetadata,
-                                                            parts,
-                                                            deadlineUnixMs,
-                                                            operationOwner,
-                                                            operation,
-                                                            replyDecoder,
-                                                            requestAdmission,
-                                                            omitted));
-                                },
-                                ZLinkExecutionSubmission.infrastructureExecutor());
+                                                                                .infrastructureExecutor()))
+                                                .exceptionallyComposeAsync(
+                                                        failure -> {
+                                                            var next = excluded;
+                                                            if (activation.route()
+                                                                            instanceof
+                                                                            systems.zlink.framework
+                                                                                            .runtime
+                                                                                            .internal
+                                                                                            .service
+                                                                                            .ZLinkServiceM6BWireCodec
+                                                                                            .InstanceColdActivation
+                                                                                    cold
+                                                                    && placementRefusal(failure)
+                                                                            == ZLinkPlacementTarget
+                                                                                    .Refusal
+                                                                                    .EXCLUDE_RUN) {
+                                                                var refused =
+                                                                        new java.util.HashSet<>(
+                                                                                excluded);
+                                                                refused.add(
+                                                                        new ZLinkPlacementTarget(
+                                                                                cold
+                                                                                        .targetMeshName(),
+                                                                                cold
+                                                                                        .targetNodeRid(),
+                                                                                cold
+                                                                                        .targetNodeGeneration()));
+                                                                next = Set.copyOf(refused);
+                                                            } else if (!isInstanceSpotAuthorityRefusal(
+                                                                    failure))
+                                                                return CompletableFuture
+                                                                        .failedFuture(failure);
+                                                            if (operationOwner
+                                                                    .remainingTimeout(
+                                                                            operation.id())
+                                                                    .isZero())
+                                                                return operation.thenApply(
+                                                                        ignored -> null);
+                                                            operationOwner
+                                                                    .releaseRelocationReplyAfterRefusal(
+                                                                            operation);
+                                                            var omitted = next;
+                                                            CompletionStage<Void> refresh =
+                                                                    placementRefusal(failure)
+                                                                                    == ZLinkPlacementTarget
+                                                                                            .Refusal
+                                                                                            .READ_AUTHORITY
+                                                                            ? delayForAuthorityPoll(
+                                                                                    OptionalLong.of(
+                                                                                            deadlineUnixMs),
+                                                                                    operation)
+                                                                            : CompletableFuture
+                                                                                    .completedFuture(
+                                                                                            null);
+                                                            return refresh.thenCompose(
+                                                                    unused ->
+                                                                            requestInstanceSpot(
+                                                                                    spotId,
+                                                                                    stableType,
+                                                                                    meshName,
+                                                                                    null,
+                                                                                    resolver,
+                                                                                    applicationMetadata,
+                                                                                    parts,
+                                                                                    deadlineUnixMs,
+                                                                                    operationOwner,
+                                                                                    operation,
+                                                                                    replyDecoder,
+                                                                                    requestAdmission,
+                                                                                    omitted));
+                                                        },
+                                                        ZLinkExecutionSubmission
+                                                                .infrastructureExecutor()));
             }
         };
     }
@@ -3707,6 +3730,15 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         store.read(
                                                 key,
                                                 envelope.request() ? cancellation : () -> false))
+                        .thenApply(
+                                authority -> {
+                                    requireInstanceCreationOpen(
+                                            envelope,
+                                            authority instanceof ZLinkAuthoritySnapshot current
+                                                    ? current
+                                                    : null);
+                                    return authority;
+                                })
                         .exceptionallyCompose(
                                 failure ->
                                         CompletableFuture.failedFuture(

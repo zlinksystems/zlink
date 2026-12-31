@@ -67,7 +67,8 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
 
   private requireActivationOpen(
     target: ServiceInstanceActivationTarget,
-    current?: ZLinkAuthoritySnapshot
+    current?: ZLinkAuthoritySnapshot,
+    firstRequest = false
   ): void {
     if (this.options.shutdownSignal?.aborted !== true) return;
     if (current !== undefined) {
@@ -86,7 +87,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
         throw this.reservationRefused(target, { kind: 'conflict', current });
       }
     }
-    if (current === undefined) {
+    if (current === undefined && firstRequest) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.RouteNotConnected,
         'Instance Spot creation admission is closed.'
@@ -101,12 +102,13 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
   async read(
     target: ServiceInstanceActivationTarget,
     instanceIntent?: true,
-    acceptsLocal?: (route: ServiceInstanceRouteFence) => boolean
+    acceptsLocal?: (route: ServiceInstanceRouteFence) => boolean,
+    firstRequest?: boolean
   ): Promise<ServiceInstanceAuthorityRead> {
     const key = authorityKey(target.targetSpotId);
     const current = await this.options.store.readAuthority(key);
     if (instanceIntent)
-      this.requireActivationOpen(target, current.kind === 'snapshot' ? current : undefined);
+      this.requireActivationOpen(target, current.kind === 'snapshot' ? current : undefined, firstRequest);
     if (current.kind !== 'snapshot') return { kind: 'missing' };
     const ready = readInstanceAuthorityPayload(current);
     const resolved = readyRead(current, target, ready);
@@ -147,7 +149,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       );
       if (released === true) return { kind: 'missing' };
       const refreshed = await this.options.store.readAuthority(key);
-      this.requireActivationOpen(target, refreshed.kind === 'snapshot' ? refreshed : undefined);
+      this.requireActivationOpen(target, refreshed.kind === 'snapshot' ? refreshed : undefined, firstRequest);
       return refreshed.kind === 'snapshot'
         ? readyRead(refreshed, target, readInstanceAuthorityPayload(refreshed), true)
         : { kind: 'missing' };
@@ -157,9 +159,10 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
 
   async reserve(
     target: ServiceInstanceActivationTarget,
-    deadlineUnixMs: bigint
+    deadlineUnixMs: bigint,
+    firstRequest?: boolean
   ): Promise<ServiceInstanceAuthorityReserve> {
-    this.requireActivationOpen(target);
+    this.requireActivationOpen(target, undefined, firstRequest);
     const owner = this.requireOwner();
     // §7.1: made before the first request, reused across retries, tracked by shared state machine.
     const reservationId = randomUUID();
