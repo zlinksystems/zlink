@@ -670,30 +670,14 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
     { timeout: 30_000 },
     async (t) => {
       const events = [];
-      // Shutdown can close the transport after local admission, before remote delivery.
-      const {
-        ZLinkActorPacketRelay
-      } = require('../../packages/framework/dist/runtime/host/actor-packet-relay');
-      const prototype = ZLinkActorPacketRelay.prototype;
-      const submit = prototype.submitActorRequest;
+      const routers = [];
+      const createRouterSocket = binding.createRouterSocket;
+      t.mock.method(binding, 'createRouterSocket', function (...args) {
+        const socket = createRouterSocket.apply(this, args);
+        routers.push(socket);
+        return socket;
+      });
       const submissions = [];
-      t.mock.method(
-        prototype,
-        'submitActorRequest',
-        function (mesh, node, target, parts, options, ...rest) {
-          if (options.preSubmitAbortSignal !== undefined) {
-            const admitted = options.onAdmitted;
-            options = {
-              ...options,
-              onAdmitted() {
-                submissions.push('disconnect');
-                admitted();
-              }
-            };
-          }
-          return submit.call(this, mesh, node, target, parts, options, ...rest);
-        }
-      );
       const relayEntered = deferred();
       const releaseRelay = deferred();
       let heldFirst = false;
@@ -712,6 +696,21 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
 
       await client.actor(ACTOR_ID).send({ seq: 1 }).packetName('Relay').submit();
       await relayEntered.promise;
+      // With binding setup complete, disconnect is the only remaining router request.
+      // Shutdown may close transport before the remote actor receives it.
+      for (const socket of routers) {
+        const request = socket.request;
+        t.mock.method(socket, 'request', function (...args) {
+          const operation = request.apply(this, args);
+          const submit = operation.submit;
+          t.mock.method(operation, 'submit', function () {
+            const submission = submit.call(this);
+            submissions.push('disconnect');
+            return submission;
+          });
+          return operation;
+        });
+      }
       const shutdown = sessionHost.shutdown({ deadlineMs: SHUTDOWN_DEADLINE_MS });
       releaseRelay.resolve();
       const result = await shutdown;
