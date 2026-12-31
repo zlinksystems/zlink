@@ -1440,7 +1440,7 @@ TEST_F (LocationOutageDuringCreation, PausedOwnerDropsOneRemoteSendWithoutReadin
     ASSERT_NO_FATAL_FAILURE (start_hosts (true));
     store->watch (key_of (object_t::instance_spot), false);
     rt::execution_right_test_access_t::withdraw_publication (rt::lease_access::right (runtime ()));
-    ASSERT_TRUE (runtime ().current_owner_token ());
+    ASSERT_TRUE (runtime ().descriptor_publication_owner ());
     ASSERT_TRUE (caller ().get_required<fw::route_client_t> ()
                    .send_to_spot (fw::spot_id_t (created_quest), probe_t{})
                    .instance_spot (quest_type)
@@ -1466,7 +1466,7 @@ TEST_F (LocationOutageDuringCreation, PublicationClosesDuringTheFirstAuthorityRe
     rt::execution_right_test_access_t::withdraw_publication (rt::lease_access::right (runtime ()));
     store->resume_read.complete (fw::result_t<void>::success ());
     ASSERT_TRUE (entered && *entered);
-    ASSERT_TRUE (runtime ().current_owner_token ());
+    ASSERT_TRUE (runtime ().descriptor_publication_owner ());
     const auto reply = pending.get ();
     ASSERT_FALSE (reply);
     EXPECT_EQ (fw::framework_error_kind_t::shutting_down, reply.error_kind ());

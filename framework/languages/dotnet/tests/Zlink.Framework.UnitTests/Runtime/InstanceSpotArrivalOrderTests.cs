@@ -24,13 +24,7 @@ public sealed class InstanceSpotArrivalOrderTests
     public async Task A_paused_owner_stops_the_remote_first_request_before_reservation(bool duringRead)
     {
         var shared = new ZLinkInMemoryProviderLocationStore();
-        var time = new ControllableTimeProvider();
-        var interval = TimeSpan.Zero;
-        await using var target = await SpotCloseHost.StartAsync(
-            new SpotCloseFaultStore(shared),
-            timeProvider: time,
-            configureLocations: options => interval = options.OwnerLeaseRenewInterval
-        );
+        await using var target = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
         await using var caller = await StartCallerAsync(shared);
         using var limit = new CancellationTokenSource(Limit);
         await caller.WaitForPeerAsync(target, limit.Token);
@@ -60,9 +54,11 @@ public sealed class InstanceSpotArrivalOrderTests
         var reads = 0;
         void Pause()
         {
-            time.AdvanceMonotonicWithoutTimers(
-                interval + runtime.OwnerLeaseRenewTimeout + TimeSpan.FromMilliseconds(1)
-            );
+            // Install the live lease before acknowledging its descriptor publication.
+            var right = runtime.ExecutionRight;
+            var now = runtime.TimeProvider.GetUtcNow();
+            right.LeaseLost(owner);
+            right.LeaseClaimed(right.StartAttempt(), owner, now.AddMinutes(1), now);
             Assert.False(runtime.IsOwnerAdmissionOpen);
             Assert.True(runtime.ExecutionRight.HoldsOwnerLease(owner));
         }

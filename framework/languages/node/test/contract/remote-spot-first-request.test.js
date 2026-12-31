@@ -234,10 +234,12 @@ for (const phase of ['initialization', 'handler', 'paused', 'during-read']) {
           targetRight ??= this;
           return publish.call(this, token);
         });
+        const { encodeAuthorityKey } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
+        const roomKey = encodeAuthorityKey('instance_spot', 'room-id');
         const read = repository.readAuthority;
         t.mock.method(repository, 'readAuthority', async function (key, ...rest) {
           const result = await read.call(this, key, ...rest);
-          if (this === targetStore && key.value.endsWith('\0room-id') && ++reads === 1 && phase === 'during-read') pause();
+          if (this === targetStore && key.value === roomKey.value && ++reads === 1 && phase === 'during-read') pause();
           return result;
         });
         const reserve = repository.reserve;
