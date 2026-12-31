@@ -183,31 +183,46 @@ public sealed class ShutdownHeldHandlerTests
                         .Timeout(Limit)
                         .Async()
                 );
-            if (work == Work.ActorRemote)
+            if (work is Work.MeshNode or Work.MeshChannel or Work.SpotRemote or Work.ActorRemote)
                 await WaitForPeerAsync(caller!);
+            var observeLateReply = caller is not null && late is Late.Reply or Late.FilterReply;
+            Task? keepOpen = null;
+            if (observeLateReply)
+            {
+                if (work is Work.SpotRemote or Work.ActorRemote)
+                    probe.HoldClosingForReply = true;
+                else
+                    keepOpen = await StartKeepOpenAsync(
+                        () => SendKeepOpenAsync(caller!.Services),
+                        probe
+                    );
+            }
             var clock = Stopwatch.StartNew();
             string? lastError = null;
-            var calls = new List<Task>();
+            Task? activeCall = null;
             while (!probe.Entered.Task.IsCompleted)
             {
                 Assert.True(clock.Elapsed < Limit, $"setup: no handler ran. {lastError}");
                 var call = SendAsync((caller ?? server).Services);
-                calls.Add(call);
+                activeCall = call;
                 _ = call.ContinueWith(
                     task => lastError = task.Exception!.InnerException!.Message,
                     TaskContinuationOptions.OnlyOnFaulted
                 );
-                if (work == Work.ActorRemote)
+                if (work == Work.Fanout)
                 {
-                    // A pending Actor request can still enter the handler and own the late
-                    // reply. Retry only a failed submission while discovery catches up.
-                    await Task.WhenAny(probe.Entered.Task, call).WaitAsync(Limit);
-                    if (probe.Entered.Task.IsCompleted)
-                        break;
-                    if (call.IsCompletedSuccessfully)
-                        await probe.Entered.Task.WaitAsync(Limit);
+                    await Task.WhenAny(probe.Entered.Task, Task.Delay(50));
+                    continue;
                 }
-                await Task.WhenAny(probe.Entered.Task, Task.Delay(1000));
+                // A pending request can still enter the handler and own the late reply.
+                // Retry only a failed submission while discovery catches up.
+                await Task.WhenAny(probe.Entered.Task, call).WaitAsync(Limit);
+                if (probe.Entered.Task.IsCompleted)
+                    break;
+                if (call.IsCompletedSuccessfully)
+                    await probe.Entered.Task.WaitAsync(Limit);
+                else
+                    await Task.WhenAny(probe.Entered.Task, Task.Delay(20));
             }
 
             probe.UseClientAsync = () => SendAsync(server.Services);
@@ -224,6 +239,14 @@ public sealed class ShutdownHeldHandlerTests
             if (late == Late.FilterReply)
                 Assert.False(probe.Ended.Task.IsCompleted);
             probe.Release.TrySetResult();
+            if (observeLateReply)
+            {
+                // Observe the late reply while another held handler or closing callback
+                // keeps ForceStop from closing the socket with zero linger (Host relocation §14).
+                await activeCall!.WaitAsync(Limit);
+                Assert.False(shutdown.IsCompleted);
+                probe.ReleaseKeepOpen.TrySetResult();
+            }
             var result = await shutdown.WaitAsync(Limit);
             AssertForcedAtDeadline(server, result);
             if (late is Late.CpuWorker or Late.IoWorker)
@@ -232,8 +255,13 @@ public sealed class ShutdownHeldHandlerTests
                 Assert.Equal(1, probe.OtherClosing);
             }
             Assert.True(probe.Ended.Task.IsCompleted);
-            if (caller is not null && late is Late.Reply or Late.FilterReply)
-                await calls.Last().WaitAsync(Limit);
+            if (keepOpen is not null)
+                await keepOpen
+                    .WaitAsync(Limit)
+                    .ConfigureAwait(
+                        ConfigureAwaitOptions.SuppressThrowing
+                            | ConfigureAwaitOptions.ContinueOnCapturedContext
+                    );
             await AssertAddressIsFreeAsync();
 
             var refusal = await probe.Ended.Task.WaitAsync(Limit);
@@ -249,9 +277,11 @@ public sealed class ShutdownHeldHandlerTests
         finally
         {
             probe.Release.TrySetResult();
+            probe.ReleaseKeepOpen.TrySetResult();
             if (shutdown is not null)
                 await ((Task)shutdown.WaitAsync(Limit)).ConfigureAwait(
                     ConfigureAwaitOptions.SuppressThrowing
+                        | ConfigureAwaitOptions.ContinueOnCapturedContext
                 );
             if (caller is not null)
                 await caller.StopAsync();
@@ -313,6 +343,31 @@ public sealed class ShutdownHeldHandlerTests
                     break;
             }
         }
+
+        async Task SendKeepOpenAsync(IServiceProvider services)
+        {
+            var message = new KeepOpen();
+            switch (work)
+            {
+                case Work.ClientServer:
+                case Work.MeshChannel:
+                    await services
+                        .GetRequiredService<IZLinkRouteClient>()
+                        .RequestToChannel(Channel, message)
+                        .Timeout(Limit)
+                        .Async<KeptOpen>();
+                    break;
+                case Work.MeshNode:
+                    await services
+                        .GetRequiredService<IZLinkRouteClient>()
+                        .RequestToNode(Mesh, serverRid, message)
+                        .Timeout(Limit)
+                        .Async<KeptOpen>();
+                    break;
+                default:
+                    throw new InvalidOperationException($"Unexpected keep-open work: {work}");
+            }
+        }
     }
 
     [Theory]
@@ -365,10 +420,21 @@ public sealed class ShutdownHeldHandlerTests
         using var peer = Build(store, peerProbe, Work.MeshNode, 0);
         await server.StartAsync();
         await peer.StartAsync();
+        Task? keepOpen = null;
         try
         {
             await WaitForPeerAsync(server);
             await WaitForPeerAsync(peer);
+            keepOpen = await StartKeepOpenAsync(
+                () =>
+                    peer
+                        .Services.GetRequiredService<IZLinkRouteClient>()
+                        .RequestToNode(Mesh, NodeRid(server), new KeepOpen())
+                        .Timeout(Limit)
+                        .Async<KeptOpen>()
+                        .AsTask(),
+                probe
+            );
             probe.WaitOnPeerAsync = () => RequestAsync(server, NodeRid(peer));
             var request = RequestAsync(peer, NodeRid(server));
             await peerProbe.Entered.Task.WaitAsync(Limit);
@@ -386,12 +452,21 @@ public sealed class ShutdownHeldHandlerTests
             Assert.False(shutdown.IsCompleted);
             probe.Release.TrySetResult();
             Assert.Equal(new Held("held"), await request.WaitAsync(Limit));
+            Assert.False(shutdown.IsCompleted);
+            probe.ReleaseKeepOpen.TrySetResult();
             AssertForcedAtDeadline(server, await shutdown.WaitAsync(Limit));
             peerProbe.Release.TrySetResult();
+            await keepOpen
+                .WaitAsync(Limit)
+                .ConfigureAwait(
+                    ConfigureAwaitOptions.SuppressThrowing
+                        | ConfigureAwaitOptions.ContinueOnCapturedContext
+                );
         }
         finally
         {
             probe.Release.TrySetResult();
+            probe.ReleaseKeepOpen.TrySetResult();
             peerProbe.Release.TrySetResult();
             await server.StopAsync();
             await peer.StopAsync();
@@ -417,6 +492,32 @@ public sealed class ShutdownHeldHandlerTests
             Assert.True(clock.Elapsed < Limit, "setup: the peer is not ready");
             await Task.Delay(10);
         }
+    }
+
+    private static async Task<Task> StartKeepOpenAsync(Func<Task> send, Probe probe)
+    {
+        var clock = Stopwatch.StartNew();
+        string? lastError = null;
+        while (!probe.KeepOpenEntered.Task.IsCompleted)
+        {
+            Assert.True(
+                clock.Elapsed < Limit,
+                $"setup: keep-open handler did not run. {lastError}"
+            );
+            var call = send();
+            _ = call.ContinueWith(
+                task => lastError = task.Exception!.InnerException!.Message,
+                TaskContinuationOptions.OnlyOnFaulted
+            );
+            await Task.WhenAny(probe.KeepOpenEntered.Task, call).WaitAsync(Limit);
+            if (probe.KeepOpenEntered.Task.IsCompleted)
+                return call;
+            if (call.IsCompletedSuccessfully)
+                await probe.KeepOpenEntered.Task.WaitAsync(Limit);
+            else
+                await Task.WhenAny(probe.KeepOpenEntered.Task, Task.Delay(20));
+        }
+        return Task.CompletedTask;
     }
 
     // A Store call that is still pending at the deadline is handed to its lifetime owner, and the
@@ -578,7 +679,8 @@ public sealed class ShutdownHeldHandlerTests
                     .AddClientServerChannel(Channel)
                     .Server()
                     .Listen(port)
-                    .AddRequestHandler<HoldHandler, Hold, Held>();
+                    .AddRequestHandler<HoldHandler, Hold, Held>()
+                    .AddRequestHandler<KeepOpenHandler, KeepOpen, KeptOpen>();
                 return;
             }
             if (work == Work.Fanout)
@@ -593,9 +695,13 @@ public sealed class ShutdownHeldHandlerTests
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(20);
             var mesh = options.AddRouteMesh(Mesh).Listen($"tcp://127.0.0.1:{port}");
             if (work == Work.MeshNode)
-                mesh.AddRouteRequestHandler<HoldHandler, Hold, Held>();
+                mesh.AddRouteRequestHandler<HoldHandler, Hold, Held>()
+                    .AddRouteRequestHandler<KeepOpenHandler, KeepOpen, KeptOpen>();
             else if (work == Work.MeshChannel)
-                mesh.Channel(Channel).Server().AddRequestHandler<HoldHandler, Hold, Held>();
+                mesh.Channel(Channel)
+                    .Server()
+                    .AddRequestHandler<HoldHandler, Hold, Held>()
+                    .AddRequestHandler<KeepOpenHandler, KeepOpen, KeptOpen>();
             else if (work is Work.SpotLocal or Work.SpotRemote)
                 mesh.Objects()
                     .Server()
@@ -642,11 +748,20 @@ public sealed class ShutdownHeldHandlerTests
 
     public sealed record Held(string Value);
 
+    public sealed record KeepOpen;
+
+    public sealed record KeptOpen;
+
     public sealed class Probe
     {
         internal Late Late { get; init; }
         internal IZLinkSpotContext? HeldContext;
         internal Task<int>? FromClosing;
+        internal bool HoldClosingForReply;
+        internal TaskCompletionSource KeepOpenEntered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ReleaseKeepOpen { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseClosing { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource HeldClosed { get; } =
@@ -725,6 +840,11 @@ public sealed class ShutdownHeldHandlerTests
             CancellationToken cancellationToken
         )
         {
+            if (context.PacketName.EndsWith(nameof(KeepOpen), StringComparison.Ordinal))
+            {
+                await next();
+                return;
+            }
             using var registration = cancellationToken.Register(() =>
                 probe.Cancelled.TrySetResult()
             );
@@ -759,6 +879,33 @@ public sealed class ShutdownHeldHandlerTests
         ) => await probe.RunAsync(cancellationToken);
     }
 
+    public sealed class KeepOpenHandler(Probe probe)
+        : IZLinkRequestHandler<KeepOpen, KeptOpen>,
+            IZLinkRouteRequestHandler<KeepOpen, KeptOpen>
+    {
+        public async ValueTask<KeptOpen> HandleAsync(
+            KeepOpen request,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            probe.KeepOpenEntered.TrySetResult();
+            await probe.ReleaseKeepOpen.Task;
+            return new KeptOpen();
+        }
+
+        async ValueTask<KeptOpen> IZLinkRouteRequestHandler<KeepOpen, KeptOpen>.HandleAsync(
+            KeepOpen request,
+            ZLinkRouteMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            probe.KeepOpenEntered.TrySetResult();
+            await probe.ReleaseKeepOpen.Task;
+            return new KeptOpen();
+        }
+    }
+
     public sealed class HoldSpot(IZLinkSpotContext context, Probe probe) : IZLinkSpot
     {
         public ValueTask OnClosingAsync(ZLinkSpotClosingContext closing, CancellationToken token)
@@ -767,6 +914,8 @@ public sealed class ShutdownHeldHandlerTests
             {
                 Interlocked.Increment(ref probe.HeldClosing);
                 probe.HeldClosed.TrySetResult();
+                if (probe.HoldClosingForReply)
+                    return new ValueTask(probe.ReleaseKeepOpen.Task);
             }
             else
             {
@@ -824,9 +973,15 @@ public sealed class ShutdownHeldHandlerTests
         ) => ValueTask.FromResult(new HoldActor(context));
     }
 
-    public sealed class HoldEntrySpot(IZLinkEntrySpotContext context) : IZLinkEntrySpot<HoldActor>
+    public sealed class HoldEntrySpot(IZLinkEntrySpotContext context, Probe probe)
+        : IZLinkEntrySpot<HoldActor>
     {
         public IZLinkEntrySpotContext Context { get; } = context;
+
+        public ValueTask OnClosingAsync(ZLinkSpotClosingContext closing, CancellationToken token) =>
+            probe.HoldClosingForReply
+                ? new ValueTask(probe.ReleaseKeepOpen.Task)
+                : ValueTask.CompletedTask;
 
         public void Configure() =>
             Context.Handlers.AddActorPacket<HoldActorHandler, HoldActor>(nameof(Hold));
