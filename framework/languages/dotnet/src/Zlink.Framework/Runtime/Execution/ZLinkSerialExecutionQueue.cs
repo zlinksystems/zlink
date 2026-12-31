@@ -48,6 +48,10 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     private ZLinkProcessExecutionPool.ApplicationSource? _drainSource;
     internal ZLinkSerialWorkItem? _active;
     private ZLinkSerialWorkItem? _activeLifecycle;
+    private const int CompletedOpen = 0;
+    private const int CompletedClosed = 1;
+    private const int CompletedOwnershipLost = 2;
+
     private int _completed;
     private bool _applicationAdmissionClosed;
     private int _disposed;
@@ -260,7 +264,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             if (IsApplicationAdmissionClosed)
             {
                 item = null!;
-                return ZLinkSerialPostAdmission.Closed;
+                return CompletedAdmission;
             }
             item = candidate;
             CommitWorkItemUnderLock(_applicationQueue, candidate, ZLinkSerialWorkLane.Application);
@@ -505,7 +509,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             // Close follows the mailbox across placement changes, just like
             // terminal controls. Its terminal release participates in drain.
             CommitControlUnderLock(CloseOnGate);
-            Volatile.Write(ref _completed, 1);
+            Volatile.Write(ref _completed, ResolveCompletedStateUnderLock());
             drain = ReserveDrainUnderLock();
         }
         PublishDrain(drain);
@@ -654,7 +658,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             if (!CanAcceptApplicationUnderLock(candidate))
             {
                 item = null!;
-                return ZLinkSerialPostAdmission.Closed;
+                return CompletedAdmission;
             }
             // Publication and durable inheritance use the same admission boundary.
             // A returned initial reservation uses the FIFO's existing preparation path.
@@ -732,7 +736,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             if (Volatile.Read(ref _completed) != 0)
             {
                 item = null!;
-                return ZLinkSerialPostAdmission.Closed;
+                return CompletedAdmission;
             }
             CommitWorkItemUnderLock(
                 _lifecycleQueue,
@@ -919,7 +923,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                         AbortRelocationUnderLock();
                 };
             CommitWorkItemUnderLock(_applicationQueue, candidate, ZLinkSerialWorkLane.Application);
-            Volatile.Write(ref _completed, 1);
+            Volatile.Write(ref _completed, ResolveCompletedStateUnderLock());
             item = candidate;
             drain = ReserveDrainUnderLock();
         }
@@ -1478,15 +1482,32 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         return new ValueTask(item.Completion.WaitAsync(cancellationToken));
     }
 
+    private ZLinkSerialPostAdmission CompletedAdmission =>
+        Volatile.Read(ref _completed) == CompletedOwnershipLost
+            ? ZLinkSerialPostAdmission.OwnershipLost
+            : ZLinkSerialPostAdmission.Closed;
+
+    private int ResolveCompletedStateUnderLock() =>
+        !_relocated
+        && _relocation is null
+        && _executionAllowed?.Invoke() == ZLinkObjectExecutionStatus.OwnershipLost
+            ? CompletedOwnershipLost
+            : CompletedClosed;
+
     private static ZLinkFrameworkException CreateAdmissionException(
         string lane,
         ZLinkSerialPostAdmission admission
     )
     {
-        return new ZLinkFrameworkException(
-            ZLinkFrameworkErrorKind.ShuttingDown,
-            $"The serial {lane} queue is closed."
-        );
+        return admission == ZLinkSerialPostAdmission.OwnershipLost
+            ? new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.NotFound,
+                $"The object no longer owns execution for the serial {lane} queue."
+            )
+            : new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                $"The serial {lane} queue is closed."
+            );
     }
 
     private Func<CancellationToken, ValueTask>? ReserveDrainUnderLock()
@@ -2620,7 +2641,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     )
     {
         if (Volatile.Read(ref _completed) != 0)
-            return ZLinkSerialPostAdmission.Closed;
+            return CompletedAdmission;
         if (
             _relocated
             || _relocation is { } relocation
