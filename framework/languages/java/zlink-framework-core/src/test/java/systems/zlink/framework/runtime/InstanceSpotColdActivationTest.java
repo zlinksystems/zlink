@@ -526,6 +526,7 @@ final class InstanceSpotColdActivationTest {
     }
 
     private static final class ActivationDropObservation implements AutoCloseable {
+        private final AtomicInteger count = new AtomicInteger();
         private final CompletableFuture<String> dropped = new CompletableFuture<>();
         private final CompletableFuture<Void> resume = new CompletableFuture<>();
         private final java.util.logging.Logger logger =
@@ -540,6 +541,7 @@ final class InstanceSpotColdActivationTest {
                             if (record.getMessage().contains(spotId)
                                     && record.getMessage().contains("phase=dropped")) {
                                 if (holdDelivery) resume.join();
+                                count.incrementAndGet();
                                 dropped.complete(record.getMessage());
                             }
                         }
@@ -760,6 +762,16 @@ final class InstanceSpotColdActivationTest {
                                     ExecutionException.class, () -> reply.get(5, TimeUnit.SECONDS));
                     var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
                     assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, error.kind());
+                    try (var flow = new ActivationDropObservation(id, false)) {
+                        source.route()
+                                .sendToSpot(id, new Initial("first"))
+                                .instanceSpot("cold")
+                                .submit()
+                                .toCompletableFuture()
+                                .get(5, TimeUnit.SECONDS);
+                        assertTrue(flow.dropped.get(5, TimeUnit.SECONDS).contains("reason=shutdown"));
+                        assertEquals(1, flow.count.get());
+                    }
                     assertEquals(scenario == RemoteCase.PAUSED ? 0 : 1, reads.get());
                     assertEquals(beforeRequest, constructed.get());
                     assertEquals(0, refused.get());

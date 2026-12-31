@@ -25,13 +25,32 @@ public sealed class InstanceSpotArrivalOrderTests
     {
         var shared = new ZLinkInMemoryProviderLocationStore();
         var time = new ControllableTimeProvider();
+        var interval = TimeSpan.Zero;
         await using var target = await SpotCloseHost.StartAsync(
             new SpotCloseFaultStore(shared),
-            timeProvider: time
+            timeProvider: time,
+            configureLocations: options => interval = options.OwnerLeaseRenewInterval
         );
         await using var caller = await StartCallerAsync(shared);
         using var limit = new CancellationTokenSource(Limit);
         await caller.WaitForPeerAsync(target, limit.Token);
+        var dropped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var drops = 0;
+        using var observer = new TestHostMessageFlowListener(
+            Path.Combine(Path.GetTempPath(), $"spot-owner-{Guid.NewGuid():N}.flow"),
+            activity =>
+            {
+                if (
+                    activity.OperationName == "zlink.message_flow"
+                    && Equals(activity.GetTagItem("phase"), "dropped")
+                    && Equals(activity.GetTagItem("spot_id"), SpotId)
+                )
+                {
+                    Interlocked.Increment(ref drops);
+                    dropped.TrySetResult();
+                }
+            }
+        );
         var factories = 0;
         target.State.OnInstanceConstructed = _ => Interlocked.Increment(ref factories);
         target.Store.ObserveMissingPlacementFor = SpotId;
@@ -41,7 +60,9 @@ public sealed class InstanceSpotArrivalOrderTests
         var reads = 0;
         void Pause()
         {
-            time.AdvanceMonotonicWithoutTimers(target.Runtime.Registration.Locations.OwnerLeaseRenewInterval + runtime.OwnerLeaseRenewTimeout + TimeSpan.FromTicks(1));
+            time.AdvanceMonotonicWithoutTimers(
+                interval + runtime.OwnerLeaseRenewTimeout + TimeSpan.FromMilliseconds(1)
+            );
             Assert.False(runtime.IsOwnerAdmissionOpen);
             Assert.True(runtime.ExecutionRight.HoldsOwnerLease(owner));
         }
@@ -58,6 +79,10 @@ public sealed class InstanceSpotArrivalOrderTests
             await caller.RequestInstanceAsync(SpotId, "initial", Limit)
         );
         Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
+        await caller.SendInstanceAsync(SpotId, "paused");
+        await dropped.Task.WaitAsync(limit.Token);
+        global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+        Assert.Equal(1, drops);
         Assert.Equal(duringRead ? 1 : 0, reads);
         Assert.Equal(0, factories);
         Assert.Empty(target.State.InitializedGenerations);

@@ -328,6 +328,7 @@ for (const phase of ['initialization', 'handler', 'paused', 'during-read']) {
           await new Promise((r) => setTimeout(r, 20));
         }
         if (paused) {
+          telemetry.reset();
           const runtime = target.get(n.ZLINK_FRAMEWORK_RUNTIME).locationOwner.currentRuntime;
           const beforeRequest = factories;
           targetStore = target.get(n.ZLINK_FRAMEWORK_RUNTIME).locationOwner.currentStores.locationStore;
@@ -353,6 +354,22 @@ for (const phase of ['initialization', 'handler', 'paused', 'during-read']) {
               .submit(),
             { kind: framework.ZLinkFrameworkErrorKind.ShuttingDown }
           );
+          await source
+            .get(n.ZLINK_SPOT_OUTBOUND)
+            .sendToSpot('room-id', new FirstRequest())
+            .instanceSpot('room')
+            .inMesh(mesh)
+            .submit();
+          const drops = () => telemetry.records.filter(
+            (record) => record.spotId === 'room-id' && record.phase === 'dropped'
+          );
+          while (drops().length === 0) {
+            if (Date.now() > peerDeadline) throw new Error('no activation drop observed');
+            await new Promise((resolve) => setImmediate(resolve));
+          }
+          await telemetry.observed();
+          assert.equal(drops().length, 1);
+          assert.equal(drops()[0].reason, 'shutdown');
           assert.equal(reads, phase === 'paused' ? 0 : 1);
           assert.equal(factories, beforeRequest);
           assert.equal(reservations, 0);

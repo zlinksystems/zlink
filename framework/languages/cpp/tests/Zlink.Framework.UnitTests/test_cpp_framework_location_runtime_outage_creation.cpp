@@ -16,6 +16,8 @@
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework.hpp>
+#include "../support/telemetry_observation.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
 
 #include <algorithm>
 #include <array>
@@ -413,6 +415,8 @@ struct creation_outcome_t
 class LocationOutageDuringCreation : public testing::TestWithParam<creation_case_param_t>
 {
   protected:
+    using drops_t = fw::test::telemetry_observations_t<fw::message_dispatch_error_event_t>;
+    std::shared_ptr<drops_t> drops = std::make_shared<drops_t> ();
     std::shared_ptr<creation_gate_t> gate = std::make_shared<creation_gate_t> ();
     std::shared_ptr<reply_holding_store_t> store = std::make_shared<reply_holding_store_t> ();
     rt::provider_location_repository_t repository{*store};
@@ -433,6 +437,15 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
     {
         host.app.logging ().use_file (rid + "-creation.flow");
         auto &options = host.app.add_zlink_framework ();
+        if (creates_objects) {
+            options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
+            fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+              options.configure_dispatch (), [drops = drops] (const auto &event) {
+                  if (event.surface == fw::dispatch_error_surface_t::instance_spot
+                      && event.action == fw::dispatch_error_action_t::drop)
+                      drops->record (event);
+              });
+        }
         auto &locations = options.configure_locations ();
         if (resolve_from_store)
             locations.route_cache_max_age = std::chrono::milliseconds::zero ();
@@ -1420,6 +1433,28 @@ TEST_P (LocationOutageDuringCreation, LostReadyReplyLeavesNoObject)
     }
     EXPECT_TRUE (renew_until_removed (key)) << "the Ready record that nobody confirmed must go";
     expect_new_object (object);
+}
+
+TEST_F (LocationOutageDuringCreation, PausedOwnerDropsOneRemoteSendWithoutReading)
+{
+    ASSERT_NO_FATAL_FAILURE (start_hosts (true));
+    store->watch (key_of (object_t::instance_spot), false);
+    rt::execution_right_test_access_t::withdraw_publication (rt::lease_access::right (runtime ()));
+    ASSERT_TRUE (runtime ().current_owner_token ());
+    ASSERT_TRUE (caller ().get_required<fw::route_client_t> ()
+                   .send_to_spot (fw::spot_id_t (created_quest), probe_t{})
+                   .instance_spot (quest_type)
+                   .in_mesh (creation_mesh)
+                   .async ()
+                   .result ());
+    std::unique_lock lock (drops->mutex);
+    ASSERT_TRUE (drops->changed.wait_for (lock, wait_budget, [&] { return !drops->events.empty (); }));
+    ASSERT_EQ (1u, drops->events.size ());
+    const auto error = fw::detail::framework_error (drops->events.front ().exception);
+    ASSERT_TRUE (error);
+    EXPECT_EQ (fw::framework_error_kind_t::shutting_down, error->kind ());
+    EXPECT_EQ (0, store->puts ());
+    EXPECT_EQ (0, gate->instances.load ());
 }
 
 TEST_F (LocationOutageDuringCreation, PublicationClosesDuringTheFirstAuthorityRead)

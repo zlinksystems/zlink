@@ -628,8 +628,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         co_return;
     // Only the lifecycle lane reads started/closing. The seal is visible across lanes.
     const auto require_creation_open = [&] (bool stopped) {
-        if (!owner_closed && !stopped
-            && !_options.mesh.shutdown_admission_seal->load (std::memory_order_acquire))
+        const bool stopping =
+          stopped || _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire);
+        if (!owner_closed && !stopping)
             return;
         if (const auto *snapshot = std::get_if<authority_snapshot_t> (&current)) {
             if (snapshot->allocation.object_kind != placement_object_kind_t::instance_spot
@@ -642,7 +643,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                   protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
                   protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING, "Instance Spot activation");
         }
-        if (cold_request && std::holds_alternative<authority_missing_t> (current))
+        if (stopping && cold_request && std::holds_alternative<authority_missing_t> (current))
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Instance Spot creation admission is closed");
         throw framework_exception_t (framework_error_kind_t::shutting_down,
