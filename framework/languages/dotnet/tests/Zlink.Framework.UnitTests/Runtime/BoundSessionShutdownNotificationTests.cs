@@ -179,7 +179,10 @@ public sealed class BoundSessionShutdownNotificationTests
                 Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
                 var record = await dropped.Task.WaitAsync(ObserveTimeout);
                 Assert.Equal(actorId, record.GetTagItem("actor_id"));
-                Assert.Equal(new[] { "relay-1", "relay-2", "relay-2", "disconnect" }, probe.Timeline.ToArray());
+                Assert.Equal(
+                    new[] { "relay-1", "relay-2", "relay-2", "disconnect" },
+                    probe.Timeline.ToArray()
+                );
                 return;
             }
 
@@ -189,7 +192,10 @@ public sealed class BoundSessionShutdownNotificationTests
             Assert.False(probe.Disconnected.Task.IsCompleted);
             options.ReleaseRelay.TrySetResult();
             await probe.Disconnected.Task.WaitAsync(ObserveTimeout);
-            Assert.Equal(new[] { "relay-1", "relay-2", "relay-2", "relay-2", "disconnect" }, probe.Timeline.ToArray());
+            Assert.Equal(
+                new[] { "relay-1", "relay-2", "relay-2", "relay-2", "disconnect" },
+                probe.Timeline.ToArray()
+            );
         }
         finally
         {

@@ -157,9 +157,10 @@ export class ZLinkBoundActorRelaySender {
     )?.trace({
       outcome: ZLinkRuntimeMessageFlowOutcome.Dropped,
       surface: ZLinkDispatchErrorSurface.StreamSession,
-      messageKind: header?.kind === ZLinkStreamMessageKind.Request
-        ? ZLinkDispatchMessageKind.Request
-        : ZLinkDispatchMessageKind.Send,
+      messageKind:
+        header?.kind === ZLinkStreamMessageKind.Request
+          ? ZLinkDispatchMessageKind.Request
+          : ZLinkDispatchMessageKind.Send,
       packetName: header?.name ?? '',
       flowId: header?.flowId,
       flowOrigin: header?.flowOrigin,
@@ -403,13 +404,14 @@ export class ZLinkBoundActorRelaySender {
       try {
         if (trace)
           relocationDebug('relay.remoteDisconnect.start', detail, this.options.diagnosticLease?.());
-        const notification = this.options.notifyDisconnected?.(
-          actor,
-          signal,
-          binding,
-          route.authorityFence,
-          this.options.shutdownSignal?.()
-        ) ?? Promise.resolve();
+        const notification =
+          this.options.notifyDisconnected?.(
+            actor,
+            signal,
+            binding,
+            route.authorityFence,
+            this.options.shutdownSignal?.()
+          ) ?? Promise.resolve();
         // The clock bounds our wait, not the submitted request. Observe a late
         // rejection even after the physical binding has been retired.
         void notification.catch((error) => {

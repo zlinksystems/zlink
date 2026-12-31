@@ -653,12 +653,16 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
         var boundedTerminal =
                 deadline == null
                         ? ZLinkExecutionSubmission.orTimeout(
-                                notificationTerminal.copy(), timeout.toMillis(), TimeUnit.MILLISECONDS)
+                                notificationTerminal.copy(),
+                                timeout.toMillis(),
+                                TimeUnit.MILLISECONDS)
                         : CompletableFuture.anyOf(notificationTerminal, deadline);
         (forcedStop == null
                         ? boundedTerminal
                         : CompletableFuture.anyOf(boundedTerminal, forcedStop))
-                .handle((ignored, failure) -> notificationTerminal.isCompletedExceptionally() ? failure : null)
+                .handle(
+                        (ignored, failure) ->
+                                notificationTerminal.isCompletedExceptionally() ? failure : null)
                 // Leave the transport reply stack before releasing the Session slot.
                 .thenComposeAsync(
                         notifyError -> {
@@ -720,12 +724,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
             CompletableFuture<Void> accepted = new CompletableFuture<>();
             CompletionStage<List<Message>> reply =
                     stream.requestExactActor(
-                            ref,
-                            header,
-                            List.of(payloadPart),
-                            timeout,
-                            actorSpotNode,
-                            accepted);
+                            ref, header, List.of(payloadPart), timeout, actorSpotNode, accepted);
             return awaitReplyOrAcceptOnDrain(reply, accepted, drainSignal)
                     .thenAccept(
                             response -> {

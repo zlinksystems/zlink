@@ -3819,7 +3819,9 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             state.context().closeReplyRetries();
                             return state.context()
                                     .notifyBoundActorsDisconnected(
-                                            accepted, registration.defaultRequestTimeout(), forcedStop);
+                                            accepted,
+                                            registration.defaultRequestTimeout(),
+                                            forcedStop);
                         },
                         ZLinkExecutionSubmission.infrastructureExecutor())
                 .handle((ignored, error) -> (Void) null)

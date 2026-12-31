@@ -104,17 +104,20 @@ final class ZLinkStreamDisconnectProgressTest {
                 var client = bindActor(application, ACTOR_ID)) {
             try {
                 send(client, HOLD_PACKET, null, "{}");
-                observations.handlerEntered.get(OBSERVATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                observations.handlerEntered.get(
+                        OBSERVATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
                 client.close();
                 awaitPhysicalCloseMetric(application.getBean(SimpleMeterRegistry.class), 1);
                 assertFalse(observations.actorDisconnected.isDone());
-                observations.actorDisconnected.get(OBSERVATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                observations.actorDisconnected.get(
+                        OBSERVATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
                 assertFalse(observations.releaseHandler.isDone());
                 assertFalse(observations.sessionDisconnected.isDone());
             } finally {
                 observations.releaseHandler.complete(null);
             }
-            observations.sessionDisconnected.get(OBSERVATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            observations.sessionDisconnected.get(
+                    OBSERVATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
             assertEquals(1, observations.actorDisconnectCount.get());
         }
     }

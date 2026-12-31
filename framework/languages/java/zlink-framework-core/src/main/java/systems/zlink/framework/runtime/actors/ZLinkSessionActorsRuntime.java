@@ -547,11 +547,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         return CompletableFuture.anyOf(acceptedPackets.toCompletableFuture(), deadline, forcedStop)
                 .handle((ignored, failure) -> null)
                 .thenComposeAsync(
-                        ignored ->
-                                notifyDisconnectedAllCore(
-                                        timeout,
-                                        deadline,
-                                        forcedStop),
+                        ignored -> notifyDisconnectedAllCore(timeout, deadline, forcedStop),
                         ZLinkExecutionSubmission.infrastructureExecutor())
                 .whenComplete((ignored, failure) -> deadline.complete(null));
     }
@@ -573,7 +569,9 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                         .toArray(CompletableFuture[]::new)));
         if (!remaining.isDone()) {
             if (deadline != null)
-                remaining = CompletableFuture.anyOf(remaining, deadline).handle((value, failure) -> null);
+                remaining =
+                        CompletableFuture.anyOf(remaining, deadline)
+                                .handle((value, failure) -> null);
             if (forcedStop != null)
                 remaining =
                         CompletableFuture.anyOf(remaining, forcedStop).thenApply(ignored -> null);

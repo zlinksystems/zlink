@@ -48,9 +48,9 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -230,10 +230,11 @@ final class SessionShutdownNotifyIntegrationTest {
             }
             return actor.relay(dispatch, payload)
                     .thenCompose(ignored -> actor.relay(dispatch, payload))
-                    .thenCompose(ignored -> {
-                        observed.relayEntered.complete(null);
-                        return observed.releaseRelay;
-                    })
+                    .thenCompose(
+                            ignored -> {
+                                observed.relayEntered.complete(null);
+                                return observed.releaseRelay;
+                            })
                     .thenCompose(ignored -> actor.relay(dispatch, payload))
                     .whenComplete(
                             (ignored, failure) -> {
@@ -310,30 +311,36 @@ final class SessionShutdownNotifyIntegrationTest {
         verifyRelayOrder(Retirement.DEADLINE);
     }
 
-    private enum Retirement { CLIENT, HOST, DEADLINE }
+    private enum Retirement {
+        CLIENT,
+        HOST,
+        DEADLINE
+    }
 
     private void verifyRelayOrder(Retirement retirement) throws Exception {
         boolean expire = retirement == Retirement.DEADLINE;
         var dropped = new CompletableFuture<String>();
         var logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
-        Handler diagnostic = new Handler() {
-            @Override
-            public void publish(LogRecord record) {
-                String message = record.getMessage();
-                if (message != null && message.contains("outcome=dropped")
-                        && message.contains("packet=ShutdownNotify")) {
-                    dropped.complete(message);
-                }
-            }
+        Handler diagnostic =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        String message = record.getMessage();
+                        if (message != null
+                                && message.contains("outcome=dropped")
+                                && message.contains("packet=ShutdownNotify")) {
+                            dropped.complete(message);
+                        }
+                    }
 
-            @Override
-            public void flush() {}
+                    @Override
+                    public void flush() {}
 
-            @Override
-            public void close() {
-                logger.removeHandler(this);
-            }
-        };
+                    @Override
+                    public void close() {
+                        logger.removeHandler(this);
+                    }
+                };
         if (expire) {
             logger.addHandler(diagnostic);
         }
@@ -385,11 +392,15 @@ final class SessionShutdownNotifyIntegrationTest {
                 }
                 sessionObs.releaseRelay.complete(null);
                 if (expire) {
-                    var failure = assertThrows(ExecutionException.class, () -> await(sessionObs.relaySubmitted));
+                    var failure =
+                            assertThrows(
+                                    ExecutionException.class,
+                                    () -> await(sessionObs.relaySubmitted));
                     var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
                     assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
                     await(dropped);
-                    assertEquals(List.of("relay:first", "relay:first", "disconnect"), actorObs.events);
+                    assertEquals(
+                            List.of("relay:first", "relay:first", "disconnect"), actorObs.events);
                     assertEquals(1, actorObs.disconnectCount.get());
                     return;
                 }
@@ -402,7 +413,9 @@ final class SessionShutdownNotifyIntegrationTest {
 
                 await(actorObs.relayReceived);
                 await(actorObs.firstDisconnect);
-                assertEquals(List.of("relay:first", "relay:first", "relay:first", "disconnect"), actorObs.events);
+                assertEquals(
+                        List.of("relay:first", "relay:first", "relay:first", "disconnect"),
+                        actorObs.events);
                 assertEquals(1, actorObs.disconnectCount.get());
             } finally {
                 sessionObs.releaseRelay.complete(null);
