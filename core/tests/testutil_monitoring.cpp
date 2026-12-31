@@ -301,18 +301,17 @@ struct test_monitor_probe_state_t
 namespace
 {
 std::mutex g_active_monitor_dispatches_sync;
-std::vector<std::unique_ptr<test_monitor_pull_dispatch_state_t> >
-  g_active_monitor_dispatches;
+std::vector<std::unique_ptr<test_monitor_pull_dispatch_state_t>> g_active_monitor_dispatches;
 
 std::mutex g_active_monitor_probes_sync;
 std::vector<std::unique_ptr<test_monitor_probe_state_t> > g_active_monitor_probes;
 
-test_monitor_pull_dispatch_state_t *start_monitor_pull_dispatch_state (
-  void *monitor_,
-  test_monitor_event_sink_fn sink_,
-  void *userdata_,
-  test_monitor_userdata_cleanup_fn teardown_cleanup_,
-  bool close_monitor_on_teardown_)
+test_monitor_pull_dispatch_state_t *
+start_monitor_pull_dispatch_state (void *monitor_,
+                                   test_monitor_event_sink_fn sink_,
+                                   void *userdata_,
+                                   test_monitor_userdata_cleanup_fn teardown_cleanup_,
+                                   bool close_monitor_on_teardown_)
 {
     if (!monitor_ || !sink_)
         return NULL;
@@ -336,8 +335,8 @@ test_monitor_pull_dispatch_state_t *start_monitor_pull_dispatch_state (
     raw->receiver = std::thread ([raw] {
         while (!raw->stop_requested.load (std::memory_order_acquire)) {
             zlink_monitor_event_t event;
-            const zlink_recv_result_t rc = zlink_socket_monitor_recv (
-              raw->monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT);
+            const zlink_recv_result_t rc =
+              zlink_socket_monitor_recv (raw->monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT);
             if (rc == ZLINK_RECV_OK) {
                 raw->sink (&event, raw->userdata);
                 continue;
@@ -357,11 +356,10 @@ detach_active_monitor_dispatch (test_monitor_pull_dispatch_state_t *state_)
         return std::unique_ptr<test_monitor_pull_dispatch_state_t> ();
 
     std::lock_guard<std::mutex> lock (g_active_monitor_dispatches_sync);
-    for (auto it = g_active_monitor_dispatches.begin ();
-         it != g_active_monitor_dispatches.end (); ++it) {
+    for (auto it = g_active_monitor_dispatches.begin (); it != g_active_monitor_dispatches.end ();
+         ++it) {
         if (it->get () == state_) {
-            std::unique_ptr<test_monitor_pull_dispatch_state_t> owned (
-              std::move (*it));
+            std::unique_ptr<test_monitor_pull_dispatch_state_t> owned (std::move (*it));
             g_active_monitor_dispatches.erase (it);
             return owned;
         }
@@ -476,8 +474,8 @@ void *open_test_monitor_probe (void *socket_,
         g_active_monitor_probes.push_back (std::move (state));
     }
     probe_->state = raw;
-    raw->dispatch = start_monitor_pull_dispatch_state (
-      monitor, &record_monitor_probe_event, raw, NULL, false);
+    raw->dispatch =
+      start_monitor_pull_dispatch_state (monitor, &record_monitor_probe_event, raw, NULL, false);
     TEST_ASSERT_NOT_NULL (raw->dispatch);
     return monitor;
 }
@@ -509,8 +507,7 @@ void close_test_monitor_probe (void **monitor_p_, test_monitor_probe_t *probe_)
 
 void teardown_test_monitor_probes ()
 {
-    std::vector<std::unique_ptr<test_monitor_pull_dispatch_state_t> >
-      active_dispatches;
+    std::vector<std::unique_ptr<test_monitor_pull_dispatch_state_t>> active_dispatches;
     {
         std::lock_guard<std::mutex> lock (g_active_monitor_dispatches_sync);
         active_dispatches.swap (g_active_monitor_dispatches);
@@ -518,22 +515,19 @@ void teardown_test_monitor_probes ()
     for (size_t i = 0; i < active_dispatches.size (); ++i) {
         void *monitor = active_dispatches[i]->monitor;
         void *userdata = active_dispatches[i]->userdata;
-        const test_monitor_userdata_cleanup_fn cleanup =
-          active_dispatches[i]->teardown_cleanup;
-        const bool close_monitor =
-          active_dispatches[i]->close_monitor_on_teardown;
+        const test_monitor_userdata_cleanup_fn cleanup = active_dispatches[i]->teardown_cleanup;
+        const bool close_monitor = active_dispatches[i]->close_monitor_on_teardown;
         stop_monitor_pull_dispatch_state (active_dispatches[i].get ());
         if (cleanup && userdata)
             cleanup (userdata);
         if (close_monitor && monitor) {
             const int zero = 0;
-            (void) zlink_set_option (monitor, ZLINK_OPT_LINGER, &zero,
-                                     sizeof (zero));
+            (void) zlink_set_option (monitor, ZLINK_OPT_LINGER, &zero, sizeof (zero));
             (void) zlink_monitor_close (&monitor);
         }
     }
 
-    std::vector<std::unique_ptr<test_monitor_probe_state_t> > active_probes;
+    std::vector<std::unique_ptr<test_monitor_probe_state_t>> active_probes;
     {
         std::lock_guard<std::mutex> lock (g_active_monitor_probes_sync);
         active_probes.swap (g_active_monitor_probes);
@@ -604,17 +598,15 @@ test_monitor_pull_dispatch_t::~test_monitor_pull_dispatch_t ()
     stop ();
 }
 
-bool test_monitor_pull_dispatch_t::start (
-  void *monitor_,
-  test_monitor_event_sink_fn sink_,
-  void *userdata_,
-  test_monitor_userdata_cleanup_fn teardown_cleanup_)
+bool test_monitor_pull_dispatch_t::start (void *monitor_,
+                                          test_monitor_event_sink_fn sink_,
+                                          void *userdata_,
+                                          test_monitor_userdata_cleanup_fn teardown_cleanup_)
 {
     if (!monitor_ || !sink_ || state)
         return false;
 
-    state = start_monitor_pull_dispatch_state (
-      monitor_, sink_, userdata_, teardown_cleanup_, true);
+    state = start_monitor_pull_dispatch_state (monitor_, sink_, userdata_, teardown_cleanup_, true);
     return state != NULL;
 }
 

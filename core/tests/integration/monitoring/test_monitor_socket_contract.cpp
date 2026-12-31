@@ -5,8 +5,8 @@
 #include "testutil_unity.hpp"
 
 #include <chrono>
-#include <memory>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string.h>
@@ -1203,14 +1203,11 @@ void test_pubsub_delivery_ready_reaches_1000_subscribers ()
     TEST_ASSERT_NOT_NULL (pub_ready_monitor);
     configure_pair_socket (pub_ready_monitor);
 
-    std::unique_ptr<delivery_ready_value_probe_t> pub_probe (
-      new delivery_ready_value_probe_t ());
+    std::unique_ptr<delivery_ready_value_probe_t> pub_probe (new delivery_ready_value_probe_t ());
     test_monitor_pull_dispatch_t pub_dispatch;
     TEST_ASSERT_TRUE (pub_dispatch.start (
       pub_ready_monitor, &delivery_ready_value_handler, pub_probe.get (),
-      [] (void *ptr_) {
-          delete static_cast<delivery_ready_value_probe_t *> (ptr_);
-      }));
+      [] (void *ptr_) { delete static_cast<delivery_ready_value_probe_t *> (ptr_); }));
 
     TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (pub, "tcp://127.0.0.1:*"));
     char endpoint[MAX_SOCKET_STRING];
