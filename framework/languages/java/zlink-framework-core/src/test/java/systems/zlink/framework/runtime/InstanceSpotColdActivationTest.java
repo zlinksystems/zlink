@@ -727,9 +727,29 @@ final class InstanceSpotColdActivationTest {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
-            var reply =
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                // The first request initializes the room. The next one addresses its Ready owner.
+                var reply =
+                        runtime.route()
+                                .requestToSpot(spotId, new Echo("closed"))
+                                .instanceSpot("cold")
+                                .timeout(Duration.ofSeconds(5))
+                                .submit(Echo.class)
+                                .toCompletableFuture();
+                var failure =
+                        assertThrows(
+                                java.util.concurrent.ExecutionException.class,
+                                () -> reply.get(6, TimeUnit.SECONDS));
+                var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+                assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
+                assertEquals("room closed", error.getMessage());
+                assertEquals(attempt, handled.get());
+                assertEquals(1, initialized.get());
+            }
+
+            var initialization =
                     runtime.route()
-                            .requestToSpot(spotId, new Echo("closed"))
+                            .requestToSpot("refuse-init-" + UUID.randomUUID(), new Echo("closed"))
                             .instanceSpot("cold")
                             .timeout(Duration.ofSeconds(5))
                             .submit(Echo.class)
@@ -737,11 +757,12 @@ final class InstanceSpotColdActivationTest {
             var failure =
                     assertThrows(
                             java.util.concurrent.ExecutionException.class,
-                            () -> reply.get(6, TimeUnit.SECONDS));
+                            () -> initialization.get(6, TimeUnit.SECONDS));
             var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
             assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
-            assertEquals("room closed", error.getMessage());
-            assertEquals(1, handled.get());
+            assertEquals("initialization refused", error.getMessage());
+            assertEquals(2, initialized.get());
+            assertEquals(2, handled.get());
         }
     }
 
@@ -825,6 +846,9 @@ final class InstanceSpotColdActivationTest {
 
         public CompletionStage<Void> onInitialize() {
             initialized.incrementAndGet();
+            if (context.spotId().startsWith("refuse-init-"))
+                throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE, "initialization refused");
             return CompletableFuture.completedFuture(null);
         }
     }

@@ -259,12 +259,18 @@ for (const phase of ['initialization', 'handler']) {
       if (Date.now() > peerDeadline) throw new Error('peer route not ready');
       await new Promise((r) => setTimeout(r, 20));
     }
-    await assert.rejects(
+    const request = () => assert.rejects(
       source.get(n.ZLINK_SPOT_OUTBOUND).requestToSpot('room-id', new FirstRequest())
         .instanceSpot('room').inMesh(mesh).timeout(5000).submit(),
       { kind: framework.ZLinkFrameworkErrorKind.Unavailable, message: 'room closed' }
     );
+    await request();
     assert.equal(handled, 1);
+    if (phase === 'handler') {
+      // A separate request now reaches Ready. Only this caller can start a second turn.
+      await request();
+      assert.equal(handled, 2);
+    }
   } finally {
     for (const app of apps.reverse()) await app.close();
   }

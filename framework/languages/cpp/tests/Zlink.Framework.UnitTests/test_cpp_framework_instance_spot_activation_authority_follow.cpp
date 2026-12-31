@@ -775,18 +775,22 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcros
     EXPECT_EQ (3, initializations_a + initializations_b);
     EXPECT_EQ (3, received_events.load ());
 
-    const auto failed = client_a.request_to_spot ("terminal-request", traced_request_t{42})
-                          .instance_spot ("gated-player")
-                          .in_mesh ("creating-follow")
-                          .timeout (5s)
-                          .async<traced_reply_t> ()
-                          .result_for (6s);
-    ASSERT_TRUE (failed);
-    ASSERT_FALSE (*failed);
-    ASSERT_TRUE (failed->error ());
-    EXPECT_EQ (fw::framework_error_kind_t::unavailable, failed->error ()->kind ());
-    EXPECT_STREQ ("nested request failed", failed->error ()->what ());
-    EXPECT_EQ (1, failed_requests.load ());
+    const auto before = initializations_a + initializations_b;
+    for (int n = 1; n <= 2; ++n) {
+        const auto failed = client_a.request_to_spot ("terminal-request", traced_request_t{42})
+                              .instance_spot ("gated-player")
+                              .in_mesh ("creating-follow")
+                              .timeout (5s)
+                              .async<traced_reply_t> ()
+                              .result_for (6s);
+        ASSERT_TRUE (failed);
+        ASSERT_FALSE (*failed);
+        ASSERT_TRUE (failed->error ());
+        EXPECT_EQ (fw::framework_error_kind_t::unavailable, failed->error ()->kind ());
+        EXPECT_STREQ ("nested request failed", failed->error ()->what ());
+        EXPECT_EQ (n, failed_requests.load ());
+        EXPECT_EQ (before + 1, initializations_a + initializations_b);
+    }
 }
 
 class missing_after_invalidate_resolver_t final

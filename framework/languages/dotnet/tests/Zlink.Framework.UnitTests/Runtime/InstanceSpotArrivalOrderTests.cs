@@ -113,13 +113,17 @@ public sealed class InstanceSpotArrivalOrderTests
                 return Task.CompletedTask;
             };
 
-        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+        var requests = duringInitialization ? 1 : 2;
+        for (var request = 1; request <= requests; request++)
         {
-            await caller.RequestInstanceAsync(SpotId, "initial", Limit);
-        });
-        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
-        Assert.Equal("room closed", failure.Message);
-        Assert.Equal(1, Volatile.Read(ref attempts));
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            {
+                await caller.RequestInstanceAsync(SpotId, "initial", Limit);
+            });
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+            Assert.Equal("room closed", failure.Message);
+            Assert.Equal(request, Volatile.Read(ref attempts));
+        }
     }
 
     [Theory]
