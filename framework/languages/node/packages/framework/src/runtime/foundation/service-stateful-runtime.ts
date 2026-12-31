@@ -4511,6 +4511,12 @@ export class ServiceStatefulRuntime {
       return;
     }
     if (!this.acceptsLocalMissingInstancePlacement()) {
+      if (current.kind === 'missing' && record.operationKind === 'request') {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+          'The target is not serving new Instance Spot requests.'
+        );
+      }
       // A draining or retiring node must not create a successor generation
       // from a stale client route while relocation is publishing its target.
       throw new ServiceStaleGenerationError('spot', target.targetSpotId);

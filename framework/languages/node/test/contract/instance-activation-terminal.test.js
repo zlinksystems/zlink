@@ -446,11 +446,29 @@ test('Location runtime §7.1 (3)', async () => {
   }
 });
 
+test('a first request rechecks capacity at the target before the factory runs', async (t) => {
+  const { fixture, SPOT } = require('./fixtures/instance-activation-host');
+  const f = await fixture(t, true, { spotLimit: 1 });
+  const host = await f.start('target', 'owner');
+  await host.activate('occupied');
+  const before = f.authorityWrites.length;
+  await assert.rejects(host.receive(host.record(SPOT, 'room', 'request'), () => assert.fail()), {
+    kind: framework.ZLinkFrameworkErrorKind.Unavailable
+  });
+  assert.equal(host.factories, 1);
+  assert.equal(f.authorityWrites.length, before);
+  assert.equal((await f.read()).kind, 'missing');
+});
+
 test('Location runtime §7.1 (4)', async (t) => {
   const { fixture } = require('./fixtures/instance-activation-host');
   const f = await fixture(t, true);
   const host = await f.start('target', 'owner');
   host.descriptor = { state: 'retiring', placementWeight: 0 };
+  const { SPOT } = require('./fixtures/instance-activation-host');
+  await assert.rejects(host.receive(host.record(SPOT, 'room', 'request'), () => assert.fail()), {
+    kind: framework.ZLinkFrameworkErrorKind.Unavailable
+  });
   await assert.rejects(host.activate(), { name: 'ServiceStaleGenerationError' });
   host.shutdown.abort();
   await assert.rejects(host.activate(), { kind: framework.ZLinkFrameworkErrorKind.ShuttingDown });

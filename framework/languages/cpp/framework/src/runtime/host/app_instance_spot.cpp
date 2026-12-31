@@ -216,7 +216,8 @@ task_t<void> request_instance_activation_t::run (
             if (decision == runtime::placement_refusal_t::terminal)
                 throw;
             if (decision == runtime::placement_refusal_t::exclude_run) {
-                if (!intent.instance || !request.selected_run)
+                if (!intent.instance || !request.selected_run
+                    || (address && address->authority_owner_generation != 0))
                     throw;
                 request.last_refusal = std::current_exception ();
                 request.excluded_runs.emplace (request.selected_run->first.to_hex (),
@@ -249,11 +250,13 @@ void configure_app_instance_spot (
         mesh_node_descriptor_t target;
         std::string stable_type;
     };
-    auto select_instance_target = [weak_mesh_nodes, &mesh_node_service, &location_resolvers] (
-                                    spot_id_t spot_id, detail::spot_activation_intent_t intent,
-                                    std::optional<runtime::spot_address_t> cached_route = {},
-                                    const instance_spot_request_context_t *request =
-                                      nullptr) -> task_t<result_t<selected_instance_target_t>> {
+    auto select_instance_target =
+      [weak_mesh_nodes, &mesh_node_service,
+       &location_resolvers] (spot_id_t spot_id, detail::spot_activation_intent_t intent,
+                             std::optional<runtime::spot_address_t> cached_route = {},
+                             const instance_spot_request_context_t *request = nullptr,
+                             const runtime::protocol::instance_spot_activation_header_t *receiving =
+                               nullptr) -> task_t<result_t<selected_instance_target_t>> {
         const bool ready = cached_route && cached_route->authority_owner_generation != 0;
         // A Ready route without an owner fence is the stored record of an owner that ended.
         const bool has_ended_record =
@@ -322,6 +325,10 @@ void configure_app_instance_spot (
               "Instance Spot stable type is required when the Mesh publishes multiple types");
         const auto stable_type = intent.stable_type ? *intent.stable_type : *stable_types.begin ();
         for (const auto &candidate : visible_targets) {
+            if (receiving
+                && (candidate.rid.to_bytes () != receiving->target.target_node_routing_id
+                    || candidate.lifecycle_generation != receiving->target.target_node_generation))
+                continue;
             if (candidate.placement_weight <= 0)
                 continue;
             const auto capable = std::any_of (
@@ -374,8 +381,9 @@ void configure_app_instance_spot (
                                                           .stable_type =
                                                             original.target.stable_type,
                                                           .mesh_name = original.target.mesh_name};
-            const auto selected =
-              co_await select_instance_target (spot_id_t (original.target.spot_id), intent);
+            const auto selected = co_await select_instance_target (
+              spot_id_t (original.target.spot_id), intent, {}, nullptr,
+              original.target.authority_owner_generation == 0 ? &original : nullptr);
             if (!selected)
                 co_return detail::propagate_failure<
                   runtime::protocol::instance_spot_activation_header_t> (

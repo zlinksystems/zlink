@@ -18,6 +18,44 @@ public sealed class InstanceSpotArrivalOrderTests
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
 
     [Fact]
+    public async Task The_target_rechecks_capacity_after_the_first_request_was_routed()
+    {
+        var shared = new ZLinkInMemoryProviderLocationStore();
+        await using var target = await SpotCloseHost.StartAsync(
+            new SpotCloseFaultStore(shared),
+            spotLimit: 1
+        );
+        await using var caller = await StartCallerAsync(shared);
+        using var limit = new CancellationTokenSource(Limit);
+        await caller.WaitForPeerAsync(target, limit.Token);
+
+        var entered = Signal();
+        var release = Signal();
+        target.Store.BeforeRead = key =>
+        {
+            if (!key.Value.EndsWith("\0" + SpotId, StringComparison.Ordinal))
+                return Task.CompletedTask;
+            entered.TrySetResult();
+            return release.Task;
+        };
+        var first = caller.RequestInstanceAsync(SpotId, "initial", Limit);
+        try
+        {
+            await entered.Task.WaitAsync(limit.Token);
+            await caller.RequestInstanceAsync("occupied", "other", Limit);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () => await first);
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
+        Assert.Single(target.State.InitializedGenerations);
+        Assert.Equal("other", Assert.Single(target.State.InstanceHandlerMarkers));
+    }
+
+    [Fact]
     public async Task The_first_request_uses_a_serving_candidate_when_admission_closes()
     {
         var shared = new ZLinkInMemoryProviderLocationStore();

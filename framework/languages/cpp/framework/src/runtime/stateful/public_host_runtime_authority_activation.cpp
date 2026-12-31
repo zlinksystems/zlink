@@ -71,6 +71,9 @@ instance_spot_activation_result_t
 activation_application_failure (const protocol::instance_activation_message_t &command,
                                 const std::exception_ptr &failure)
 {
+    // One-way failures retain the original local diagnostic and have no reply envelope.
+    if (!command.activation.request && failure)
+        std::rethrow_exception (failure);
     if (command.activation.request && failure) {
         const auto request = messaging::decode_instance_spot_application (
           command.application_payload, messaging::message_kind_t::request);
@@ -684,10 +687,10 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         arm_activation_deadline ();
     if (settled ())
         co_return;
-    // A Missing request already carries the source's placement decision. Selecting
-    // again here would restore a run the caller has already excluded.
+    // Recheck the selected run against the current descriptors before reserving.
+    // Only the caller can choose another run after a confirmed refusal.
     if (std::holds_alternative<authority_missing_t> (current)
-        && request.target.authority_owner_generation != 0 && instance_materializer->select_target) {
+        && instance_materializer->select_target) {
         const auto selected = co_await instance_materializer->select_target (request);
         if (!selected) {
             const auto failure =
@@ -791,8 +794,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
               std::nullopt});
             co_return;
         }
-        if (std::holds_alternative<object_reserve_conflict_t> (reserved)
-            || std::holds_alternative<object_already_exists_t> (reserved)) {
+        if (request.request
+            && (std::holds_alternative<object_reserve_conflict_t> (reserved)
+                || std::holds_alternative<object_already_exists_t> (reserved))) {
             reject_activation (instance_spot_activation_result_t{
               protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
               protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING, std::nullopt});
@@ -835,8 +839,12 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     catch (...) {
         preparation_error = std::current_exception ();
     }
-    if (attempt.discarded ())
-        co_await fail_discarded_creation ();
+    if (attempt.discarded ()) {
+        // The factory may have entered. A lost lease here cannot prove refusal.
+        const auto ended = co_await await_result (fail_discarded_creation ());
+        reply_terminal (activation_application_failure (*owned_command, ended.exception ()));
+        co_return;
+    }
     if (!prepared) {
         const auto discarded = co_await await_result (discard ());
         discarded.value ();

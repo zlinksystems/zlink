@@ -576,21 +576,35 @@ final class InstanceSpotColdActivationTest {
 
     @Test
     void remoteTargetCreatesAndRepliesWhileSourceNeverReserves() throws Exception {
-        checkRemoteRequest(false, false);
+        checkRemoteRequest(RemoteCase.COLD);
     }
 
     @Test
     void remoteInstanceRequestKeepsOneSourceEntryThroughReply() throws Exception {
-        checkRemoteRequest(true, false);
+        checkRemoteRequest(RemoteCase.PENDING);
     }
 
     @Test
     void authorityReadFailureAfterRefusalEndsTheRequest() throws Exception {
-        checkRemoteRequest(false, true);
+        checkRemoteRequest(RemoteCase.FAILED_REFRESH);
+    }
+
+    @Test
+    void aTargetThatIsFullAfterSelectionRunsNoFactory() throws Exception {
+        checkRemoteRequest(RemoteCase.FULL);
+    }
+
+    private enum RemoteCase {
+        COLD,
+        PENDING,
+        FULL,
+        FAILED_REFRESH
     }
 
     @SuppressWarnings("unchecked")
-    private void checkRemoteRequest(boolean checkSourceEntries, boolean refuse) throws Exception {
+    private void checkRemoteRequest(RemoteCase scenario) throws Exception {
+        boolean checkSourceEntries = scenario == RemoteCase.PENDING;
+        boolean refuse = scenario == RemoteCase.FULL || scenario == RemoteCase.FAILED_REFRESH;
         initialized = new AtomicInteger();
         echoHandled = new CompletableFuture<>();
         echoRelease = new CompletableFuture<>();
@@ -647,6 +661,7 @@ final class InstanceSpotColdActivationTest {
                                 (proxy, method, arguments) -> {
                                     if (method.getName().equals("read")
                                             && key.equals(arguments[0])
+                                            && scenario == RemoteCase.FAILED_REFRESH
                                             && refused.get() > 0)
                                         return CompletableFuture.failedFuture(
                                                 new ZLinkFrameworkException(
@@ -718,7 +733,8 @@ final class InstanceSpotColdActivationTest {
                                     ExecutionException.class, () -> reply.get(5, TimeUnit.SECONDS));
                     var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
                     assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
-                    assertEquals("authority refresh failed", error.getMessage());
+                    if (scenario == RemoteCase.FAILED_REFRESH)
+                        assertEquals("authority refresh failed", error.getMessage());
                     assertEquals(1, refused.get());
                     assertEquals(0, initialized.get());
                     return;

@@ -168,8 +168,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation, MissingRequestRechecksPlacementBefor
     store->stale_view = true;
     const auto stale = request ("placement-room");
     ASSERT_FALSE (store->stale_view.load ()) << "The original target did not read authority.";
-    EXPECT_FALSE (stale);
-    EXPECT_EQ (fw::framework_error_kind_t::unavailable, stale.error_kind ());
+    ASSERT_TRUE (stale) << (stale.error () ? stale.error ()->what () : "");
+    EXPECT_EQ (8, stale.value ().value);
     EXPECT_EQ (0, store->stale_reservations.load ())
       << "The receiving node must recheck placement before reserving a Missing Instance Spot.";
 
