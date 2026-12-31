@@ -371,11 +371,11 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
             // §9 keeps admission-before-stale-route handling in this logical request.
             if (call.instanceSpot && isPreAdmissionStaleRoute(error)) {
               await waitRequestReply(
-                  waitForAuthorityChange(deadline.signal),
-                  'Instance Spot authority observation',
-                  deadline.operation,
-                  () => deadline.close()
-                );
+                waitForAuthorityChange(deadline.signal),
+                'Instance Spot authority observation',
+                deadline.operation,
+                () => deadline.close()
+              );
               continue;
             }
             if (existing !== undefined && requestOperation.payloadEncodeFailed !== true) {

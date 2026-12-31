@@ -152,9 +152,17 @@ test('repository surfaces unreadable authority as DataLost with its decode cause
 
 test('first request skips each refusing run until placement is exhausted', async () => {
   const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
-  const { ServiceWireFrameworkErrorCode } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
-  const runs = [['a', 1n], ['b', 1n], ['a', 2n]];
-  const { decodeChannelHeader } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+  const {
+    ServiceWireFrameworkErrorCode
+  } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+  const runs = [
+    ['a', 1n],
+    ['b', 1n],
+    ['a', 2n]
+  ];
+  const {
+    decodeChannelHeader
+  } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
   const attempts = [];
   const correlations = [];
   const node = {
