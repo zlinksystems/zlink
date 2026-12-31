@@ -1720,8 +1720,8 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
               protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, reply);
         const auto failure = messaging::request_failure_mapper_t{}.target_failure_reply (
           framework_error_kind_t::internal_failure);
-        return transport->reply_instance_spot_activation (
-          *reply_target, failure->terminal_result, failure->failure_code, std::nullopt);
+        return transport->reply_instance_spot_activation (*reply_target, failure->terminal_result,
+                                                          failure->failure_code, std::nullopt);
     };
     std::optional<error_t> publication;
     if (!native_target_rejected) {

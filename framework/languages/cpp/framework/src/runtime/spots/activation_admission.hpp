@@ -114,8 +114,9 @@ class activation_admission_t : public std::enable_shared_from_this<activation_ad
     struct full_t final : framework_exception_t
     {
         full_t () :
-            framework_exception_t (make_framework_origin_exception (
-              framework_error_kind_t::unavailable, "Object activation concurrency limit was reached"))
+            framework_exception_t (
+              make_framework_origin_exception (framework_error_kind_t::unavailable,
+                                               "Object activation concurrency limit was reached"))
         {
         }
     };
