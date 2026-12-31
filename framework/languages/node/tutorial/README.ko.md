@@ -111,7 +111,15 @@ for i in $(seq 1 60); do curl -sf http://127.0.0.1:5480/players/p1/profile > /de
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-docker run -d --rm --name zlink-tutorial-node-redis -p 127.0.0.1:6379:6379 redis:7.2-alpine | Out-Null; if ($LASTEXITCODE -eq 0) { while (-not ((docker exec zlink-tutorial-node-redis redis-cli ping 2>$null) -match 'PONG')) { Start-Sleep -Milliseconds 200 } }
+docker run -d --rm --name zlink-tutorial-node-redis -p 127.0.0.1:6379:6379 redis:7.2-alpine | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Redis start failed' }
+$pong = $null
+foreach ($i in 1..60) {
+  $pong = docker exec zlink-tutorial-node-redis redis-cli ping 2>$null
+  if ($pong -eq 'PONG') { break }
+  Start-Sleep -Milliseconds 200
+}
+if ($pong -ne 'PONG') { throw 'Redis did not become ready' }
 $serverProc = Start-Process -PassThru -NoNewWindow npm.cmd -ArgumentList 'run','server' -RedirectStandardOutput server.log -RedirectStandardError server.err.log
 Set-Content -Path server.pid -Value $serverProc.Id
 $clientProc = Start-Process -PassThru -NoNewWindow npm.cmd -ArgumentList 'run','client' -RedirectStandardOutput client.log -RedirectStandardError client.err.log
@@ -181,12 +189,14 @@ docker rm -f zlink-tutorial-node-redis 2>/dev/null || true
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-'client.pid', 'server.pid' | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object {
-  Get-Content -LiteralPath $_
+foreach ($file in 'client.pid', 'server.pid') {
+  if (-not (Test-Path $file)) { continue }
+  $processId = Get-Content $file
+  if ($processId -match '^[0-9]+$') { taskkill /PID $processId /T /F 2>$null | Out-Null }
+  Remove-Item $file
 } | ForEach-Object {
   if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
 }
-Get-Job | Stop-Job -ErrorAction SilentlyContinue
 # Linux 블록의 `|| true`와 같다. 지울 컨테이너가 없어도 종료는 성공이다.
 docker rm -f zlink-tutorial-node-redis *>$null || $null
 ```

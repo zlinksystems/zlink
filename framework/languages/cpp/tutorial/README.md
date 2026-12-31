@@ -115,47 +115,32 @@ fi
 
 ```powershell title="windows"
 docker run -d --rm --name zlink-tutorial-redis -p 127.0.0.1:6379:6379 redis:7-alpine | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "Redis start failed ($LASTEXITCODE)" }
-$server = $client = $null
-try {
-  $redisReady = $false
-  foreach ($i in 1..60) {
-    if ((docker exec zlink-tutorial-redis redis-cli ping 2>$null) -match 'PONG') {
-      $redisReady = $true
+if ($LASTEXITCODE -ne 0) { throw 'Redis start failed' }
+$pong = $null
+foreach ($i in 1..60) {
+  $pong = docker exec zlink-tutorial-redis redis-cli ping 2>$null
+  if ($pong -eq 'PONG') { break }
+  Start-Sleep -Milliseconds 200
+}
+if ($pong -ne 'PONG') { throw 'Redis did not become ready' }
+$server = Start-Process -NoNewWindow .\build\Release\tutorial_server.exe -RedirectStandardOutput server.out -RedirectStandardError server.log -PassThru
+$server.Id | Set-Content server.pid
+$client = Start-Process -NoNewWindow .\build\Release\tutorial_client.exe -RedirectStandardOutput client.out -RedirectStandardError client.log -PassThru
+$client.Id | Set-Content client.pid
+$ready = $false
+foreach ($i in 1..60) {
+  if ($server.HasExited -or $client.HasExited) { throw "Tutorial exited: server=$($server.ExitCode), client=$($client.ExitCode). See server.log and client.log." }
+  curl.exe --max-time 2 -sf http://127.0.0.1:5180/ops/ready | Out-Null
+  if ($LASTEXITCODE -eq 0) {
+    curl.exe --max-time 2 -sf http://127.0.0.1:5181/ops/ready | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+      $ready = $true
       break
     }
-    Start-Sleep -Milliseconds 200
   }
-  if (-not $redisReady) { throw 'Redis did not become ready' }
-  $server = Start-Process -NoNewWindow .\build\Release\tutorial_server.exe -RedirectStandardOutput server.out -RedirectStandardError server.log -PassThru
-  $server.Id | Set-Content server.pid
-  $client = Start-Process -NoNewWindow .\build\Release\tutorial_client.exe -RedirectStandardOutput client.out -RedirectStandardError client.log -PassThru
-  $client.Id | Set-Content client.pid
-  $ready = $false
-  foreach ($i in 1..60) {
-    foreach ($process in @($server, $client)) {
-      if ($process.HasExited) { throw "Process $($process.Id) exited with code $($process.ExitCode). See server.log and client.log." }
-    }
-    curl.exe --max-time 2 -sf http://127.0.0.1:5180/ops/ready | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-      curl.exe --max-time 2 -sf http://127.0.0.1:5181/ops/ready | Out-Null
-      if ($LASTEXITCODE -eq 0) {
-        $ready = $true
-        break
-      }
-    }
-    Start-Sleep -Seconds 1
-  }
-  if (-not $ready) { throw 'Tutorial Server and Client did not become ready' }
-} catch {
-  foreach ($process in @($client, $server)) {
-    try {
-      if ($process -and -not $process.HasExited) { $process.Kill($true) }
-    } catch { Write-Warning $_ }
-  }
-  docker rm -f zlink-tutorial-redis 2>$null | Out-Null
-  throw
+  Start-Sleep -Seconds 1
 }
+if (-not $ready) { throw 'Tutorial Server and Client did not become ready' }
 ```
 
 In PowerShell `curl` is an alias of `Invoke-WebRequest`, so use `curl.exe`.
@@ -176,12 +161,15 @@ executable. Run both while the Server and Client are up; each completes its own 
 Cleanup stops the two processes and the Redis container.
 
 ```powershell
-'client.pid', 'server.pid' | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object {
-  Get-Content -LiteralPath $_
+foreach ($file in 'client.pid', 'server.pid') {
+  if (-not (Test-Path $file)) { continue }
+  $processId = Get-Content $file
+  if ($processId -match '^[0-9]+$') { taskkill /PID $processId /T /F 2>$null | Out-Null }
+  Remove-Item $file
 } | ForEach-Object {
   if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
 }
-docker stop zlink-tutorial-redis
+docker rm -f zlink-tutorial-redis *>$null || $null
 ```
 
 ```bash
@@ -259,12 +247,14 @@ docker rm -f zlink-tutorial-redis 2>/dev/null || true
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-'client.pid', 'server.pid' | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object {
-  Get-Content -LiteralPath $_
+foreach ($file in 'client.pid', 'server.pid') {
+  if (-not (Test-Path $file)) { continue }
+  $processId = Get-Content $file
+  if ($processId -match '^[0-9]+$') { taskkill /PID $processId /T /F 2>$null | Out-Null }
+  Remove-Item $file
 } | ForEach-Object {
   if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
 }
-Get-Job | Stop-Job -ErrorAction SilentlyContinue
 # Same as `|| true` in the Linux block: a failed removal does not fail shutdown.
 docker rm -f zlink-tutorial-redis *>$null || $null
 ```

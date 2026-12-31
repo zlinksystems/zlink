@@ -114,12 +114,14 @@ done
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-'client.pid', 'server.pid' | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object {
-  Get-Content -LiteralPath $_
+foreach ($file in 'client.pid', 'server.pid') {
+  if (-not (Test-Path $file)) { continue }
+  $processId = Get-Content $file
+  if ($processId -match '^[0-9]+$') { taskkill /PID $processId /T /F 2>$null | Out-Null }
+  Remove-Item $file
 } | ForEach-Object {
   if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
 }
-Get-Job | Stop-Job -ErrorAction SilentlyContinue
 ```
 
 ## IDE에서 실행
