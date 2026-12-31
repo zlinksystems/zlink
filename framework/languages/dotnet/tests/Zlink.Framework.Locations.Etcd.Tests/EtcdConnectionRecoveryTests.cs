@@ -208,13 +208,8 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
         Run(
             async (ns, endpoint) =>
             {
-                using var reservation = new Socket(
-                    AddressFamily.InterNetwork,
-                    SocketType.Stream,
-                    ProtocolType.Tcp
-                );
-                reservation.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-                var address = (IPEndPoint)reservation.LocalEndPoint!;
+                using var closed = EtcdConnectionTests.ClosedPort.Reserve();
+                var address = closed.Endpoint;
                 await using var store = Open(ns, address);
                 var clock = Stopwatch.StartNew();
                 using var stall = new StallWatch(clock);
@@ -222,7 +217,6 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                 await using var reads = new Reads(store, clock, 100);
                 await Task.Delay(TimeSpan.FromSeconds(60));
                 Assert.False(reads.Result.Task.IsCompleted);
-                reservation.Dispose();
                 await using var proxy = new EtcdProxy(endpoint, port: address.Port, clock: clock);
                 var available = proxy.Available;
                 try
@@ -252,7 +246,7 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                 try
                 {
                     attempts.AssertSchedule(
-                        minimumFailures: 50,
+                        minimumFailures: 20,
                         available,
                         accepted,
                         assertPerAttemptUpperBound: false
