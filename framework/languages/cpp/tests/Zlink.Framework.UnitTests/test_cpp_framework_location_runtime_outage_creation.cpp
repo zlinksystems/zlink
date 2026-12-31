@@ -1438,7 +1438,9 @@ TEST_P (LocationOutageDuringCreation, ClosedHostTakesNoNewOperation)
       << (existing.error () ? existing.error ()->what () : "");
     const auto other =
       object == object_t::instance_spot ? object_t::user_spot : object_t::instance_spot;
+    store->watch (key_of (other), false);
     const auto refused = create (caller (), other);
+    EXPECT_EQ (0, store->puts ());
     EXPECT_FALSE (refused.succeeded);
     EXPECT_EQ (fw::framework_error_kind_t::shutting_down, refused.error) << refused.message;
     EXPECT_EQ (instances, gate->instances.load ());

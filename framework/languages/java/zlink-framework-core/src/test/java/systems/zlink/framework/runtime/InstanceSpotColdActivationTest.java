@@ -22,6 +22,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationR
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.*;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.*;
 
@@ -594,7 +595,13 @@ final class InstanceSpotColdActivationTest {
         checkRemoteRequest(RemoteCase.FULL);
     }
 
+    @Test
+    void pausedOwnerStopsTheFirstRequestBeforeReserve() throws Exception {
+        checkRemoteRequest(RemoteCase.PAUSED);
+    }
+
     private enum RemoteCase {
+        PAUSED,
         COLD,
         PENDING,
         FULL,
@@ -677,7 +684,7 @@ final class InstanceSpotColdActivationTest {
                                     }
                                 });
         try (var target =
-                        refuse
+                        refuse || scenario == RemoteCase.PAUSED
                                 ? ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
                                         targetOptions,
                                         new ZLinkJavaBackendAdapterFactory(),
@@ -718,6 +725,9 @@ final class InstanceSpotColdActivationTest {
                         "source and target must complete their existing peer handshake");
                 Thread.sleep(10);
             }
+            if (scenario == RemoteCase.PAUSED)
+                ZLinkLocationRuntimeTestAccess.replaceStore(
+                        ZLinkFrameworkRuntimeTestAccess.locationRuntime(target));
             var applicationJobQueue = sourceOptions.registration().applicationJobQueue();
             try {
                 var reply =
@@ -727,6 +737,16 @@ final class InstanceSpotColdActivationTest {
                                 .timeout(Duration.ofSeconds(5))
                                 .submit(Echo.class)
                                 .toCompletableFuture();
+                if (scenario == RemoteCase.PAUSED) {
+                    var failure =
+                            assertThrows(
+                                    ExecutionException.class, () -> reply.get(5, TimeUnit.SECONDS));
+                    var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+                    assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, error.kind());
+                    assertEquals(0, refused.get());
+                    assertEquals(0, initialized.get());
+                    return;
+                }
                 if (refuse) {
                     var failure =
                             assertThrows(

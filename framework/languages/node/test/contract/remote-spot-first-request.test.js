@@ -199,13 +199,21 @@ test('remote Spot requests decode protobuf handler replies with submit and yield
   }
 );
 
-for (const phase of ['initialization', 'handler']) {
+for (const phase of ['initialization', 'handler', 'paused']) {
   test(`the first Instance request returns the ${phase} failure once`, { timeout: 15000 }, async (t) => {
   const hostClock = fixedRidHostClock(t);
   const store = new ZLinkInMemoryProviderLocationStore();
   const mesh = 'first-' + randomUUID();
   const apps = [];
   let handled = 0;
+  let initialized = 0;
+  let reservations = 0;
+  let observer;
+  const write = store.write.bind(store);
+  store.write = (request, ...rest) => {
+    if (request.conditions.some((c) => c.kind === 'missing' && c.key.value.endsWith('\0room-id'))) reservations++;
+    return write(request, ...rest);
+  };
   function refuse() {
     handled++;
     throw new framework.ZLinkFrameworkException(framework.ZLinkFrameworkErrorKind.Unavailable, 'room closed');
@@ -213,6 +221,7 @@ for (const phase of ['initialization', 'handler']) {
 
   class Room {
     async onInitialize() {
+      initialized++;
       if (phase === 'initialization') refuse();
     }
   }
@@ -241,7 +250,9 @@ for (const phase of ['initialization', 'handler']) {
   }
 
   try {
-    await start('target', true);
+    if (phase === 'paused') store.setStoreObserver = (value) => { observer = value; };
+    const target = await start('target', true);
+    const targetObserver = observer;
     const source = await start('source', false);
     const query = source.get(n.ZLINK_LOCATION_RUNTIME_QUERY);
     const targetRid = 'target-' + mesh;
@@ -258,6 +269,20 @@ for (const phase of ['initialization', 'handler']) {
     while (!sourceNode.stateful.raw.isPeerRouteReady(targetRid)) {
       if (Date.now() > peerDeadline) throw new Error('peer route not ready');
       await new Promise((r) => setTimeout(r, 20));
+    }
+    if (phase === 'paused') {
+      const runtime = target.get(n.ZLINK_FRAMEWORK_RUNTIME).locationOwner.currentRuntime;
+      targetObserver.storeReplaced();
+      assert.equal(runtime.ownerAdmissionOpen, false);
+      await assert.rejects(
+        source.get(n.ZLINK_SPOT_OUTBOUND).requestToSpot('room-id', new FirstRequest())
+          .instanceSpot('room').inMesh(mesh).timeout(5000).submit(),
+        { kind: framework.ZLinkFrameworkErrorKind.ShuttingDown }
+      );
+      assert.equal(reservations, 0);
+      assert.equal(initialized, 0);
+      assert.equal(handled, 0);
+      return;
     }
     const request = () => assert.rejects(
       source.get(n.ZLINK_SPOT_OUTBOUND).requestToSpot('room-id', new FirstRequest())

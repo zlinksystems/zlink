@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Host;
@@ -16,6 +17,28 @@ public sealed class InstanceSpotArrivalOrderTests
 {
     private const string SpotId = "ordered";
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
+
+    [Fact]
+    public async Task A_paused_owner_stops_the_remote_first_request_before_reservation()
+    {
+        var shared = new ZLinkInMemoryProviderLocationStore();
+        await using var target = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
+        await using var caller = await StartCallerAsync(shared);
+        using var limit = new CancellationTokenSource(Limit);
+        await caller.WaitForPeerAsync(target, limit.Token);
+        target.Store.ObserveMissingPlacementFor = SpotId;
+        caller.Store.ObserveMissingPlacementFor = SpotId;
+        var runtime = target.Runtime.Services.GetRequiredService<ZLinkLocationRuntime>();
+        runtime.ExecutionRight.StoreReplaced();
+
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await caller.RequestInstanceAsync(SpotId, "initial", Limit)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
+        Assert.Empty(target.State.InitializedGenerations);
+        Assert.Equal(0, target.Store.MissingPlacementCalls);
+        Assert.Equal(0, caller.Store.MissingPlacementCalls);
+    }
 
     [Fact]
     public async Task The_target_rechecks_capacity_after_the_first_request_was_routed()
