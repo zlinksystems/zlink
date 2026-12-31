@@ -166,7 +166,7 @@ final class ZLinkLocationStoreOnlyRelocationTest {
                 try (var client = new Socket(address.getHost(), address.getPort())) {
                     var session = await(connected);
                     var actors = (ZLinkSessionActorsRuntime) session.actors();
-                    var binding = trace.awaitBinding(actors.bind(actor));
+                    var binding = trace.awaitBinding(actors.bind(actor), source, gateway);
 
                     assertRelocated(relocate(source));
 
@@ -561,12 +561,31 @@ final class ZLinkLocationStoreOnlyRelocationTest {
                             }));
         }
 
-        <T> T awaitBinding(CompletionStage<T> bind) throws Exception {
+        <T> T awaitBinding(
+                CompletionStage<T> bind,
+                ZLinkFrameworkRuntime source,
+                ZLinkFrameworkRuntime gateway)
+                throws Exception {
             try {
                 return await(bind);
             } catch (java.util.concurrent.ExecutionException failure) {
                 int code = ZLinkRequestFailureMapping.causeCode(failure);
-                throw new AssertionError("bind failed at " + stage + ", code=" + code, failure);
+                throw new AssertionError(
+                        "bind failed at "
+                                + stage
+                                + ", code="
+                                + code
+                                + ", source="
+                                + source.monitoringLocationRuntimeQuery()
+                                        .getStatus()
+                                        .toCompletableFuture()
+                                        .getNow(null)
+                                + ", gateway="
+                                + gateway.monitoringLocationRuntimeQuery()
+                                        .getStatus()
+                                        .toCompletableFuture()
+                                        .getNow(null),
+                        failure);
             }
         }
     }
