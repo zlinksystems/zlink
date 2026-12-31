@@ -435,7 +435,14 @@ test('unbound native fallback does not attempt a native bound-session send', asy
       },
       remoteTarget: undefined
     }),
-    nativeActorNodeProvider: () => ({}) as never,
+    nativeActorNodeProvider: () => ({
+      async sendActorBoundSession() {
+        return assert.fail('unexpected native bound-session send');
+      },
+      async closeActorBoundSession() {
+        return assert.fail('unexpected native bound-session close');
+      }
+    }),
     localActorProvider: () => true,
     remoteActorPacketTargetProvider: () => undefined,
     actorId: 'actor-unbound',
@@ -486,7 +493,14 @@ test('unbound native fallback disconnect reports session-not-bound without nativ
       },
       remoteTarget: undefined
     }),
-    nativeActorNodeProvider: () => ({}) as never,
+    nativeActorNodeProvider: () => ({
+      async sendActorBoundSession() {
+        return assert.fail('unexpected native bound-session send');
+      },
+      async closeActorBoundSession() {
+        return assert.fail('unexpected native bound-session close');
+      }
+    }),
     localActorProvider: () => true,
     remoteActorPacketTargetProvider: () => undefined,
     actorId: 'actor-unbound',
@@ -503,7 +517,8 @@ test('unbound native fallback disconnect reports session-not-bound without nativ
   assert.equal(routedDisconnects, 1);
 });
 
-test('routed bound-session sends use infrastructure node routing after native binding becomes stale', async () => {
+test('stale native bound-session send reports session-not-bound without falling back to routed transport', async () => {
+  let nativeSubmits = 0;
   let directSubmits = 0;
   let infrastructureSubmits = 0;
   let spotRoute: unknown;
@@ -537,7 +552,15 @@ test('routed bound-session sends use infrastructure node routing after native bi
         spotId: 'gateway'
       }
     }),
-    nativeActorNodeProvider: () => ({}) as never,
+    nativeActorNodeProvider: () => ({
+      async sendActorBoundSession() {
+        nativeSubmits += 1;
+        return { status: ZLinkSubmitStatus.TargetNotFound };
+      },
+      async closeActorBoundSession() {
+        return assert.fail('unexpected native bound-session close');
+      }
+    }),
     localActorProvider: () => true,
     remoteActorPacketTargetProvider: () => undefined,
     actorId: 'actor-a',
@@ -545,9 +568,15 @@ test('routed bound-session sends use infrastructure node routing after native bi
   });
 
   class SessionNotice {}
-  await session.send(new SessionNotice()).submit();
+  await assert.rejects(
+    () => session.send(new SessionNotice()).submit(),
+    (error) =>
+      error instanceof ZLinkFrameworkException &&
+      error.kind === ZLinkFrameworkErrorKind.InvalidOperation
+  );
+  assert.equal(nativeSubmits, 1);
   assert.equal(directSubmits, 0);
-  assert.equal(infrastructureSubmits, 1);
+  assert.equal(infrastructureSubmits, 0);
   assert.equal(spotRoute, undefined);
 });
 
