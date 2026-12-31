@@ -803,6 +803,46 @@ final class ZLinkTargetCreationSettlementTest {
     }
 
     @Test
+    void renewalRetriesMissingOnlyForTheCurrentLeaseGeneration() throws Exception {
+        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        try (var host = new FixtureHost("lease-watch", null, backing)) {
+            var current = host.locations.currentOwnerToken();
+            var other =
+                    new ZLinkLocationOwnerToken(current.ownerId(), current.leaseGeneration() + 1);
+            var key = ZLinkAuthorityKeyCodec.spot("late-room");
+            var tracker = host.locations.unconfirmedReservationTracker();
+            var pending = tracker.track(key, "unconfirmed-room", other);
+            pending.writeSubmitted().unanswered();
+            pending.finishProcessing();
+            var liveKey = ZLinkAuthorityKeyCodec.spot("live-room");
+            var live = tracker.track(liveKey, "unconfirmed-live", current);
+            live.writeSubmitted().unanswered();
+            live.finishProcessing();
+            var reads = new AtomicInteger();
+            var liveReads = new AtomicInteger();
+            host.calls =
+                    (method, args, call) -> {
+                        if (method.equals("read") && key.equals(args[0])) reads.incrementAndGet();
+                        if (method.equals("read") && liveKey.equals(args[0]))
+                            liveReads.incrementAndGet();
+                        return call.get();
+                    };
+            assertTrue(
+                    host.locations
+                            .renewOwnerLeaseOnce()
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS));
+            assertTrue(
+                    host.locations
+                            .renewOwnerLeaseOnce()
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS));
+            assertEquals(1, reads.get());
+            assertEquals(2, liveReads.get());
+        }
+    }
+
+    @Test
     void aReservationBeingRemovedIsNotContinued() throws Exception {
         var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
         var readStarted = new CompletableFuture<Void>();
