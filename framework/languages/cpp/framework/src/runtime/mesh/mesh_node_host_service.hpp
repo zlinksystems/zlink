@@ -92,6 +92,9 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
     void visit_relocation_nodes (
       const std::function<void (const std::shared_ptr<detail::mesh_node_runtime_t> &)> &visitor)
       const override;
+    task_t<bool> activate_mesh_descriptors (location_write_intent_t intent,
+                                            std::stop_token cancellation,
+                                            std::chrono::steady_clock::time_point deadline);
     task_t<bool> republish_after_store_recovery (location_write_intent_t intent,
                                                  std::stop_token cancellation,
                                                  std::chrono::steady_clock::time_point deadline);

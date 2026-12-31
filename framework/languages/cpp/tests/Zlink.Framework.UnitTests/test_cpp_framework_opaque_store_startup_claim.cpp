@@ -58,12 +58,29 @@ class reclaim_count_store_t final : public location_store_t
     }
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
-        for (const auto &mutation : request.mutations)
-            if (const auto *put = std::get_if<store_put_t> (&mutation);
-                put && put->key.value.starts_with ("mesh-node"))
-                mesh_claims.fetch_add (1);
-        return inner.write (std::move (request));
+        unsigned claims = 0;
+        for (const auto &mutation : request.mutations) {
+            const auto *put = std::get_if<store_put_t> (&mutation);
+            if (!put || !put->key.value.starts_with ("mesh-node"))
+                continue;
+            const auto previous = co_await inner.read (put->key);
+            const auto *found = std::get_if<store_found_t> (&previous);
+            if (!found || mesh_owner (found->value.bytes) != mesh_owner (put->bytes))
+                ++claims;
+        }
+        auto result = co_await inner.write (std::move (request));
+        if (std::holds_alternative<store_write_applied_t> (result))
+            mesh_claims.fetch_add (claims);
+        co_return result;
     }
+
+    static std::string mesh_owner (const std::vector<std::byte> &record)
+    {
+        return nlohmann::json::parse (record.begin (), record.end ())
+          .at ("ownerId")
+          .get<std::string> ();
+    }
+
     in_memory_location_store_t inner;
     std::atomic<unsigned> mesh_claims{0};
 };
