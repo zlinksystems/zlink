@@ -228,18 +228,28 @@ for (const phase of ['initialization', 'handler', 'paused', 'during-read']) {
           ZLinkLocationStoreRepository
         } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
         const repository = ZLinkLocationStoreRepository.prototype;
-        const { ZLinkExecutionRight } = require('../../packages/framework/dist/runtime/locations/execution-right');
+        const {
+          ZLinkExecutionRight
+        } = require('../../packages/framework/dist/runtime/locations/execution-right');
         const publish = ZLinkExecutionRight.prototype.descriptorPublished;
         t.mock.method(ZLinkExecutionRight.prototype, 'descriptorPublished', function (token) {
           targetRight ??= this;
           return publish.call(this, token);
         });
-        const { encodeAuthorityKey } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
+        const {
+          encodeAuthorityKey
+        } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
         const roomKey = encodeAuthorityKey('instance_spot', 'room-id');
         const read = repository.readAuthority;
         t.mock.method(repository, 'readAuthority', async function (key, ...rest) {
           const result = await read.call(this, key, ...rest);
-          if (this === targetStore && key.value === roomKey.value && ++reads === 1 && phase === 'during-read') pause();
+          if (
+            this === targetStore &&
+            key.value === roomKey.value &&
+            ++reads === 1 &&
+            phase === 'during-read'
+          )
+            pause();
           return result;
         });
         const reserve = repository.reserve;
@@ -333,7 +343,8 @@ for (const phase of ['initialization', 'handler', 'paused', 'during-read']) {
           telemetry.reset();
           const runtime = target.get(n.ZLINK_FRAMEWORK_RUNTIME).locationOwner.currentRuntime;
           const beforeRequest = factories;
-          targetStore = target.get(n.ZLINK_FRAMEWORK_RUNTIME).locationOwner.currentStores.locationStore;
+          targetStore = target.get(n.ZLINK_FRAMEWORK_RUNTIME).locationOwner.currentStores
+            .locationStore;
           const token = runtime.currentOwnerToken;
           pause = () => {
             const now = new Date();
@@ -362,9 +373,10 @@ for (const phase of ['initialization', 'handler', 'paused', 'during-read']) {
             .instanceSpot('room')
             .inMesh(mesh)
             .submit();
-          const drops = () => telemetry.records.filter(
-            (record) => record.spotId === 'room-id' && record.phase === 'dropped'
-          );
+          const drops = () =>
+            telemetry.records.filter(
+              (record) => record.spotId === 'room-id' && record.phase === 'dropped'
+            );
           while (drops().length === 0) {
             if (Date.now() > peerDeadline) throw new Error('no activation drop observed');
             await new Promise((resolve) => setImmediate(resolve));

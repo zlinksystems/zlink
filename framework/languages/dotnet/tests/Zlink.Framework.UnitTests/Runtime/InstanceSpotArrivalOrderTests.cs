@@ -21,7 +21,9 @@ public sealed class InstanceSpotArrivalOrderTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_paused_owner_stops_the_remote_first_request_before_reservation(bool duringRead)
+    public async Task A_paused_owner_stops_the_remote_first_request_before_reservation(
+        bool duringRead
+    )
     {
         var shared = new ZLinkInMemoryProviderLocationStore();
         await using var target = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));

@@ -1449,14 +1449,16 @@ TEST_F (LocationOutageDuringCreation, PausedOwnerDropsOneRemoteSendWithoutReadin
     const auto refused = ask_quest (caller ());
     ASSERT_FALSE (refused);
     EXPECT_EQ (fw::framework_error_kind_t::shutting_down, refused.error_kind ());
-    ASSERT_TRUE (caller ().get_required<fw::route_client_t> ()
+    ASSERT_TRUE (caller ()
+                   .get_required<fw::route_client_t> ()
                    .send_to_spot (fw::spot_id_t (created_quest), probe_t{})
                    .instance_spot (quest_type)
                    .in_mesh (creation_mesh)
                    .async ()
                    .result ());
     std::unique_lock lock (drops->mutex);
-    ASSERT_TRUE (drops->changed.wait_for (lock, wait_budget, [&] { return !drops->events.empty (); }));
+    ASSERT_TRUE (
+      drops->changed.wait_for (lock, wait_budget, [&] { return !drops->events.empty (); }));
     ASSERT_EQ (1u, drops->events.size ());
     const auto error = fw::detail::framework_error (drops->events.front ().exception);
     ASSERT_TRUE (error);

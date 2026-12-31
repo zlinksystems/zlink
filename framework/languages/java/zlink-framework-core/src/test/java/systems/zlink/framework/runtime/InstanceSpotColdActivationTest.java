@@ -746,7 +746,8 @@ final class InstanceSpotColdActivationTest {
             if (scenario == RemoteCase.PAUSED)
                 ZLinkLocationRuntimeTestAccess.pauseBeforePublication(locations);
             if (scenario == RemoteCase.PAUSED_DURING_READ)
-                duringRead.set(() -> ZLinkLocationRuntimeTestAccess.pauseBeforePublication(locations));
+                duringRead.set(
+                        () -> ZLinkLocationRuntimeTestAccess.pauseBeforePublication(locations));
             var applicationJobQueue = sourceOptions.registration().applicationJobQueue();
             try {
                 var reply =
@@ -769,7 +770,8 @@ final class InstanceSpotColdActivationTest {
                                 .submit()
                                 .toCompletableFuture()
                                 .get(5, TimeUnit.SECONDS);
-                        assertTrue(flow.dropped.get(5, TimeUnit.SECONDS).contains("reason=shutdown"));
+                        assertTrue(
+                                flow.dropped.get(5, TimeUnit.SECONDS).contains("reason=shutdown"));
                         assertEquals(1, flow.count.get());
                     }
                     assertEquals(scenario == RemoteCase.PAUSED ? 0 : 1, reads.get());
