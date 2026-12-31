@@ -1507,7 +1507,8 @@ public sealed partial class HostRelocationSealStageTests
                                     ZLinkStreamProtocolDefaults.EncodeHeader(pushHeader).Span,
                                     push.Payload.Span
                                 ),
-                                token
+                                token,
+                                default
                             );
                             await received.Task.WaitAsync(token);
                             reopen.SetResult();

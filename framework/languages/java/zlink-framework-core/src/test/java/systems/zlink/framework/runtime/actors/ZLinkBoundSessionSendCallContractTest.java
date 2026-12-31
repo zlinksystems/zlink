@@ -192,13 +192,15 @@ final class ZLinkBoundSessionSendCallContractTest {
         var destroyed = destroyToItsEnd(actors, ref).toCompletableFuture();
         if (hasCurrentBinding) {
             closeStarted.get(5, TimeUnit.SECONDS);
-            assertFalse(destroyed.isDone(), "destroy must await the current binding's close");
-            assertFalse(destroyStarted.isDone(), "native destroy must wait for binding close");
             assertEquals(1, closeRequests.get());
         } else {
-            destroyed.get(5, TimeUnit.SECONDS);
             assertEquals(0, closeRequests.get());
         }
+        // §5: destroy enqueues one-way BoundSessionUnbound (command 57) without waiting
+        // for prior blocked pushes or unbound delivery completion.
+        destroyed.get(5, TimeUnit.SECONDS);
+        assertTrue(destroyStarted.isDone());
+        assertTrue(actors.localActor(ref.actorId()).isEmpty());
         if (retiresDuringClose) {
             actors.applyRemoteSessionBinding(
                             node,
@@ -221,11 +223,6 @@ final class ZLinkBoundSessionSendCallContractTest {
                                 Map.of());
         if (failure != null) closeTerminal.completeExceptionally(failure);
         else closeTerminal.complete(null);
-        // §5: destroy ends the binding via one-way BoundSessionUnbound (command 57);
-        // unbound delivery failure does not block or fail Actor destruction.
-        destroyed.join();
-        assertTrue(destroyStarted.isDone());
-        assertTrue(actors.localActor(ref.actorId()).isEmpty());
     }
 
     @Test

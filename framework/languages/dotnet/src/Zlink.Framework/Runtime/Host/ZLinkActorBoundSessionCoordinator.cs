@@ -1608,7 +1608,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         await close!.ConfigureAwait(false);
     }
 
-    public ValueTask SendUnboundAsync(
+    public async ValueTask SendUnboundAsync(
         string actorId,
         ZLinkActorBoundSession session,
         CancellationToken cancellationToken
@@ -1616,24 +1616,26 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     {
         var node = _getNodeForMesh(session.MeshName.Value);
         if (node is not IZLinkBackendBoundSessionClose close)
-            return ValueTask.CompletedTask;
+            return;
         var owner = session.SessionNodeRid ?? node.RoutingId;
-        return close.SendBoundSessionUnboundAsync(
-            new Pb.BoundSessionUnbound
-            {
-                ActorId = actorId,
-                ActorObjectGeneration = session.ObjectGeneration,
-                Session = ZLinkServiceWireCodec.ToWireRetiredSessionFence(
-                    owner,
-                    session.SessionOwnerNodeGeneration,
-                    session.SessionOwnerId,
-                    session.SessionOwnerLeaseGeneration,
-                    session.SessionRid,
-                    session.BindingGeneration
-                ),
-            },
-            cancellationToken
-        );
+        await close
+            .SendBoundSessionUnboundAsync(
+                new Pb.BoundSessionUnbound
+                {
+                    ActorId = actorId,
+                    ActorObjectGeneration = session.ObjectGeneration,
+                    Session = ZLinkServiceWireCodec.ToWireRetiredSessionFence(
+                        owner,
+                        session.SessionOwnerNodeGeneration,
+                        session.SessionOwnerId,
+                        session.SessionOwnerLeaseGeneration,
+                        session.SessionRid,
+                        session.BindingGeneration
+                    ),
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     internal async ValueTask UnbindSessionBindingAsync(

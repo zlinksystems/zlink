@@ -167,7 +167,8 @@ result_t<void> enqueue_bound_session_send (
         if (state->bound_session_sends_stopped)
             return result_t<void>::failure (framework_error_kind_t::shutting_down,
                                             "bound Session egress is stopping");
-        if (state->ended_bound_session_queues.contains (queue_key))
+        if (const auto existing = state->pending_bound_session_sends.find (queue_key);
+            existing != state->pending_bound_session_sends.end () && existing->second.ended)
             return detail::boundary_failure<void> (detail::boundary_error_t::disconnected,
                                                    "bound Session already ended");
         if (stream_binding_token || expected_sink || expected_route) {

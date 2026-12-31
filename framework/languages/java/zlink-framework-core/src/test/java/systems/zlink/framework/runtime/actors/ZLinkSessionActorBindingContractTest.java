@@ -356,11 +356,19 @@ final class ZLinkSessionActorBindingContractTest {
         var runtime = runtime(stream);
         runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
         long oldBindingGeneration = runtime.boundBindingGeneration("actor-1").orElseThrow();
+        var unbound =
+                new ZLinkServiceM6BWireCodec.BoundSessionUnbound(
+                        "actor-1",
+                        7,
+                        new ZLinkServiceM6BWireCodec.RetiredSessionRouteFence(
+                                RoutingId.from("session-owner"),
+                                3,
+                                "session-owner",
+                                3,
+                                SESSION,
+                                oldBindingGeneration));
 
-        runtime.unbindActorForDestroy(
-                        new ZLinkBackendActorRef(NODE_A, "actor-1", 7), oldBindingGeneration)
-                .toCompletableFuture()
-                .join();
+        runtime.unbindCurrentBinding(unbound, () -> true).toCompletableFuture().join();
 
         assertTrue(runtime.find("actor-1").isEmpty());
         assertEquals(
@@ -380,33 +388,9 @@ final class ZLinkSessionActorBindingContractTest {
         assertEquals(stream.controlSlot(0), stream.controlSlot(2));
         assertNotEquals(stream.controlSlot(0), stream.controlSlot(3));
         assertEquals(8, runtime.find("actor-1").orElseThrow().ref().objectGeneration());
-        runtime.unbindActorForDestroy(
-                        new ZLinkBackendActorRef(NODE_A, "actor-1", 7), oldBindingGeneration)
-                .toCompletableFuture()
-                .join();
+        runtime.unbindCurrentBinding(unbound, () -> true).toCompletableFuture().join();
         assertEquals(8, runtime.find("actor-1").orElseThrow().ref().objectGeneration());
         assertEquals(5, stream.controlNames().size());
-        runtime.notifyDisconnectedAll().toCompletableFuture().join();
-    }
-
-    @Test
-    void destroyAfterNativeBindingWasAlreadyRemovedCompletesWithoutAnotherUnbind() {
-        var stream = new FakeStream();
-        var runtime = runtime(stream);
-        var actor = new ActorRef("actor-1", 7, MESH, NODE_A);
-        runtime.bind(actor).toCompletableFuture().join();
-        long bindingGeneration = runtime.boundBindingGeneration(actor.actorId()).orElseThrow();
-        stream.nativeBindingGeneration = 0;
-
-        assertTrue(
-                runtime.unbindActorForDestroy(
-                                new ZLinkBackendActorRef(NODE_A, actor.actorId(), 7),
-                                bindingGeneration)
-                        .toCompletableFuture()
-                        .join());
-
-        assertTrue(runtime.find(actor.actorId()).isEmpty());
-        assertTrue(stream.unbinds.isEmpty());
         runtime.notifyDisconnectedAll().toCompletableFuture().join();
     }
 
@@ -418,12 +402,19 @@ final class ZLinkSessionActorBindingContractTest {
         runtime.bind(actor).toCompletableFuture().join();
         long bindingGeneration = runtime.boundBindingGeneration(actor.actorId()).orElseThrow();
         stream.holdUnboundControl = true;
+        var unbound =
+                new ZLinkServiceM6BWireCodec.BoundSessionUnbound(
+                        actor.actorId(),
+                        7,
+                        new ZLinkServiceM6BWireCodec.RetiredSessionRouteFence(
+                                RoutingId.from("session-owner"),
+                                3,
+                                "session-owner",
+                                3,
+                                SESSION,
+                                bindingGeneration));
 
-        var destroy =
-                runtime.unbindActorForDestroy(
-                                new ZLinkBackendActorRef(NODE_A, actor.actorId(), 7),
-                                bindingGeneration)
-                        .toCompletableFuture();
+        var destroy = runtime.unbindCurrentBinding(unbound, () -> true).toCompletableFuture();
         try {
             stream.unboundControlSubmitted.get(5, TimeUnit.SECONDS);
             destroy.get(5, TimeUnit.SECONDS);
@@ -437,50 +428,6 @@ final class ZLinkSessionActorBindingContractTest {
         assertEquals(
                 1, stream.controlNames().stream().filter("$zlink.actor.unbound"::equals).count());
         runtime.notifyDisconnectedAll().toCompletableFuture().join();
-    }
-
-    @Test
-    void destroyDoesNotUnbindANewerNativeGeneration() {
-        var stream = new FakeStream();
-        var runtime = runtime(stream);
-        var actor = new ActorRef("actor-1", 7, MESH, NODE_A);
-        runtime.bind(actor).toCompletableFuture().join();
-        long bindingGeneration = runtime.boundBindingGeneration(actor.actorId()).orElseThrow();
-        stream.replaceNativeBindingBeforeUnbindSubmit = true;
-
-        assertTrue(
-                runtime.unbindActorForDestroy(
-                                new ZLinkBackendActorRef(NODE_A, actor.actorId(), 7),
-                                bindingGeneration)
-                        .toCompletableFuture()
-                        .join());
-
-        assertEquals(bindingGeneration + 1, stream.nativeBindingGeneration);
-        assertTrue(stream.unbinds.isEmpty());
-        runtime.notifyDisconnectedAll().toCompletableFuture().join();
-    }
-
-    @Test
-    void destroyBeforeSessionBindingRegistrationLeavesPendingBindUninstalled() throws Exception {
-        var stream = new FakeStream();
-        var acknowledgement = new CompletableFuture<Void>();
-        stream.bindingAcknowledgement = acknowledgement;
-        var runtime = runtime(stream);
-        var actor = new ActorRef("actor-1", 7, MESH, NODE_A);
-        var binding = runtime.bind(actor).toCompletableFuture();
-        stream.bindSubmitted.get(5, TimeUnit.SECONDS);
-
-        assertFalse(
-                runtime.unbindActorForDestroy(
-                                new ZLinkBackendActorRef(NODE_A, actor.actorId(), 7),
-                                BINDING_GENERATION)
-                        .toCompletableFuture()
-                        .get(5, TimeUnit.SECONDS));
-        acknowledgement.completeExceptionally(new IllegalStateException("Actor was destroyed"));
-
-        assertThrows(CompletionException.class, binding::join);
-        assertTrue(runtime.bound().isEmpty());
-        assertTrue(runtime.find(actor.actorId()).isEmpty());
     }
 
     @Test
@@ -2803,7 +2750,6 @@ final class ZLinkSessionActorBindingContractTest {
         private CompletableFuture<Void> boundAdmission;
         private final CompletableFuture<Void> admissionStarted = new CompletableFuture<>();
         private boolean deferUnbind;
-        private boolean replaceNativeBindingBeforeUnbindSubmit;
         private List<Integer> lastUnreliablePush;
         private SubmitResult relayFailure;
         private CompletableFuture<List<Message>> pendingBoundRequest;
@@ -3081,29 +3027,6 @@ final class ZLinkSessionActorBindingContractTest {
                     return CompletableFuture.failedFuture(unbindFailure);
                 }
                 return CompletableFuture.completedFuture(null);
-            };
-        }
-
-        @Override
-        public ZLinkBackendActorUnbindOperation unbindActor(
-                RoutingId sessionRid, String actorId, long expectedBindingGeneration) {
-            var guarded =
-                    ZLinkBackendStreamSocket.super.unbindActor(
-                            sessionRid, actorId, expectedBindingGeneration);
-            if (!replaceNativeBindingBeforeUnbindSubmit) return guarded;
-            return new ZLinkBackendActorUnbindOperation() {
-                @Override
-                public CompletionStage<Void> submit(Duration timeout) {
-                    return submit(timeout, null);
-                }
-
-                @Override
-                public CompletionStage<Void> submit(
-                        Duration timeout, CompletableFuture<Void> requestAdmission) {
-                    replaceNativeBindingBeforeUnbindSubmit = false;
-                    nativeBindingGeneration = expectedBindingGeneration + 1;
-                    return guarded.submit(timeout, requestAdmission);
-                }
             };
         }
 

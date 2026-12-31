@@ -100,7 +100,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         Pb.BoundSessionSend record,
         byte[] frame,
         CancellationToken cancellationToken,
-        RoutingId sessionRid = default
+        RoutingId sessionRid
     ) => _node.SendBoundSession(sessionNodeRid, record, frame, cancellationToken, sessionRid);
 
     public ValueTask SendBoundSessionAsync(
@@ -108,7 +108,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         Pb.BoundSessionSend record,
         byte[] frame,
         CancellationToken cancellationToken,
-        RoutingId sessionRid = default
+        RoutingId sessionRid
     ) =>
         _node.SendBoundSessionDirectAsync(
             sessionNodeRid,

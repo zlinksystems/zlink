@@ -729,9 +729,6 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             // Spot·Actor service 등록을 마친 catalog로 STREAM 시작 전에 생성 절차를 준비한다.
             prepareConstruction(runtimeHandlers);
             this.streams = streamSubsystem.streams();
-            if (actors != null && this.streams != null) {
-                actors.setLocalSessionBindingDestroyer(this.streams::unbindActorForDestroy);
-            }
             if (this.streams != null) {
                 this.streams.attachAdmissionQueue(channelCalls, this.locationRuntime);
 

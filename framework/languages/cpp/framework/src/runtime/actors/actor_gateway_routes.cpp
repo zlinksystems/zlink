@@ -43,6 +43,20 @@ bool same_bound_session_binding_identity (const actor_bound_session_route_t &lef
     return left.is_same_session_binding (right) && left.binding_token == right.binding_token;
 }
 
+void clear_binding_context_entry (const std::weak_ptr<session_actor_binding_context_t> &context,
+                                  const std::string &actor_id,
+                                  std::uint64_t binding_token)
+{
+    if (const auto ctx = context.lock ()) {
+        if (const auto tok = ctx->actor_tokens.find (actor_id);
+            tok != ctx->actor_tokens.end () && tok->second == binding_token) {
+            ctx->actor_tokens.erase (tok);
+            ctx->ready_actors.erase (actor_id);
+            ctx->actor_streams.erase (actor_id);
+        }
+    }
+}
+
 bool same_physical_bound_session (const actor_bound_session_route_t &left,
                                   const actor_bound_session_route_t &right)
 {
@@ -606,40 +620,35 @@ result_t<void> actor_gateway_runtime_t::destroy_actor_on_lane (
                 (void) co_await runtime::await_result (unbinder (ref, route));
                 co_return result_t<void>::success ();
             };
-            _state->pending_bound_session_sends[queue_key].entries.push_back (
+            auto &queue = _state->pending_bound_session_sends[queue_key];
+            queue.entries.push_back (
               std::make_shared<actor_gateway_state_t::pending_bound_session_send_t> (
                 std::move (pending)));
-            _state->ended_bound_session_queues.insert (queue_key);
+            queue.ended = true;
             drain_queue = queue_key;
             queued_unbound = true;
         } else if (!found->second.bound_session_route && found->second.bound_stream
                    && found->second.actor_slot != 0) {
             auto stream = *found->second.bound_stream;
             const auto actor_slot = found->second.actor_slot;
+            clear_binding_context_entry (found->second.binding_context, found->first,
+                                         found->second.binding_token);
             actor_gateway_state_t::pending_bound_session_send_t pending;
             pending.preserve_on_binding_change = true;
             pending.dispatch =
               [stream = std::move (stream), actor_slot] (
                 std::shared_ptr<actor_gateway_state_t>) mutable -> task_t<result_t<void>> {
                 if (!stream._state->closed.stop_requested ()) {
-                    const auto payload =
-                      stream_runtime_t::encode_actor_unbound_payload (actor_slot);
-                    stream_header_t header (stream_message_kind_t::control, stream_codec_t::raw,
-                                            stream_header_flags_t::none, std::nullopt,
-                                            "$zlink.actor.unbound", {});
                     (void) co_await runtime::await_result (
-                      stream
-                        .write_packet_with_header (
-                          std::move (header),
-                          zlink::message_t::from (std::string (payload.begin (), payload.end ())))
-                        .async ());
+                      submit_actor_unbound_packet (stream, actor_slot));
                 }
                 co_return result_t<void>::success ();
             };
-            _state->pending_bound_session_sends[queue_key].entries.push_back (
+            auto &queue = _state->pending_bound_session_sends[queue_key];
+            queue.entries.push_back (
               std::make_shared<actor_gateway_state_t::pending_bound_session_send_t> (
                 std::move (pending)));
-            _state->ended_bound_session_queues.insert (queue_key);
+            queue.ended = true;
             drain_queue = queue_key;
             queued_unbound = true;
         }
@@ -671,6 +680,18 @@ prepared_session_stream_t actor_gateway_runtime_t::prepare_session_stream_on_lan
     return prepared;
 }
 
+task_t<void> actor_gateway_runtime_t::submit_actor_unbound_packet (stream_t stream,
+                                                                   std::uint16_t actor_slot)
+{
+    const auto payload = stream_runtime_t::encode_actor_unbound_payload (actor_slot);
+    stream_header_t header (stream_message_kind_t::control, stream_codec_t::raw,
+                            stream_header_flags_t::none, std::nullopt, "$zlink.actor.unbound", {});
+    return stream
+      .write_packet_with_header (
+        std::move (header), zlink::message_t::from (std::string (payload.begin (), payload.end ())))
+      .async ();
+}
+
 actor_session_binding_snapshot_t actor_gateway_runtime_t::bind_session_stream_owned (
   const std::shared_ptr<actor_gateway_state_t> &state,
   const std::string &actor_id,
@@ -681,7 +702,8 @@ actor_session_binding_snapshot_t actor_gateway_runtime_t::bind_session_stream_ow
   const std::optional<actor_ref_t> &actor_ref,
   std::uint16_t actor_slot,
   const std::function<void ()> &publish,
-  actor_gateway_state_t::bound_session_send_queues_t *cancelled)
+  actor_gateway_state_t::bound_session_send_queues_t *cancelled,
+  std::weak_ptr<session_actor_binding_context_t> binding_context)
 {
     assert (state->lane.is_on_lane ());
     actor_session_binding_snapshot_t previous;
@@ -738,6 +760,7 @@ actor_session_binding_snapshot_t actor_gateway_runtime_t::bind_session_stream_ow
     found->second.next_session_relay_sequence = 1;
     found->second.actor_slot = actor_slot;
     found->second.bound_stream = stream;
+    found->second.binding_context = std::move (binding_context);
     state->bound_session_sinks[actor_id] = std::make_shared<detail::bound_session_sink_t> (
       [stream = std::move (stream),
        actor_slot] (std::string packet_name, stream_codec_t payload_codec,
@@ -1364,8 +1387,6 @@ void actor_gateway_runtime_t::stop_bound_session_sends ()
 {
     const auto cancelled = _state->sync ([&] {
         _state->bound_session_sends_stopped = true;
-        _state->ended_bound_session_queues.clear ();
-        _state->session_owner_unbound_targets.clear ();
         return std::exchange (_state->pending_bound_session_sends, {});
     });
     actor_gateway_state_t::finish_bound_session_sends (cancelled,
@@ -1391,29 +1412,20 @@ void actor_gateway_runtime_t::unbind_session_stream (std::string actor_id,
             }
             stream = found->second.bound_stream;
             actor_slot = found->second.actor_slot;
-            _state->session_owner_unbound_targets.erase (std::make_tuple (
-              actor_id, found->second.ref.object_generation (), found->second.binding_token));
             found->second.bound_session_stream_sink = false;
             found->second.bound_session_route.reset ();
             found->second.binding_session_id.clear ();
             found->second.binding_token = 0;
             found->second.actor_slot = 0;
             found->second.bound_stream.reset ();
+            found->second.binding_context.reset ();
             found->second.bound = false;
             found->second.disconnected = actor_disconnect_terminal (found->second.disconnected);
         }
         _state->bound_session_sinks.erase (actor_id);
         _state->take_bound_session_sends_on_lane (actor_id, cancelled);
         if (stream && actor_slot != 0 && !stream->_state->closed.stop_requested ()) {
-            const auto payload = stream_runtime_t::encode_actor_unbound_payload (actor_slot);
-            stream_header_t header (stream_message_kind_t::control, stream_codec_t::raw,
-                                    stream_header_flags_t::none, std::nullopt,
-                                    "$zlink.actor.unbound", {});
-            submitted.emplace (stream
-                                 ->write_packet_with_header (std::move (header),
-                                                             zlink::message_t::from (std::string (
-                                                               payload.begin (), payload.end ())))
-                                 .async ());
+            submitted.emplace (submit_actor_unbound_packet (*stream, actor_slot));
         }
     });
     actor_gateway_state_t::finish_bound_session_sends (cancelled, reason);
@@ -1543,51 +1555,28 @@ task_t<void> actor_gateway_runtime_t::submit_session_owner_unbound (
     std::optional<stream_t> stream;
     std::uint16_t actor_slot = 0;
     _state->sync ([&] {
-        const auto target_key = std::make_tuple (binding.actor.key, binding.actor.object_generation,
-                                                 binding.binding_generation);
-        if (const auto target = _state->session_owner_unbound_targets.find (target_key);
-            target != _state->session_owner_unbound_targets.end ()) {
-            stream = target->second.stream;
-            actor_slot = target->second.actor_slot;
-            if (const auto ctx = target->second.binding_context.lock ()) {
-                if (const auto tok = ctx->actor_tokens.find (binding.actor.key);
-                    tok != ctx->actor_tokens.end () && tok->second == binding.binding_generation) {
-                    ctx->actor_tokens.erase (tok);
-                    ctx->ready_actors.erase (binding.actor.key);
-                    ctx->actor_streams.erase (binding.actor.key);
-                }
-            }
-            _state->session_owner_unbound_targets.erase (target);
-        }
         const auto actor = _state->actors_by_id.find (binding.actor.key);
         if (actor != _state->actors_by_id.end () && actor->second.bound_session_stream_sink
             && actor->second.binding_token == binding.binding_generation
             && actor->second.ref.object_generation () == binding.actor.object_generation) {
-            if (!stream)
-                stream = actor->second.bound_stream;
-            if (actor_slot == 0)
-                actor_slot = actor->second.actor_slot;
+            stream = actor->second.bound_stream;
+            actor_slot = actor->second.actor_slot;
+            clear_binding_context_entry (actor->second.binding_context, binding.actor.key,
+                                         binding.binding_generation);
             actor->second.bound_session_stream_sink = false;
             actor->second.bound_session_route.reset ();
             actor->second.binding_session_id.clear ();
             actor->second.binding_token = 0;
             actor->second.actor_slot = 0;
             actor->second.bound_stream.reset ();
+            actor->second.binding_context.reset ();
             actor->second.bound = false;
             actor->second.disconnected = actor_disconnect_terminal (actor->second.disconnected);
             _state->bound_session_sinks.erase (binding.actor.key);
         }
     });
-    if (stream && actor_slot != 0 && !stream->_state->closed.stop_requested ()) {
-        const auto payload = stream_runtime_t::encode_actor_unbound_payload (actor_slot);
-        stream_header_t header (stream_message_kind_t::control, stream_codec_t::raw,
-                                stream_header_flags_t::none, std::nullopt, "$zlink.actor.unbound",
-                                {});
-        co_await stream
-          ->write_packet_with_header (std::move (header), zlink::message_t::from (std::string (
-                                                            payload.begin (), payload.end ())))
-          .async ();
-    }
+    if (stream && actor_slot != 0 && !stream->_state->closed.stop_requested ())
+        co_await submit_actor_unbound_packet (*stream, actor_slot);
 }
 
 std::shared_ptr<bound_session_replacement_handler_t>

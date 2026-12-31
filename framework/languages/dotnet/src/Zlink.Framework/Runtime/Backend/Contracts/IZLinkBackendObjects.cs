@@ -388,13 +388,13 @@ internal interface IZLinkBackendBoundSessionSend
         Pb.BoundSessionSend record,
         byte[] frame,
         CancellationToken cancellationToken,
-        RoutingId sessionRid = default
+        RoutingId sessionRid
     );
     ValueTask SendBoundSessionAsync(
         RoutingId sessionNodeRid,
         Pb.BoundSessionSend record,
         byte[] frame,
         CancellationToken cancellationToken,
-        RoutingId sessionRid = default
+        RoutingId sessionRid
     );
 }

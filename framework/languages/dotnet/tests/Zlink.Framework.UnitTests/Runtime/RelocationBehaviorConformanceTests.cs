@@ -5932,7 +5932,7 @@ internal sealed class CanonicalRelocationTransportProbe
         Pb.BoundSessionSend record,
         byte[] frame,
         CancellationToken cancellationToken,
-        RoutingId sessionRid = default
+        RoutingId sessionRid
     )
     {
         await transport

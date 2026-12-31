@@ -409,6 +409,11 @@ class stream_session_registry_t
                                                    std::uint64_t binding_generation,
                                                    std::function<void ()> on_ready,
                                                    bool create_ready_task);
+    bool try_unbind_current_unlocked (const std::string &session_rid,
+                                      const protocol::bound_session_unbound_t &request,
+                                      std::optional<stream_binding_t> &removed,
+                                      std::shared_ptr<stream_ingress_drain_t> &retired_drain,
+                                      std::vector<stream_held_relay_t> &discarded);
     void notify_changed () noexcept;
 
     authority_resolver_t _resolver;

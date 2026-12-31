@@ -310,27 +310,15 @@ internal sealed partial class ZLinkActorSessionManager
                 if (state.TryGetBoundSession(out var session))
                 {
                     runtime.RemoveActorSessionBinding(state.ActorId, session.BindingToken);
-                    try
-                    {
-                        var unboundSend = runtime.SendActorBoundSessionUnboundAsync(
+                    ZLinkUnawaitedSubmit.Observe(
+                        runtime.SendActorBoundSessionUnboundAsync(
                             state.ActorId,
                             session,
                             CancellationToken.None
-                        );
-                        if (!unboundSend.IsCompleted)
-                            _ = unboundSend
-                                .AsTask()
-                                .ContinueWith(
-                                    static _ => { },
-                                    CancellationToken.None,
-                                    TaskContinuationOptions.ExecuteSynchronously,
-                                    TaskScheduler.Default
-                                );
-                    }
-                    catch (Exception)
-                    {
-                        // §5: unbound delivery failure must not prevent Actor destroy teardown.
-                    }
+                        ),
+                        "actor bound session unbound",
+                        runtime.ErrorSink
+                    );
                 }
 
                 if (LocationLifecycle is { } lifecycle)

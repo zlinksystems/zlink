@@ -196,6 +196,7 @@ struct actor_record_t
     std::uint64_t next_session_relay_sequence = 1;
     std::uint16_t actor_slot = 0;
     std::optional<stream_t> bound_stream;
+    std::weak_ptr<session_actor_binding_context_t> binding_context;
 };
 
 struct actor_session_binding_snapshot_t
@@ -353,14 +354,6 @@ class actor_gateway_state_t
     using bound_session_unbinder_t =
       std::function<task_t<bool> (actor_ref_t, actor_bound_session_route_t)>;
 
-    struct session_owner_unbound_target_t
-    {
-        stream_t stream;
-        std::uint16_t actor_slot = 0;
-        std::weak_ptr<session_actor_binding_context_t> binding_context;
-        std::string session_id;
-    };
-
     struct pending_session_relay_t
     {
         std::function<task_t<void> ()> dispatch;
@@ -408,6 +401,7 @@ class actor_gateway_state_t
         std::deque<std::shared_ptr<pending_bound_session_send_t>> entries;
         std::uint64_t suspended_by = 0;
         const void *drainer = nullptr;
+        bool ended = false;
     };
 
     using bound_session_send_queues_t =
@@ -438,15 +432,12 @@ class actor_gateway_state_t
     mutable runtime::state_lane_t lane;
     std::map<std::string, actor_record_t> actors_by_id;
     std::map<std::string, std::shared_ptr<bound_session_sink_t>> bound_session_sinks;
-    std::map<std::tuple<std::string, std::uint64_t, std::uint64_t>, session_owner_unbound_target_t>
-      session_owner_unbound_targets;
     std::map<std::string, std::vector<std::shared_ptr<bound_session_replacement_handler_t>>>
       bound_session_replacement_handlers;
     std::vector<relayed_frame_t> relayed_frames;
     std::map<std::string, std::deque<pending_session_relay_t>> pending_session_relays;
     std::set<std::string> active_session_relays;
     bound_session_send_queues_t pending_bound_session_sends;
-    std::set<bound_session_send_queue_key_t> ended_bound_session_queues;
     bool bound_session_sends_stopped = false;
     std::map<std::string, std::weak_ptr<bound_session_delivery_fence_t>>
       join_completion_delivery_fences;
@@ -541,6 +532,7 @@ class actor_gateway_runtime_t
     task_t<result_t<void>> destroy_actor_async (actor_ref_t actor_ref,
                                                 std::optional<std::uint64_t> owner = std::nullopt,
                                                 bool emit_bound_session_unbound = true);
+    static task_t<void> submit_actor_unbound_packet (stream_t stream, std::uint16_t actor_slot);
     static actor_session_binding_snapshot_t bind_session_stream_owned (
       const std::shared_ptr<actor_gateway_state_t> &state,
       const std::string &actor_id,
@@ -551,7 +543,8 @@ class actor_gateway_runtime_t
       const std::optional<actor_ref_t> &actor_ref,
       std::uint16_t actor_slot,
       const std::function<void ()> &publish,
-      actor_gateway_state_t::bound_session_send_queues_t *cancelled = nullptr);
+      actor_gateway_state_t::bound_session_send_queues_t *cancelled = nullptr,
+      std::weak_ptr<session_actor_binding_context_t> binding_context = {});
     actor_session_binding_snapshot_t
     bind_session_stream (std::string actor_id,
                          stream_t stream,

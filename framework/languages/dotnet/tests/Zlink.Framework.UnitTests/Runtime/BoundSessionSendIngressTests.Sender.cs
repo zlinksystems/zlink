@@ -117,7 +117,13 @@ public sealed partial class BoundSessionSendIngressTests
                 null
             );
             _node.CloseSubmissions();
-            var sync = _node.SendBoundSession(_rawRid, record, SampleStreamFrame);
+            var sync = _node.SendBoundSession(
+                _rawRid,
+                record,
+                SampleStreamFrame,
+                CancellationToken.None,
+                default
+            );
             var asyncFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 SendToRawAsync(record, SampleStreamFrame)
             );
@@ -143,7 +149,13 @@ public sealed partial class BoundSessionSendIngressTests
                     );
                     Assert.Equal(
                         SubmitResult.Ok,
-                        _node.SendBoundSession(_rawRid, record, SampleStreamFrame)
+                        _node.SendBoundSession(
+                            _rawRid,
+                            record,
+                            SampleStreamFrame,
+                            CancellationToken.None,
+                            default
+                        )
                     );
                     _node.CloseSubmissions();
                 },
@@ -200,7 +212,13 @@ public sealed partial class BoundSessionSendIngressTests
             {
                 Assert.Equal(
                     SubmitResult.Ok,
-                    _node.SendBoundSession(_rawRid, reliable, SampleStreamFrame)
+                    _node.SendBoundSession(
+                        _rawRid,
+                        reliable,
+                        SampleStreamFrame,
+                        CancellationToken.None,
+                        default
+                    )
                 );
                 send = SendToRawAsync(unreliable, SampleStreamFrame);
                 first = ReceiveFromNodeAsync();
@@ -228,7 +246,13 @@ public sealed partial class BoundSessionSendIngressTests
 
         internal Task SendToRawAsync(Pb.BoundSessionSend record, byte[] frame) =>
             _node
-                .SendBoundSessionDirectAsync(_rawRid, record, frame, CancellationToken.None)
+                .SendBoundSessionDirectAsync(
+                    _rawRid,
+                    record,
+                    frame,
+                    CancellationToken.None,
+                    default
+                )
                 .AsTask();
 
         internal async Task<(byte[] Head, byte[] Payload)> ReceiveFromNodeAsync()

@@ -873,7 +873,8 @@ public sealed class RemoteBoundSessionOrderTests
                 5
             ),
             [42],
-            token
+            token,
+            default
         );
         await drained.Task.WaitAsync(token);
         if (!ackFirst)
@@ -1150,7 +1151,8 @@ public sealed class RemoteBoundSessionOrderTests
                 5
             ),
             [9],
-            token
+            token,
+            default
         );
         await push.Task.WaitAsync(token);
         Assert.Equal(source, (await result.WaitAsync(token)).RequestSource);

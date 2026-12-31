@@ -644,3 +644,35 @@ test('command 57 waits behind an in-flight push on the binding egress queue', as
   assert.equal(await unboundPromise, 'infrastructure');
   assert.deepEqual(events, ['bound', 'push-start', 'push-end', 'unbound']);
 });
+
+test('BoundSessionOrder clears sealed lane state after command 57 drains across repeated bindings', async () => {
+  const { BoundSessionOrder } = await import(
+    '../../packages/framework/dist/runtime/foundation/bound-session-order.js'
+  );
+  const order = new BoundSessionOrder();
+  for (let i = 1; i <= 8; i++) {
+    const key = {
+      sessionOwnerNodeRid: 'session-owner',
+      sessionOwnerNodeGeneration: 1n,
+      sessionRid: 'sess-1',
+      bindingGeneration: BigInt(i)
+    };
+    const gate = deferred();
+    const first = order.submit(key, () => gate.promise);
+    const unbound = order.submit(key, async () => {});
+    order.seal(key);
+
+    await assert.rejects(() => order.submit(key, async () => {}), /already ended/i);
+    await assert.rejects(
+      () => order.publish(key, async (admitted) => admitted()),
+      /already ended/i
+    );
+
+    gate.resolve();
+    await Promise.all([first, unbound]);
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(order.lanes.size, 0);
+  assert.equal(order.ended.size, 0);
+  assert.equal(order.confirmations.size, 0);
+});

@@ -412,7 +412,8 @@ public sealed partial class SessionActorCoordinatorTests
                                 5
                             ),
                             ActorFrame([36]),
-                            token
+                            token,
+                            seal.Session.SessionRid
                         )
                         .AsTask();
                 else if (command == 54)
@@ -456,7 +457,8 @@ public sealed partial class SessionActorCoordinatorTests
                                 5
                             ),
                             ActorFrame([36]),
-                            token
+                            token,
+                            seal.Session.SessionRid
                         )
                         .AsTask();
                     closing = owner

@@ -183,21 +183,6 @@ public sealed class BoundSessionDestroyUnboundTests
         return builder.Build();
     }
 
-    private static async Task WaitUntilAsync(
-        Func<Task<bool>> predicate,
-        string description,
-        CancellationToken ct
-    )
-    {
-        while (!ct.IsCancellationRequested)
-        {
-            if (await predicate().ConfigureAwait(false))
-                return;
-            await Task.Delay(15, ct).ConfigureAwait(false);
-        }
-        throw new TimeoutException(description);
-    }
-
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -366,6 +351,9 @@ public sealed class BoundSessionDestroyUnboundTests
                 }
             );
             var slotEvents = new ConcurrentQueue<string>();
+            var unboundReceived = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
             using var boundSub = client.OnActorBound(
                 (info, _) =>
                 {
@@ -377,6 +365,7 @@ public sealed class BoundSessionDestroyUnboundTests
                 (info, _) =>
                 {
                     slotEvents.Enqueue($"unbound:{info.ActorId}");
+                    unboundReceived.TrySetResult();
                     return ValueTask.CompletedTask;
                 }
             );
@@ -390,11 +379,8 @@ public sealed class BoundSessionDestroyUnboundTests
             Assert.Equal(created1.Actor.ObjectGeneration, bind1.ObjectGeneration);
 
             Assert.True(await actorManager.DestroyAsync(created1.Actor, ct));
-            await WaitUntilAsync(
-                async () => await actorManager.FindAsync("reborn", ct) is null,
-                "Old incarnation was not removed.",
-                ct
-            );
+            await unboundReceived.Task.WaitAsync(ct);
+            Assert.Null(await actorManager.FindAsync("reborn", ct));
 
             var created2 = Assert.IsType<ZLinkActorCreateResult.Created>(
                 await actorManager.GetOrCreate("reborn", "player").InMesh(mesh).Async(ct)

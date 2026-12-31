@@ -32,7 +32,7 @@ export class BoundSessionOrder {
   private readonly replays = new Map<string, Promise<void>>();
   readonly retained = new Map<string, Map<string, OutstandingRelay>>();
   readonly confirmations = new Map<string, Set<() => void>>();
-  private readonly ended = new Set<string>();
+  readonly ended = new Set<string>();
 
   watchRoute(node: string, lost: () => void): () => void {
     const key = encodeRoutingIdStorageHex(node);
@@ -99,9 +99,12 @@ export class BoundSessionOrder {
     this.ended.clear();
   }
 
-  /** Seals the binding lane after command 57 so no subsequent push or reply can enter behind it. */
+  /** Seals an active binding lane after command 57; cleared when the lane drains. */
   seal(binding: BoundSessionKey): void {
-    this.ended.add(bindingKey(binding));
+    const key = bindingKey(binding);
+    if (this.lanes.has(key)) {
+      this.ended.add(key);
+    }
   }
 
   /** Reserve during the turn. The first admission releases the lane independently of the ACK. */
@@ -111,14 +114,6 @@ export class BoundSessionOrder {
     durable = true
   ): Promise<T> {
     const key = bindingKey(binding);
-    if (this.ended.has(key)) {
-      return Promise.reject(
-        createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RouteNotConnected,
-          'The bound Session already ended.'
-        )
-      );
-    }
     let release!: () => void;
     const slot = new Promise<void>((resolve) => {
       release = resolve;
@@ -135,14 +130,6 @@ export class BoundSessionOrder {
 
   submit<T>(binding: BoundSessionKey, work: () => Promise<T>): Promise<T> {
     const key = bindingKey(binding);
-    if (this.ended.has(key)) {
-      return Promise.reject(
-        createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RouteNotConnected,
-          'The bound Session already ended.'
-        )
-      );
-    }
     // The transport can observe route loss only after the queued turn starts.
     return new Promise<T>((resolve, reject) => {
       let lost = false;
@@ -160,15 +147,29 @@ export class BoundSessionOrder {
         if (replay !== undefined) await replay;
         unwatch();
         if (!lost) resolve(await work());
-      }).catch(reject);
+      }).catch((error) => {
+        unwatch();
+        reject(error);
+      });
     });
   }
 
   private enqueue<T>(key: string, work: () => Promise<T>): Promise<T> {
+    if (this.ended.has(key)) {
+      return Promise.reject(
+        createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+          'The bound Session already ended.'
+        )
+      );
+    }
     const previous = this.lanes.get(key);
     const result = (previous ?? Promise.resolve()).then(() => startOutsideStateLane(work));
     const release = () => {
-      if (this.lanes.get(key) === tail) this.lanes.delete(key);
+      if (this.lanes.get(key) === tail) {
+        this.lanes.delete(key);
+        this.ended.delete(key);
+      }
     };
     const tail = result.then(release, release);
     this.lanes.set(key, tail);

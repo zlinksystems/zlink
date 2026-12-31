@@ -562,27 +562,14 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
                 && existing->second.actor_slot != 0
                 && existing->second.ref.object_generation () != actor_ref.object_generation ()) {
                 previous_same_session_slot = existing->second.actor_slot;
-                state->session_owner_unbound_targets.erase (
-                  std::make_tuple (actor_id, existing->second.ref.object_generation (),
-                                   existing->second.binding_token));
             }
             binding.previous = detail::actor_gateway_runtime_t::bind_session_stream_owned (
               state, actor_id, stream, codec, session_id, token, actor_ref, actor_slot,
               [stream, actor_slot, actor_id, publication, previous_same_session_slot] () mutable {
                   if (previous_same_session_slot != 0) {
-                      const auto unbound_payload =
-                        detail::stream_runtime_t::encode_actor_unbound_payload (
-                          previous_same_session_slot);
-                      stream_header_t unbound_header (
-                        stream_message_kind_t::control, stream_codec_t::raw,
-                        stream_header_flags_t::none, std::nullopt, "$zlink.actor.unbound", {});
                       publication->unbound_submitted.emplace (
-                        stream
-                          .write_packet_with_header (
-                            std::move (unbound_header),
-                            zlink::message_t::from (
-                              std::string (unbound_payload.begin (), unbound_payload.end ())))
-                          .async ());
+                        detail::actor_gateway_runtime_t::submit_actor_unbound_packet (
+                          stream, previous_same_session_slot));
                   }
                   const auto payload =
                     detail::stream_runtime_t::encode_actor_bound_payload (actor_slot, actor_id);
@@ -606,11 +593,8 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
                       .write_packet_with_header (std::move (generation_header),
                                                  zlink::message_t::from (generation))
                       .async ());
-              });
-            state->session_owner_unbound_targets.insert_or_assign (
-              std::make_tuple (actor_id, actor_ref.object_generation (), token),
-              detail::actor_gateway_state_t::session_owner_unbound_target_t{
-                stream, actor_slot, binding_context, session_id});
+              },
+              nullptr, binding_context);
             if (binding.previous->record) {
                 const auto previous = pending.find (binding.previous->record->binding_token);
                 if (previous != pending.end ())

@@ -865,10 +865,14 @@ int route_update_preserves_object_generation ()
     const auto rejected = gateway.update_actor_ref (new_incarnation);
     if (rejected || rejected.error_kind () != framework_error_kind_t::invalid_operation)
         return 2;
-    const auto rejected_bind = manager.bind (new_incarnation).async ().result ();
-    if (rejected_bind || rejected_bind.error_kind () != framework_error_kind_t::invalid_operation)
+    auto rebound = manager.bind (new_incarnation).async ().result ();
+    if (!rebound || !rebound.value ().relay ("packet", zlink::framework::message_t{}).result ()
+        || relay_routes.size () != 4
+        || relay_routes.back ().node_rid ().value () != new_incarnation.node_rid ().value ()
+        || relay_routes.back ().object_generation () != 8) {
         return 3;
-    const auto disconnected = relocated_binding.notify_disconnected ().result ();
+    }
+    const auto disconnected = rebound.value ().notify_disconnected ().result ();
     if (!disconnected || gateway.actor_bound ("actor-route")) {
         return 4;
     }

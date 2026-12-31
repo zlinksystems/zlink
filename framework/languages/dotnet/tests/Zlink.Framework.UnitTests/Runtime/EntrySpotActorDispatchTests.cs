@@ -17173,7 +17173,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             Pb.BoundSessionSend record,
             byte[] frame,
             CancellationToken cancellationToken,
-            RoutingId sessionRid = default
+            RoutingId sessionRid
         )
         {
             if (cancellationToken.IsCancellationRequested)
@@ -17187,7 +17187,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             Pb.BoundSessionSend record,
             byte[] frame,
             CancellationToken cancellationToken,
-            RoutingId sessionRid = default
+            RoutingId sessionRid
         )
         {
             BoundSessionPushes.Add((sessionNodeRid, record, frame));

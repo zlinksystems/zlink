@@ -1303,36 +1303,6 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                                 .retiredBindingGeneration())));
     }
 
-    public CompletionStage<Boolean> unbindActorForDestroy(
-            String actorMeshName,
-            ZLinkBackendActorRef actor,
-            ZLinkInternalSpotNode.BoundSessionRoute route) {
-        Objects.requireNonNull(actor, "actor");
-        Objects.requireNonNull(route, "route");
-        ZLinkInternalMeshNode ownerNode =
-                localSessionOwnerNode(actorMeshName, route.sessionOwnerNodeRid());
-        // Only a different owner needs a remote request. A local Session can already have
-        // retired the binding while the accepted destroy waited for its Actor turn (§5).
-        if (!matchesLocalSessionOwner(ownerNode, route))
-            return CompletableFuture.completedFuture(false);
-        SessionState state =
-                inStateLane(
-                        () ->
-                                registeredSessions().stream()
-                                        .filter(
-                                                candidate ->
-                                                        candidate
-                                                                .routingId()
-                                                                .equals(route.sessionRid()))
-                                        .findFirst()
-                                        .orElse(null));
-        if (state == null || state.actorRuntime() == null)
-            return CompletableFuture.completedFuture(true);
-        return state.actorRuntime()
-                .unbindActorForDestroy(actor, route.bindingGeneration())
-                .thenApply(removed -> true);
-    }
-
     /**
      * Handles the one-way boundSessionReplaced notice without putting it in a user application
      * mailbox. The callback is started on the Session's serial lane, while its completion and both

@@ -1758,8 +1758,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         RoutingId sessionNodeRid,
         Pb.BoundSessionSend record,
         byte[] frame,
-        CancellationToken cancellationToken = default,
-        RoutingId sessionRid = default
+        CancellationToken cancellationToken,
+        RoutingId sessionRid
     )
     {
         if (BoundSessionSubmissionClosed || cancellationToken.IsCancellationRequested)
@@ -1821,7 +1821,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         Pb.BoundSessionSend record,
         byte[] frame,
         CancellationToken cancellationToken,
-        RoutingId sessionRid = default
+        RoutingId sessionRid
     )
     {
         var stopping = ReceiveStopToken;

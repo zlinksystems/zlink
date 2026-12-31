@@ -90,7 +90,8 @@ public sealed partial class SessionActorCoordinatorTests
                         channel
                     ),
                     ActorFrame([payload]),
-                    CancellationToken.None
+                    CancellationToken.None,
+                    sessionRid
                 )
                 .ConfigureAwait(false);
 

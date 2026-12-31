@@ -150,7 +150,8 @@ export interface ZLinkActorSessionAuthorityFence {
 
 export enum ZLinkActorSessionBindingTermination {
   BindingEnd,
-  PhysicalDisconnect
+  PhysicalDisconnect,
+  Replaced
 }
 
 export class ZLinkActorSessionBindingRegistry<
@@ -276,7 +277,7 @@ export class ZLinkActorSessionBindingRegistry<
           previous.context,
           previous.bindingToken,
           sameSession
-            ? ZLinkActorSessionBindingTermination.PhysicalDisconnect
+            ? ZLinkActorSessionBindingTermination.Replaced
             : ZLinkActorSessionBindingTermination.BindingEnd
         );
         if (sameSession) {

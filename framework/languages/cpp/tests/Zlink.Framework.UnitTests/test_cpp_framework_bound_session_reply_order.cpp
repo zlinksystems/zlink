@@ -2251,5 +2251,94 @@ TEST (BoundSessionDestroyUnboundTest, RecreateRebindEmitsUnboundBeforeBoundWhen5
     EXPECT_EQ (control_packets[1], "$zlink.actor.bound");
 }
 
+TEST (BoundSessionDestroyUnboundTest, RepeatedCreateDestroyLeavesNoBoundSessionQueues)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+
+    auto state = std::make_shared<actor_gateway_state_t> ();
+    serializer_registry_t serializers;
+    state->serializers = &serializers;
+    actor_gateway_runtime_t gateway (state);
+    const auto session_owner = zlink::routing_id_t::from ("session-owner");
+    const auto session_rid = zlink::routing_id_t::from ("session-rid");
+
+    std::shared_ptr<task_completion_source_t<void>> unbound_done;
+    gateway.on_bound_session_unbound (
+      [&] (actor_ref_t, actor_bound_session_route_t) -> task_t<bool> {
+          unbound_done->complete (result_t<void>::success ());
+          co_return true;
+      });
+
+    for (std::uint64_t i = 1; i <= 8; ++i) {
+        unbound_done = std::make_shared<task_completion_source_t<void>> ();
+        const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
+                                                     "player", "churn-actor", i);
+        state->sync ([&] {
+            actor_record_t rec{actor};
+            rec.bound = true;
+            rec.bound_session_route = actor_bound_session_route_t{
+              session_owner, session_rid, i, 1, 1, 1, i, 0, 0, true, "owner-id", 10};
+            state->actors_by_id.emplace ("churn-actor", std::move (rec));
+        });
+        ASSERT_TRUE (gateway.destroy_actor (actor));
+        ASSERT_TRUE (unbound_done->task ().result ().has_value ());
+    }
+
+    const bool clean = state->sync ([&] {
+        return state->pending_bound_session_sends.empty () && state->actors_by_id.empty ()
+               && state->bound_session_sinks.empty ();
+    });
+    EXPECT_TRUE (clean);
+}
+
+TEST (BoundSessionDestroyUnboundTest, SessionTakeoverReleasesPreviousStream)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+
+    auto state = std::make_shared<actor_gateway_state_t> ();
+    actor_gateway_runtime_t gateway (state);
+    zlink_builder_t builder;
+    builder.stream ("takeover-stream").bind ("tcp://127.0.0.1:0");
+    auto runtime = stream_runtime_t::from (builder);
+
+    const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player",
+                                                 "takeover-actor", 1);
+
+    auto manager_2 = gateway.manager ();
+    auto stream_2 = runtime.open_session ("takeover-stream");
+    session_actor_manager_access_t::attach (manager_2, stream_2);
+    runtime.attach_transport_writer (
+      stream_2,
+      [] (const stream_header_t &, const zlink::message_t &) -> task_t<void> { co_return; });
+
+    std::weak_ptr<int> weak_old_stream;
+    {
+        auto manager_1 = gateway.manager ();
+        auto stream_1 = runtime.open_session ("takeover-stream");
+        auto stream_1_sentinel = std::make_shared<int> (1);
+        weak_old_stream = stream_1_sentinel;
+        session_actor_manager_access_t::attach (manager_1, stream_1);
+        runtime.attach_transport_writer (
+          stream_1,
+          [stream_1_sentinel = std::move (stream_1_sentinel)] (
+            const stream_header_t &, const zlink::message_t &) -> task_t<void> {
+              (void) stream_1_sentinel;
+              co_return;
+          });
+        ASSERT_TRUE (manager_1.bind (actor).async ().result ().has_value ());
+
+        // Second Session takes over the same Actor while session 1 is still open.
+        ASSERT_TRUE (manager_2.bind (actor).async ().result ().has_value ());
+
+        // Drop the first Session's stream and manager while session 2 stays bound;
+        // gateway must not retain stream_1.
+        stream_1.close ();
+    }
+    EXPECT_TRUE (weak_old_stream.expired ());
+    stream_2.close ();
+}
+
 } // namespace
 } // namespace zlink::framework::test::bound_session_reply_order
