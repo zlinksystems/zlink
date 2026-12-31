@@ -370,9 +370,15 @@ TEST (InstanceSpotFirstMessageApp, FirstRequestsSkipFullRunsAndStopWhenAllRefuse
 
     temporary.clear ();
     // Opposite hash buckets exercise both the serving and the refusing first choice.
-    std::string second = room_id;
-    while (std::hash<std::string>{}(second) % 2 == std::hash<std::string>{}(room_id) % 2)
-        second += "x";
+    // MSVC's FNV-1a keeps the low bit when the same even byte is appended.
+    const auto first_bucket = std::hash<std::string>{}(room_id) % 2;
+    std::string second;
+    for (int i = 0; i < 32; ++i) {
+        second = std::string (room_id) + std::to_string (i);
+        if (std::hash<std::string>{}(second) % 2 != first_bucket)
+            break;
+    }
+    ASSERT_NE (first_bucket, std::hash<std::string>{}(second) % 2);
     ASSERT_TRUE (client.ask (2).result ());
     ASSERT_TRUE (client.ask (3, second).result ());
     EXPECT_EQ (
