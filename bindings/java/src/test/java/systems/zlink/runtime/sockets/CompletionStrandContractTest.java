@@ -42,8 +42,8 @@ class CompletionStrandContractTest {
     private static final Duration BUSY_TIME = OTHER_DRAIN_BUDGET.multipliedBy(6);
 
     @Test
-    void completionProgressesWhileCommonPoolIsOccupied() throws Exception {
-        runIsolated("pool");
+    void completionRunsOnBindingWorkers() throws Exception {
+        runIsolated("workers");
     }
 
     @Test
@@ -61,7 +61,7 @@ class CompletionStrandContractTest {
         runIsolated("exit");
     }
 
-    // Isolate the common pool size, worker lifetime and process exit from Gradle.
+    // Isolate worker lifetime and process exit from Gradle.
     private static void runIsolated(String scenario) throws Exception {
         var child = new ProcessBuilder(
             Path.of(System.getProperty("java.home"), "bin", "java").toString(),
@@ -81,7 +81,7 @@ class CompletionStrandContractTest {
         try (Fixture fixture = new Fixture()) {
             warmUp(fixture);
             switch (args[0]) {
-                case "pool" -> {
+                case "workers" -> {
                     var entered = new CountDownLatch(1);
                     var release = new CountDownLatch(1);
                     var blocker = CompletableFuture.supplyAsync(() -> {
