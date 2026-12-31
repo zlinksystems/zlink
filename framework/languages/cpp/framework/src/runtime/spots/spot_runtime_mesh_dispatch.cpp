@@ -880,7 +880,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                   &admitted_reply_target));
             }
             if (*session_relay_admission && record.application_record
-                && !admitted_reply_target.session_owner_rid.empty ()) {
+                && admitted_reply_target.session_owner_rid) {
                 record.application_record->admitted_bound_session_reply_target =
                   admitted_reply_target;
             }
@@ -1061,6 +1061,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         }
         const auto request_header = header;
         auto terminal_claimed = std::make_shared<std::atomic_bool> (false);
+        std::shared_ptr<std::atomic_bool> reply_settled;
         auto terminal_owner = std::make_shared<std::function<void ()>> (defer_terminal ());
         std::function<void ()> after_application_admission;
         if (record.kind == runtime::host::record_kind_t::actor_send && *terminal_owner) {
@@ -1088,12 +1089,14 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                 stamp_handoff_actor_route (relay_metadata.values, *record.actor_route,
                                            record.message_follow_hop_count);
             }
-            if (record.kind == runtime::host::record_kind_t::actor_request
-                && record.application_record && !record.reply_token.stream_reply_submission) {
-                record.application_record->settle_before_turn_end =
+            std::function<void (const result_t<zlink::message_t> &)> settle_before_turn_end;
+            if (!application_completed && record.kind == runtime::host::record_kind_t::actor_request
+                && !record.reply_token.stream_reply_submission) {
+                reply_settled = std::make_shared<std::atomic_bool> (false);
+                settle_before_turn_end =
                   [request_header, reply_token = record.reply_token,
-                   terminal_claimed] (const result_t<zlink::message_t> &result) mutable {
-                      if (terminal_claimed->exchange (true, std::memory_order_acq_rel))
+                   reply_settled] (const result_t<zlink::message_t> &result) mutable {
+                      if (reply_settled->exchange (true, std::memory_order_acq_rel))
                           return;
                       reply_actor_request_outcome (request_header, reply_token,
                                                    static_cast<bool> (result),
@@ -1114,7 +1117,8 @@ bool spot_node_runtime_t::dispatch_mesh_record (
               admission_token, record.application_record,
               application_completed ? spot_handler_registry_t::actor_queue_dispatch_t::current_turn
                                     : spot_handler_registry_t::actor_queue_dispatch_t::acquire,
-              std::move (accepted_handoff), false, record.reply_token.stream_reply_submission);
+              std::move (accepted_handoff), false, record.reply_token.stream_reply_submission,
+              std::move (settle_before_turn_end));
         }();
         if (!*terminal_owner && record.kind != runtime::host::record_kind_t::actor_request) {
             parts = std::move (encoded).take_items ();
@@ -1124,7 +1128,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
           relayed,
           [state = _state, admission_token, deferred_handoff_request,
            handoff_pending = std::move (handoff_pending), request_header, record_kind = record.kind,
-           reply_token = record.reply_token, terminal_claimed, terminal_owner,
+           reply_token = record.reply_token, terminal_claimed, reply_settled, terminal_owner,
            application_completed, application_record = record.application_record] (
             const result_t<std::optional<zlink::message_t>> &result) mutable {
               /* An empty relay result retains the existing native reply owner
@@ -1158,18 +1162,16 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                   catch (...) {
                   }
               }
-              if (terminal_claimed->exchange (true, std::memory_order_acq_rel)) {
-                  finish_application ();
-                  return;
-              }
-              if (!parked && record_kind == runtime::host::record_kind_t::actor_request) {
+              if (!parked && record_kind == runtime::host::record_kind_t::actor_request
+                  && (!reply_settled
+                      || !reply_settled->exchange (true, std::memory_order_acq_rel))) {
                   const zlink::message_t *payload =
                     result && result.value () ? &*result.value () : nullptr;
                   reply_actor_request_outcome (request_header, reply_token,
                                                static_cast<bool> (result), payload, result.error (),
                                                detail::failure_kind (result));
               }
-              if (*terminal_owner)
+              if (*terminal_owner && !terminal_claimed->exchange (true, std::memory_order_acq_rel))
                   (*terminal_owner) ();
               finish_application ();
           });

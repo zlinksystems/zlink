@@ -1555,7 +1555,13 @@ stateful_error_t raw_stateful_dispatch_t::complete_with_claim (
             return stateful_error_t::conflict;
         pending = std::move (found->second);
         _pending.erase (found);
-        bound_session_reply_handler = _bound_session_reply_handler;
+        if (!pending.relocated_terminal && delivery.request && admitted_reply_target
+            && pending.owner.kind == object_kind_t::actor
+            && pending.frozen.source_session_routing_id
+            && pending.frozen.source_binding_generation != 0
+            && pending.frozen.source_session_sequence != 0 && pending.transport.reply_token ()) {
+            bound_session_reply_handler = _bound_session_reply_handler;
+        }
     }
     application_claim_release_guard_t application_guard (release_claim);
     mailbox_claim_release_guard_t mailbox_guard (std::move (pending.mailbox_claim));
@@ -1563,11 +1569,7 @@ stateful_error_t raw_stateful_dispatch_t::complete_with_claim (
     if (pending.relocated_terminal) {
         completed = pending.relocated_terminal (reply);
     } else if (delivery.request) {
-        if (bound_session_reply_handler && admitted_reply_target
-            && pending.owner.kind == object_kind_t::actor
-            && pending.frozen.source_session_routing_id
-            && pending.frozen.source_binding_generation != 0
-            && pending.frozen.source_session_sequence != 0 && pending.transport.reply_token ()) {
+        if (bound_session_reply_handler) {
             completed =
               bound_session_reply_handler (pending.owner, pending.frozen, *admitted_reply_target,
                                            std::move (pending.transport), std::move (reply));
