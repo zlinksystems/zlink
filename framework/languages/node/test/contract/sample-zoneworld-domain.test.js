@@ -48,3 +48,42 @@ test('ZoneWorld zone state replaces, expires, merges, and UTF-8 sorts border sna
   state.expireStaleSnapshots();
   assert.deepEqual(state.visiblePlayers().map((player) => player.playerId), ['player-z']);
 });
+
+test('ZoneWorld ignores a delayed leave after returning to the same zone', async () => {
+  const { ZoneSpot } = require('../../samples/ZoneWorld/dist/Server/ZoneNode/Infrastructure/ZLink/Spots/zone-spot');
+  const { NodeRuntimeState } = require('../../samples/ZoneWorld/dist/Server/ZoneNode/Domain/node-runtime-state');
+  const node = new NodeRuntimeState({ zoneNode: { nodeId: 'node' } });
+  const spot = new ZoneSpot(node);
+  spot.context = { spotId: 'zone-se', addTimer: async () => ({ cancel() {} }) };
+  await spot.onInitialize();
+
+  async function enter(fromZoneId) {
+    const actor = { actorId: 'player' };
+    const request = { playerId: actor.actorId, x: 75, y: 75, isBot: true, initialEntry: false, fromZoneId };
+    await spot.onActorJoin(actor.actorId, { decode: () => request });
+    await spot.onJoinedActor(actor);
+    return actor;
+  }
+
+  const previous = await enter(null);
+  const current = await enter('zone-ne');
+  await spot.onLeaveActor(null);
+  await spot.onLeaveActor({ actorId: 'missing' });
+  await spot.onLeaveActor(previous);
+  assert.equal(spot.actors.size, 1);
+  assert.equal(spot.state.playerCount, 1);
+  assert.equal(node.playerCount(), 1);
+
+  const returning = { ...current };
+  spot.rejoin(returning);
+  await spot.onLeaveActor(current);
+  assert.equal(spot.state.playerCount, 1);
+  assert.equal(node.playerCount(), 1);
+
+  await spot.onLeaveActor(returning);
+  await spot.onLeaveActor(returning);
+  assert.equal(spot.actors.size, 0);
+  assert.equal(spot.state.playerCount, 0);
+  assert.equal(node.playerCount(), 0);
+  await spot.onClosing();
+});

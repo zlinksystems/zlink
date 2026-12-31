@@ -177,7 +177,7 @@ public sealed partial class RegressionTests
         var zoneSpot = ReadSource(Path.Combine(spots, "ZoneSpot.cs"));
         var joined = zoneSpot.IndexOf("ValueTask OnJoinedActorAsync(", StringComparison.Ordinal);
         var stateEntered = zoneSpot.IndexOf(
-            "_state.Enter(enter.PlayerId",
+            "Register(actor);",
             joined,
             StringComparison.Ordinal
         );

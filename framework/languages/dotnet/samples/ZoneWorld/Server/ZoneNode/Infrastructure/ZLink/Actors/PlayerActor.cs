@@ -19,6 +19,8 @@ public sealed class PlayerActor(string actorId, IZLinkActorContext context) : IZ
     private readonly HashSet<ZLinkActorJoinOperationId> _processedJoinOperations = [];
     private readonly Queue<ZLinkActorJoinOperationId> _processedJoinOperationOrder = new();
 
+    internal object InstanceToken { get; } = new();
+
     public string ActorId { get; } = actorId;
 
     public IZLinkActorContext Context { get; } = context;
