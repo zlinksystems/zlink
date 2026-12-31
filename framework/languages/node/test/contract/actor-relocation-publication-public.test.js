@@ -42,9 +42,9 @@ test(
         } finally {
           await deletePrefix(redis, keyPrefix);
           if (redis.isOpen) await redis.quit();
+          if (!process.env.ZLINK_NODE_BOOTSTRAP_FLOW_DIR)
+            fs.rmSync(flowDirectory, { recursive: true, force: true });
         }
-        if (!process.env.ZLINK_NODE_BOOTSTRAP_FLOW_DIR)
-          fs.rmSync(flowDirectory, { recursive: true, force: true });
       }
     });
     const base = {

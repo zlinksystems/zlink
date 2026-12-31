@@ -7,7 +7,7 @@ module.exports = async function runNativeFixture(start, onMessage, close) {
   process.once('SIGINT', stop);
   process.on('message', (message) => {
     if (message?.type === 'stop') stop();
-    else if (ready) void onMessage(message);
+    else if (ready && !shutdown.signal.aborted) void onMessage(message);
   });
 
   let ready = false;
@@ -29,6 +29,7 @@ module.exports = async function runNativeFixture(start, onMessage, close) {
       });
     }
   } finally {
+    ready = false;
     try {
       await close();
     } catch (error) {

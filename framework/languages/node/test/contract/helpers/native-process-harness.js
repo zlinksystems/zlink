@@ -14,6 +14,7 @@ module.exports = function nativeProcessHarness(fixture) {
         ...(options.flowDirectory === undefined
           ? {}
           : { ZLINK_NODE_BOOTSTRAP_FLOW_DIR: options.flowDirectory }),
+        ...(options.port === undefined ? {} : { ZLINK_TEST_PORT: String(options.port) }),
         ZLINK_TEST_MESH: options.meshName,
         ZLINK_TEST_ENDPOINT: options.endpoint,
         ZLINK_TEST_ROUTING_ID: options.routingId,
@@ -177,22 +178,30 @@ module.exports = function nativeProcessHarness(fixture) {
 
   async function stopChild(child) {
     if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-    const exited = new Promise((resolve) => child.once('exit', resolve));
+    const exited = new Promise((resolve) => child.once('exit', () => resolve(false)));
     if (child.connected) child.send({ type: 'stop' }, () => {});
+    else child.kill('SIGTERM');
     let timer;
-    const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => {
-        const detail = `Fixture PID ${child.pid} did not exit within ${shutdownTimeoutMs}ms.\n${child.logTail()}`;
-        child.kill('SIGKILL');
-        reject(new Error([child.startupError, detail].filter(Boolean).join('\n')));
-      }, shutdownTimeoutMs);
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(true), shutdownTimeoutMs);
     });
     try {
-      await Promise.race([exited, timeout]);
+      if (await Promise.race([exited, timeout])) {
+        child.kill('SIGKILL');
+        // Reap before removing shared state, but bound this wait even if the OS cannot kill it.
+        await Promise.race([
+          exited,
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, 1000);
+          })
+        ]);
+        const detail = `Fixture PID ${child.pid} did not exit within ${shutdownTimeoutMs}ms.\n${child.logTail()}`;
+        throw new Error([child.startupError, detail].filter(Boolean).join('\n'));
+      }
     } finally {
       clearTimeout(timer);
     }
   }
 
-  return { startChild, forkFixture, stopChildren, deletePrefix };
+  return { startChild, stopChildren, deletePrefix };
 };

@@ -133,8 +133,8 @@ n.zlinkEntrySpotActorSendHandler({
 n.zlinkSpotActorSendHandler({ actor: () => Player, spot: () => Room, packetName: 'Notice' })(
   NoticeHandler
 );
-let app, spots, actors, actorClient, routeMesh, current;
-async function start() {
+let app, store, spots, actors, actorClient, routeMesh, current;
+async function start(signal) {
   const b = n.zlinkFramework();
   b.configureDispatch().messageFlow('detailed');
   // These scenarios exercise membership and route caching with a live owner.
@@ -145,12 +145,11 @@ async function start() {
     .ownerLeaseRenewIntervalMs(100)
     .ownerLeaseFencingMarginMs(1_100)
     .ownerLeaseRenewTimeoutMs(500);
-  b.addLocationStore(
-    new ZLinkRedisLocationStore({
-      url: testRedisUrl,
-      keyPrefix: process.env.ZLINK_TEST_REDIS_PREFIX
-    })
-  );
+  store = new ZLinkRedisLocationStore({
+    url: testRedisUrl,
+    keyPrefix: process.env.ZLINK_TEST_REDIS_PREFIX
+  });
+  b.addLocationStore(store);
   const mesh = b
     .addRouteMesh(meshName)
     .listen(process.env.ZLINK_TEST_ENDPOINT)
@@ -194,6 +193,7 @@ async function start() {
   const deadline = Date.now() + 10000;
   let descriptor;
   while (Date.now() < deadline) {
+    if (signal.aborted) return;
     descriptor = (await query.listMeshNodeDescriptors(meshName)).items.find(
       (x) => String(x.rid) === routingId && x.state === 1
     );
@@ -344,7 +344,11 @@ async function closeFixture() {
   try {
     await app?.close();
   } finally {
-    await flow.close();
+    try {
+      await store?.dispose();
+    } finally {
+      await flow.close();
+    }
   }
 }
 void require('../helpers/run-native-fixture')(start, onMessage, closeFixture);

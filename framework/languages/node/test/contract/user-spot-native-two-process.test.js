@@ -79,6 +79,7 @@ test('a failed native fixture exits without a stop request', { timeout: 15_000 }
   const children = [];
   t.after(() => stopChildren(children));
   const { child, ready } = startChild(children, {
+    signal: t.signal,
     role: 'unsupported',
     meshName: 'startup',
     endpoint: 'tcp://127.0.0.1:*',
