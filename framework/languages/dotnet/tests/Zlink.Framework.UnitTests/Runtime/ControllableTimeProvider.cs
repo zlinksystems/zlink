@@ -19,6 +19,7 @@ internal sealed class ControllableTimeProvider : TimeProvider
     }
 
     internal Action? TimestampRead { get; set; }
+    internal Action? AfterTimestampRead { get; set; }
     internal Action? TimerChanging { get; set; }
     internal Action? TimerDisposed { get; set; }
 
@@ -27,6 +28,7 @@ internal sealed class ControllableTimeProvider : TimeProvider
         TimestampRead?.Invoke();
         var timestamp = Volatile.Read(ref _timestamp);
         Interlocked.Exchange(ref _afterNextTimestampRead, null)?.Invoke();
+        AfterTimestampRead?.Invoke();
         return timestamp;
     }
 

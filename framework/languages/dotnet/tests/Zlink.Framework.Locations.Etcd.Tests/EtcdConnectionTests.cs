@@ -117,16 +117,35 @@ public sealed class EtcdConnectionTests
         }
     }
 
-    private sealed class ManualClock : TimeProvider, ITimer
+    private sealed class ManualClock : TimeProvider
     {
-        private TimerCallback callback = null!;
-        private object? owner;
+        private readonly object gate = new();
+        private readonly List<TimerEntry> timers = [];
         private long timestamp;
+        private long advanceAfterNextRead;
+        private TaskCompletionSource? changed;
         internal TimeSpan Delay { get; private set; }
-        internal readonly SemaphoreSlim Scheduled = new(0);
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
-        public override long GetTimestamp() => timestamp;
+        public override long GetTimestamp()
+        {
+            lock (gate)
+            {
+                var current = timestamp;
+                if (advanceAfterNextRead != 0)
+                {
+                    timestamp += advanceAfterNextRead;
+                    advanceAfterNextRead = 0;
+                }
+                return current;
+            }
+        }
+
+        internal void AdvanceAfterNextTimestampRead(int milliseconds)
+        {
+            lock (gate)
+                advanceAfterNextRead = TimeSpan.FromMilliseconds(milliseconds).Ticks;
+        }
 
         public override ITimer CreateTimer(
             TimerCallback action,
@@ -135,27 +154,118 @@ public sealed class EtcdConnectionTests
             TimeSpan period
         )
         {
-            callback = action;
-            owner = state;
-            return this;
+            var entry = new TimerEntry(this, action, state);
+            lock (gate)
+            {
+                timers.Add(entry);
+                entry.ChangeCore(timestamp, dueTime, period);
+            }
+            return entry;
         }
 
-        public bool Change(TimeSpan dueTime, TimeSpan period)
+        internal async Task WaitForTimerDueInAsync(TimeSpan delay, CancellationToken token)
         {
-            Delay = dueTime;
-            Scheduled.Release();
-            return true;
+            while (true)
+            {
+                Task wait;
+                lock (gate)
+                {
+                    var target = timestamp + delay.Ticks;
+                    if (timers.Any(timer => timer.IsDueAt(target)))
+                        return;
+                    changed ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    wait = changed.Task;
+                }
+                await wait.WaitAsync(token);
+            }
         }
 
         internal void Advance(int milliseconds)
         {
-            timestamp += TimeSpan.FromMilliseconds(milliseconds).Ticks;
-            callback(owner);
+            List<(TimerCallback Callback, object? State)> due = [];
+            lock (gate)
+            {
+                timestamp += TimeSpan.FromMilliseconds(milliseconds).Ticks;
+                foreach (var timer in timers)
+                    if (timer.TryTakeDue(timestamp, out var item))
+                        due.Add(item);
+            }
+            foreach (var item in due)
+                item.Callback(item.State);
         }
 
-        public void Dispose() { }
+        private void SignalChanged()
+        {
+            changed?.TrySetResult();
+            changed = null;
+        }
 
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        private sealed class TimerEntry(ManualClock owner, TimerCallback callback, object? state)
+            : ITimer
+        {
+            private long? dueAt;
+            private TimeSpan period;
+            private bool disposed;
+
+            internal bool IsDueAt(long target) => !disposed && dueAt == target;
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                lock (owner.gate)
+                {
+                    if (disposed)
+                        return false;
+                    ChangeCore(owner.timestamp, dueTime, period);
+                    return true;
+                }
+            }
+
+            internal void ChangeCore(long now, TimeSpan dueTime, TimeSpan timerPeriod)
+            {
+                period = timerPeriod;
+                if (dueTime == Timeout.InfiniteTimeSpan)
+                {
+                    dueAt = null;
+                    return;
+                }
+                owner.Delay = dueTime;
+                dueAt = now + dueTime.Ticks;
+                owner.SignalChanged();
+            }
+
+            internal bool TryTakeDue(long now, out (TimerCallback Callback, object? State) item)
+            {
+                if (disposed || dueAt is not { } target || target > now)
+                {
+                    item = default;
+                    return false;
+                }
+                dueAt =
+                    period > TimeSpan.Zero && period != Timeout.InfiniteTimeSpan
+                        ? now + period.Ticks
+                        : null;
+                item = (callback, state);
+                return true;
+            }
+
+            public void Dispose()
+            {
+                lock (owner.gate)
+                {
+                    if (disposed)
+                        return;
+                    disposed = true;
+                    dueAt = null;
+                    owner.timers.Remove(this);
+                }
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 
     [Theory]
@@ -240,9 +350,10 @@ public sealed class EtcdConnectionTests
         {
             await peer.SendAsync("invalid\r\n\r\n"u8.ToArray(), SocketFlags.None, token);
             await Assert.ThrowsAnyAsync<HttpRequestException>(() => request);
+            await clock.WaitForTimerDueInAsync(EtcdConnector.Interval, token);
+            clock.Advance(1000);
             using var spare = await listener.AcceptSocketAsync(token);
-            await clock.Scheduled.WaitAsync(token);
-            await clock.Scheduled.WaitAsync(token);
+            await clock.WaitForTimerDueInAsync(TimeSpan.FromSeconds(13), token);
             clock.Advance(13000);
             Assert.Equal(0, await spare.ReceiveAsync(new byte[1], SocketFlags.None, token));
         }
@@ -578,7 +689,12 @@ public sealed class EtcdConnectionTests
             }
         }
 
-        internal void AssertSchedule(int minimumFailures, TimeSpan available, TimeSpan accepted)
+        internal void AssertSchedule(
+            int minimumFailures,
+            TimeSpan available,
+            TimeSpan accepted,
+            bool assertPerAttemptUpperBound = true
+        )
         {
             var snapshot = Snapshot(out _);
             var details = Diagnostics(snapshot, available, accepted);
@@ -608,18 +724,26 @@ public sealed class EtcdConnectionTests
                     failures[i - 1],
                     failures[i],
                     details,
-                    requireMinimumStartInterval: true
+                    requireMinimumStartInterval: true,
+                    assertUpperBound: assertPerAttemptUpperBound
                 );
             var acceptedAttempt =
                 acceptedIndex < 0 ? new Attempt(accepted, accepted) : snapshot[acceptedIndex];
-            AssertRetry(failures[^1], acceptedAttempt, details, requireMinimumStartInterval: true);
+            AssertRetry(
+                failures[^1],
+                acceptedAttempt,
+                details,
+                requireMinimumStartInterval: true,
+                assertUpperBound: assertPerAttemptUpperBound
+            );
         }
 
         internal static void AssertRetry(
             Attempt previous,
             Attempt next,
             string details = "",
-            bool requireMinimumStartInterval = false
+            bool requireMinimumStartInterval = false,
+            bool assertUpperBound = true
         )
         {
             var stop = Assert.IsType<TimeSpan>(previous.Stop);
@@ -627,18 +751,152 @@ public sealed class EtcdConnectionTests
             var gap = (next.Start - stop).TotalSeconds;
             var startGap = (next.Start - previous.Start).TotalSeconds;
             Assert.True(duration >= 0 && duration <= 4, details);
-            Assert.True(gap >= 0 && gap <= 1.2, details);
+            Assert.True(gap >= 0, details);
+            if (assertUpperBound)
+                Assert.True(gap <= 1.2, details);
             if (requireMinimumStartInterval)
                 Assert.True(startGap >= 0.8, details);
         }
     }
 
+    internal sealed class ClosedPort : IDisposable
+    {
+        private const int StartPort = 20000;
+        private const int PortCount = 10000;
+        private static readonly object Gate = new();
+        private static readonly HashSet<int> Claimed = [];
+        private static int NextOffset = Random.Shared.Next(PortCount);
+
+        internal IPEndPoint Endpoint { get; }
+
+        private ClosedPort(IPEndPoint endpoint) => Endpoint = endpoint;
+
+        internal static ClosedPort Reserve()
+        {
+            for (int tried = 0; tried < PortCount; tried++)
+            {
+                int port;
+                lock (Gate)
+                {
+                    port = StartPort + (NextOffset++ % PortCount);
+                    if (!Claimed.Add(port))
+                        continue;
+                }
+                try
+                {
+                    // Bind and immediately close a port below OS ephemeral ranges (20000-29999)
+                    // so loopback connects receive refusal rather than macOS silent SYN drop,
+                    // without risking ephemeral-port collision or self-connect.
+                    using var probe = new Socket(
+                        AddressFamily.InterNetwork,
+                        SocketType.Stream,
+                        ProtocolType.Tcp
+                    );
+                    probe.Bind(new IPEndPoint(IPAddress.Loopback, port));
+                    return new ClosedPort(new IPEndPoint(IPAddress.Loopback, port));
+                }
+                catch (SocketException)
+                {
+                    lock (Gate)
+                        Claimed.Remove(port);
+                }
+            }
+            throw new InvalidOperationException("No free loopback port available in 20000-29999.");
+        }
+
+        internal TcpListener Listen()
+        {
+            var listener = new TcpListener(Endpoint);
+            listener.Start();
+            return listener;
+        }
+
+        public void Dispose()
+        {
+            lock (Gate)
+                Claimed.Remove(Endpoint.Port);
+        }
+    }
+
+    [Fact]
+    public async Task Refused_endpoint_retries_every_second_without_backoff()
+    {
+        const int retries = 5;
+        using var closed = ClosedPort.Reserve();
+        var endpoint = closed.Endpoint;
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = limit.Token;
+        var clock = new ManualClock();
+        using var attempts = new Attempts(endpoint);
+        using var connector = new EtcdConnector(clock);
+        using var client = new HttpClient(
+            new SocketsHttpHandler { ConnectCallback = connector.Connect, UseProxy = false }
+        );
+
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            client.GetAsync($"http://{endpoint}", token)
+        );
+        await attempts.WaitForIdleAsync(TimeSpan.FromSeconds(4), null, null);
+        Assert.Equal(1, attempts.Count);
+
+        for (int retry = 1; retry <= retries; retry++)
+        {
+            await clock.WaitForTimerDueInAsync(EtcdConnector.Interval, token);
+            clock.Advance(999);
+            Assert.Equal(retry, attempts.Count);
+            clock.Advance(1);
+            while (attempts.Count <= retry)
+                await Task.Delay(1, token);
+            await attempts.WaitForIdleAsync(TimeSpan.FromSeconds(4), null, null);
+            Assert.Equal(retry + 1, attempts.Count);
+        }
+
+        await clock.WaitForTimerDueInAsync(EtcdConnector.Interval, token);
+        using var listener = closed.Listen();
+        clock.Advance(999);
+        Assert.Equal(retries + 1, attempts.Count);
+        clock.Advance(1);
+        using var peer = await listener.AcceptSocketAsync(token);
+        Assert.NotNull(peer);
+    }
+
+    [Fact]
+    public async Task Late_refusal_counts_dial_duration_toward_one_second_interval()
+    {
+        using var closed = ClosedPort.Reserve();
+        var endpoint = closed.Endpoint;
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = limit.Token;
+        var clock = new ManualClock();
+        using var attempts = new Attempts(endpoint);
+        using var connector = new EtcdConnector(clock);
+        using var client = new HttpClient(
+            new SocketsHttpHandler { ConnectCallback = connector.Connect, UseProxy = false }
+        );
+
+        // Advance the fake clock by 400ms immediately after Dial records the attempt start.
+        clock.AdvanceAfterNextTimestampRead(400);
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            client.GetAsync($"http://{endpoint}", token)
+        );
+        await attempts.WaitForIdleAsync(TimeSpan.FromSeconds(4), null, null);
+        Assert.Equal(1, attempts.Count);
+
+        await clock.WaitForTimerDueInAsync(TimeSpan.FromMilliseconds(600), token);
+        clock.Advance(599);
+        Assert.Equal(1, attempts.Count);
+        clock.Advance(1);
+        while (attempts.Count < 2)
+            await Task.Delay(1, token);
+        await attempts.WaitForIdleAsync(TimeSpan.FromSeconds(4), null, null);
+        Assert.Equal(2, attempts.Count);
+    }
+
     [Fact]
     public async Task Endpoint_schedule()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Server.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        var endpoint = (IPEndPoint)listener.Server.LocalEndPoint!;
+        using var closed = ClosedPort.Reserve();
+        var endpoint = closed.Endpoint;
         var clock = Stopwatch.StartNew();
         using var attempts = new Attempts(endpoint, clock);
         using var connector = new EtcdConnector();
@@ -655,10 +913,10 @@ public sealed class EtcdConnectionTests
         for (int i = 0; i < 3; i++)
             await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Request()));
         await attempts.WaitForIdleAsync(TimeSpan.FromSeconds(4), null, null);
-        listener.Server.Listen();
+        using var listener = closed.Listen();
         var available = clock.Elapsed;
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        using var peer = await listener.Server.AcceptAsync(limit.Token);
+        using var peer = await listener.AcceptSocketAsync(limit.Token);
         var accepted = clock.Elapsed;
         await attempts.WaitForIdleAsync(TimeSpan.FromSeconds(5), available, accepted);
         attempts.AssertSchedule(minimumFailures: 4, available, accepted);
