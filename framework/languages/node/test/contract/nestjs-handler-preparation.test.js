@@ -157,3 +157,179 @@ test('prepared constructor and property dependencies share the current scope onl
   assert.equal(first.dependency, second.dependency);
   assert.notEqual(first.dependency, other.dependency);
 });
+
+const { AsyncLocalStorage } = require('node:async_hooks');
+const {
+  createDiscoveredChannelSendHandlers
+} = require('../../packages/nestjs/dist/handler-adapters');
+
+for (const registration of ['manual', 'discovered']) {
+  function register(Handler) {
+    const ref = { registerRequestByContextId() {} };
+    const [entry] =
+      registration === 'manual'
+        ? createManualSendHandlers([{ handlerType: Handler, packetName: 'one' }], ref)
+        : createDiscoveredChannelSendHandlers(
+            [
+              {
+                handlerKey: Handler,
+                handlerName: Handler.name,
+                metadata: {
+                  groupName: 'group',
+                  kind: 'send',
+                  packetName: 'one',
+                  methodName: 'consume'
+                }
+              }
+            ],
+            ['group'],
+            ref
+          );
+    return () => entry.handler.handle(Buffer.from('"hello"'), {});
+  }
+
+  test(registration + ' send finishes inline and disposes each fresh instance', () => {
+    const instances = new Set();
+    const disposed = [];
+    class Handler {
+      handle(value) {
+        assert.equal(value, 'hello');
+        instances.add(this);
+      }
+      dispose() {
+        disposed.push(this);
+      }
+    }
+    Handler.prototype.consume = Handler.prototype.handle;
+    const send = register(Handler);
+    assert.equal(send(), undefined);
+    assert.equal(send(), undefined);
+    assert.equal(instances.size, 2);
+    assert.deepEqual(disposed, [...instances]);
+  });
+
+  test(
+    registration + ' send holds the execution context until thenable cleanup finishes',
+    async () => {
+      const flow = new AsyncLocalStorage();
+      let permit;
+      let release;
+      const cleanup = new Promise((resolve) => {
+        release = resolve;
+      });
+      let entered;
+      const started = new Promise((resolve) => {
+        entered = resolve;
+      });
+      class Handler {
+        handle() {
+          assert.equal(flow.getStore(), permit);
+          assert.equal(currentApplicationJobPermit(), permit);
+          return {
+            then(resolve) {
+              resolve();
+            }
+          };
+        }
+        async close() {
+          entered();
+          await cleanup;
+          assert.equal(flow.getStore(), permit);
+          assert.equal(currentApplicationJobPermit(), permit);
+        }
+      }
+      Handler.prototype.consume = Handler.prototype.handle;
+      let completed = false;
+      const queue = new ChannelDispatchQueue();
+      const send = register(Handler);
+      enqueueSend(queue, (active) => {
+        permit = active;
+        return flow.run(active, send);
+      });
+      const done = queue.waitForIdle().then(() => {
+        completed = true;
+      });
+      await started;
+      assert.equal(completed, false);
+      release();
+      await done;
+      assert.equal(completed, true);
+    }
+  );
+
+  test(registration + ' send runs a cleanup hook installed after suspension', async () => {
+    const events = [];
+    class Handler {
+      async handle() {
+        await Promise.resolve();
+        this.dispose = () => {
+          events.push('disposed');
+        };
+      }
+    }
+    Handler.prototype.consume = Handler.prototype.handle;
+    await register(Handler)();
+    assert.deepEqual(events, ['disposed']);
+  });
+
+  test(registration + ' send reports cleanup failure after handler failure', async () => {
+    const failure = new Error('cleanup');
+    class Handler {
+      handle() {
+        throw new Error('handler');
+      }
+      onModuleDestroy() {
+        throw failure;
+      }
+    }
+    Handler.prototype.consume = Handler.prototype.handle;
+    const send = register(Handler);
+    await assert.rejects(
+      async () => send(),
+      (error) => error === failure
+    );
+  });
+}
+
+const {
+  ChannelDispatchQueue
+} = require('../../packages/framework/dist/runtime/channels/channel-dispatch-queue');
+const {
+  currentApplicationJobPermit
+} = require('../../packages/framework/dist/runtime/application-jobs/application-job-queue-scope');
+
+function enqueueSend(queue, run) {
+  const permit = { releaseStorage() {}, releaseAfterInternalProcessing() {} };
+  queue.enqueue({ permit, run: () => run(permit), finish() {}, reportError: assert.fail });
+}
+
+test('synchronous Nest sends yield to a timer and another connection after the owner budget', async (t) => {
+  let now = performance.now();
+  t.mock.method(performance, 'now', () => now);
+  const first = new ChannelDispatchQueue();
+  const second = new ChannelDispatchQueue();
+  let count = 0;
+  const observations = [];
+  class Handler {
+    handle() {
+      count++;
+      now += 1;
+    }
+  }
+  const [entry] = createManualSendHandlers([{ handlerType: Handler, packetName: 'one' }], {});
+  const timer = new Promise((resolve) =>
+    setTimeout(() => {
+      observations.push(count);
+      enqueueSend(second, () => {
+        observations.push(count);
+        resolve();
+      });
+    }, 0)
+  );
+  for (let i = 0; i < 1000; i++) {
+    enqueueSend(first, () => entry.handler.handle(Buffer.from('null'), {}));
+  }
+  await Promise.all([first.waitForIdle(), timer]);
+  assert.equal(count, 1000);
+  assert.ok(observations.every((n) => n > 0 && n < 1000));
+});

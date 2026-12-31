@@ -31,19 +31,12 @@ export function createDiscoveredRequestHandlers(
     'request',
     moduleRef,
     factories,
-    (ref, metadata, factory) => ({
+    (_metadata, invoke) => ({
       async handle(payload: Buffer, context: ZLinkMessageContext) {
-        const result = await invokeDiscoveredHandler(
-          moduleRef,
-          ref,
-          metadata,
-          factory,
-          payload,
-          context
-        );
-        return metadata.encodeResult === undefined
+        const result = await invoke(payload, context);
+        return _metadata.encodeResult === undefined
           ? result
-          : metadata.encodeResult(result, context);
+          : _metadata.encodeResult(result, context);
       }
     })
   );
@@ -61,9 +54,9 @@ export function createDiscoveredSendHandlers(
     'send',
     moduleRef,
     factories,
-    (ref, metadata, factory) => ({
+    (_metadata, invoke) => ({
       async handle(payload: Buffer, context: ZLinkRouteMessageContext) {
-        await invokeDiscoveredHandler(moduleRef, ref, metadata, factory, payload, context);
+        await invoke(payload, context);
       }
     })
   );
@@ -81,9 +74,9 @@ export function createDiscoveredChannelSendHandlers(
     'send',
     moduleRef,
     factories,
-    (ref, metadata, factory) => ({
-      async handle(payload: Buffer, context: ZLinkMessageContext) {
-        await invokeDiscoveredHandler(moduleRef, ref, metadata, factory, payload, context);
+    (_metadata, invoke) => ({
+      handle(payload: Buffer, context: ZLinkMessageContext) {
+        return invoke(payload, context) as void | Promise<void>;
       }
     })
   );
@@ -101,9 +94,9 @@ export function createDiscoveredPublishHandlers(
     'publish',
     moduleRef,
     factories,
-    (ref, metadata, factory) => ({
+    (_metadata, invoke) => ({
       async handle(payload: Buffer, context: ZLinkPublishMessageContext) {
-        await invokeDiscoveredHandler(moduleRef, ref, metadata, factory, payload, context);
+        await invoke(payload, context);
       }
     })
   );
@@ -114,11 +107,11 @@ export function createManualRequestHandlers(
   moduleRef: ModuleRef,
   factories: NestHandlerFactories = new Map()
 ): NonNullable<ZLinkChannelOptions['requestHandlers']> {
-  return createManualHandlerRegistrations<ZLinkMessageContext, unknown>(
+  return createManualHandlerRegistrations<ZLinkMessageContext, Promise<unknown>>(
     handlerTypes,
     moduleRef,
     factories,
-    (result) => result
+    async (invoke, payload, context) => invoke(payload, context)
   );
 }
 
@@ -127,11 +120,13 @@ export function createManualPublishHandlers(
   moduleRef: ModuleRef,
   factories: NestHandlerFactories = new Map()
 ): NonNullable<ZLinkChannelOptions['publishHandlers']> {
-  return createManualHandlerRegistrations<ZLinkPublishMessageContext, void>(
+  return createManualHandlerRegistrations<ZLinkPublishMessageContext, Promise<void>>(
     handlerTypes,
     moduleRef,
     factories,
-    () => undefined
+    async (invoke, payload, context) => {
+      await invoke(payload, context);
+    }
   );
 }
 
@@ -140,11 +135,11 @@ export function createManualSendHandlers(
   moduleRef: ModuleRef,
   factories: NestHandlerFactories = new Map()
 ): NonNullable<ZLinkChannelOptions['sendHandlers']> {
-  return createManualHandlerRegistrations<ZLinkMessageContext, void>(
+  return createManualHandlerRegistrations(
     handlerTypes,
     moduleRef,
     factories,
-    () => undefined
+    (invoke, payload, context) => invoke(payload, context) as void | Promise<void>
   );
 }
 
@@ -155,31 +150,29 @@ function createManualHandlerRegistrations<TContext extends ManualHandlerContext,
   handlerTypes: readonly ZLinkNestManualHandlerOptions[] | undefined,
   moduleRef: ModuleRef,
   factories: NestHandlerFactories,
-  result: (value: unknown) => TResult
+  call: (
+    invoke: ReturnType<typeof prepareInvocation>,
+    payload: Buffer,
+    context: TContext
+  ) => TResult
 ): Array<{
   readonly packetName: string;
   readonly messageType?: ZLinkHandlerMessageType;
-  readonly handler: {
-    handle(payload: Buffer, context: TContext): Promise<TResult>;
-  };
+  readonly handler: { handle(payload: Buffer, context: TContext): TResult };
 }> {
   return (handlerTypes ?? []).map((registration) => {
     const factory = registeredNestHandlerFactory(factories, registration.handlerType, moduleRef);
     const messageType = framework.resolveHandlerMessageType(registration.handlerType);
+    const invoke = prepareInvocation(
+      prepareActivation(moduleRef, factory),
+      registration.handlerType.name
+    );
     return {
       packetName: registration.packetName,
       ...(messageType === undefined ? {} : { messageType }),
       handler: {
-        async handle(payload: Buffer, context: TContext): Promise<TResult> {
-          return result(
-            await invokeManualHandler(
-              moduleRef,
-              registration.handlerType,
-              factory,
-              payload,
-              context
-            )
-          );
+        handle(payload: Buffer, context: TContext) {
+          return call(invoke, payload, context);
         }
       }
     };
@@ -193,9 +186,8 @@ function createDiscoveredHandlerRegistrations<THandler>(
   moduleRef: ModuleRef,
   factories: NestHandlerFactories,
   createHandler: (
-    ref: DiscoveredNestProvider,
     metadata: ZLinkNestHandlerMetadata,
-    factory: NestHandlerFactory
+    invoke: ReturnType<typeof prepareInvocation>
   ) => THandler
 ): Array<{
   readonly packetName: string;
@@ -209,9 +201,15 @@ function createDiscoveredHandlerRegistrations<THandler>(
       packetName: metadata.packetName,
       ...(messageType === undefined ? {} : { messageType }),
       handler: createHandler(
-        ref,
         metadata,
-        registeredNestHandlerFactory(factories, ref.handlerKey as Type, moduleRef)
+        prepareInvocation(
+          prepareActivation(
+            moduleRef,
+            registeredNestHandlerFactory(factories, ref.handlerKey as Type, moduleRef)
+          ),
+          ref.handlerName,
+          metadata
+        )
       )
     };
   });
@@ -252,60 +250,81 @@ function createDiscoveredHandlerDescriptors(
   return selected;
 }
 
-async function invokeDiscoveredHandler(
-  moduleRef: ModuleRef,
-  ref: DiscoveredNestProvider,
-  metadata: ZLinkNestHandlerMetadata,
-  factory: NestHandlerFactory,
-  payload: Buffer,
+type HandlerInstance = Record<string, unknown>;
+type ActivateHandler = (
   context: ManualHandlerContext
-): Promise<unknown> {
-  const instance = await resolveHandlerInstance(moduleRef, factory, context);
-  try {
-    const method = instance[metadata.methodName];
-    if (typeof method !== 'function') {
-      throw new framework.ZLinkConfigurationException(
-        `Discovered handler ${ref.handlerName}.${metadata.methodName} is not callable.`
-      );
-    }
-    return await method.call(instance, decodePayload(metadata, payload, context), context);
-  } finally {
-    await framework.disposeIntegrationHandler(instance);
-  }
+) => HandlerInstance | Promise<HandlerInstance>;
+
+function prepareActivation(moduleRef: ModuleRef, factory: NestHandlerFactory): ActivateHandler {
+  if (factory.scopeFree !== undefined) return factory.scopeFree as () => HandlerInstance;
+  return (context) => {
+    const current = currentNestDispatchContext();
+    const contextId = current ?? ContextIdFactory.create();
+    if (current === undefined)
+      moduleRef.registerRequestByContextId({ zlinkContext: context }, contextId);
+    return factory(moduleRef, contextId, new Map()) as HandlerInstance | Promise<HandlerInstance>;
+  };
 }
 
-async function invokeManualHandler(
-  moduleRef: ModuleRef,
-  handlerType: Type,
-  factory: NestHandlerFactory,
-  payload: Buffer,
-  context: ManualHandlerContext
-): Promise<unknown> {
-  const instance = await resolveHandlerInstance(moduleRef, factory, context);
-  try {
-    const method = instance.handle;
-    if (typeof method !== 'function') {
-      throw new framework.ZLinkConfigurationException(
-        `Manual handler ${handlerType.name}.handle is not callable.`
-      );
+function prepareInvocation(
+  activate: ActivateHandler,
+  handlerName: string,
+  metadata?: ZLinkNestHandlerMetadata
+) {
+  const methodName = metadata?.methodName ?? 'handle';
+  const invalidMethod =
+    metadata === undefined
+      ? `Manual handler ${handlerName}.handle is not callable.`
+      : `Discovered handler ${handlerName}.${methodName} is not callable.`;
+
+  function invoke(
+    instance: HandlerInstance,
+    payload: Buffer,
+    context: ManualHandlerContext
+  ): unknown {
+    let result: unknown;
+
+    try {
+      const method = instance[methodName];
+      if (typeof method !== 'function')
+        throw new framework.ZLinkConfigurationException(invalidMethod);
+      result = method.call(instance, decodePayload(metadata, payload, context), context);
+      if (framework.isPromiseLike(result)) {
+        // Resolve cleanup only after the handler settles, even if it installed a hook late.
+        return Promise.resolve(result).then(
+          (value) => settleHandler(instance, value, false),
+          (error: unknown) => settleHandler(instance, error, true)
+        );
+      }
+    } catch (error) {
+      return settleHandler(instance, error, true);
     }
-    return await method.call(instance, decodePayload(undefined, payload, context), context);
-  } finally {
-    await framework.disposeIntegrationHandler(instance);
+    return settleHandler(instance, result, false);
   }
+
+  return (payload: Buffer, context: ManualHandlerContext) => {
+    const instance = activate(context);
+    if (framework.isPromiseLike(instance)) {
+      return Promise.resolve(instance).then((created) => invoke(created, payload, context));
+    }
+    return invoke(instance, payload, context);
+  };
 }
 
-async function resolveHandlerInstance(
-  moduleRef: ModuleRef,
-  factory: NestHandlerFactory,
-  context: ManualHandlerContext
-): Promise<Record<string, unknown>> {
-  const currentContextId = currentNestDispatchContext();
-  const contextId = currentContextId ?? ContextIdFactory.create();
-  if (currentContextId === undefined) {
-    moduleRef.registerRequestByContextId({ zlinkContext: context }, contextId);
+function settleHandler(instance: HandlerInstance, value: unknown, failed: boolean): unknown {
+  const cleanup = framework.handlerInstanceCleanup(instance);
+  if (cleanup !== undefined) {
+    const disposed = cleanup.call(instance);
+    if (framework.isPromiseLike(disposed)) {
+      return Promise.resolve(disposed).then(() => handlerResult(value, failed));
+    }
   }
-  return (await factory(moduleRef, contextId, new Map())) as Record<string, unknown>;
+  return handlerResult(value, failed);
+}
+
+function handlerResult(value: unknown, failed: boolean): unknown {
+  if (failed) throw value;
+  return value;
 }
 
 function decodePayload(

@@ -1,3 +1,4 @@
+export { isPromiseLike } from './runtime/abort';
 export {
   ZLinkConfigurationException,
   createFrameworkRegistration,
@@ -79,6 +80,7 @@ export {
 } from './runtime/channels/handler-filter-scope';
 export {
   registerHandlerInstanceScopeFactory as registerIntegrationHandlerInstanceScopeFactory,
+  handlerInstanceCleanup,
   disposeOwnedInstance as disposeIntegrationHandler,
   disposeOwnedInstances as disposeIntegrationHandlers
 } from './runtime/handlers/handler-instance-scope';
