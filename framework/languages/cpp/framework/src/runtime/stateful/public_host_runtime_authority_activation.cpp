@@ -634,8 +634,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                                              "Instance Spot type does not match");
             if (!instance_owner || snapshot->owner.owner_id != instance_owner->owner_id
                 || snapshot->owner.lease_generation != instance_owner->lease_generation)
-                throw framework_exception_t (framework_error_kind_t::unavailable,
-                                             "Instance Spot activation conflicted");
+                throw messaging::request_failure_mapper_t{}.reply_header_exception (
+                  protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+                  protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING, "Instance Spot activation");
         }
         if (cold_request && std::holds_alternative<authority_missing_t> (current))
             throw framework_exception_t (framework_error_kind_t::unavailable,
