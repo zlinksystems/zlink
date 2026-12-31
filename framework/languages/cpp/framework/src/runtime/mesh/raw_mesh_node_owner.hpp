@@ -51,6 +51,7 @@ struct mesh_peer_connection_t;
 namespace detail
 {
 std::uint64_t next_connection_intent_id ();
+class stream_reply_submission_t;
 }
 }
 
@@ -275,6 +276,7 @@ class raw_mesh_node_owner_t
                                      std::optional<std::uint64_t> correlation = std::nullopt);
     bool reply (service_mailbox_reply_view_t request,
                 const protocol::application_payload_t &application_payload);
+    bool reply_bound_session_replied (service_mailbox_reply_view_t request);
     bool reply_failure (service_mailbox_reply_view_t request,
                         std::uint32_t terminal_result,
                         std::uint32_t failure_code);
@@ -314,7 +316,17 @@ class raw_mesh_node_owner_t
     authenticates_relocation_reply (const service_mailbox_record_t &record,
                                     const protocol::relocation_coordinator_fence_t &peer) const;
     bool complete_relocated_request (const protocol::reply_relay_t &relay,
-                                     const std::optional<protocol::application_payload_t> &reply);
+                                     const std::optional<protocol::application_payload_t> &reply,
+                                     std::shared_ptr<void> pre_reserved_ticket = nullptr);
+    void register_local_bound_session_request (
+      std::shared_ptr<foundation::operation_registry_t> operations,
+      foundation::call_id_t operation,
+      std::string actor_id,
+      std::uint64_t object_generation,
+      std::uint64_t binding_generation,
+      std::uint64_t session_sequence,
+      std::shared_ptr<detail::stream_reply_submission_t> reply_submission);
+    void erase_local_bound_session_request (foundation::call_id_t operation) noexcept;
     std::shared_ptr<foundation::operation_registry_t> operation_registry () const
     {
         return _operations;
@@ -378,6 +390,16 @@ class raw_mesh_node_owner_t
       std::uint8_t message_follow_hop_count = 0);
     using physical_receiver_t = std::function<void (
       foundation::operation_terminal_t, foundation::completion_payload_t, bool)>;
+    struct bound_session_outbound_order_t
+    {
+        std::function<std::pair<task_t<void>, std::shared_ptr<void>> (
+          const std::string &, std::uint64_t, std::uint64_t)>
+          reserve_slot;
+        std::function<std::pair<bool, std::shared_ptr<void>> (
+          const std::string &, std::uint64_t, std::uint64_t, std::function<void ()>)>
+          reserve_turn;
+    };
+    void set_bound_session_outbound_order (bound_session_outbound_order_t order);
     task_t<bool> request_to_actor (
       const std::vector<std::uint8_t> &target_routing_id,
       const std::optional<std::pair<std::string, std::uint64_t>> &source_actor,
@@ -393,12 +415,17 @@ class raw_mesh_node_owner_t
       physical_receiver_t receiver = {},
       std::shared_ptr<foundation::operation_registry_t> registered = {},
       std::optional<foundation::operation_registry_t::clock_t::time_point> deadline = {},
-      foundation::operation_scope_t scope = foundation::operation_scope_t::request);
+      foundation::operation_scope_t scope = foundation::operation_scope_t::request,
+      std::shared_ptr<detail::stream_reply_submission_t> bound_session_reply_submission = {});
     task_t<zlink::submit_result_t>
     send_bound_session_result (const std::vector<std::uint8_t> &session_owner_routing_id,
                                protocol::bound_session_send_t record,
                                protocol::application_payload_t application_payload,
                                detail::backend::raw_send_stage_trace_t trace = {});
+    task_t<zlink::submit_result_t> send_bound_session_reply_result (
+      const std::vector<std::uint8_t> &session_owner_routing_id,
+      protocol::bound_session_reply_t record,
+      std::optional<protocol::application_payload_t> application_payload = std::nullopt);
     task_t<bool> request_bound_session_bind (
       const std::vector<std::uint8_t> &actor_owner_routing_id,
       protocol::bound_session_bind_t record,
@@ -718,6 +745,33 @@ class raw_mesh_node_owner_t
     observe_request_peer (const std::vector<std::uint8_t> &target_routing_id) const;
     service_topology_registry_t::peer_observer_t
     observe_request_peer_on_lane (const std::vector<std::uint8_t> &target_routing_id) const;
+    struct bound_session_request_info_t
+    {
+        std::string actor_id;
+        std::uint64_t object_generation = 0;
+        std::uint64_t binding_generation = 0;
+        std::uint64_t session_sequence = 0;
+        std::shared_ptr<detail::stream_reply_submission_t> reply_submission;
+        bool forwarded = false;
+        std::optional<foundation::call_id_t> wire_operation;
+    };
+    struct pending_bound_session_request_t
+    {
+        std::shared_ptr<foundation::operation_registry_t> operations;
+        foundation::call_id_t operation;
+        std::uint64_t correlation = 0;
+        std::string actor_id;
+        std::uint64_t object_generation = 0;
+        std::uint64_t binding_generation = 0;
+        std::uint64_t session_sequence = 0;
+        physical_receiver_t receiver;
+        std::shared_ptr<detail::stream_reply_submission_t> reply_submission;
+    };
+    bool deliver_bound_session_reply (pending_bound_session_request_t pending,
+                                      foundation::operation_terminal_t terminal,
+                                      foundation::completion_payload_t payload,
+                                      std::optional<foundation::operation_terminal_t> metric = {},
+                                      std::shared_ptr<void> pre_reserved_ticket = nullptr);
     task_t<bool> request_with_header (
       std::span<const std::uint8_t> target_routing_id,
       const std::function<zlink::message_t (std::uint64_t, std::size_t)> &header,
@@ -734,7 +788,8 @@ class raw_mesh_node_owner_t
       std::uint64_t target_lifecycle_generation = 0,
       std::shared_ptr<foundation::operation_registry_t> registered = {},
       std::optional<foundation::call_id_t> registered_operation = {},
-      foundation::operation_scope_t scope = foundation::operation_scope_t::request);
+      foundation::operation_scope_t scope = foundation::operation_scope_t::request,
+      std::optional<bound_session_request_info_t> bound_session = {});
     std::shared_ptr<task_completion_source_t<void>> start_request_with_header (
       std::span<const std::uint8_t> target_routing_id,
       const std::function<zlink::message_t (std::uint64_t, std::size_t)> &header,
@@ -751,7 +806,8 @@ class raw_mesh_node_owner_t
       std::uint64_t target_lifecycle_generation = 0,
       std::shared_ptr<foundation::operation_registry_t> registered = {},
       std::optional<foundation::call_id_t> registered_operation = {},
-      foundation::operation_scope_t scope = foundation::operation_scope_t::request);
+      foundation::operation_scope_t scope = foundation::operation_scope_t::request,
+      std::optional<bound_session_request_info_t> bound_session = {});
     task_t<bool> request_infrastructure (
       const std::vector<std::uint8_t> &target_routing_id,
       const std::function<std::vector<std::uint8_t> (std::uint64_t)> &header,
@@ -767,7 +823,9 @@ class raw_mesh_node_owner_t
                                  std::uint64_t correlation,
                                  result_t<detail::backend::raw_request_completion_t> settled,
                                  protocol::service_command_t request_command,
-                                 physical_receiver_t receiver = {});
+                                 physical_receiver_t receiver = {},
+                                 bool expect_bound_session_reply = false,
+                                 bool forwarded_bound_session = false);
     void trace_admission_phase (const std::vector<std::uint8_t> &node_routing_id,
                                 std::uint64_t lifecycle_generation,
                                 protocol::service_command_t command,
@@ -827,6 +885,19 @@ class raw_mesh_node_owner_t
     static void publish_peer_metrics (opentelemetry::metrics::ObserverResult result, void *state);
     std::atomic_size_t _last_pump_bytes{0};
     std::shared_ptr<foundation::operation_registry_t> _operations;
+    std::shared_ptr<std::mutex> _bound_session_requests_mutex = std::make_shared<std::mutex> ();
+    std::shared_ptr<
+      std::map<std::pair<std::uint64_t, std::uint64_t>, pending_bound_session_request_t>>
+      _bound_session_requests = std::make_shared<
+        std::map<std::pair<std::uint64_t, std::uint64_t>, pending_bound_session_request_t>> ();
+    std::shared_ptr<std::mutex> _local_hop_bound_session_requests_mutex =
+      std::make_shared<std::mutex> ();
+    std::shared_ptr<
+      std::map<std::pair<std::uint64_t, std::uint64_t>, pending_bound_session_request_t>>
+      _local_hop_bound_session_requests = std::make_shared<
+        std::map<std::pair<std::uint64_t, std::uint64_t>, pending_bound_session_request_t>> ();
+    mutable std::mutex _bound_session_outbound_order_mutex;
+    bound_session_outbound_order_t _bound_session_outbound_order;
     operation_owner_resolver_t _operation_owner_resolver = [this] (auto operation,
                                                                    auto reply_route_id) {
         return local_operation_owner (operation, reply_route_id);

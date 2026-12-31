@@ -134,6 +134,18 @@ class raw_stateful_dispatch_t
         _flow_capture = std::move (provider);
     }
 
+    using bound_session_reply_handler_t =
+      std::function<bool (const object_ref_t &,
+                          const protocol::frozen_record_t &,
+                          const runtime::admitted_bound_session_reply_target_t &,
+                          mesh::service_mailbox_record_t,
+                          std::optional<protocol::application_payload_t>)>;
+    void set_bound_session_reply_handler (bound_session_reply_handler_t handler)
+    {
+        std::lock_guard lock (_mutex);
+        _bound_session_reply_handler = std::move (handler);
+    }
+
     // Relocation §4.2. A slot or an owned infrastructure input observes the seal at
     // admission. An application original taken by the cut keeps its earlier position.
     using ingress_original_t =
@@ -215,7 +227,8 @@ class raw_stateful_dispatch_t
     complete_relocated_source_async (const object_ref_t &owner,
                                      std::uint64_t sequence,
                                      const protocol::reply_relay_t &relay,
-                                     const std::optional<protocol::application_payload_t> &reply);
+                                     const std::optional<protocol::application_payload_t> &reply,
+                                     bool bound_session_replied = false);
     stateful_error_t discard_pending (const object_ref_t &owner);
     void release_relocated_payloads (const object_ref_t &owner,
                                      const std::vector<turn_record_t> &committed);
@@ -256,9 +269,11 @@ class raw_stateful_dispatch_t
                 std::function<void ()> *before_application_handler);
     accepted_mailbox_reservation_t take_claim_reservation (const object_ref_t &owner,
                                                            std::uint64_t sequence);
-    stateful_error_t complete_with_claim (const stateful_delivery_t &delivery,
-                                          std::optional<protocol::application_payload_t> reply,
-                                          const std::function<stateful_error_t ()> &release_claim);
+    stateful_error_t complete_with_claim (
+      const stateful_delivery_t &delivery,
+      std::optional<protocol::application_payload_t> reply,
+      const std::function<stateful_error_t ()> &release_claim,
+      const runtime::admitted_bound_session_reply_target_t *admitted_reply_target = nullptr);
     task_t<std::pair<stateful_error_t, std::optional<accepted_record_authority_t>>>
     resolve_accepted_authority (accepted_record_authority_query_t query,
                                 std::uint64_t target_owner_lease_generation,
@@ -316,6 +331,7 @@ class raw_stateful_dispatch_t
     mesh::raw_mesh_node_owner_t *_transport;
     std::function<bool ()> _flow_capture;
     std::function<void (const protocol::message_follow_notice_t &)> _local_message_follow_handler;
+    bound_session_reply_handler_t _bound_session_reply_handler;
     accepted_record_authority_resolver_t _authority_resolver;
     std::mutex _mutex;
     std::map<std::pair<object_kind_t, std::string>, std::uint64_t> _next_sequence;

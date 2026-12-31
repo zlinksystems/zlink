@@ -733,16 +733,33 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
         co_return co_await complete_relocated_source_async (owner, sequence, relay, std::nullopt);
     }
 
+    const bool register_local_bound_session_hop =
+      owner.kind == object_kind_t::actor && application.reply_route_id.has_value ()
+      && application.source_session_routing_id.has_value () && hop > 0 && turn.accepted_owner
+      && turn.accepted_owner->local_bound_session_origin.has_value ();
+    const foundation::call_id_t local_bs_op{application.operation.high, application.operation.low};
+    std::shared_ptr<foundation::operation_registry_t> local_bs_operations;
+    if (register_local_bound_session_hop) {
+        const auto &origin = *turn.accepted_owner->local_bound_session_origin;
+        local_bs_operations =
+          origin.operation_registry ? origin.operation_registry : _transport->operation_registry ();
+    }
     auto complete = foundation::completion_sink_t::with_reply (
       [this, owner, sequence, operation = application.operation,
-       reply_route =
-         application.reply_route_id] (foundation::operation_terminal_t terminal,
-                                      foundation::completion_payload_t completion_payload) {
+       reply_route = application.reply_route_id, register_local_bound_session_hop, local_bs_op,
+       local_bs_operations] (foundation::operation_terminal_t terminal,
+                             foundation::completion_payload_t completion_payload) {
           const auto *failed = completion_payload.reply_status ();
           // A hop with no observed terminal retains the original delivery for
           // authority settlement. An explicit application failure is a reply.
-          if (terminal != foundation::operation_terminal_t::completed && !failed)
+          if (terminal != foundation::operation_terminal_t::completed && !failed) {
+              if (register_local_bound_session_hop
+                  && (!local_bs_operations || !local_bs_operations->contains (local_bs_op)))
+                  _transport->erase_local_bound_session_request (local_bs_op);
               return;
+          }
+          const bool bound_session_replied = terminal == foundation::operation_terminal_t::completed
+                                             && failed && failed->bound_session_replied;
           std::optional<protocol::application_payload_t> reply;
           protocol::reply_relay_t relay{operation,
                                         *reply_route,
@@ -762,8 +779,16 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
                 static_cast<protocol::pb::FrameworkErrorCode> (failed->failure_code);
           }
           auto completion = std::make_shared<task_t<bool>> (
-            complete_relocated_source_async (owner, sequence, relay, reply));
-          detail::observe_task_completion (*completion, [completion] (const result_t<bool> &) {});
+            complete_relocated_source_async (owner, sequence, relay, reply, bound_session_replied));
+          auto transport = _transport;
+          detail::observe_task_completion (
+            *completion,
+            [completion, transport = std::move (transport),
+             erase_local_bs = register_local_bound_session_hop && !bound_session_replied,
+             local_bs_op] (const result_t<bool> &) {
+                if (erase_local_bs)
+                    transport->erase_local_bound_session_request (local_bs_op);
+            });
       });
     bool sent = false;
     if (owner.kind == object_kind_t::actor) {
@@ -777,14 +802,35 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
             session = protocol::actor_message_header_t::bound_session_source_t{
               *application.source_session_routing_id, application.source_binding_generation,
               application.source_session_sequence};
-        if (application.reply_route_id.has_value ())
+        if (application.reply_route_id.has_value ()) {
+            struct local_bs_guard_t
+            {
+                mesh::raw_mesh_node_owner_t *transport = nullptr;
+                foundation::call_id_t op{};
+                ~local_bs_guard_t ()
+                {
+                    if (transport)
+                        transport->erase_local_bound_session_request (op);
+                }
+            } local_bs_guard;
+            if (register_local_bound_session_hop) {
+                const auto &origin = *turn.accepted_owner->local_bound_session_origin;
+                _transport->register_local_bound_session_request (
+                  local_bs_operations, local_bs_op, owner.key, owner.object_generation,
+                  session->binding_generation, session->session_sequence, origin.reply_submission);
+                local_bs_guard.transport = _transport;
+                local_bs_guard.op = local_bs_op;
+            }
             sent = co_await _transport->request_to_actor (
               target_routing_id, application.source_actor, target, *application.application, window,
               std::move (complete), application.operation, session, std::nullopt, hop);
-        else
+            if (sent)
+                local_bs_guard.transport = nullptr;
+        } else {
             sent = co_await _transport->send_to_actor (target_routing_id, application.source_actor,
                                                        target, std::move (*application.application),
                                                        session, application.operation, hop);
+        }
     } else {
         protocol::spot_route_fence_t target{owner.key, owner.object_generation,      {},
                                             0,         *target_authority_generation, 0};
@@ -1486,15 +1532,22 @@ stateful_error_t raw_stateful_dispatch_t::complete (
         accepted_record->release_native_claim ();
         return stateful_error_t::none;
     };
-    return complete_with_claim (delivery, std::move (reply), std::cref (release));
+    const auto *admitted_reply_target =
+      accepted_record && accepted_record->admitted_bound_session_reply_target
+        ? &*accepted_record->admitted_bound_session_reply_target
+        : nullptr;
+    return complete_with_claim (delivery, std::move (reply), std::cref (release),
+                                admitted_reply_target);
 }
 
 stateful_error_t raw_stateful_dispatch_t::complete_with_claim (
   const stateful_delivery_t &delivery,
   std::optional<protocol::application_payload_t> reply,
-  const std::function<stateful_error_t ()> &release_claim)
+  const std::function<stateful_error_t ()> &release_claim,
+  const runtime::admitted_bound_session_reply_target_t *admitted_reply_target)
 {
     pending_delivery_t pending;
+    bound_session_reply_handler_t bound_session_reply_handler;
     {
         std::lock_guard lock (_mutex);
         const auto found = _pending.find (delivery_key (delivery.owner, delivery.turn.sequence));
@@ -1502,6 +1555,13 @@ stateful_error_t raw_stateful_dispatch_t::complete_with_claim (
             return stateful_error_t::conflict;
         pending = std::move (found->second);
         _pending.erase (found);
+        if (!pending.relocated_terminal && delivery.request && admitted_reply_target
+            && pending.owner.kind == object_kind_t::actor
+            && pending.frozen.source_session_routing_id
+            && pending.frozen.source_binding_generation != 0
+            && pending.frozen.source_session_sequence != 0 && pending.transport.reply_token ()) {
+            bound_session_reply_handler = _bound_session_reply_handler;
+        }
     }
     application_claim_release_guard_t application_guard (release_claim);
     mailbox_claim_release_guard_t mailbox_guard (std::move (pending.mailbox_claim));
@@ -1509,13 +1569,20 @@ stateful_error_t raw_stateful_dispatch_t::complete_with_claim (
     if (pending.relocated_terminal) {
         completed = pending.relocated_terminal (reply);
     } else if (delivery.request) {
-        completed =
-          !reply
-            ? _transport->reply_failure (
-                pending.transport,
-                static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
-                static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED))
-            : _transport->reply (pending.transport, *reply);
+        if (bound_session_reply_handler) {
+            completed =
+              bound_session_reply_handler (pending.owner, pending.frozen, *admitted_reply_target,
+                                           std::move (pending.transport), std::move (reply));
+        } else {
+            completed =
+              !reply
+                ? _transport->reply_failure (
+                    pending.transport,
+                    static_cast<std::uint32_t> (
+                      protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                    static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED))
+                : _transport->reply (pending.transport, *reply);
+        }
     }
     const auto claim_error = application_guard.release ();
     return claim_error != stateful_error_t::none ? claim_error
@@ -1589,7 +1656,8 @@ task_t<bool> raw_stateful_dispatch_t::complete_relocated_source_async (
   const object_ref_t &owner,
   std::uint64_t sequence,
   const protocol::reply_relay_t &relay,
-  const std::optional<protocol::application_payload_t> &reply)
+  const std::optional<protocol::application_payload_t> &reply,
+  bool bound_session_replied)
 {
     std::function<bool (const std::optional<protocol::application_payload_t> &)> relocated_terminal;
     relocated_failure_t relocated_failure;
@@ -1618,12 +1686,21 @@ task_t<bool> raw_stateful_dispatch_t::complete_relocated_source_async (
         pending_key = found->first;
         relocated_terminal = found->second.relocated_terminal;
         relocated_failure = found->second.relocated_failure;
-        reply_source = found->second.transport.reply_source ();
+        if (found->second.transport.reply_token () && found->second.transport.correlation != 0)
+            reply_source = found->second.transport.reply_source ();
         found->second.relocated_completing = true;
     }
     bool delivered = false;
     try {
-        if (relay.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK && relocated_failure)
+        if (bound_session_replied)
+            // Target already sent BoundSessionReply(56) directly to the Session owner.
+            // Propagate bound_session_replied upstream when we have a wire reply_source;
+            // otherwise (staged relocation or local-source hop) retire cleanly without
+            // invoking relocated_terminal(nullopt), which would emit an error ReplyRelay(33).
+            delivered =
+              reply_source ? _transport->reply_bound_session_replied (*reply_source) : true;
+        else if (relay.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
+                 && relocated_failure)
             delivered = relocated_failure (relay.terminal_result,
                                            static_cast<std::uint32_t> (relay.failure_code));
         else if (relocated_terminal)
@@ -2253,8 +2330,11 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
 task_t<raw_relocation_replay_result_t> raw_relocation_replay_coordinator_t::process_reply_relay (
   const mesh::service_mailbox_record_t &record, const protocol::reply_relay_t &relay)
 {
-    if (!_transport->authenticates_relocation_reply (record, relay.coordinator))
+    auto release_ticket = [&record] () noexcept { record.outbound_ticket.reset (); };
+    if (!_transport->authenticates_relocation_reply (record, relay.coordinator)) {
+        release_ticket ();
         co_return raw_relocation_replay_result_t::stale_fence;
+    }
     std::optional<protocol::application_payload_t> reply;
     const auto &wire = record.service_control->record.reply_relay ();
     if (wire.has_payload_descriptor ()) {
@@ -2264,13 +2344,20 @@ task_t<raw_relocation_replay_result_t> raw_relocation_replay_coordinator_t::proc
     }
     if ((relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK) != reply.has_value ()
         || (relay.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
-            && relay.failure_code == protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED))
+            && relay.failure_code == protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)) {
+        release_ticket ();
         co_return raw_relocation_replay_result_t::invalid;
+    }
 
     const auto source = _transport->local_relocation_reply_source ();
-    if (!source)
+    if (!source) {
+        release_ticket ();
         co_return raw_relocation_replay_result_t::stale_fence;
-    const auto completed = _transport->complete_relocated_request (relay, reply);
+    }
+    if (record.outbound_ready && !record.outbound_ready->await_ready ())
+        co_await *record.outbound_ready;
+    const auto completed =
+      _transport->complete_relocated_request (relay, reply, std::move (record.outbound_ticket));
     const protocol::reply_relay_ack_t ack{
       relay.relocation,
       relay.coordinator,

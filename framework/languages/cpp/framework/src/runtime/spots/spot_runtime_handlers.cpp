@@ -235,7 +235,8 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
   std::shared_ptr<runtime::serial_application_record_t> application_record,
   std::function<void ()> on_application_export,
   std::string_view actor_execution_id,
-  std::shared_ptr<detail::stream_reply_submission_t> reply_submission) const
+  std::shared_ptr<detail::stream_reply_submission_t> reply_submission,
+  std::function<void (const result_t<zlink::message_t> &)> settle_before_turn_end) const
 {
     const auto selected = find_handler (
       kind, packet_name, topic, actor_type,
@@ -464,8 +465,8 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
            actor_execution_spot_id = std::move (actor_execution_spot_id),
            before_invoke = std::move (before_invoke), trace_message_kind, trace_packet_name,
            trace_actor_id, trace_spot_id, admission_terminal, retained_message, application_record,
-           actor_queue_dispatch,
-           reply_submission = std::move (reply_submission)] (auto complete) mutable {
+           actor_queue_dispatch, reply_submission = std::move (reply_submission),
+           settle_before_turn_end = std::move (settle_before_turn_end)] (auto complete) mutable {
               runtime::flow_context_t::scope_t callback_flow (std::move (dispatch_flow));
               // incarnation을 넘길 때는 원본 activation record를 그대로 사용한다.
               if (state->closed) {
@@ -578,7 +579,9 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                                      turn = actor_queue_dispatch == actor_queue_dispatch_t::acquire
                                               ? detail::capture_current_serial_turn ()
                                               : nullptr,
-                                     reply_submission] (result_t<zlink::message_t> result) mutable {
+                                     reply_submission,
+                                     settle_before_turn_end = std::move (settle_before_turn_end)] (
+                                      result_t<zlink::message_t> result) mutable {
                   const auto terminal =
                     result ? result_t<void>::success ()
                            : detail::propagate_failure<void> (result, "spot handler failed");
@@ -597,6 +600,8 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                       });
                       return;
                   }
+                  if (auto settle = std::exchange (settle_before_turn_end, {}))
+                      settle (result);
                   complete ([completion, admission_terminal, turn, terminal,
                              result = std::move (result)] () mutable {
                       settle_handler_admission_once (admission_terminal);

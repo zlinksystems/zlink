@@ -788,7 +788,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
                                  claimed);
           }}
         : mesh::raw_mesh_node_owner_t::physical_receiver_t{},
-      operation.registry, deadline, scope);
+      operation.registry, deadline, scope, std::move (stream_reply_submission));
     // C1 consumes the callback synchronously at publication. The binding/readiness
     // producer now owns physical delivery even if admission later fails.
     if (!complete_public)
@@ -1399,6 +1399,9 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                             std::weak_ptr<public_host_runtime_t> weak = shared_from_this ();
                             reply_token.host = weak;
                             reply_token.stream_reply_submission = stream_reply_submission;
+                            if (source_session_rid && source_binding_generation != 0
+                                && source_session_sequence != 0)
+                                reply_token.local_operation_registry = operation->registry;
                             reply_token.local_reply =
                               [weak, operation =
                                        *operation] (const std::vector<zlink::message_t> &reply) {

@@ -1744,7 +1744,8 @@ class spot_handler_registry_t
       std::shared_ptr<runtime::serial_application_record_t> application_record = {},
       std::function<void ()> on_application_export = {},
       std::string_view actor_execution_id = {},
-      std::shared_ptr<detail::stream_reply_submission_t> reply_submission = {}) const;
+      std::shared_ptr<detail::stream_reply_submission_t> reply_submission = {},
+      std::function<void (const result_t<zlink::message_t> &)> settle_before_turn_end = {}) const;
 
     void register_actor_admission_erased (std::type_index actor_type,
                                           detail::spot_actor_admission_callbacks_t callbacks);

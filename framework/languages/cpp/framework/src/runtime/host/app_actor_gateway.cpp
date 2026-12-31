@@ -673,6 +673,24 @@ void configure_app_actor_gateway (
                                        zlink::routing_id_t::from (std::vector<std::uint8_t> (
                                          session.begin (), session.end ())),
                                        binding_generation, std::move (on_admission));
+      },
+      [weak = actor_gateway_runtime.weak_state ()] (
+        const std::string &actor_id, const std::vector<std::uint8_t> &session_owner_rid,
+        const zlink::routing_id_t &session_rid, std::uint64_t binding_generation,
+        std::uint64_t binding_token,
+        std::function<task_t<result_t<void>> (std::vector<std::uint8_t>)> send_reply,
+        std::function<void (result_t<void>)> on_complete) {
+          auto state = weak.lock ();
+          if (!state) {
+              if (on_complete)
+                  on_complete (result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                                        "Actor gateway runtime is closed"));
+              return false;
+          }
+          return detail::actor_gateway_runtime_t (std::move (state))
+            .enqueue_bound_session_reply (actor_id, session_owner_rid, session_rid,
+                                          binding_generation, binding_token, std::move (send_reply),
+                                          std::move (on_complete));
       }});
     application_mesh->configure_late_session_route_update (
       [dispatch = options.dispatch_options ()] (

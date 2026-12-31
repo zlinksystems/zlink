@@ -30,23 +30,43 @@ bool admit_ingress_unlocked (stream_ingress_drain_t &drain,
     return drain.active.try_emplace (std::make_pair (binding_generation, sequence)).second;
 }
 
-using retired_ingress_t = std::vector<task_completion_source_t<void>>;
+struct retired_ingress_t
+{
+    std::vector<task_completion_source_t<void>> active;
+    std::vector<std::shared_ptr<task_completion_source_t<void>>> outbound_ready;
+    std::vector<std::function<void ()>> outbound_callbacks;
+};
 
 void retire_ingress_unlocked (stream_ingress_drain_t &drain, retired_ingress_t &retired)
 {
     drain.accepts_ingress = false;
     drain.accepts_completion = false;
     for (auto &[_, completion] : drain.active)
-        retired.emplace_back (std::move (completion));
+        retired.active.emplace_back (std::move (completion));
     drain.active.clear ();
+    if (drain.outbound_order) {
+        std::lock_guard lock (drain.outbound_order->mutex);
+        drain.outbound_order->retired = true;
+        for (auto &entry : drain.outbound_order->queue) {
+            if (entry.ready)
+                retired.outbound_ready.emplace_back (std::move (entry.ready));
+            if (entry.on_ready)
+                retired.outbound_callbacks.emplace_back (std::move (entry.on_ready));
+        }
+        drain.outbound_order->queue.clear ();
+    }
 }
 
 // Completing the drain can resume a close that enters the registry again.
 void settle_retired_ingress (retired_ingress_t retired)
 {
-    for (auto &completion : retired)
+    for (auto &completion : retired.active)
         completion.complete (result_t<void>::failure (framework_error_kind_t::unavailable,
                                                       "Session binding is no longer current"));
+    for (auto &ready : retired.outbound_ready)
+        ready->complete (result_t<void>::success ());
+    for (auto &callback : retired.outbound_callbacks)
+        callback ();
 }
 
 std::exception_ptr
@@ -88,9 +108,12 @@ stream_session_registry_t::stream_session_registry_t (authority_resolver_t resol
     }
 }
 
+stream_session_registry_t::~stream_session_registry_t () noexcept = default;
+
 stream_session_registry_t::close_step_t stream_session_registry_t::close_step_unlocked (
   const protocol::bound_session_close_t &request,
-  const protocol::retired_bound_session_route_fence_t &owner)
+  const protocol::retired_bound_session_route_fence_t &owner,
+  bool wait_for_active_ingress)
 {
     const auto &session = request.session;
     const auto session_rid =
@@ -110,7 +133,7 @@ stream_session_registry_t::close_step_t stream_session_registry_t::close_step_un
         || !aggregate->second.ingress_drain->accepts_ingress)
         throw framework_exception_t (framework_error_kind_t::unavailable,
                                      "Session binding is no longer current");
-    if (!aggregate->second.ingress_drain->active.empty ()) {
+    if (wait_for_active_ingress && !aggregate->second.ingress_drain->active.empty ()) {
         close_step_t step;
         step.active = std::make_shared<task_t<void>> (
           aggregate->second.ingress_drain->active.begin ()->second.task ());
@@ -126,36 +149,69 @@ stream_session_registry_t::close_step_t stream_session_registry_t::close_step_un
 task_t<void>
 stream_session_registry_t::close_current (protocol::bound_session_close_t request,
                                           protocol::retired_bound_session_route_fence_t owner,
-                                          std::function<bool ()> request_pending)
+                                          std::function<bool ()> request_pending,
+                                          std::optional<task_t<void>> outbound_ready,
+                                          std::shared_ptr<void> outbound_ticket)
 {
-    auto terminal = co_await admit_close_current (std::move (request), std::move (owner),
-                                                  std::move (request_pending));
+    auto terminal = co_await admit_close_current (
+      std::move (request), std::move (owner), std::move (request_pending),
+      std::move (outbound_ready), std::move (outbound_ticket));
     co_await *terminal;
 }
 
 task_t<std::shared_ptr<task_t<void>>>
 stream_session_registry_t::admit_close_current (protocol::bound_session_close_t request,
                                                 protocol::retired_bound_session_route_fence_t owner,
-                                                std::function<bool ()> request_pending)
+                                                std::function<bool ()> request_pending,
+                                                std::optional<task_t<void>> outbound_ready,
+                                                std::shared_ptr<void> outbound_ticket,
+                                                bool wait_for_active_ingress)
 {
+    if (!outbound_ready && !outbound_ticket) {
+        auto state = co_await _lane.run_task (
+          [this, actor_id = request.actor_id, object_generation = request.object_generation,
+           binding_generation = request.session.retired_binding_generation,
+           wait_for_active_ingress] () -> std::shared_ptr<stream_outbound_order_state_t> {
+              auto *aggregate = current_aggregate_unlocked (actor_id);
+              if (!aggregate || aggregate->binding.actor.kind != object_kind_t::actor
+                  || aggregate->binding.actor.object_generation != object_generation
+                  || aggregate->binding.binding_generation != binding_generation)
+                  return nullptr;
+              if (wait_for_active_ingress && !aggregate->ingress_drain->active.empty ())
+                  return nullptr;
+              return aggregate->ingress_drain->outbound_order;
+          });
+        auto reserved = reserve_outbound_state (std::move (state), {}, true);
+        if (reserved.ready)
+            outbound_ready.emplace (reserved.ready->task ());
+        outbound_ticket = std::move (reserved.ticket);
+    }
     const auto session_rid =
       connection_key (zlink::routing_id_t::from (request.session.session_routing_id));
-    auto step = co_await request_close_step (request, owner, session_rid, request_pending);
-    co_return std::make_shared<task_t<void>> (
-      finish_close_current (std::move (request), std::move (owner), session_rid,
-                            std::move (request_pending), std::move (step)));
+    close_step_t step;
+    if (!outbound_ready || outbound_ready->await_ready ()) {
+        outbound_ready.reset ();
+        step = co_await request_close_step (request, owner, session_rid, request_pending,
+                                            wait_for_active_ingress);
+    }
+    co_return std::make_shared<task_t<void>> (finish_close_current (
+      std::move (request), std::move (owner), session_rid, std::move (request_pending),
+      std::move (step), std::move (outbound_ready), std::move (outbound_ticket),
+      wait_for_active_ingress));
 }
 
 task_t<stream_session_registry_t::close_step_t>
 stream_session_registry_t::request_close_step (protocol::bound_session_close_t request,
                                                protocol::retired_bound_session_route_fence_t owner,
                                                std::string session_rid,
-                                               std::function<bool ()> request_pending)
+                                               std::function<bool ()> request_pending,
+                                               bool wait_for_active_ingress)
 {
     co_return co_await _lane.run_task ([this, request = std::move (request),
                                         owner = std::move (owner),
                                         session_rid = std::move (session_rid),
-                                        request_pending = std::move (request_pending)] () mutable {
+                                        request_pending = std::move (request_pending),
+                                        wait_for_active_ingress] () mutable {
         if (!request_pending ()) {
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Session close request is no longer pending");
@@ -178,9 +234,9 @@ stream_session_registry_t::request_close_step (protocol::bound_session_close_t r
                 auto completion = std::make_shared<
                   task_completion_source_t<std::shared_ptr<pending_close_result_t>>> ();
                 pending->second.operations.emplace_back (pending_submission_t::operation_record_t{
-                  [this, request, owner, completion,
-                   request_pending] (const stream_binding_t *binding,
-                                     pending_submission_t::completion_list_t &completions) {
+                  [this, request, owner, completion, request_pending,
+                   wait_for_active_ingress] (const stream_binding_t *binding,
+                                             pending_submission_t::completion_list_t &completions) {
                       auto result = std::make_shared<pending_close_result_t> ();
                       if (binding == nullptr) {
                           try {
@@ -196,7 +252,8 @@ stream_session_registry_t::request_close_step (protocol::bound_session_close_t r
                                                    "Session close request is no longer pending"));
                       } else {
                           try {
-                              result->step = close_step_unlocked (request, owner);
+                              result->step =
+                                close_step_unlocked (request, owner, wait_for_active_ingress);
                           }
                           catch (...) {
                               result->failure = std::current_exception ();
@@ -214,7 +271,7 @@ stream_session_registry_t::request_close_step (protocol::bound_session_close_t r
                 return step;
             }
         }
-        return close_step_unlocked (request, owner);
+        return close_step_unlocked (request, owner, wait_for_active_ingress);
     });
 }
 
@@ -223,12 +280,41 @@ task_t<void> stream_session_registry_t::finish_close_current (
   protocol::retired_bound_session_route_fence_t owner,
   std::string session_rid,
   std::function<bool ()> request_pending,
-  close_step_t step)
+  close_step_t step,
+  std::optional<task_t<void>> outbound_ready,
+  std::shared_ptr<void> outbound_ticket,
+  bool wait_for_active_ingress)
 {
+    if (outbound_ready) {
+        co_await *outbound_ready;
+        outbound_ready.reset ();
+        step = co_await request_close_step (request, owner, session_rid, request_pending,
+                                            wait_for_active_ingress);
+    }
     for (;;) {
         if (step.active) {
             co_await *step.active;
-            step = co_await request_close_step (request, owner, session_rid, request_pending);
+            if (!outbound_ticket) {
+                auto state = co_await _lane.run_task (
+                  [this, actor_id = request.actor_id, object_generation = request.object_generation,
+                   binding_generation = request.session.retired_binding_generation] ()
+                    -> std::shared_ptr<stream_outbound_order_state_t> {
+                      auto *aggregate = current_aggregate_unlocked (actor_id);
+                      if (!aggregate || aggregate->binding.actor.kind != object_kind_t::actor
+                          || aggregate->binding.actor.object_generation != object_generation
+                          || aggregate->binding.binding_generation != binding_generation)
+                          return nullptr;
+                      if (!aggregate->ingress_drain->active.empty ())
+                          return nullptr;
+                      return aggregate->ingress_drain->outbound_order;
+                  });
+                auto reserved = reserve_outbound_state (std::move (state), {}, true);
+                outbound_ticket = std::move (reserved.ticket);
+                if (reserved.ready)
+                    co_await reserved.ready->task ();
+            }
+            step = co_await request_close_step (request, owner, session_rid, request_pending,
+                                                wait_for_active_ingress);
             continue;
         }
         if (step.pending) {
@@ -254,8 +340,10 @@ task_t<void> stream_session_registry_t::finish_close_current (
                 });
                 closed.value ();
             }
+            outbound_ticket.reset ();
             co_return;
         }
+        outbound_ticket.reset ();
         co_return;
     }
 }
@@ -1540,6 +1628,143 @@ stream_session_registry_t::take_held_relays_unlocked (session_binding_aggregate_
 bool stream_session_registry_t::exact_actor (const object_ref_t &left, const object_ref_t &right)
 {
     return left.kind == object_kind_t::actor && right.kind == object_kind_t::actor && left == right;
+}
+
+stream_session_registry_t::outbound_reservation_t
+stream_session_registry_t::reserve_outbound_state (
+  std::shared_ptr<stream_outbound_order_state_t> state,
+  std::function<void ()> on_ready,
+  bool create_ready_task)
+{
+    if (!state)
+        return {};
+    outbound_reservation_t result;
+    std::uint64_t token = 0;
+    {
+        std::lock_guard lock (state->mutex);
+        if (state->retired)
+            return {};
+        token = state->next_token++;
+        result.immediate = state->queue.empty ();
+        if (!result.immediate && create_ready_task)
+            result.ready = std::make_shared<task_completion_source_t<void>> ();
+        state->queue.push_back (stream_outbound_order_entry_t{
+          token, result.ready, result.immediate ? nullptr : std::move (on_ready)});
+    }
+    static int outbound_ticket_sentinel = 0;
+    std::weak_ptr<stream_outbound_order_state_t> weak_state = state;
+    result.ticket = std::shared_ptr<void> (
+      &outbound_ticket_sentinel, [weak_state = std::move (weak_state), token] (void *) {
+          auto locked = weak_state.lock ();
+          if (!locked)
+              return;
+          bool should_drain = false;
+          {
+              std::lock_guard lock (locked->mutex);
+              auto &queue = locked->queue;
+              const auto it =
+                std::find_if (queue.begin (), queue.end (),
+                              [token] (const auto &entry) { return entry.token == token; });
+              if (it == queue.end ())
+                  return;
+              const bool was_front = (it == queue.begin ());
+              queue.erase (it);
+              if (was_front && !queue.empty ()) {
+                  auto next_ready = std::move (queue.front ().ready);
+                  auto next_callback = std::move (queue.front ().on_ready);
+                  if (next_ready || next_callback) {
+                      locked->ready_notifications.emplace_back (std::move (next_ready),
+                                                                std::move (next_callback));
+                      if (!locked->draining) {
+                          locked->draining = true;
+                          should_drain = true;
+                      }
+                  }
+              }
+          }
+          if (!should_drain)
+              return;
+          struct drain_guard_t
+          {
+              std::shared_ptr<stream_outbound_order_state_t> state;
+              bool active = true;
+              ~drain_guard_t ()
+              {
+                  if (!active)
+                      return;
+                  std::lock_guard lock (state->mutex);
+                  state->draining = false;
+              }
+          } guard{locked};
+          for (;;) {
+              std::shared_ptr<task_completion_source_t<void>> next_ready;
+              std::function<void ()> next_callback;
+              {
+                  std::lock_guard lock (locked->mutex);
+                  if (locked->ready_notifications.empty ()) {
+                      locked->draining = false;
+                      guard.active = false;
+                      return;
+                  }
+                  next_ready = std::move (locked->ready_notifications.front ().first);
+                  next_callback = std::move (locked->ready_notifications.front ().second);
+                  locked->ready_notifications.pop_front ();
+              }
+              if (next_ready) {
+                  try {
+                      next_ready->complete (result_t<void>::success ());
+                  }
+                  catch (...) {
+                  }
+              }
+              if (next_callback) {
+                  try {
+                      next_callback ();
+                  }
+                  catch (...) {
+                  }
+              }
+          }
+      });
+    return result;
+}
+
+stream_session_registry_t::outbound_reservation_t
+stream_session_registry_t::reserve_outbound_entry (const std::string &actor_id,
+                                                   std::uint64_t object_generation,
+                                                   std::uint64_t binding_generation,
+                                                   std::function<void ()> on_ready,
+                                                   bool create_ready_task)
+{
+    auto state = _lane.run_sync ([&] () -> std::shared_ptr<stream_outbound_order_state_t> {
+        auto *aggregate = current_aggregate_unlocked (actor_id);
+        if (!aggregate || aggregate->binding.actor.kind != object_kind_t::actor
+            || aggregate->binding.actor.object_generation != object_generation
+            || aggregate->binding.binding_generation != binding_generation)
+            return nullptr;
+        return aggregate->ingress_drain->outbound_order;
+    });
+    return reserve_outbound_state (std::move (state), std::move (on_ready), create_ready_task);
+}
+
+std::pair<task_t<void>, std::shared_ptr<void>> stream_session_registry_t::reserve_outbound_slot (
+  const std::string &actor_id, std::uint64_t object_generation, std::uint64_t binding_generation)
+{
+    auto reserved =
+      reserve_outbound_entry (actor_id, object_generation, binding_generation, {}, true);
+    return {reserved.ready ? reserved.ready->task () : task_t<void> (result_t<void>::success ()),
+            std::move (reserved.ticket)};
+}
+
+std::pair<bool, std::shared_ptr<void>>
+stream_session_registry_t::reserve_outbound_turn (const std::string &actor_id,
+                                                  std::uint64_t object_generation,
+                                                  std::uint64_t binding_generation,
+                                                  std::function<void ()> on_ready)
+{
+    auto reserved = reserve_outbound_entry (actor_id, object_generation, binding_generation,
+                                            std::move (on_ready), false);
+    return {reserved.immediate, std::move (reserved.ticket)};
 }
 
 } // namespace zlink::framework::runtime::stateful

@@ -15,6 +15,12 @@
 namespace zlink::framework::detail
 {
 struct handoff_identity_t;
+class stream_reply_submission_t;
+}
+
+namespace zlink::framework::runtime::foundation
+{
+class operation_registry_t;
 }
 
 namespace zlink::framework::runtime
@@ -144,6 +150,12 @@ struct serial_application_target_t
         if (auto complete = std::exchange (terminal, {}))
             complete ();
     }
+};
+
+struct admitted_bound_session_reply_target_t
+{
+    std::optional<zlink::routing_id_t> session_owner_rid;
+    std::uint64_t binding_token = 0;
 };
 
 struct serial_application_record_t
@@ -283,6 +295,16 @@ struct serial_application_record_t
     // Original native terminal follows the accepted payload across local
     // handoffs; the raw dispatcher remains its sole reply owner.
     std::function<bool (std::optional<protocol::application_payload_t>)> native_reply;
+    struct local_bound_session_origin_t
+    {
+        std::shared_ptr<detail::stream_reply_submission_t> reply_submission;
+        std::shared_ptr<foundation::operation_registry_t> operation_registry;
+    };
+
+    // Admission-time Session owner and binding queue token confirmed when this
+    // bound-session Request was accepted (Session-Actor binding §5).
+    std::optional<admitted_bound_session_reply_target_t> admitted_bound_session_reply_target;
+    std::optional<local_bound_session_origin_t> local_bound_session_origin;
     // Returning this claim does not complete the pending native reply.
     std::function<void ()> transferred;
 

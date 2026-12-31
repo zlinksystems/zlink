@@ -3147,6 +3147,17 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     "framework-unit;framework-regression;framework-actor;stream")
   target_include_directories(test_cpp_framework_bound_session_close_order PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_zlink_framework_test(
+    test_cpp_framework_bound_session_reply_order
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_bound_session_reply_order.cpp
+    "framework-unit;framework-regression;framework-actor;stream")
+  target_use_zlink_gtest_main(test_cpp_framework_bound_session_reply_order)
+  target_include_directories(test_cpp_framework_bound_session_reply_order PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  target_link_libraries(test_cpp_framework_bound_session_reply_order PRIVATE
+    zlink_stream_connector)
+  set_tests_properties(test_cpp_framework_bound_session_reply_order PROPERTIES
+    RESOURCE_LOCK zlink_cpp_heavy_runtime)
   target_link_libraries(test_cpp_framework_actor_gateway PRIVATE
     opentelemetry-cpp::metrics)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT ZLINK_FRAMEWORK_CPP_SHARED)

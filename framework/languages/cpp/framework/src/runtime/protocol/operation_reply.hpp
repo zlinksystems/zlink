@@ -20,6 +20,7 @@ struct reply_header_t
     std::uint64_t correlation;
     std::uint32_t terminal_result = pb::REQUEST_TERMINAL_RESULT_OK;
     std::uint32_t failure_code = pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED;
+    bool bound_session_replied = false;
 };
 
 struct stream_bind_reply_tail_t

@@ -1175,6 +1175,8 @@ bool service_record_has_payload (const service::v1::ServiceRecord &record)
             return record.user_spot_create ().has_payload_descriptor ();
         case service_command_t::kRelocationData:
             return saved_application_descriptor (record.relocation_data ().record ()) != nullptr;
+        case service_command_t::kBoundSessionReply:
+            return record.bound_session_reply ().has_payload_descriptor ();
         case service_command_t::kReplyRelay:
             return record.reply_relay ().has_payload_descriptor ();
         default:
@@ -1412,6 +1414,38 @@ bound_session_send_t read_bound_session_send (const pb::BoundSessionSend &record
             record.expected_binding_generation (),
             record.has_channel () ? std::optional{static_cast<std::uint8_t> (record.channel ())}
                                   : std::nullopt};
+}
+
+zlink::message_t encode_bound_session_service_reply (const bound_session_reply_t &reply,
+                                                     const application_payload_t *application,
+                                                     std::optional<std::size_t> payload_bytes)
+{
+    pb::ServiceRecord record;
+    auto &wire = *record.mutable_bound_session_reply ();
+    wire.mutable_operation ()->set_high (reply.operation.high);
+    wire.mutable_operation ()->set_low (reply.operation.low);
+    wire.set_source_binding_generation (reply.source_binding_generation);
+    wire.set_source_session_sequence (reply.source_session_sequence);
+    wire.set_terminal_result (static_cast<pb::RequestTerminalResult> (reply.terminal_result));
+    if (reply.terminal_result != pb::REQUEST_TERMINAL_RESULT_OK)
+        wire.set_failure_code (static_cast<pb::FrameworkErrorCode> (reply.failure_code));
+    if (application) {
+        auto &descriptor = *wire.mutable_payload_descriptor ();
+        descriptor.set_packet_name (application->packet_name ());
+        descriptor.set_content_type (application->content_type ());
+    }
+    return encode_service_record_frame (record, payload_bytes);
+}
+
+bound_session_reply_t read_bound_session_reply (const pb::BoundSessionReply &record)
+{
+    return {{record.operation ().high (), record.operation ().low ()},
+            record.source_binding_generation (),
+            record.source_session_sequence (),
+            static_cast<std::uint32_t> (record.terminal_result ()),
+            record.has_failure_code ()
+              ? static_cast<std::uint32_t> (record.failure_code ())
+              : static_cast<std::uint32_t> (pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)};
 }
 
 namespace
@@ -1952,6 +1986,20 @@ std::vector<std::uint8_t> encode_route_mesh_reply (service_command_t request,
     return head;
 }
 
+std::vector<std::uint8_t> encode_bound_session_replied_reply (std::uint64_t correlation)
+{
+    pb::ServiceRecord record;
+    auto &reply = *record.mutable_reply ();
+    write_reply_status (
+      reply, {correlation, pb::REQUEST_TERMINAL_RESULT_OK, pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED});
+    reply.mutable_tail ()->mutable_otherwise_case ()->mutable_bound_session_replied ();
+    validate_application_reply (record, service_command_t::kActorRequest, std::nullopt);
+    std::vector<std::uint8_t> head (record.ByteSizeLong ());
+    if (!record.SerializeToArray (head.data (), static_cast<int> (head.size ())))
+        throw service_wire_error_t ("cannot serialize bound Session replied completion");
+    return head;
+}
+
 namespace
 {
 std::vector<std::vector<std::uint8_t>> write_infrastructure_reply_frames (
@@ -2225,7 +2273,10 @@ decode_application_service_reply (service_command_t request,
     if (descriptor && reply.has_payload_descriptor ())
         *descriptor = {reply.payload_descriptor ().packet_name (),
                        reply.payload_descriptor ().content_type ()};
-    return read_reply_status (reply);
+    auto status = read_reply_status (reply);
+    status.bound_session_replied = reply.has_tail () && reply.tail ().has_otherwise_case ()
+                                   && reply.tail ().otherwise_case ().has_bound_session_replied ();
+    return status;
 }
 
 reply_header_t decode_route_mesh_reply (service_command_t request,

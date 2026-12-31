@@ -12,6 +12,76 @@ namespace zlink::framework
 namespace detail
 {
 
+namespace
+{
+void reply_actor_request_error (const runtime::messaging::envelope_header_t &request_header,
+                                const runtime::host::reply_token_t &reply_token,
+                                const framework_exception_t &error)
+{
+    std::optional<runtime::messaging::message_parts_t> encoded;
+    try {
+        channel_reply_writer_t writer;
+        encoded.emplace (encode_actor_reply (
+          writer.create_error_header (request_header.channel_name, request_header, error),
+          zlink::message_t{}));
+    }
+    catch (...) {
+    }
+    try {
+        if (encoded)
+            (void) runtime::host::reply (reply_token, encoded->items ());
+        else
+            (void) runtime::host::reply (reply_token, {});
+    }
+    catch (...) {
+    }
+}
+
+void reply_actor_request_outcome (const runtime::messaging::envelope_header_t &request_header,
+                                  const runtime::host::reply_token_t &reply_token,
+                                  bool ok,
+                                  const zlink::message_t *payload,
+                                  const framework_exception_t *error,
+                                  framework_error_kind_t fallback_kind)
+{
+    std::optional<runtime::messaging::message_parts_t> encoded;
+    try {
+        channel_reply_writer_t writer;
+        encoded.emplace (
+          ok ? encode_actor_reply (
+                 writer.create_reply_header (runtime::messaging::message_kind_t::response,
+                                             request_header.channel_name, request_header),
+                 payload ? payload->copy () : zlink::message_t{})
+             : encode_actor_reply (
+                 writer.create_error_header (
+                   request_header.channel_name, request_header,
+                   error ? *error : framework_exception_t (fallback_kind, "Actor handler failed")),
+                 zlink::message_t{}));
+    }
+    catch (const framework_exception_t &encode_error) {
+        reply_actor_request_error (request_header, reply_token, encode_error);
+        return;
+    }
+    catch (const std::exception &encode_error) {
+        reply_actor_request_error (
+          request_header, reply_token,
+          framework_exception_t (framework_error_kind_t::internal_failure, encode_error.what ()));
+        return;
+    }
+    catch (...) {
+        reply_actor_request_error (request_header, reply_token,
+                                   framework_exception_t (framework_error_kind_t::internal_failure,
+                                                          "Actor reply encoding failed"));
+        return;
+    }
+    try {
+        (void) runtime::host::reply (reply_token, encoded->items ());
+    }
+    catch (...) {
+    }
+}
+} // namespace
+
 template <typename TJoinResult>
 task_t<void> spot_node_runtime_t::run_actor_join_admission_task (
   spot_node_runtime_t runtime,
@@ -689,6 +759,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         const auto *direct_source_node_rid =
           record.message_follow_hop_count == 0 ? &record.source_node_rid : nullptr;
         std::optional<result_t<actor_context_t>> session_relay_admission;
+        runtime::admitted_bound_session_reply_target_t admitted_reply_target;
         bool targets_current_authority = false;
         bool admitted_message_follow_route = false;
         auto native_node = std::move (dispatch_snapshot.native_node);
@@ -723,7 +794,8 @@ bool spot_node_runtime_t::dispatch_mesh_record (
             if (has_bound_session_source && targets_exact_incarnation) {
                 session_relay_admission.emplace (actor_gateway.admit_session_relay_context (
                   actor, direct_source_node_rid, *record.source_session_rid,
-                  record.source_binding_generation, record.source_session_sequence, &route));
+                  record.source_binding_generation, record.source_session_sequence, &route,
+                  &admitted_reply_target));
             }
             // Binding admission owns its terminal error. Its result on the exact
             // Actor route must reach the session terminal path below instead of
@@ -804,7 +876,13 @@ bool spot_node_runtime_t::dispatch_mesh_record (
             if (!session_relay_admission) {
                 session_relay_admission.emplace (actor_gateway.admit_session_relay_context (
                   actor, direct_source_node_rid, *record.source_session_rid,
-                  record.source_binding_generation, record.source_session_sequence));
+                  record.source_binding_generation, record.source_session_sequence, nullptr,
+                  &admitted_reply_target));
+            }
+            if (*session_relay_admission && record.application_record
+                && admitted_reply_target.session_owner_rid) {
+                record.application_record->admitted_bound_session_reply_target =
+                  admitted_reply_target;
             }
             if (_state
                 && detail::message_flow_tracer_t (_state->dispatch)
@@ -983,6 +1061,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         }
         const auto request_header = header;
         auto terminal_claimed = std::make_shared<std::atomic_bool> (false);
+        std::shared_ptr<std::atomic_bool> reply_settled;
         auto terminal_owner = std::make_shared<std::function<void ()>> (defer_terminal ());
         std::function<void ()> after_application_admission;
         if (record.kind == runtime::host::record_kind_t::actor_send && *terminal_owner) {
@@ -1010,6 +1089,21 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                 stamp_handoff_actor_route (relay_metadata.values, *record.actor_route,
                                            record.message_follow_hop_count);
             }
+            std::function<void (const result_t<zlink::message_t> &)> settle_before_turn_end;
+            if (!application_completed && record.kind == runtime::host::record_kind_t::actor_request
+                && !record.reply_token.stream_reply_submission) {
+                reply_settled = std::make_shared<std::atomic_bool> (false);
+                settle_before_turn_end =
+                  [request_header, reply_token = record.reply_token,
+                   reply_settled] (const result_t<zlink::message_t> &result) mutable {
+                      if (reply_settled->exchange (true, std::memory_order_acq_rel))
+                          return;
+                      reply_actor_request_outcome (request_header, reply_token,
+                                                   static_cast<bool> (result),
+                                                   result ? &result.value () : nullptr,
+                                                   result.error (), detail::failure_kind (result));
+                  };
+            }
             return relay_actor_packet (
               actor, std::move (actor_context),
               record.kind == runtime::host::record_kind_t::actor_send
@@ -1023,7 +1117,8 @@ bool spot_node_runtime_t::dispatch_mesh_record (
               admission_token, record.application_record,
               application_completed ? spot_handler_registry_t::actor_queue_dispatch_t::current_turn
                                     : spot_handler_registry_t::actor_queue_dispatch_t::acquire,
-              std::move (accepted_handoff), false, record.reply_token.stream_reply_submission);
+              std::move (accepted_handoff), false, record.reply_token.stream_reply_submission,
+              std::move (settle_before_turn_end));
         }();
         if (!*terminal_owner && record.kind != runtime::host::record_kind_t::actor_request) {
             parts = std::move (encoded).take_items ();
@@ -1033,7 +1128,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
           relayed,
           [state = _state, admission_token, deferred_handoff_request,
            handoff_pending = std::move (handoff_pending), request_header, record_kind = record.kind,
-           reply_token = record.reply_token, terminal_claimed, terminal_owner,
+           reply_token = record.reply_token, terminal_claimed, reply_settled, terminal_owner,
            application_completed, application_record = record.application_record] (
             const result_t<std::optional<zlink::message_t>> &result) mutable {
               /* An empty relay result retains the existing native reply owner
@@ -1067,33 +1162,16 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                   catch (...) {
                   }
               }
-              if (terminal_claimed->exchange (true, std::memory_order_acq_rel)) {
-                  finish_application ();
-                  return;
+              if (!parked && record_kind == runtime::host::record_kind_t::actor_request
+                  && (!reply_settled
+                      || !reply_settled->exchange (true, std::memory_order_acq_rel))) {
+                  const zlink::message_t *payload =
+                    result && result.value () ? &*result.value () : nullptr;
+                  reply_actor_request_outcome (request_header, reply_token,
+                                               static_cast<bool> (result), payload, result.error (),
+                                               detail::failure_kind (result));
               }
-              if (!parked && record_kind == runtime::host::record_kind_t::actor_request) {
-                  try {
-                      detail::channel_reply_writer_t writer;
-                      const auto reply =
-                        result ? detail::encode_actor_reply (
-                                   writer.create_reply_header (
-                                     runtime::messaging::message_kind_t::response,
-                                     request_header.channel_name, request_header),
-                                   result.value () ? *result.value () : zlink::message_t{})
-                               : detail::encode_actor_reply (
-                                   writer.create_error_header (
-                                     request_header.channel_name, request_header,
-                                     result.error ()
-                                       ? *result.error ()
-                                       : framework_exception_t (detail::failure_kind (result),
-                                                                "Actor handler failed")),
-                                   zlink::message_t{});
-                      (void) runtime::host::reply (reply_token, reply.items ());
-                  }
-                  catch (...) {
-                  }
-              }
-              if (*terminal_owner)
+              if (*terminal_owner && !terminal_claimed->exchange (true, std::memory_order_acq_rel))
                   (*terminal_owner) ();
               finish_application ();
           });

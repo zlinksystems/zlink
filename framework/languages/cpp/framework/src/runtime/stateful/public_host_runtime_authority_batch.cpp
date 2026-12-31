@@ -505,7 +505,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
                          0},
                         [operations, operation, same_host_request] {
                             return !same_host_request || operations->contains (operation);
-                        }));
+                        },
+                        std::move (mailbox_record.outbound_ready),
+                        std::move (mailbox_record.outbound_ticket), same_host_request));
                     if (!admitted_close) {
                         const auto failure =
                           messaging::request_failure_mapper_t{}.target_failure_reply (
