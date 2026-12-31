@@ -343,10 +343,6 @@ class actor_gateway_state_t
       std::chrono::milliseconds)>;
     using disconnect_dispatcher_t = std::function<task_t<void> (
       const actor_ref_t &, const std::optional<runtime::stateful::stream_binding_t> &)>;
-    using timed_disconnect_dispatcher_t =
-      std::function<task_t<void> (const actor_ref_t &,
-                                  const std::optional<runtime::stateful::stream_binding_t> &,
-                                  std::chrono::steady_clock::time_point)>;
     using bound_session_registrar_t = std::function<result_t<void> (const actor_ref_t &)>;
     using bound_session_sender_t =
       std::function<task_t<result_t<void>> (const actor_ref_t &,
@@ -460,10 +456,6 @@ class actor_gateway_state_t
     relay_dispatcher_t relay_dispatcher;
     bool offload_session_relay = false;
     disconnect_dispatcher_t disconnect_dispatcher;
-    timed_disconnect_dispatcher_t timed_disconnect_dispatcher;
-
-    disconnect_dispatcher_t disconnect_at (std::chrono::steady_clock::time_point deadline) const;
-
     bound_session_registrar_t bound_session_registrar;
     bound_session_sender_t bound_session_sender;
     bound_session_closer_t bound_session_closer;
@@ -710,7 +702,6 @@ class actor_gateway_runtime_t
     bind_bound_session_cleanup_query (actor_gateway_state_t::bound_session_cleanup_query_t query);
     void on_join_barrier (actor_gateway_state_t::join_barrier_reserver_t reserver);
     void on_disconnect (actor_gateway_state_t::disconnect_dispatcher_t dispatcher);
-    void on_timed_disconnect (actor_gateway_state_t::timed_disconnect_dispatcher_t dispatcher);
     void on_bound_session (actor_gateway_state_t::bound_session_registrar_t registrar);
     void on_bound_session_close (actor_gateway_state_t::bound_session_closer_t close);
     void on_bound_session_unbound (actor_gateway_state_t::bound_session_unbinder_t unbind);

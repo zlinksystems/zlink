@@ -455,11 +455,15 @@ internal sealed class ZLinkSessionActorCoordinator(
         if (actorRef.Context.RelayDeadlineExpired)
         {
             if (runtime.Flow.Enabled(ZLinkMessageFlowOutcome.Dropped))
+            {
+                var expiredFlow = ZLinkFlowContext.Current;
                 runtime.Flow.Trace(
                     new ZLinkMessageFlowEvent(
                         ZLinkMessageFlowOutcome.Dropped,
                         ZLinkDispatchErrorSurface.StreamSession,
-                        ZLinkDispatchMessageKind.Send,
+                        header.Kind == ZlinkStreamMessageKind.Request
+                            ? ZLinkDispatchMessageKind.Request
+                            : ZLinkDispatchMessageKind.Send,
                         header.Name,
                         CorrelationId: header.CorrelationId,
                         ActorId: actorRef.ActorId,
@@ -467,9 +471,12 @@ internal sealed class ZLinkSessionActorCoordinator(
                         Reason: ZLinkMessageFlowReason.StaleTarget
                     )
                     {
+                        FlowId = expiredFlow?.FlowId ?? string.Empty,
+                        FlowOrigin = expiredFlow?.Origin,
                         StreamSessionId = actorRef.Context.SessionId,
                     }
                 );
+            }
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 "Session relay deadline elapsed.",

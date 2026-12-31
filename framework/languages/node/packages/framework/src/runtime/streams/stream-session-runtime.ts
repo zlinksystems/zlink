@@ -397,6 +397,7 @@ export class ZLinkStreamSessionRuntime {
   private disconnected = false;
   private disconnectQueued = false;
   private disconnectCompletion: Promise<void> | undefined;
+  private physicalCleanup?: Promise<void>;
   private disposed = false;
   private closeReason = 'client_close';
   private metricsClosed = false;
@@ -1509,16 +1510,24 @@ export class ZLinkStreamSessionRuntime {
   ): Promise<void> {
     // Final admission seals the FIFO. Its start excludes the terminal callbacks
     // from the set of turns that can still choose a bound Actor.
-    let drained!: () => void;
-    this.context.acceptedPackets = new Promise<void>((resolve) => {
-      drained = resolve;
+    if (this.physicalCleanup !== undefined) return this.physicalCleanup;
+    let settle!: (completed: boolean) => void;
+    this.context.acceptedPackets = new Promise<boolean>((resolve) => {
+      settle = resolve;
     });
     const bindingsCleanup = this.context.cleanupBindings();
     const finalTurn = this.serial.executeFinal(async () => {
-      drained();
+      settle(true);
       await terminal(bindingsCleanup);
     });
-    return Promise.all([bindingsCleanup, finalTurn]).then(() => undefined);
+    // A rejected or discarded final turn never reaches the callback above.
+    // A Promise accepts only the first result, including on callback failure.
+    void finalTurn.then(
+      () => settle(false),
+      () => settle(false)
+    );
+    this.physicalCleanup = Promise.all([bindingsCleanup, finalTurn]).then(() => undefined);
+    return this.physicalCleanup;
   }
 
   private queueDisconnect(error: unknown, disconnectReason?: ZLinkDisconnectReason): Promise<void> {

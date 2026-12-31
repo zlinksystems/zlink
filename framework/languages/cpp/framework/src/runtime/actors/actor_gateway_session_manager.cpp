@@ -3,6 +3,8 @@
 #include "actor_gateway_routes_internal.hpp"
 #include "actor_ref_access.hpp"
 
+#include <boost/asio/steady_timer.hpp>
+
 #include "runtime/streams/connect_token_verification.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
@@ -820,7 +822,11 @@ bool detail::session_actor_manager_access_t::close_egress (
 
 void detail::session_actor_manager_access_t::expire_relays (session_actor_manager_t &manager)
 {
-    manager._state->sync ([&] { manager._binding_context->relay_deadline_elapsed = true; });
+    manager._state->sync ([&] {
+        auto &context = *manager._binding_context;
+        context.relay_deadline_elapsed = true;
+        context.disconnect_deadline = std::chrono::steady_clock::now ();
+    });
 }
 
 void detail::session_actor_manager_access_t::disconnect (
@@ -856,10 +862,12 @@ task_t<void> detail::session_actor_manager_access_t::disconnect_async (
         std::shared_ptr<task_completion_source_t<void>> terminal;
         bool notify;
     };
+    auto due = std::chrono::steady_clock::time_point::max ();
     std::vector<issued_disconnect_t> issued;
     actor_gateway_state_t::bound_session_send_queues_t cancelled;
     issued.reserve (bindings.size ());
     state->sync ([&] {
+        due = binding_context->disconnect_deadline;
         bindings = binding_context->actor_tokens;
         binding_context->actor_tokens.clear ();
         binding_context->ready_actors.clear ();
@@ -883,8 +891,7 @@ task_t<void> detail::session_actor_manager_access_t::disconnect_async (
             const bool notify = admit_actor_disconnect (found->second);
             state->take_bound_session_sends_on_lane (actor_id, cancelled);
             issued.push_back ({found->second.actor_slot, actor_id, token, found->second.ref,
-                               state->disconnect_at (binding_context->disconnect_deadline),
-                               found->second.disconnected, notify});
+                               state->disconnect_dispatcher, found->second.disconnected, notify});
         }
     });
     actor_gateway_state_t::finish_bound_session_sends (cancelled, reason);
@@ -913,8 +920,23 @@ task_t<void> detail::session_actor_manager_access_t::disconnect_async (
           *pending,
           [terminal, pending] (const result_t<void> &result) { terminal->complete (result); });
     }
+    // A notification owns its real terminal and diagnostics until the reply.
+    // A physical disconnect only waits for the rest of the original budget.
     for (const auto &notification : issued) {
-        (void) co_await runtime::await_result (notification.terminal->task ());
+        if (due == std::chrono::steady_clock::time_point::max ()) {
+            (void) co_await runtime::await_result (notification.terminal->task ());
+        } else if (std::chrono::steady_clock::now () < due) {
+            using timer_t = boost::asio::steady_timer;
+            auto gate = std::make_shared<task_completion_source_t<void>> ();
+            auto timer = std::make_shared<timer_t> (boost::asio::system_executor{}, due);
+            timer->async_wait ([gate, timer] (const boost::system::error_code &) {
+                gate->complete (result_t<void>::success ());
+            });
+            auto terminal = std::make_shared<task_t<void>> (notification.terminal->task ());
+            detail::observe_task_completion (
+              *terminal, [terminal, timer] (const result_t<void> &) { timer->cancel (); });
+            co_await gate->task ();
+        }
         detail::actor_gateway_runtime_t (state).unbind_session_stream (
           notification.actor_id, session_id, notification.token, reason);
     }

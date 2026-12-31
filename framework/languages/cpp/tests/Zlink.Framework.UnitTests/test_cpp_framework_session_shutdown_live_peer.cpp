@@ -6,6 +6,7 @@
 #include "../support/raw_mesh_node_owner_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/host/app_test_access.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
@@ -106,6 +107,7 @@ std::string unique_id (std::string_view prefix)
 struct actor_observations_t
 {
     std::atomic_bool block_disconnect{false};
+    std::atomic_int late_drops{0};
     std::atomic_int disconnect_count{0};
     std::atomic_int duplicate_bind_count{0};
     std::atomic_bool warmup_signalled{false};
@@ -450,7 +452,13 @@ class live_peer_session_t final : public fw::packet_stream_session_t
                     co_await stream.close ();
                 }
                 obs->signal_relay_entered ();
-                co_await obs->release_relay->task ();
+                try {
+                    co_await obs->release_relay->task ();
+                }
+                catch (...) {
+                    obs->relay_submitted.set_exception (std::current_exception ());
+                    throw;
+                }
                 obs->relay_returned_signalled.store (true, std::memory_order_release);
                 if (obs->suppress_relay_after_hold.load (std::memory_order_acquire))
                     co_return;
@@ -587,11 +595,22 @@ struct host_t
             const std::string &prefix,
             const std::string &actor_mesh_endpoint = {},
             bool local_stream = false,
-            std::chrono::milliseconds timeout = 30s)
+            std::chrono::milliseconds timeout = 30s,
+            std::shared_ptr<actor_observations_t> drop_observer = {})
     {
         auto &options = state->app.add_zlink_framework ();
         options.set_default_request_timeout (timeout);
-        options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
+        auto &dispatch = options.configure_dispatch ();
+        dispatch.message_flow (fw::message_flow_log_mode_t::normal);
+        if (drop_observer) {
+            fw::detail::dispatch_options_access_t::set_observer_for_tests (
+              dispatch, [obs = std::move (drop_observer)] (const fw::message_flow_event_t &event) {
+                  if (obs && event.outcome == fw::message_flow_outcome_t::dropped
+                      && event.packet_name == live_peer_relay_msg_t::packet_name
+                      && event.message_kind == fw::dispatch_message_kind_t::send)
+                      ++obs->late_drops;
+              });
+        }
         state->locations = std::move (store);
         options.add_location_store (state->locations);
         auto mesh =
@@ -1064,8 +1083,17 @@ TEST (SessionShutdownLivePeer, ContinuousSendsOnExistingSessionsStopWellBeforeDe
     EXPECT_EQ (peers.size () + 1, session_obs->live_packets.load ());
 }
 
-void expect_accepted_relays_before_disconnect (bool remote, bool expire = false)
+enum class retirement_case_t
 {
+    remote,
+    local,
+    deadline
+};
+
+void expect_accepted_relays_before_disconnect (retirement_case_t scenario)
+{
+    const bool remote = scenario != retirement_case_t::local;
+    const bool expire = scenario == retirement_case_t::deadline;
     fw::completion_owner_t completion;
     const auto id = unique_id ("relay-order");
     auto actor_obs = std::make_shared<actor_observations_t> ();
@@ -1074,10 +1102,11 @@ void expect_accepted_relays_before_disconnect (bool remote, bool expire = false)
     session_obs_scope_t session_scope (session_obs);
 
     auto locations = std::make_shared<rt::in_memory_location_store_t> ();
-    host_t actor_host (locations, id + "-a", {}, !remote, expire ? 2s : 30s);
+    host_t actor_host (locations, id + "-a", {}, !remote);
     std::unique_ptr<host_t> gateway;
     if (remote)
-        gateway = std::make_unique<host_t> (locations, id + "-s", actor_host.mesh_endpoint ());
+        gateway = std::make_unique<host_t> (locations, id + "-s", actor_host.mesh_endpoint (),
+                                            false, expire ? 2s : 30s, expire ? actor_obs : nullptr);
     auto &session_host = gateway ? *gateway : actor_host;
     latch_release_guard_t release_guard{actor_obs, session_obs};
     const auto actor_ref = create_actor (actor_host, id);
@@ -1113,6 +1142,8 @@ void expect_accepted_relays_before_disconnect (bool remote, bool expire = false)
         catch (const fw::framework_exception_t &error) {
             EXPECT_EQ (fw::framework_error_kind_t::unavailable, error.kind ());
         }
+        EXPECT_EQ (1, actor_obs->late_drops.load ());
+        EXPECT_EQ (1, actor_obs->disconnect_count.load ());
         EXPECT_EQ ((std::vector<std::string>{"relay:warmup", "relay:inflight", "relay:inflight",
                                              "disconnect"}),
                    actor_obs->snapshot_events ());
@@ -1140,19 +1171,69 @@ void expect_accepted_relays_before_disconnect (bool remote, bool expire = false)
                actor_obs->snapshot_events ());
 }
 
+TEST (SessionShutdownLivePeer, HostDeadlineSettlesPhysicalRetirementOnce)
+{
+    fw::completion_owner_t completion;
+    const auto id = unique_id ("session-retirement");
+    auto actor_obs = std::make_shared<actor_observations_t> ();
+    auto session_obs = std::make_shared<session_observations_t> ();
+    actor_obs_scope_t actor_scope (actor_obs);
+    session_obs_scope_t session_scope (session_obs);
+    auto locations = std::make_shared<rt::in_memory_location_store_t> ();
+    host_t owner (locations, id + "-a");
+    host_t gateway (locations, id + "-s", owner.mesh_endpoint ());
+    latch_release_guard_t guard{actor_obs, session_obs};
+    const auto actor = create_actor (owner, id);
+    // Binding §7 and Host relocation §14 require submission even when shutdown cuts the route.
+    auto &routes =
+      gateway.state->observer->services->get_required<fw::detail::actor_gateway_runtime_t> ();
+    routes.on_disconnect ([actor_obs] (const fw::actor_ref_t &, const auto &) {
+        ++actor_obs->disconnect_count;
+        actor_obs->signal_first_disconnect ();
+        return fw::task_t<void> (fw::result_t<void>::success ());
+    });
+    connector_client_t client (gateway.stream_endpoint ());
+    auto session = session_obs->pop_session (wait_limit);
+    await_task (session.actors ().bind_or_get (actor).async ());
+    auto bound = client.wait_bound (wait_limit);
+    session_obs->hold_next_relay.store (true, std::memory_order_release);
+    bound->send (live_peer_relay_msg_t{"held"}).submit ();
+    ASSERT_TRUE (wait_future (session_obs->relay_entered_future, wait_limit));
+    (void) client.connector.close ();
+    const auto closed = session.close ().result_for (wait_limit);
+    ASSERT_TRUE (closed && *closed);
+    auto shutdown = gateway.state->app.shutdown (750ms);
+    ASSERT_TRUE (wait_future (actor_obs->first_disconnect_future, wait_limit));
+    EXPECT_FALSE (session_obs->relay_returned_signalled.load ());
+    // Cancellation and shutdown §5.1 ends the suspended wait before the handler can relay.
+    ASSERT_TRUE (wait_future (session_obs->relay_submitted_future, wait_limit));
+    try {
+        session_obs->relay_submitted_future.get ();
+        FAIL () << "forced cleanup accepted a late relay";
+    }
+    catch (const fw::framework_exception_t &error) {
+        EXPECT_EQ (fw::framework_error_kind_t::shutting_down, error.kind ());
+    }
+    session_obs->release ();
+    const auto terminal = shutdown.result_for (wait_limit);
+    ASSERT_TRUE (terminal && *terminal);
+    EXPECT_EQ (fw::termination_outcome_t::force_stopped, terminal->value ().outcome);
+    EXPECT_EQ (1, actor_obs->disconnect_count.load ());
+}
+
 TEST (SessionShutdownLivePeer, AcceptedRelaysReachTheActorBeforeOneDisconnect)
 {
-    expect_accepted_relays_before_disconnect (true);
+    expect_accepted_relays_before_disconnect (retirement_case_t::remote);
 }
 
 TEST (SessionShutdownLivePeer, DisconnectDeadlineEndsTheWaitForAcceptedRelays)
 {
-    expect_accepted_relays_before_disconnect (false, true);
+    expect_accepted_relays_before_disconnect (retirement_case_t::deadline);
 }
 
 TEST (SessionShutdownLivePeer, AcceptedLocalRelaysReachTheActorBeforeOneDisconnect)
 {
-    expect_accepted_relays_before_disconnect (false);
+    expect_accepted_relays_before_disconnect (retirement_case_t::local);
 }
 
 TEST (SessionShutdownLivePeer, InFlightRelayCompletesBeforeSingleDisconnectDuringGracefulShutdown)

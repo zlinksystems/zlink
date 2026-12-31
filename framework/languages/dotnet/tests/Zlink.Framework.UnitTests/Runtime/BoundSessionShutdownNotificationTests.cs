@@ -13,6 +13,7 @@ using Zlink.Framework.Contracts.Handlers;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Contracts.Streams;
+using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Streams;
@@ -126,6 +127,25 @@ public sealed class BoundSessionShutdownNotificationTests
     [InlineData(true)]
     public async Task Accepted_relays_reach_the_actor_before_one_disconnect(bool expire)
     {
+        var dropped = new TaskCompletionSource<Activity>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == ZLinkTelemetry.ActivitySourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) =>
+                ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity =>
+            {
+                if (
+                    activity.GetTagItem("phase") is "dropped"
+                    && activity.GetTagItem("packet_name") is nameof(RelayNote)
+                )
+                    dropped.TrySetResult(activity);
+            },
+        };
+        if (expire)
+            ActivitySource.AddActivityListener(listener);
         var probe = new Probe();
         var locations = new ZLinkInMemoryProviderLocationStore();
         using var owner = BuildOwnerHost(probe, locations);
@@ -157,6 +177,8 @@ public sealed class BoundSessionShutdownNotificationTests
                 options.ReleaseRelay.TrySetResult();
                 var failure = await options.RejectedRelay.Task.WaitAsync(ObserveTimeout);
                 Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+                var record = await dropped.Task.WaitAsync(ObserveTimeout);
+                Assert.Equal(actorId, record.GetTagItem("actor_id"));
                 Assert.Equal(new[] { "relay-1", "relay-2", "relay-2", "disconnect" }, probe.Timeline.ToArray());
                 return;
             }
@@ -568,7 +590,10 @@ public sealed class BoundSessionShutdownNotificationTests
             options.DisableImplicitHandlerAutoRegistration();
             options.AddLocationStore(locations);
             if (requestTimeout is { } timeout)
+            {
                 options.DefaultRequestTimeout = timeout;
+                options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Detailed);
+            }
             if (gateRelay && autoConnect)
                 options
                     .AddRouteMesh("other")

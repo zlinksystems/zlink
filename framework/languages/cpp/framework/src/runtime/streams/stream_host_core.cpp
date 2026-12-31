@@ -1074,24 +1074,33 @@ void stream_host_service_t::listener_t::begin_core_session_close (
             if (shutdown)
                 due = std::min (due, *shutdown);
             if (!detail::session_actor_manager_access_t::close_egress (*current->actors,
-                                                                       stop_reason, due)
-                || _shutdown_cancellation.stop_requested ()) {
+                                                                       stop_reason, due)) {
                 retire ();
             } else {
-                // Admission closed under current->gate. Infrastructure shares the packet
-                // FIFO, including suspended turns, but needs no application permit.
-                // Both normal completion and discard cancel the same wait. Its single
-                // handler owns retirement, including when the deadline wins.
+                // The packet FIFO includes suspended turns. Its completion and host
+                // cancellation race to cancel one timer, whose handler alone retires.
                 auto timer = std::make_shared<asio::steady_timer> (asio::system_executor{}, due);
-                timer->async_wait ([timer, current, retire = std::move (retire)] (
-                                     const boost::system::error_code &error) mutable {
-                    if (!error)
-                        detail::session_actor_manager_access_t::expire_relays (*current->actors);
-                    retire ();
-                });
-                const auto drained = [weak = std::weak_ptr (timer)] (const result_t<void> &) {
+                auto cancel = [weak = std::weak_ptr (timer),
+                               won = std::make_shared<std::atomic_flag> ()] {
+                    if (won->test_and_set ())
+                        return;
                     if (auto pending = weak.lock ())
                         pending->cancel ();
+                };
+                auto forced =
+                  std::make_shared<std::optional<std::stop_callback<decltype (cancel)>>> ();
+                timer->async_wait (
+                  [timer, current, forced, stop = _shutdown_cancellation,
+                   retire = std::move (retire)] (const boost::system::error_code &error) mutable {
+                      if (!error || stop.stop_requested ())
+                          detail::session_actor_manager_access_t::expire_relays (*current->actors);
+                      retire ();
+                  });
+                forced->emplace (_shutdown_cancellation, cancel);
+                const auto drained = [cancel, current] (const result_t<void> &outcome) {
+                    if (!outcome)
+                        detail::session_actor_manager_access_t::expire_relays (*current->actors);
+                    cancel ();
                 };
                 const auto posted = _runtime.dispatch_infrastructure_async (
                   current->stream, [] { return task_t<void> (result_t<void>::success ()); },

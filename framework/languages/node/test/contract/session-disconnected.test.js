@@ -413,6 +413,39 @@ const {
 const {
   ZLinkManagedStream
 } = require('../../packages/framework/dist/runtime/streams/managed-stream');
+for (const kind of ['Send', 'Request']) {
+  test(`physical Session retirement traces the terminal ${kind} relay`, async () => {
+    const actor = { actorId: 'late', bindingToken: 'one' };
+    const context = {
+      acceptedPackets: Promise.resolve(false),
+      boundActors: [actor],
+      stream: {},
+      dispatchHeader: {
+        kind: protocol.ZLinkStreamMessageKind[kind], name: 'LastPacket', correlationId: 'order'
+      }
+    };
+    const events = [];
+    let submitted = 0;
+    const sender = new ZLinkBoundActorRelaySender({
+      route: async () => ({ actor, context, bindingToken: actor.bindingToken }),
+      unbind: async () => {}
+    }, undefined, {
+      dispatchErrors: {
+        flow: { begin: () => ({ trace: (event) => events.push(event) }) }
+      },
+      notifyDisconnected: async () => { submitted++; }
+    });
+    await sender.notifyPhysicalDisconnect(context);
+    assert.equal(submitted, 1);
+    await assert.rejects(sender.relay(actor, {}), error => error.kind === ZLinkFrameworkErrorKind.Unavailable);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].outcome, 'dropped');
+    assert.equal(events[0].messageKind, kind.toLowerCase());
+    assert.equal(events[0].packetName, 'LastPacket');
+    assert.equal(events[0].correlationId, 'order');
+  });
+}
+
 for (const physical of [false, true]) {
   test(`disconnect captures Session owner identity before cleanup (physical=${physical})`, async () => {
     const actor = { actorId: 'actor', bindingToken: 'token' };

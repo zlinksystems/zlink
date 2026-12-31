@@ -717,7 +717,7 @@ export class ZLinkStreamBindingRuntime {
     return new DefaultZLinkSessionContext(
       this,
       stream,
-      close ?? ((signal) => stream.close(signal)),
+      close,
       providerResolver,
       stream.diagnosticLease,
       connectTokenVerification

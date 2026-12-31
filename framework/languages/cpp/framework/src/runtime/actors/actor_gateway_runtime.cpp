@@ -1738,6 +1738,34 @@ result_t<std::uint64_t> session_actor_t::reserve_relay_sequence ()
     });
 }
 
+static void
+trace_elapsed_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &state,
+                             const actor_ref_t &actor,
+                             const detail::stream_header_t &header)
+{
+    detail::message_flow_tracer_t (state->dispatch).trace (message_flow_outcome_t::dropped, [&] {
+        auto event =
+          message_flow_event_t{.outcome = message_flow_outcome_t::dropped,
+                               .surface = dispatch_error_surface_t::stream_session,
+                               .message_kind = header.kind () == stream_message_kind_t::request
+                                                 ? dispatch_message_kind_t::request
+                                                 : dispatch_message_kind_t::send,
+                               .packet_name = std::string (header.packet_name ())};
+        if (const auto correlation = header.correlation_id ())
+            event.correlation_id = std::string (*correlation);
+        if (const auto id = header.flow_id (); id && header.flow_origin ()) {
+            event.flow_id = std::string (*id);
+            event.flow_origin = header.flow_origin ();
+        }
+        event.actor_id = std::string (actor.actor_id ().value ());
+        event.detail_stage = "session_relay";
+        event.detail_result = "deadline_elapsed";
+        event.reason = message_flow_reason_t::stale_target;
+        event.error_action = dispatch_error_action_t::drop;
+        return event;
+    });
+}
+
 task_t<void> session_actor_t::relay_internal (
   detail::stream_header_t header,
   std::uint64_t relay_sequence,
@@ -1828,20 +1856,8 @@ task_t<void> session_actor_t::relay_internal (
                 relay_header.with_flow (std::string (*flow_id), *header.flow_origin ());
         }
     });
-    if (expired) {
-        detail::message_flow_tracer_t (_state->dispatch)
-          .trace (message_flow_outcome_t::dropped, [&] {
-              auto event = message_flow_event_t{message_flow_outcome_t::dropped,
-                                                dispatch_error_surface_t::stream_session,
-                                                dispatch_message_kind_t::send};
-              event.actor_id = std::string (_ref.actor_id ().value ());
-              event.detail_stage = "session_relay";
-              event.detail_result = "deadline_elapsed";
-              event.reason = message_flow_reason_t::stale_target;
-              event.error_action = dispatch_error_action_t::drop;
-              return event;
-          });
-    }
+    if (expired)
+        trace_elapsed_session_relay (_state, _ref, header);
     if (rejected)
         return task_t<void> (std::move (*rejected));
 
@@ -1986,7 +2002,14 @@ request_task_t<message_t> session_actor_t::relay_request_internal (
     std::optional<detail::bound_session_relay_source_t> relay_source;
     bool offload_session_relay = false;
     std::optional<result_t<message_t>> rejected;
+    bool expired = false;
     _state->sync ([&] {
+        if (_binding_context && _binding_context->relay_deadline_elapsed) {
+            expired = true;
+            rejected = result_t<message_t>::failure (framework_error_kind_t::unavailable,
+                                                     "Session relay deadline elapsed");
+            return;
+        }
         if (::zlink::framework::detail::actor_ref_access_t::empty (_ref)) {
             rejected = result_t<message_t>::failure (framework_error_kind_t::not_found,
                                                      "session actor is not bound");
@@ -2049,6 +2072,8 @@ request_task_t<message_t> session_actor_t::relay_request_internal (
                 relay_header.with_flow (std::string (*flow_id), *header.flow_origin ());
         }
     });
+    if (expired)
+        trace_elapsed_session_relay (_state, _ref, header);
     if (rejected)
         return request_task_t<message_t> (std::move (*rejected));
 

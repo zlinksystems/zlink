@@ -25,6 +25,7 @@ import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
@@ -53,6 +54,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 final class SessionShutdownNotifyIntegrationTest {
     private static final Duration WAIT = Duration.ofSeconds(5);
@@ -293,20 +297,56 @@ final class SessionShutdownNotifyIntegrationTest {
 
     @Test
     void acceptedRelaysReachTheActorBeforeOneDisconnect() throws Exception {
-        verifyRelayOrder(false, false);
+        verifyRelayOrder(Retirement.CLIENT);
     }
 
     @Test
     void acceptedRelayArrivesBeforeDisconnectNotificationOnHostShutdown() throws Exception {
-        verifyRelayOrder(true, false);
+        verifyRelayOrder(Retirement.HOST);
     }
 
     @Test
     void disconnectDeadlineRejectsTheLateRelayWhileTheHandlerIsHeld() throws Exception {
-        verifyRelayOrder(false, true);
+        verifyRelayOrder(Retirement.DEADLINE);
     }
 
-    private void verifyRelayOrder(boolean shutdownHost, boolean expire) throws Exception {
+    private enum Retirement { CLIENT, HOST, DEADLINE }
+
+    private void verifyRelayOrder(Retirement retirement) throws Exception {
+        boolean expire = retirement == Retirement.DEADLINE;
+        var dropped = new CompletableFuture<String>();
+        var logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
+        Handler diagnostic = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                String message = record.getMessage();
+                if (message != null && message.contains("outcome=dropped")
+                        && message.contains("packet=ShutdownNotify")) {
+                    dropped.complete(message);
+                }
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {
+                logger.removeHandler(this);
+            }
+        };
+        if (expire) {
+            logger.addHandler(diagnostic);
+        }
+        try {
+            exerciseRelayOrder(retirement, dropped);
+        } finally {
+            diagnostic.close();
+        }
+    }
+
+    private void exerciseRelayOrder(Retirement retirement, CompletableFuture<String> dropped)
+            throws Exception {
+        boolean expire = retirement == Retirement.DEADLINE;
         String id = uniqueId("order");
         var actorObs = new ActorObservations(false);
         var sessionObs = new SessionObservations(true);
@@ -332,7 +372,7 @@ final class SessionShutdownNotifyIntegrationTest {
                 await(sessionObs.relayEntered);
 
                 CompletableFuture<ZLinkFrameworkTerminationResult> shutdown = null;
-                if (shutdownHost) {
+                if (retirement == Retirement.HOST) {
                     shutdown = sessionHost.shutdown(WAIT).toCompletableFuture();
                 } else {
                     await(session.close());
@@ -348,6 +388,7 @@ final class SessionShutdownNotifyIntegrationTest {
                     var failure = assertThrows(ExecutionException.class, () -> await(sessionObs.relaySubmitted));
                     var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
                     assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
+                    await(dropped);
                     assertEquals(List.of("relay:first", "relay:first", "disconnect"), actorObs.events);
                     assertEquals(1, actorObs.disconnectCount.get());
                     return;

@@ -18,7 +18,9 @@ const STAGE_MS = 5000;
 const DISCONNECT_BUDGET_MS = 8_000;
 const deferred = () => {
   let resolve;
-  const promise = new Promise((done) => { resolve = done; });
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
   return { promise, resolve };
 };
 async function bounded(promise, name, timeoutMs = STAGE_MS) {
@@ -35,8 +37,10 @@ async function bounded(promise, name, timeoutMs = STAGE_MS) {
   }
 }
 
-test('automatic disconnect observes the accepted packet deadline',
-  { timeout: 20_000 }, async (t) => {
+test(
+  'automatic disconnect observes the accepted packet deadline',
+  { timeout: 20_000 },
+  async (t) => {
     const entered = deferred();
     const release = deferred();
     const handlerDone = deferred();
@@ -74,12 +78,20 @@ test('automatic disconnect observes the accepted packet deadline',
         const recvDescriptor = Object.getOwnPropertyDescriptor(monitor, 'recv');
         monitor.recv = function (...recvArgs) {
           const event = originalRecv.apply(this, recvArgs);
-          if (event !== null && event.event === binding.MonitorEventType.Disconnected &&
-              (event.routingId == null || sessionRid === undefined ||
-               event.routingId.toHex() === sessionRid)) {
+          if (
+            event !== null &&
+            event.event === binding.MonitorEventType.Disconnected &&
+            (event.routingId == null ||
+              sessionRid === undefined ||
+              event.routingId.toHex() === sessionRid)
+          ) {
             physicalSeen = true;
-            events.push({ stage: 'native_disconnected', rid: event.routingId?.toHex(),
-              localAddr: event.localAddr, remoteAddr: event.remoteAddr });
+            events.push({
+              stage: 'native_disconnected',
+              rid: event.routingId?.toHex(),
+              localAddr: event.localAddr,
+              remoteAddr: event.remoteAddr
+            });
             physical.resolve();
           }
           return event;
@@ -98,13 +110,19 @@ test('automatic disconnect observes the accepted packet deadline',
     });
 
     class Player {
-      constructor(context) { this.context = context; }
+      constructor(context) {
+        this.context = context;
+      }
     }
     class Factory {
-      async create(context) { return new Player(context); }
+      async create(context) {
+        return new Player(context);
+      }
     }
     class Entry {
-      constructor(context) { this.context = context; }
+      constructor(context) {
+        this.context = context;
+      }
       configure() {}
       async onDisconnectActor() {
         actorCallbacks++;
@@ -127,8 +145,9 @@ test('automatic disconnect observes the accepted packet deadline',
             handlerHeld = true;
             events.push({ stage: 'session_handler_entered' });
             entered.resolve();
-            try { await release.promise; }
-            finally {
+            try {
+              await release.promise;
+            } finally {
               handlerHeld = false;
               events.push({ stage: 'session_handler_released' });
               handlerDone.resolve();
@@ -145,40 +164,64 @@ test('automatic disconnect observes the accepted packet deadline',
     }
 
     try {
-      const builder = nestjs.zlinkFramework()
+      const builder = nestjs
+        .zlinkFramework()
         .addLocationStore(new ZLinkInMemoryProviderLocationStore());
       builder.options({ requestTimeoutMs: 2_000 });
       builder.configureDispatch().messageFlow('normal');
-      builder.addRouteMesh('disconnect-progress').listen('tcp://127.0.0.1:0')
-        .objects().server().addEntrySpot(Entry, 'player')
+      builder
+        .addRouteMesh('disconnect-progress')
+        .listen('tcp://127.0.0.1:0')
+        .objects()
+        .server()
+        .addEntrySpot(Entry, 'player')
         .addActorFactory('player', Factory, (f) => f.disableRelocation());
-      builder.addStreamNode('clients').bind('ws://127.0.0.1:*')
-        .enableActorDispatch().registerSession(SessionFactory);
+      builder
+        .addStreamNode('clients')
+        .bind('ws://127.0.0.1:*')
+        .enableActorDispatch()
+        .registerSession(SessionFactory);
       class AppModule {}
-      Module({ imports: [nestjs.ZLinkModule.forRoot(builder.build())],
-        providers: [Factory, SessionFactory] })(AppModule);
-      app = await bounded(NestFactory.createApplicationContext(AppModule,
-        { logger: false, abortOnError: false }), 'host startup');
+      Module({
+        imports: [nestjs.ZLinkModule.forRoot(builder.build())],
+        providers: [Factory, SessionFactory]
+      })(AppModule);
+      app = await bounded(
+        NestFactory.createApplicationContext(AppModule, { logger: false, abortOnError: false }),
+        'host startup'
+      );
       const actors = app.get(nestjs.ZLINK_ACTOR_MANAGER);
-      await bounded(actors.getOrCreate('disconnect-progress-player', 'player')
-        .inMesh('disconnect-progress').submit(), 'public Actor creation');
+      await bounded(
+        actors
+          .getOrCreate('disconnect-progress-player', 'player')
+          .inMesh('disconnect-progress')
+          .submit(),
+        'public Actor creation'
+      );
       actorRef = await bounded(actors.find('disconnect-progress-player'), 'public Actor lookup');
       assert.ok(actorRef);
       client = connector.zlinkStreamConnectorFactory.create({
-        endpoint: app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME)
-          .getListenerStatus('stream', 'clients').endpoint,
+        endpoint: app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME).getListenerStatus('stream', 'clients')
+          .endpoint,
         dispatchMode: connector.ZlinkStreamDispatchMode.Immediate
       });
       await bounded(client.connect(), 'public WebSocket connect');
-      assert.deepEqual(await bounded(client.request({}).packetName('Bind').submit(),
-        'public Actor binding and reply'), { bound: true });
+      assert.deepEqual(
+        await bounded(
+          client.request({}).packetName('Bind').submit(),
+          'public Actor binding and reply'
+        ),
+        { bound: true }
+      );
       await bounded(client.send({}).packetName('Hold').submit(), 'held request admission');
       await bounded(entered.promise, 'Session handler entered');
       await bounded(client.close(), 'public WebSocket client close');
       await bounded(physical.promise, 'server existing monitor observed physical disconnect');
       if (process.env.ZLINK_DISCONNECT_PROGRESS_RESULT) {
-        fs.writeFileSync(`${process.env.ZLINK_DISCONNECT_PROGRESS_RESULT}.maps`,
-          fs.readFileSync('/proc/self/maps'));
+        fs.writeFileSync(
+          `${process.env.ZLINK_DISCONNECT_PROGRESS_RESULT}.maps`,
+          fs.readFileSync('/proc/self/maps')
+        );
       }
       assert.equal(streamSockets, 1, 'one server STREAM socket');
       assert.equal(monitors, 1, 'one unchanged existing server monitor');
@@ -186,8 +229,11 @@ test('automatic disconnect observes the accepted packet deadline',
       assert.equal(handlerHeld, true);
       assert.equal(sessionCallbacks, 0, 'Session terminal callback waits its handler');
       assert.equal(actorCallbacks, 0, 'the accepted handler can still relay');
-      await bounded(actorDisconnected.promise, 'Actor disconnect at the lifecycle deadline',
-        DISCONNECT_BUDGET_MS);
+      await bounded(
+        actorDisconnected.promise,
+        'Actor disconnect at the lifecycle deadline',
+        DISCONNECT_BUDGET_MS
+      );
       beforeRelease = true;
       assert.equal(handlerHeld, true, 'test owns the unresolved application wait');
       assert.equal(sessionCallbacks, 0);
@@ -201,19 +247,38 @@ test('automatic disconnect observes the accepted packet deadline',
       primaryError = error;
     } finally {
       release.resolve();
-      for (const [name, work] of [['client close', () => client?.close()],
-        ['host close', () => app?.close()]]) {
-        try { await bounded(Promise.resolve().then(work), name); }
-        catch (error) { cleanupErrors.push(error); }
+      for (const [name, work] of [
+        ['client close', () => client?.close()],
+        ['host close', () => app?.close()]
+      ]) {
+        try {
+          await bounded(Promise.resolve().then(work), name);
+        } catch (error) {
+          cleanupErrors.push(error);
+        }
       }
       for (const restore of restorations.reverse()) restore();
       t.mock.restoreAll();
       if (process.env.ZLINK_DISCONNECT_PROGRESS_RESULT) {
-        fs.writeFileSync(process.env.ZLINK_DISCONNECT_PROGRESS_RESULT,
-          JSON.stringify({ pid: process.pid, physicalSeen, beforeRelease, actorCallbacks,
-            sessionCallbacks, streamSockets, monitors, events,
-            primaryError: primaryError?.stack,
-            cleanupErrors: cleanupErrors.map((error) => error.stack) }, null, 2));
+        fs.writeFileSync(
+          process.env.ZLINK_DISCONNECT_PROGRESS_RESULT,
+          JSON.stringify(
+            {
+              pid: process.pid,
+              physicalSeen,
+              beforeRelease,
+              actorCallbacks,
+              sessionCallbacks,
+              streamSockets,
+              monitors,
+              events,
+              primaryError: primaryError?.stack,
+              cleanupErrors: cleanupErrors.map((error) => error.stack)
+            },
+            null,
+            2
+          )
+        );
       }
     }
     if (primaryError && cleanupErrors.length) {
@@ -221,4 +286,5 @@ test('automatic disconnect observes the accepted packet deadline',
     }
     if (primaryError) throw primaryError;
     if (cleanupErrors.length) throw new AggregateError(cleanupErrors, 'Cleanup failed');
-  });
+  }
+);

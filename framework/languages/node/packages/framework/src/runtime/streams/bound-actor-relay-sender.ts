@@ -79,7 +79,7 @@ export class ZLinkBoundActorRelaySender {
     dispatchHeader?: ZLinkStreamFrameHeader
   ): Promise<ZLinkSubmitResult> {
     if (this.expiredRelays.has(actor)) {
-      if (dispatchHeader !== undefined) this.traceHeldDrop(dispatchHeader, 'stale_target');
+      this.traceHeldDrop(dispatchHeader ?? this.expiredRelays.get(actor), 'stale_target');
       throw new ZLinkFrameworkException(
         ZLinkFrameworkErrorKind.Unavailable,
         'The session relay deadline elapsed.'
@@ -145,7 +145,7 @@ export class ZLinkBoundActorRelaySender {
   }
 
   private traceHeldDrop(
-    header: ZLinkStreamFrameHeader,
+    header: ZLinkStreamFrameHeader | undefined,
     reason: 'backpressure' | 'target_closed' | 'stale_target' | 'shutdown',
     error?: unknown
   ): void {
@@ -153,15 +153,17 @@ export class ZLinkBoundActorRelaySender {
       this.options.dispatchErrors?.flow,
       ZLinkRuntimeMessageFlowOutcome.Dropped,
       undefined,
-      header.flowId
+      header?.flowId
     )?.trace({
       outcome: ZLinkRuntimeMessageFlowOutcome.Dropped,
       surface: ZLinkDispatchErrorSurface.StreamSession,
-      messageKind: ZLinkDispatchMessageKind.Send,
-      packetName: header.name,
-      flowId: header.flowId,
-      flowOrigin: header.flowOrigin,
-      correlationId: header.correlationId,
+      messageKind: header?.kind === ZLinkStreamMessageKind.Request
+        ? ZLinkDispatchMessageKind.Request
+        : ZLinkDispatchMessageKind.Send,
+      packetName: header?.name ?? '',
+      flowId: header?.flowId,
+      flowOrigin: header?.flowOrigin,
+      correlationId: header?.correlationId,
       errorReason: reason,
       ...(error instanceof Error ? { errorType: error.name, errorMessage: error.message } : {})
     });
@@ -294,7 +296,10 @@ export class ZLinkBoundActorRelaySender {
     }
   }
 
-  private readonly expiredRelays = new WeakSet<DefaultZLinkSessionActor>();
+  private readonly expiredRelays = new WeakMap<
+    DefaultZLinkSessionActor,
+    ZLinkStreamFrameHeader | undefined
+  >();
   private readonly disconnects = new WeakMap<DefaultZLinkSessionActor, Promise<void>>();
 
   notifyDisconnected(actor: DefaultZLinkSessionActor, signal?: AbortSignal): Promise<void> {
@@ -346,11 +351,11 @@ export class ZLinkBoundActorRelaySender {
       // Wait outside the Actor lifecycle lane: the accepted callback may still enter it.
       if (physical?.acceptedPackets !== undefined) {
         try {
-          await awaitWithAbort(physical.acceptedPackets, stop);
+          if (!(await awaitWithAbort(physical.acceptedPackets, stop))) deadline.abort();
         } catch (error) {
           if (!stop.aborted) throw error;
-          this.expiredRelays.add(actor);
         }
+        if (stop.aborted) this.expiredRelays.set(actor, physical.dispatchHeader);
       }
       // Wait for preceding submissions within the same deadline as the callback.
       // Only the winner of this wait can submit the notification.
@@ -398,16 +403,27 @@ export class ZLinkBoundActorRelaySender {
       try {
         if (trace)
           relocationDebug('relay.remoteDisconnect.start', detail, this.options.diagnosticLease?.());
-        await awaitWithAbort(
-          this.options.notifyDisconnected?.(
-            actor,
-            deadline.signal.aborted ? signal : stop,
-            binding,
-            route.authorityFence,
-            this.options.shutdownSignal?.()
-          ) ?? Promise.resolve(),
-          stop
-        );
+        const notification = this.options.notifyDisconnected?.(
+          actor,
+          signal,
+          binding,
+          route.authorityFence,
+          this.options.shutdownSignal?.()
+        ) ?? Promise.resolve();
+        // The clock bounds our wait, not the submitted request. Observe a late
+        // rejection even after the physical binding has been retired.
+        void notification.catch((error) => {
+          if (!stop.aborted) return;
+          this.options.dispatchErrors?.report({
+            surface: ZLinkDispatchErrorSurface.StreamSession,
+            messageKind: ZLinkDispatchMessageKind.Send,
+            actorId,
+            reason: 'handler_exception',
+            action: 'drop',
+            error
+          });
+        });
+        await awaitWithAbort(notification, stop);
       } catch (error) {
         failure = { error };
         throw error;
