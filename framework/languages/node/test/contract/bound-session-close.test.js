@@ -32,10 +32,27 @@ const framework = require('../../packages/framework/dist/internal');
 const connector = require('../../packages/stream-connector/dist');
 const { createBrowserSafeStreamApp } = require('./helpers/browser-safe-stream-app');
 
-for (const remote of [false, true])
-  for (const join of [false, true]) {
+const { holdObjectTurn } = require('./helpers/hold-object-turn');
+const { decodeStreamHeader } = require('../../packages/framework/dist/runtime/streams/protocol');
+const { ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET } =
+  require('../../packages/framework/dist/runtime/actors/actor-packet-relay-wire');
+
+function isSessionDisconnect(record) {
+  if (record.kind !== framework.ReceiveKind.ActorRequest && record.kind !== framework.ReceiveKind.ActorSend) return false;
+  return decodeStreamHeader(record.parts[0].data(), false).name === ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET;
+}
+
+for (const [remote, join, hold] of [
+  [false, false],
+  [false, true],
+  [true, false],
+  [true, true],
+  [true, true, true]
+]) {
     test(
-      `Actor handler disconnect closes client connection (remote=${remote}, join=${join})`,
+      hold
+        ? 'Remote joined Actor disconnect follows Location runtime §5'
+        : `Actor handler disconnect closes client connection (remote=${remote}, join=${join})`,
       { timeout: 20000 },
       async (t) => {
         const provider = new framework.ZLinkInMemoryProviderLocationStore();
@@ -54,8 +71,7 @@ for (const remote of [false, true])
         });
         let disconnectCount = 0;
         let room;
-        let pauseOwner;
-        let releaseOwner;
+        let heldDisconnect;
         class Player {
           constructor(context) {
             this.context = context;
@@ -102,7 +118,12 @@ for (const remote of [false, true])
         }
         class DropRoom {
           async handle(_spot, actor) {
-            pauseOwner?.();
+            if (hold) {
+              heldDisconnect = holdObjectTurn(t, owner.get(nestjs.ZLINK_FRAMEWORK_RUNTIME), {
+                matches: isSessionDisconnect,
+                owner: room
+              });
+            }
             await actor.context.boundSession.disconnect();
             return { closed: true };
           }
@@ -192,47 +213,6 @@ for (const remote of [false, true])
           (error) => error.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
         );
         const sessionOwner = remote ? await start(true) : owner;
-        if (remote && join) {
-          const host = owner.get(nestjs.ZLINK_FRAMEWORK_RUNTIME);
-          const runtime = host.locationOwner.runtime;
-          const { decodeStreamHeader } = require('../../packages/framework/dist/runtime/streams/protocol');
-          const { ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET } = require('../../packages/framework/dist/runtime/actors/actor-packet-relay-wire');
-          const dispatch = host.dispatchMeshRecord.bind(host);
-          let received = false;
-          const waiting = new Set();
-          let resume;
-          const admitted = new Promise((resolve) => { resume = resolve; });
-          pauseOwner = () => {
-            const ingress = t.mock.getter(runtime, 'ownerAdmissionOpen', () => false);
-            const observe = t.mock.method(host, 'dispatchMeshRecord', (...args) => {
-              const record = args[3];
-              if (record.kind === framework.ReceiveKind.ActorRequest || record.kind === framework.ReceiveKind.ActorSend) {
-                if (decodeStreamHeader(record.parts[0].data(), false).name === ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET) {
-                  received = true;
-                }
-              }
-              return dispatch(...args);
-            });
-            const gate = t.mock.method(runtime, 'executionDecision', (object, wake) => {
-              if (wake) {
-                waiting.add(wake);
-                if (received && object === room) resume();
-              }
-              return 'paused';
-            });
-            releaseOwner = async () => {
-              try {
-                await admitted;
-                assert.equal(disconnectCount, 0);
-              } finally {
-                observe.mock.restore();
-                ingress.mock.restore();
-                gate.mock.restore();
-                for (const wake of waiting) wake();
-              }
-            };
-          };
-        }
         if (remote) {
           const deadline = Date.now() + 5000;
           while (
@@ -273,7 +253,14 @@ for (const remote of [false, true])
           { closed: true }
         );
         await physical;
-        await releaseOwner?.();
+        if (hold) {
+          try {
+            await heldDisconnect.held;
+            assert.equal(disconnectCount, 0);
+          } finally {
+            heldDisconnect.release();
+          }
+        }
         await notified;
         assert.equal(disconnectCount, 1);
       }

@@ -44,6 +44,7 @@ const {
   decodeRouteMeshIngress
 } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const deferred = require('./helpers/deferred.cjs');
+const { holdObjectTurn } = require('./helpers/hold-object-turn');
 const telemetry = require('./helpers/telemetry-log-capture');
 
 const { PerActor, SpotWide } = framework.ZLinkUserSpotExecutionMode;
@@ -270,17 +271,7 @@ async function startMove(
     const events = [];
     const detach = location.onOwnerAdmissionChanged((open) => {
       const snapshot = location[inspectRuntime]();
-      const right = location.executionRight;
-      const reason = open
-        ? 'open'
-        : snapshot.confirmation
-          ? 'rule 4'
-          : right.aloneSince !== undefined
-            ? 'rule 3'
-            : right.lease?.published === false
-              ? 'descriptor pending'
-              : 'lease unavailable';
-      events.push({ at: Date.now(), open, reason, ...snapshot, lastError: location.lastError });
+      events.push({ open, ...snapshot, lastError: location.lastError });
       if (events.length > 8) events.shift();
     });
     t.after(() => {
@@ -640,60 +631,10 @@ async function describe(t, name, move, received, reply) {
   );
 }
 
-function holdObjectTurn(t, move, afterAdmission = false) {
-  const { ReceiveKind } = require('../../packages/framework/dist/internal');
-  const host = move.source.host;
-  const runtime = host.locationOwner.runtime;
-  const dispatch = host.dispatchMeshRecord.bind(host);
-  const open = t.mock.getter(runtime, 'ownerAdmissionOpen', () => !paused);
-  const decision = runtime.executionDecision.bind(runtime);
-  const wakes = new Set();
-  const objects = new Set();
-  const held = deferred();
-  let paused = false;
-  t.mock.method(runtime, 'executionDecision', (owner, wake) => {
-    if ((afterAdmission && owner === undefined) || !paused || decision(owner) === 'lost')
-      return decision(owner, wake);
-    if (owner === undefined) held.resolve();
-    if (wake) {
-      wakes.add(wake);
-      objects.add(owner);
-      held.resolve();
-    }
-    return 'paused';
-  });
-  t.mock.method(host, 'dispatchMeshRecord', (...args) => {
-    if (
-      [
-        ReceiveKind.SpotSend,
-        ReceiveKind.SpotRequest,
-        ReceiveKind.ActorSend,
-        ReceiveKind.ActorRequest
-      ].includes(args[3].kind)
-    ) {
-      paused = true;
-      host.dispatchMeshRecord.mock.restore();
-    }
-    return dispatch(...args);
-  });
-  return {
-    held: held.promise,
-    release(result) {
-      paused = false;
-      open.mock.restore();
-      if (result)
-        runtime.executionDecision.mock.mockImplementation((owner, wake) =>
-          objects.has(owner) ? result : decision(owner, wake)
-        );
-      for (const wake of wakes) wake();
-    }
-  };
-}
-
 for (const end of ['lost', 'local']) {
   test(`SpotWide ${end} follows Location runtime §5`, { timeout: 30_000 }, async (t) => {
     const move = await startMove(t, 'SpotWide');
-    const gate = holdObjectTurn(t, move);
+    const gate = holdObjectTurn(t, move.source.host);
     const reply = move.request('held', end === 'local' ? move.source : move.caller);
     void reply.catch(() => {});
     try {
@@ -717,7 +658,7 @@ for (const name of ['SpotWide', 'EntryActor', 'SpotWideMember']) {
   test(`${name} shutdown follows Location runtime §5`, { timeout: 30_000 }, async (t) => {
     const move = await startMove(t, name);
     const host = move.source.host;
-    const gate = holdObjectTurn(t, move, true);
+    const gate = holdObjectTurn(t, host, { afterAdmission: true });
     try {
       await move.send('held');
       await gate.held;
@@ -790,7 +731,7 @@ for (const [name, request] of [
     { timeout: 30_000 },
     async (t) => {
       const move = await startMove(t, name);
-      const gate = holdObjectTurn(t, move);
+      const gate = holdObjectTurn(t, move.source.host);
       const reply = request ? move.request('held') : move.send('held');
       void reply.catch(() => {});
       try {
