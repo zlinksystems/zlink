@@ -3,7 +3,7 @@ import {
   ZLinkFrameworkException
 } from '../../contracts/Errors/ZLinkFrameworkException';
 import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
-import { rejectProtobufDecode } from '@zlink-systems/stream-wire/internal/json';
+import { isPrototypeKey, rejectProtobufDecode } from '@zlink-systems/stream-wire/internal/json';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
@@ -62,10 +62,7 @@ interface ZLinkSerializerSelectionPlan {
 }
 
 const noSerializer = Symbol('noSerializer');
-export const CHANNEL_JSON_PARSE_OPTIONS = Object.freeze({
-  rejectPropertyName: (key: string) =>
-    key === '__proto__' || key === 'constructor' || key === 'prototype'
-});
+export const CHANNEL_JSON_PARSE_OPTIONS = Object.freeze({ rejectPropertyName: isPrototypeKey });
 const frameworkJsonReceiveCodec = Symbol('frameworkJsonReceiveCodec');
 const defaultReceiveCodecs: ReadonlyMap<
   string,
