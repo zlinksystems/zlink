@@ -22,6 +22,11 @@
 #include <set>
 #include <filesystem>
 #include <fstream>
+#include <coroutine>
+#include <future>
+#include <mutex>
+#include <utility>
+#include <thread>
 
 namespace
 {
@@ -668,6 +673,92 @@ class fail_preparing_authority_store_t final : public location_store_t
     location_store_t &inner;
 };
 
+class hold_authority_normalization_store_t final : public location_store_t
+{
+  public:
+    explicit hold_authority_normalization_store_t (location_store_t &store) : inner (store) {}
+
+    task_t<store_read_result_t> read (store_key_t key) override
+    {
+        return inner.read (std::move (key));
+    }
+
+    task_t<store_scan_result_t> scan (store_scan_request_t request) override
+    {
+        return inner.scan (std::move (request));
+    }
+
+    task_t<store_write_result_t> write (store_write_request_t request) override
+    {
+        bool hold = false;
+        if (!held.load ()) {
+            for (const auto &mutation : request.mutations) {
+                const auto *put = std::get_if<store_put_t> (&mutation);
+                if (!put || !put->key.value.starts_with ("authority"))
+                    continue;
+                const auto record = nlohmann::json::parse (put->bytes.begin (), put->bytes.end ());
+                if (!record.contains ("aggregate") || record.at ("aggregate").is_null ()) {
+                    hold = !held.exchange (true);
+                    break;
+                }
+            }
+        }
+        auto result = co_await inner.write (std::move (request));
+        if (hold)
+            co_await suspend_gate_t{*this};
+        co_return result;
+    }
+
+    bool wait_until_held ()
+    {
+        return entered_future.wait_for (std::chrono::seconds (5)) == std::future_status::ready;
+    }
+
+    void release_hold ()
+    {
+        std::coroutine_handle<> handle;
+        {
+            std::lock_guard<std::mutex> lock (mutex);
+            released = true;
+            handle = std::exchange (suspended, {});
+        }
+        if (handle)
+            handle.resume ();
+    }
+
+  private:
+    struct suspend_gate_t
+    {
+        hold_authority_normalization_store_t &owner;
+
+        bool await_ready () const noexcept { return false; }
+
+        bool await_suspend (std::coroutine_handle<> handle)
+        {
+            bool should_suspend = false;
+            {
+                std::lock_guard<std::mutex> lock (owner.mutex);
+                if (!owner.released) {
+                    owner.suspended = handle;
+                    should_suspend = true;
+                }
+            }
+            owner.entered.set_value ();
+            return should_suspend;
+        }
+
+        void await_resume () const noexcept {}
+    };
+
+    location_store_t &inner;
+    std::atomic_bool held{false};
+    std::mutex mutex;
+    bool released{false};
+    std::coroutine_handle<> suspended;
+    std::promise<void> entered;
+    std::future<void> entered_future{entered.get_future ()};
+};
+
 class ActorAuthorityRelocation : public ::testing::Test
 {
   protected:
@@ -1253,6 +1344,68 @@ TEST_F (SpotWideAuthorityRelocation,
     EXPECT_TRUE (authority_relocation_payload_codec_t::matches_restore_identity (
       *observed_actor, actor, target_actor, target.node_lifecycle_generation, target.owner,
       "direct:1:2:1", 0u));
+}
+
+TEST_F (SpotWideAuthorityRelocation,
+        FinishRelocationClearsActorAggregateRowAfterSuspendedNormalizationCas)
+{
+    hold_authority_normalization_store_t holding_store (provider);
+    provider_location_repository_t holding_repository (holding_store);
+    std::atomic_size_t committed_cleanup_calls{0};
+    aggregate_fence_t observed_fence{};
+    public_authority_store_adapter_t cleanup_authority (
+      holding_repository, {},
+      [&] (aggregate_fence_t fence, location_owner_token_t, std::string) -> task_t<void> {
+          observed_fence = fence;
+          ++committed_cleanup_calls;
+          (void) co_await holding_repository.delete_relocation_inventory (fence);
+      });
+    ASSERT_TRUE (cleanup_authority.record_target_prepared (spot, prepare).result ().value ());
+    const auto prepared = prepare_aggregate ();
+    ASSERT_EQ (prepared.status, aggregate_publish_status_t::prepared);
+    public_aggregate_authority_adapter_t adapter (repository);
+    const auto committed = adapter.commit (prepared.fence);
+    ASSERT_EQ (committed.status, aggregate_publish_status_t::committed);
+    const auto read_raw_actor_row = [&] {
+        static constexpr std::string_view key_prefix{"authority\0actor\0",
+                                                     sizeof ("authority\0actor\0") - 1};
+        const auto row =
+          provider.read (store_key_t{std::string (key_prefix) + actor_id}).result ().value ();
+        const auto &found = std::get<store_found_t> (row);
+        return nlohmann::json::parse (found.value.bytes.begin (), found.value.bytes.end ());
+    };
+    const auto before_row = read_raw_actor_row ();
+    ASSERT_TRUE (before_row.contains ("aggregate") && !before_row.at ("aggregate").is_null ())
+      << before_row.dump ();
+
+    const auto committed_spot = std::get<authority_snapshot_t> (
+      repository.read_authority (spot_authority_key (spot.key)).result ().value ());
+    auto target_spot = spot;
+    target_spot.node_id = "t";
+    target_spot.authority_owner_generation = committed_spot.authority_owner_generation;
+
+    std::atomic_bool finished{false};
+    std::thread worker (
+      [&] { finished.store (cleanup_authority.finish_relocation (target_spot, prepare)); });
+    const bool held = holding_store.wait_until_held ();
+    holding_store.release_hold ();
+    worker.join ();
+
+    ASSERT_TRUE (held);
+    ASSERT_TRUE (finished.load ());
+    EXPECT_EQ (committed_cleanup_calls.load (), 1u);
+    EXPECT_EQ (observed_fence.aggregate_id.value, prepared.fence.durable_fence.aggregate_id.value);
+    const auto after_row = read_raw_actor_row ();
+    EXPECT_TRUE (!after_row.contains ("aggregate") || after_row.at ("aggregate").is_null ())
+      << after_row.dump ();
+
+    const auto id =
+      authority_aggregate_codec::wire_uuid (prepare.relocation.high, prepare.relocation.low);
+    const auto prefix =
+      "zlink:v11:aggregate-inventory:"
+      + aggregate_inventory::key_suffix (id, aggregate_inventory::sealed_inventory_generation)
+      + ":";
+    EXPECT_EQ (count_rows (provider, prefix, [] (const auto &) { return true; }), 0u);
 }
 
 TEST_F (SpotWideAuthorityRelocation, AggregateCommitWritesNoReplyRowsForNoCapturedRequests)
