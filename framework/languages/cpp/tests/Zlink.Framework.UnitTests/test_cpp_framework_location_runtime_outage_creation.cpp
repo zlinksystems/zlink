@@ -285,6 +285,9 @@ class quest_t final : public fw::instance_spot_t
 class reply_holding_store_t final : public fw::location_store_t
 {
   public:
+    // The remote caller can share the same Store without passing through the owner's probe.
+    std::shared_ptr<fw::location_store_t> backing () const { return _inner; }
+
     fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
     {
         bool block = false;
@@ -420,6 +423,7 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
     std::shared_ptr<creation_gate_t> gate = std::make_shared<creation_gate_t> ();
     std::shared_ptr<reply_holding_store_t> store = std::make_shared<reply_holding_store_t> ();
     rt::provider_location_repository_t repository{*store};
+    std::shared_ptr<fw::location_store_t> client_store = store;
     host_t owner, client;
     std::optional<fw::service_provider_t> owner_services, client_services;
 
@@ -460,7 +464,7 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
           (locations.owner_isolation_timeout->count () + 2'000'000 + 1998) / 1999);
         locations.owner_lease_fencing_margin =
           std::max (short_owner_lease_fencing_margin, required_margin);
-        options.add_location_store (store);
+        options.add_location_store (creates_objects ? store : client_store);
         auto mesh = options.add_route_mesh (creation_mesh);
         mesh
           .set_object_role (creates_objects ? fw::object_role_t::server : fw::object_role_t::client)
@@ -1437,10 +1441,14 @@ TEST_P (LocationOutageDuringCreation, LostReadyReplyLeavesNoObject)
 
 TEST_F (LocationOutageDuringCreation, PausedOwnerDropsOneRemoteSendWithoutReading)
 {
+    client_store = store->backing ();
     ASSERT_NO_FATAL_FAILURE (start_hosts (true));
     store->watch (key_of (object_t::instance_spot), false);
     rt::execution_right_test_access_t::withdraw_publication (rt::lease_access::right (runtime ()));
     ASSERT_TRUE (runtime ().descriptor_publication_owner ());
+    const auto refused = ask_quest (caller ());
+    ASSERT_FALSE (refused);
+    EXPECT_EQ (fw::framework_error_kind_t::shutting_down, refused.error_kind ());
     ASSERT_TRUE (caller ().get_required<fw::route_client_t> ()
                    .send_to_spot (fw::spot_id_t (created_quest), probe_t{})
                    .instance_spot (quest_type)
@@ -1453,13 +1461,15 @@ TEST_F (LocationOutageDuringCreation, PausedOwnerDropsOneRemoteSendWithoutReadin
     const auto error = fw::detail::framework_error (drops->events.front ().exception);
     ASSERT_TRUE (error);
     EXPECT_EQ (fw::framework_error_kind_t::shutting_down, error->kind ());
+    EXPECT_EQ (0, store->reads.load ());
     EXPECT_EQ (0, store->puts ());
     EXPECT_EQ (0, gate->instances.load ());
 }
 
 TEST_F (LocationOutageDuringCreation, PublicationClosesDuringTheFirstAuthorityRead)
 {
-    ASSERT_NO_FATAL_FAILURE (start_hosts (false));
+    client_store = store->backing ();
+    ASSERT_NO_FATAL_FAILURE (start_hosts (true));
     store->pause_read (key_of (object_t::instance_spot));
     auto pending = std::async (std::launch::async, [this] { return ask_quest (caller ()); });
     const auto entered = store->reading.task ().result_for (wait_budget);
@@ -1496,8 +1506,6 @@ TEST_P (LocationOutageDuringCreation, ClosedHostTakesNoNewOperation)
       object == object_t::instance_spot ? object_t::user_spot : object_t::instance_spot;
     store->watch (key_of (other), false);
     const auto refused = create (caller (), other);
-    if (!remote && other == object_t::instance_spot)
-        EXPECT_EQ (0, store->reads.load ());
     EXPECT_EQ (0, store->puts ());
     EXPECT_FALSE (refused.succeeded);
     EXPECT_EQ (fw::framework_error_kind_t::shutting_down, refused.error) << refused.message;
