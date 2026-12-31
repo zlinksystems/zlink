@@ -91,7 +91,7 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
         public void Dispose()
         {
             stop.Set();
-            thread.Join(TimeSpan.FromSeconds(1));
+            thread.Join();
             stop.Dispose();
         }
     }

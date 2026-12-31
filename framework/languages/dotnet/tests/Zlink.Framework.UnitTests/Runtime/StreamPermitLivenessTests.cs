@@ -210,7 +210,7 @@ public sealed class StreamPermitLivenessTests
                 var advanced = new TaskCompletionSource(
                     TaskCreationOptions.RunContinuationsAsynchronously
                 );
-                time.TimestampRead = () =>
+                time.AfterTimestampRead = () =>
                 {
                     if (
                         Volatile.Read(ref armed) == 0
@@ -222,8 +222,8 @@ public sealed class StreamPermitLivenessTests
                         || Interlocked.Exchange(ref armed, 0) == 0
                     )
                         return;
-                    time.TimestampRead = null;
-                    time.AdvanceMonotonicAfterNextTimestampRead(tick);
+                    time.AfterTimestampRead = null;
+                    time.AdvanceMonotonic(tick);
                     advanced.TrySetResult();
                 };
                 try
@@ -233,7 +233,7 @@ public sealed class StreamPermitLivenessTests
                 }
                 finally
                 {
-                    time.TimestampRead = null;
+                    time.AfterTimestampRead = null;
                 }
                 var ping = await peer.ReadAsync();
                 Assert.Equal(ZlinkStreamControlProtocol.HeartbeatPingName, ping.Name);
