@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 using Zlink.Framework.Contracts.Actors;
+using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.LocationProvider;
@@ -222,6 +223,41 @@ public sealed class CreationCommitSettlementTests
         host.AssertFirstMessageHandledOnce();
     }
 
+    [Fact]
+    public async Task Graceful_shutdown_waits_for_an_accepted_instance_commit()
+    {
+        await using var host = await SettlementHost.StartAsync(Instance);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = host.ShutdownStarted.Register(() => started.TrySetResult());
+        host.Store.OnReadyCommit = async (apply, token) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return await apply();
+        };
+        var caller = host.GetOrCreateAsync();
+        try
+        {
+            await entered.Task.WaitAsync(TestTimeouts.Hang);
+            var shutdown = host.ShutdownAsync(TimeSpan.FromSeconds(10));
+            await started.Task.WaitAsync(TestTimeouts.Hang);
+            Assert.False(shutdown.IsCompleted);
+            Assert.Equal(1, host.ActiveAdmissions);
+            release.TrySetResult();
+            Assert.Equal(CreatedAs.Created, await caller.WaitAsync(TestTimeouts.Hang));
+            Assert.Equal(
+                ZLinkFrameworkTerminationOutcome.Stopped,
+                (await shutdown.WaitAsync(TestTimeouts.Hang)).Outcome
+            );
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
     [Theory]
     [InlineData(Actor)]
     [InlineData(Spot)]
@@ -240,7 +276,9 @@ public sealed class CreationCommitSettlementTests
         await Assert.ThrowsAnyAsync<Exception>(() => host.GetOrCreateAsync(request.Token));
         await host.Store.WaitForFailedTerminalReadsAsync(4);
 
-        await host.StopAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        var stopped = await host.ShutdownAsync(TimeSpan.FromSeconds(1))
+            .WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, stopped.Outcome);
 
         await host.WaitForReleasedAdmissionAsync();
         host.AssertFirstMessageNotHandled();
@@ -253,7 +291,8 @@ public sealed class CreationCommitSettlementTests
     [Fact]
     public async Task A_new_host_does_not_handle_a_first_message_whose_commit_stayed_unknown()
     {
-        await using var host = await SettlementHost.StartAsync(Instance);
+        var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
+        await using var host = await SettlementHost.StartAsync(Instance, storeTime: time);
         using var request = new CancellationTokenSource();
         host.Store.OnReadyCommit = async (apply, _) =>
         {
@@ -265,9 +304,16 @@ public sealed class CreationCommitSettlementTests
         await Assert.ThrowsAnyAsync<Exception>(() => host.GetOrCreateAsync(request.Token));
         await host.Store.WaitForFailedTerminalReadsAsync(4);
 
-        await host.StopAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        var stopped = await host.ShutdownAsync(TimeSpan.FromSeconds(1))
+            .WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, stopped.Outcome);
         host.Store.FailTerminalReads(0);
-        await using var next = await host.StartNextAsync();
+        time.AdjustUtc(host.OwnerLeaseTtl);
+        time.AdvanceMonotonicWithoutTimers(host.OwnerLeaseTtl);
+        await using var next = await host.StartNextAsync(time);
+        await next.BeginReleaseWaitAsync();
+        next.PassReleaseWait();
+        await next.RenewAsync(next.RenewInterval);
 
         Assert.Equal(CreatedAs.Created, await next.GetOrCreateAsync());
         await next.AssertServesAsync();
@@ -652,6 +698,8 @@ internal sealed class SettlementHost : IAsyncDisposable
         _options = host.Runtime.Services.GetRequiredService<ZLinkLocationOptions>();
     }
 
+    internal CancellationToken ShutdownStarted => _host.Runtime.DrainAdmission.ShutdownStartedToken;
+
     internal ReadyCommitStore Store { get; }
 
     internal TimeSpan RenewInterval => _options.OwnerLeaseRenewInterval;
@@ -730,21 +778,23 @@ internal sealed class SettlementHost : IAsyncDisposable
 
     internal static Task<SettlementHost> StartAsync(
         string kind,
-        ControllableTimeProvider? time = null
+        ControllableTimeProvider? time = null,
+        ControllableTimeProvider? storeTime = null
     ) =>
         StartAsync(
             kind,
             new ReadyCommitStore(
-                time is null
-                    ? new ZLinkInMemoryProviderLocationStore()
-                    : new ZLinkInMemoryProviderLocationStore(time)
+                (storeTime ?? time) is { } clock
+                    ? new ZLinkInMemoryProviderLocationStore(clock)
+                    : new ZLinkInMemoryProviderLocationStore()
             ),
             time,
             messages: 0
         );
 
     /// <summary>Starts another run on the same Stores.</summary>
-    internal Task<SettlementHost> StartNextAsync() => StartAsync(_kind, Store, _time, _messages);
+    internal Task<SettlementHost> StartNextAsync(ControllableTimeProvider time) =>
+        StartAsync(_kind, Store, time, _messages);
 
     private static async Task<SettlementHost> StartAsync(
         string kind,
@@ -922,6 +972,9 @@ internal sealed class SettlementHost : IAsyncDisposable
         }
     }
 
+    // A forced stop can leave the old lease in the Store until its TTL passes.
+    internal TimeSpan OwnerLeaseTtl => _options.OwnerLeaseTtl;
+
     internal async Task LoseLeaseAndReclaimAsync()
     {
         var lost = _locations.OwnerToken;
@@ -965,6 +1018,12 @@ internal sealed class SettlementHost : IAsyncDisposable
         _time!.AdjustUtc(releaseWait);
         _time.AdvanceMonotonicWithoutTimers(releaseWait);
     }
+
+    internal Task<ZLinkFrameworkTerminationResult> ShutdownAsync(TimeSpan deadline) =>
+        _host
+            .Runtime.Services.GetRequiredService<IZLinkFrameworkRuntime>()
+            .ShutdownAsync(deadline)
+            .AsTask();
 
     internal Task StopAsync() => _host.StopAsync();
 

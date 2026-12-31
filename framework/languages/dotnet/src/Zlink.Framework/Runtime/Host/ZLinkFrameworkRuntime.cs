@@ -952,8 +952,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         var executions = new HashSet<object>(_actorSessionManager.SnapshotStates());
         if (_state is { } state)
             foreach (var node in state.SpotNodes.Values)
-            foreach (var spot in node.Spots)
-                executions.Add(spot);
+            {
+                foreach (var spot in node.Spots)
+                    executions.Add(spot);
+            }
         return executions;
     }
 
@@ -1783,10 +1785,13 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     internal CancellationToken? ShutdownDeadlineToken =>
         Registration.Locations.ShutdownDeadline.Token;
 
-    internal CancellationTokenSource CreateSourceStopDeadline() =>
+    internal CancellationTokenSource CreateSourceStopDeadline(
+        CancellationToken stopping = default
+    ) =>
         CancellationTokenSource.CreateLinkedTokenSource(
             Registration.Locations.ShutdownDeadline.Token,
-            ForceStopToken
+            ForceStopToken,
+            stopping
         );
 
     internal void RunDetached(string name, Func<CancellationToken, ValueTask> callback)
@@ -1852,8 +1857,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 ZLinkCreationSettlement settled;
                 try
                 {
+                    using var stop = CreateSourceStopDeadline(stopping);
                     settled = await reservation
-                        .SettleCommitAsync(store, operation, stopping)
+                        .SettleCommitAsync(store, operation, stop.Token)
                         .ConfigureAwait(false);
                 }
                 catch

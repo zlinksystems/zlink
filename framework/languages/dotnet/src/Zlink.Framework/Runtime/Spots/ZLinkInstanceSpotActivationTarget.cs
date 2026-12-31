@@ -751,6 +751,9 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
     )
     {
         var operation = first.Operation;
+        // Hold the accepted cold activation through Ready settlement and publication.
+        using var admission = catalog.Runtime.DrainAdmission.EnterSpotAdmission();
+        using var stop = catalog.Runtime.CreateSourceStopDeadline(stopping);
         var creationTerm = catalog.Runtime.CurrentLocationExecutionTerm;
         var createdAttempt = catalog.Runtime.CurrentLocationAttemptNumber;
         EnsureActivationOpen();
@@ -848,7 +851,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                         DateTimeOffset.FromUnixTimeMilliseconds(
                             checked((long)operation.DeadlineUnixMs)
                         ),
-                        stopping
+                        stop.Token
                     )
                     .ConfigureAwait(false) as ZLinkObjectCommitResult.Committed
             )?.Snapshot;

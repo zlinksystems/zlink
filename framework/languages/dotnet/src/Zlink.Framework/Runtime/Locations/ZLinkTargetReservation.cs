@@ -775,11 +775,7 @@ internal static class ZLinkTargetReservation
                 try
                 {
                     // Accepted writes outlive the caller and graceful admission closure.
-                    using var deadline = runtime.CreateSourceStopDeadline();
-                    using var stop = CancellationTokenSource.CreateLinkedTokenSource(
-                        stopping,
-                        deadline.Token
-                    );
+                    using var stop = runtime.CreateSourceStopDeadline(stopping);
                     settled = await SettleAsync(
                             store,
                             reservation,
