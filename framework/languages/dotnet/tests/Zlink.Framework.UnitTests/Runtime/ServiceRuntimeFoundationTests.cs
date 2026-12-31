@@ -3547,9 +3547,21 @@ public sealed class ServiceRuntimeFoundationTests
                 Assert.Equal(SubmitResult.Ok, source.SendToNode(targetRid, [payload]));
             }
             await receivePoller.ReceivePaused.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            using (var payload = Message.From(new byte[] { 9 }))
+            try
+            {
+                using var payload = Message.From(new byte[] { 9 });
                 source.EntrySpot().Publish("events", "created", [payload]);
-            receivePoller.ResumeReceive();
+                // Publish only schedules the send. Finish the inproc submissions before
+                // the six node routes can pause the sender.
+                var submissions = await source._inboundOperationLane.RunAsync(() =>
+                    source._inboundOperations.ToArray()
+                );
+                await Task.WhenAll(submissions).WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                receivePoller.ResumeReceive();
+            }
 
             await other.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await WaitUntilAsync(() => waiting.Count == piled);
