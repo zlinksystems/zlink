@@ -32,6 +32,9 @@ function Wait-LogCount {
         Start-Sleep -Milliseconds 100
     }
 
+    if ($existingPaths.Count -gt 0) {
+        Select-String -Path $existingPaths -SimpleMatch -Pattern "LeaveGameMsg received", "leave-completed", "actor-destroy-complete" | ForEach-Object { Write-Host $_.Line }
+    }
     throw "Expected $Expected '$Pattern' entries in $($Path -join ', '), but the count did not converge."
 }
 
@@ -112,7 +115,8 @@ try {
     New-TicTacToeApiSettings -InstanceName "api-b" -ApiBindUrl $apiBBindUrl -MeshEndpoint $apiBMeshEndpoint -ApiChannelListenEndpoint $apiBChannelEndpoint | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -Path $apiBConfigFile
     New-TicTacToePlaySettings -InstanceName "play-a" -MeshEndpoint $playAMeshEndpoint -PeerMeshEndpoints @() -PlayEndpoint $playAEndpoint -ApiChannelPeerEndpoints @($apiAChannelEndpoint, $apiBChannelEndpoint) | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -Path $playAConfigFile
     New-TicTacToePlaySettings -InstanceName "play-b" -MeshEndpoint $playBMeshEndpoint -PeerMeshEndpoints @($playAMeshEndpoint) -PlayEndpoint $playBEndpoint -ApiChannelPeerEndpoints @($apiAChannelEndpoint, $apiBChannelEndpoint) | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -Path $playBConfigFile
-    @{ Sample = @{ ApiPublicUrls = @($apiAPublicUrl); LogDirectory = $LogDir } } | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -Path $clientConfigFile
+    $completionFile = Join-Path $RunDir "lifecycle-complete"
+    @{ Sample = @{ ApiPublicUrls = @($apiAPublicUrl); LogDirectory = $LogDir; LifecycleCompletionFile = $completionFile } } | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -Path $clientConfigFile
 
     Invoke-SampleDotnetBuild (Join-Path $ScriptDir "TicTacToe.sln")
 
@@ -143,19 +147,21 @@ try {
     Wait-LogCount (Join-Path $SampleLogDir "api-a/api.log") "tictactoe-ready kind=spot-route node=api-a mesh=tictactoe" 1
     Wait-LogCount (Join-Path $SampleLogDir "api-b/api.log") "tictactoe-ready kind=spot-route node=api-b mesh=tictactoe" 1
 
-    $clientLog = Join-Path $LogDir "client.console.log"
-    Invoke-SampleDotnetRun -Project (Join-Path $ScriptDir "Client/TicTacToe.Client.csproj") -Arguments @("--config", $clientConfigFile) *> $clientLog
+    $client = Start-SampleDotnetAssembly -Name "client" -Project (Join-Path $ScriptDir "Client/TicTacToe.Client.csproj") -LogDirectory $LogDir -Arguments @("--config", $clientConfigFile)
+    $clientLog = Join-Path $LogDir "client.out.log"
     Wait-LogCount $clientLog "observer-connected endpoint=$playBEndpoint" 1
     Wait-LogCount $clientLog "observer-subscription=verified subscribed=true" 1
     Wait-LogCount $clientLog "observer-win-milestone=verified actor=player-x wins=100" 1
     Wait-LogCount $clientLog "reconnected-game-state=verified actor=player-x room=" 1
-    Wait-LogCount $clientLog "tictactoe=completed" 1
     $playLogs = @((Join-Path $SampleLogDir "play-a/play.log"), (Join-Path $SampleLogDir "play-b/play.log"))
     Wait-LogCount $playLogs "tictactoe-lifecycle actor-bound actor=player-x" 1
     Wait-LogCount $playLogs "tictactoe-lifecycle leave-completed actor=player-x" 1
     Wait-LogCount $playLogs "tictactoe-lifecycle leave-completed actor=player-o" 1
     Wait-LogCount $playLogs "tictactoe-lifecycle actor-destroy-complete actor=player-x" 1
     Wait-LogCount $playLogs "tictactoe-lifecycle actor-destroy-complete actor=player-o" 1
+    New-Item -ItemType File -Path $completionFile | Out-Null
+    Wait-SampleProcess -Process $client -Description "TicTacToe client"
+    Wait-LogCount $clientLog "tictactoe=completed" 1
     Wait-LogCount $playLogs "tictactoe-lifecycle actor-destroy-complete actor=observer" 0
     $dispatchError = Get-ChildItem -Path $LogDir -Filter "*.log" |
         Select-String -Pattern "dispatch-error" -List |

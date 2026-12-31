@@ -126,7 +126,9 @@ done
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-Get-Content client.pid, server.pid | ForEach-Object {
+'client.pid', 'server.pid' | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object {
+  Get-Content -LiteralPath $_
+} | ForEach-Object {
   if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
 }
 Get-Job | Stop-Job -ErrorAction SilentlyContinue

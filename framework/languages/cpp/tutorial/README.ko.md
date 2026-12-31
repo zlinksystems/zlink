@@ -114,13 +114,17 @@ fi
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-docker run -d --rm --name zlink-tutorial-redis -p 127.0.0.1:6379:6379 redis:7-alpine | Out-Null; if ($LASTEXITCODE -eq 0) { while (-not ((docker exec zlink-tutorial-redis redis-cli ping 2>$null) -match 'PONG')) { Start-Sleep -Milliseconds 200 } }
+docker run -d --rm --name zlink-tutorial-redis -p 127.0.0.1:6379:6379 redis:7-alpine | Out-Null; if ($LASTEXITCODE -ne 0) { throw "Redis start failed ($LASTEXITCODE)" }
+while (-not ((docker exec zlink-tutorial-redis redis-cli ping 2>$null) -match 'PONG')) { Start-Sleep -Milliseconds 200 }
 $server = Start-Process -NoNewWindow .\build\Release\tutorial_server.exe -RedirectStandardOutput server.out -RedirectStandardError server.log -PassThru
 $server.Id | Set-Content server.pid
 $client = Start-Process -NoNewWindow .\build\Release\tutorial_client.exe -RedirectStandardOutput client.out -RedirectStandardError client.log -PassThru
 $client.Id | Set-Content client.pid
 $ready = $false
 foreach ($i in 1..60) {
+  foreach ($process in @($server, $client)) {
+    if ($process.HasExited) { throw "$($process.ProcessName) exited with code $($process.ExitCode). See server.log and client.log." }
+  }
   curl.exe -sf http://127.0.0.1:5180/ops/ready | Out-Null
   if ($LASTEXITCODE -eq 0) {
     curl.exe -sf http://127.0.0.1:5181/ops/ready | Out-Null
@@ -152,7 +156,9 @@ STREAM 단계의 외부 client는 `tutorial_stream_client`이고 HTTP client 단
 정리할 때는 Server·Client process와 Redis container를 종료한다.
 
 ```powershell
-Get-Content client.pid, server.pid | ForEach-Object {
+'client.pid', 'server.pid' | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object {
+  Get-Content -LiteralPath $_
+} | ForEach-Object {
   if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
 }
 docker stop zlink-tutorial-redis
@@ -234,7 +240,9 @@ docker rm -f zlink-tutorial-redis 2>/dev/null || true
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-Get-Content client.pid, server.pid | ForEach-Object {
+'client.pid', 'server.pid' | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object {
+  Get-Content -LiteralPath $_
+} | ForEach-Object {
   if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
 }
 Get-Job | Stop-Job -ErrorAction SilentlyContinue

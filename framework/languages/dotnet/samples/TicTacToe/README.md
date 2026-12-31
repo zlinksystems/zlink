@@ -60,10 +60,11 @@ Each role reads `Sample` settings from the config file through
 `Microsoft.Extensions.Configuration`. The runner writes temporary role-specific
 settings, starts `play-a`, `play-b`, `api-a`, and `api-b` with `--config`, waits
 for stream, MeshNode, HTTP, and Redis endpoints, and
-then runs the standalone client. The runner fails if the logs do not contain
-observer milestone verification,
-`LeaveGameMsg` completion for both players, entry-spot actor destroy evidence
-for both players. Framework diagnostics use the standard .NET
+then runs the standalone client. The client keeps both player connections open
+after sending the one-way `LeaveGameMsg` messages. Once the runner sees the observer
+milestone and both players’ leave and actor destruction records, it creates
+`lifecycle-complete` in the run directory so the client can close its connections.
+The runner also checks that the client exits successfully. Framework diagnostics use the standard .NET
 `ActivitySource` and `Meter` surfaces instead of a sample-owned trace file.
 
 Redis is required as the sample's official Location Store provider. The runner always provisions a
