@@ -1118,11 +1118,15 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
                   std::string_view (*envelope.value ().deadline), receipt);
         }
         previous = co_await _lifecycle_configuration_lane.run_task ([&] {
+            // A first request needs a Missing read to prove that this run can be excluded (§7.1).
+            const bool first_request =
+              header.request && header.target.authority_owner_generation == 0;
+            const auto found = _instance_spot_activation_admissions.find (spot_id);
             if (_closing || !_started
-                || _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire))
+                || (_options.mesh.shutdown_admission_seal->load (std::memory_order_acquire)
+                    && (!first_request || found != _instance_spot_activation_admissions.end ())))
                 throw framework_exception_t (framework_error_kind_t::shutting_down,
                                              "Instance Spot activation target stopped");
-            const auto found = _instance_spot_activation_admissions.find (spot_id);
             std::shared_ptr<instance_activation_operation_t> tail;
             if (found != _instance_spot_activation_admissions.end ()) {
                 tail = found->second;
@@ -1229,7 +1233,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
     const auto reply_terminal = [admission,
                                  deliver_terminal] (instance_spot_activation_result_t result) {
         auto completed = admission->task ();
-        if (result.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
+        // A factory can fail before queue admission. Its application error is a
+        // successful wire reply, but it still settles the pending admission.
+        if (!completed.await_ready ()
             && admission->complete (result_t<instance_activation_admission_t>::success (result)))
             return;
         const auto terminal = detail::task_result_access_t::read (completed);

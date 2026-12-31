@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/locations/placement_refusal.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/mesh/mesh_node_host_actor_creation_internal.hpp"
@@ -269,6 +270,7 @@ mesh_node_host_service_t::complete_remote_actor_creation (
             co_return remote_result_t::success (std::nullopt);
         }
         const auto completed_remote = co_await remote->task ();
+        // creation_terminal maps route loss after submission to transport_failed.
         if (completed_remote.terminal == foundation::operation_terminal_t::route_unavailable)
             co_return remote_result_t::success (std::nullopt);
         if (completed_remote.terminal != foundation::operation_terminal_t::completed) {
@@ -278,16 +280,14 @@ mesh_node_host_service_t::complete_remote_actor_creation (
               "Remote Actor creation transport did not complete");
         } else if (completed_remote.reply.header.terminal_result
                      != protocol::pb::REQUEST_TERMINAL_RESULT_OK
-                   && completed_remote.reply.header.failure_code
-                        == static_cast<std::uint32_t> (
-                          protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)) {
+                   && placement_refusal (completed_remote.reply.header.failure_code)
+                        == placement_refusal_t::exclude_run) {
             // Target confirmed no reservation was stored: exclude host run and try next candidate.
             co_return remote_result_t::success (std::nullopt);
         } else if (completed_remote.reply.header.terminal_result
                      != protocol::pb::REQUEST_TERMINAL_RESULT_OK
-                   && completed_remote.reply.header.failure_code
-                        == static_cast<std::uint32_t> (
-                          protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE)) {
+                   && placement_refusal (completed_remote.reply.header.failure_code)
+                        == placement_refusal_t::refresh_authority) {
             // Authority changed: re-read authority without excluding candidate (§7).
             stale_authority_retry = true;
             co_return remote_result_t::success (std::nullopt);

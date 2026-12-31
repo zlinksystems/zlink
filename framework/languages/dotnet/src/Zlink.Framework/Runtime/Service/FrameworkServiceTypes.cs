@@ -402,7 +402,11 @@ internal readonly record struct InstanceSpotActivationTarget(
     string TargetSpotId,
     string StableType,
     string DescriptorVersion
-);
+)
+{
+    // Local submission state. The command already has an operation ID.
+    internal MeshOperationId? SourceOperation { get; init; }
+}
 
 internal readonly record struct InstanceSpotIntentAddress(
     string MeshName,

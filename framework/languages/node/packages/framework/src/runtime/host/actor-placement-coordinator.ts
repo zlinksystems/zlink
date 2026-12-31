@@ -34,7 +34,7 @@ import type {
   ZLinkObjectCreationStore
 } from '../locations/internal-store-contracts';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
-import { ZLinkPlacementExclusions } from '../locations/placement-exclusions';
+import { placementRefusal, ZLinkPlacementExclusions } from '../locations/placement-exclusions';
 import { randomOperationId } from '../locations/creation-operation-id';
 import { diagnosticTextOrAbsent } from '../diagnostics/diagnostic-text';
 import { wasRequestNotSubmitted } from '../foundation/durable-service-request';
@@ -407,7 +407,7 @@ export class ZLinkActorPlacementCoordinator {
           remote.terminalResult,
           remote.failureCode
         );
-        if (failureKind === ZLinkFrameworkInternalErrorKind.RouteNotConnected) {
+        if (placementRefusal(failureKind) === 'exclude') {
           // §7: target confirmed no reservation exists and cannot host on this node.
           lastUnavailable = wireReplyFailureException(
             remote.terminalResult,
@@ -418,7 +418,7 @@ export class ZLinkActorPlacementCoordinator {
           reselect = true;
           continue;
         }
-        if (failureKind === ZLinkFrameworkInternalErrorKind.ActorLocationStale) {
+        if (placementRefusal(failureKind) === 'refresh') {
           // §7: do not exclude candidate; re-read authority and apply result table.
           await waitForAuthorityChange(deadline.signal);
           reselect = true;

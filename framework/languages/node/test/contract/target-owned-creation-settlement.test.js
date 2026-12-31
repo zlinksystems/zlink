@@ -3456,3 +3456,36 @@ test('user spot target creation cancelled and materialize rejects still aborts s
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(events, ['store.abort', 'local.discard']);
 });
+
+test('an unconfirmed Instance reservation stops at the next owner lease generation', async () => {
+  const tracker = new ZLinkUnconfirmedReservationTracker();
+  const pending = tracker.track(
+    { kind: 'instance_spot', globalId: 'late-room' },
+    'late-reservation',
+    { meshName: MESH, nodeRid: TARGET_RID, nodeLifecycleGeneration: TARGET_GEN, owner: OWNER_A }
+  );
+  const write = pending.writeSubmitted();
+  pending.finishProcessing();
+  let reads = 0;
+  const store = {
+    async readAuthority() {
+      reads++;
+      return { kind: 'missing' };
+    },
+    async abort() {
+      assert.fail('no matching reservation was observed');
+    }
+  };
+  await tracker.settleOnRenewal(store, () => OWNER_A);
+  assert.equal(reads, 0);
+  write.unanswered();
+  for (const expected of [1, 2]) {
+    await tracker.settleOnRenewal(store, () => OWNER_A);
+    assert.equal(reads, expected);
+    assert.equal(tracker.size, 1);
+  }
+  const next = { ...OWNER_A, leaseGeneration: OWNER_A.leaseGeneration + 1n };
+  await tracker.settleOnRenewal(store, () => next);
+  assert.equal(reads, 2);
+  assert.equal(tracker.size, 0);
+});

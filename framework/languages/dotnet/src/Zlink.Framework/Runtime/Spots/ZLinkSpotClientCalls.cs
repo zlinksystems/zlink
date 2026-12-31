@@ -1,3 +1,4 @@
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 
 namespace Zlink.Framework.Runtime.Spots;
@@ -199,9 +200,10 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
     ZLinkFrameworkRuntime runtime,
     InstanceSpotIntentAddress target,
     TRequest request
-) : IZLinkRequestCall, IZLinkSpotRequestCall
+) : ZLinkInstancePlacement, IZLinkRequestCall, IZLinkSpotRequestCall
 {
     private ZLinkCallMetadata? _metadata;
+    private string? _correlationId;
     private readonly ZLinkApplicationExecutionScope? _executionScope =
         ZLinkApplicationExecutionContext.Current;
     private readonly ZLinkSerialTurn? _turn = ZLinkSerialTurn.Current;
@@ -325,6 +327,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
             await runtime.AdmitOperationAsync(boundExecution: true).ConfigureAwait(false)
         ).Enter();
         _submission.Claim();
+        _correlationId = Systems.Zlink.Stream.Connector.Runtime.ZlinkStreamCorrelation.Next();
         if (_meshSelected && !_instanceIntent)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.InvalidOperation,
@@ -336,6 +339,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
         while (true)
         {
             Remaining(deadline);
+            var previousRefusal = LastRefusal;
             var handle = await ResolveHandleAsync(cancellationToken, deadline)
                 .ConfigureAwait(false);
             try
@@ -361,7 +365,8 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                     ZLinkMessageKind.Request,
                     target.MeshName,
                     ZLinkMessageNameResolver.ResolveFromMessage(request),
-                    activationTimeout
+                    activationTimeout,
+                    correlationId: _correlationId
                 );
                 var metadata = ZLinkCallMetadata.Encode(_metadata);
                 var parts = ZLinkClientCallCodec.EncodeOutboundParts(
@@ -387,7 +392,8 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                         activationTimeout,
                         metadata,
                         cancellationToken,
-                        requestAdmission: requestAdmission
+                        requestAdmission: requestAdmission,
+                        placement: this
                     )
                     .ConfigureAwait(false);
                 return ZLinkClientCallCodec.DecodeEnvelopeReplyAndDispose<TReply>(
@@ -399,11 +405,24 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                 );
             }
             catch (ZLinkFrameworkException error)
+                when (!ReferenceEquals(previousRefusal, LastRefusal)
+                    && ReferenceEquals(error, LastRefusal)
+                )
+            {
+                // A confirmed refusal excluded this run before we re-read authority.
+            }
+            catch (ZLinkFrameworkException error)
                 when (_instanceIntent
                     && ZLinkSpotHandleRequestExecution.IsInstanceAuthorityRefusal(error)
                 )
             {
-                // §9 re-resolves authority within the original logical request deadline.
+                if (handle is null)
+                    await Task.Delay(
+                            ZLinkSpotRuntimeManager.LocationConvergencePollInterval,
+                            runtime.Registration.TimeProvider,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
             }
         }
     }
@@ -441,7 +460,8 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
             runtime,
             handle,
             request,
-            _instanceIntent ? target.InstanceSpotType : null
+            _instanceIntent ? target.InstanceSpotType : null,
+            _correlationId
         );
         call.Timeout(timeout);
         call.Metadata(ZLinkCallMetadata.Snapshot(_metadata));

@@ -26,6 +26,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmissi
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementTarget;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -387,8 +388,15 @@ public final class ZLinkActorCreationCoordinator
                                         rereadAndRetry);
                             }
                             Throwable cause = unwrap(failure);
-                            return ZLinkRequestFailureMapping.causeCode(cause)
-                                            == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE
+                            return ZLinkPlacementTarget.refusal(
+                                                            ZLinkRequestFailureMapping.causeCode(
+                                                                    cause))
+                                                    == ZLinkPlacementTarget.Refusal.EXCLUDE_RUN
+                                            || (cause
+                                                            instanceof
+                                                            systems.zlink.contracts.errors
+                                                                    .ZlinkSubmitException
+                                                    && terminal.wasDefinitelyNotSubmitted())
                                     ? excludeAndRetry.get()
                                     : ZLinkObjectCreationDeadline.afterLostAnswer(
                                             operations,
@@ -495,7 +503,7 @@ public final class ZLinkActorCreationCoordinator
             return response(failureEnvelope(request, ZLinkObjectCreationDeadline.exceeded(null)));
         }
         if (closed != null) {
-            return response(refusedEnvelope(request, closed));
+            return response(routeNotConnectedEnvelope());
         }
         return locations
                 .readCreationTerminal(operation, OPEN)
@@ -511,13 +519,7 @@ public final class ZLinkActorCreationCoordinator
                                                 ZLinkObjectCreationDeadline.exceeded(null)));
                             }
                             if (activationAdmission.isShuttingDown()) {
-                                return response(
-                                        failureEnvelope(
-                                                request,
-                                                ZLinkActivationAdmission.closedException(
-                                                        true,
-                                                        false,
-                                                        "Actor '" + intent.actorId() + "'")));
+                                return response(routeNotConnectedEnvelope());
                             }
                             String ineligible = checkTargetEligible(intent);
                             if (ineligible != null) {
@@ -526,7 +528,7 @@ public final class ZLinkActorCreationCoordinator
                             return activationAdmission.admit(
                                     "Actor '" + intent.actorId() + "'",
                                     () -> reserveAndCreate(request, operation, creation, stopRetry),
-                                    full -> response(refusedEnvelope(request, full)));
+                                    full -> response(routeNotConnectedEnvelope()));
                         });
     }
 
@@ -1265,16 +1267,6 @@ public final class ZLinkActorCreationCoordinator
                                         : CompletableFuture.failedFuture(failure));
     }
 
-    private byte[] refusedEnvelope(
-            ZLinkInternalMeshNode.ActorCreateRequest request, Throwable failure) {
-        Throwable cause = unwrap(failure);
-        if (cause instanceof ZLinkFrameworkException typed
-                && typed.kind() == ZLinkFrameworkErrorKind.SHUTTING_DOWN) {
-            return failureEnvelope(request, typed);
-        }
-        return routeNotConnectedEnvelope();
-    }
-
     private byte[] routeNotConnectedEnvelope() {
         int[] pair =
                 ZLinkRequestFailureMapping.outgoing(
@@ -1374,16 +1366,16 @@ public final class ZLinkActorCreationCoordinator
             var terminal =
                     wire.decodeCreationOperationTerminal(envelope, targetMeshName, targetNodeRid);
             if (excludeAndRetry != null
-                    && (terminal.failureCode() == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE
-                            || terminal.terminalResult() == RequestResult.TERMINATED.value())) {
-                if (terminal.failureCode() == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE
-                        && repeatedRouteNotConnectedFailure != null) {
+                    && ZLinkPlacementTarget.refusal(terminal.failureCode())
+                            == ZLinkPlacementTarget.Refusal.EXCLUDE_RUN) {
+                if (repeatedRouteNotConnectedFailure != null) {
                     return CompletableFuture.failedFuture(repeatedRouteNotConnectedFailure);
                 }
                 return excludeAndRetry.get();
             }
             if (rereadAndRetry != null
-                    && terminal.failureCode() == FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE) {
+                    && ZLinkPlacementTarget.refusal(terminal.failureCode())
+                            == ZLinkPlacementTarget.Refusal.READ_AUTHORITY) {
                 return rereadAndRetry.get();
             }
             if (terminal.terminalResult() != RequestResult.OK.value()

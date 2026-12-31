@@ -163,16 +163,9 @@ final class ZLinkUserSpotOperationHandler
         if (System.currentTimeMillis() >= intent.deadlineUnixMs()) {
             return CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(null));
         }
-        if (closed != null) {
+        if (closed != null || activationAdmission.isShuttingDown()) {
             return CompletableFuture.failedFuture(
-                    closed.kind() == ZLinkFrameworkErrorKind.SHUTTING_DOWN
-                            ? closed
-                            : routeNotConnected("User Spot host is not accepting new creations"));
-        }
-        if (activationAdmission.isShuttingDown()) {
-            return CompletableFuture.failedFuture(
-                    ZLinkActivationAdmission.closedException(
-                            true, false, "User Spot '" + intent.spotId() + "'"));
+                    routeNotConnected("User Spot host is not accepting new creations"));
         }
         if (!intent.targetNodeRid().equals(node.status().routingId())
                 || intent.targetNodeGeneration() != node.status().lifecycleGeneration()
@@ -195,10 +188,7 @@ final class ZLinkUserSpotOperationHandler
                 () -> reserveAndCreate(request, operation, creation, owner, factory, stopRetry),
                 full ->
                         CompletableFuture.failedFuture(
-                                full.kind() == ZLinkFrameworkErrorKind.SHUTTING_DOWN
-                                        ? full
-                                        : routeNotConnected(
-                                                "User Spot activation admission is full")));
+                                routeNotConnected("User Spot creation admission is closed")));
     }
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> reserveAndCreate(
@@ -1397,7 +1387,9 @@ final class ZLinkUserSpotOperationHandler
                                                                                 : CompletableFuture
                                                                                         .failedFuture(
                                                                                                 createMoving(
-                                                                                                        "User Spot reservation changed")));
+                                                                                                        "User Spot"
+                                                                                                                + " reservation"
+                                                                                                                + " changed")));
                                             }
                                             finishReservation(reservation);
                                             var readySnapshot =

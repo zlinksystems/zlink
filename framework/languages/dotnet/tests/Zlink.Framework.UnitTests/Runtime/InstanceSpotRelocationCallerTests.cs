@@ -1,3 +1,4 @@
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
@@ -5,8 +6,10 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed partial class StatefulServiceRuntimeTests
 {
-    [Fact]
-    public async Task InstanceSpotRelocationCompletesTheOriginalReadyCaller()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InstanceSpotRelocationCompletesTheOriginalReadyCaller(bool applicationFailure)
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var caller = NewNode(context, "ready-relocation-caller");
@@ -100,7 +103,9 @@ public sealed partial class StatefulServiceRuntimeTests
             (uint)RequestResult.Ok,
             0
         );
-        using var header = Message.From(new byte[] { 4 });
+        using var header = applicationFailure
+            ? RelocatedErrorHeader()
+            : Message.From(new byte[] { 4 });
         using var body = Message.From(new byte[] { 5 });
 
         var terminal = await target.RelayRelocationReplyAsync(
@@ -115,7 +120,20 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(source, terminal.RequestSource);
         using var reply = await response;
         Assert.Equal(2, reply.Parts.Count);
-        Assert.Equal(new byte[] { 4 }, reply.Parts[0].ToArray());
+        if (applicationFailure)
+        {
+            var envelope = ZLinkEnvelopeCodec.DecodeHeader(
+                reply.Parts[0].ToArray(),
+                validateFlow: false
+            );
+            var error = Assert.IsType<ZLinkFrameworkException>(
+                ZLinkEnvelopeErrorMapper.CreateException(envelope, "fallback")
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
+            Assert.Equal("relocated room refused", error.Message);
+        }
+        else
+            Assert.Equal(new byte[] { 4 }, reply.Parts[0].ToArray());
         Assert.Equal(new byte[] { 5 }, reply.Parts[1].ToArray());
 
         var duplicate = await target.RelayRelocationReplyAsync(
@@ -127,5 +145,36 @@ public sealed partial class StatefulServiceRuntimeTests
             CancellationToken.None
         );
         Assert.Equal((byte)ZLinkRelocationReplyCompletionState.AlreadyTerminal, duplicate.Status);
+    }
+
+    private static Message RelocatedErrorHeader()
+    {
+        var request = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Request,
+            "play",
+            "Move",
+            ZLinkEnvelopeCodec.DefaultContentType,
+            "corr-1",
+            null,
+            null,
+            null,
+            null
+        );
+        var parts = ZLinkSpotReplyEnvelope.EncodeErrorParts(
+            "play",
+            request,
+            new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                "relocated room refused"
+            )
+        );
+        try
+        {
+            return Message.From(parts[0].ToArray());
+        }
+        finally
+        {
+            ZLinkMessageParts.DisposeAll(parts);
+        }
     }
 }

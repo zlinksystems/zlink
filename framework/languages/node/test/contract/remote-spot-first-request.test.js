@@ -118,15 +118,21 @@ test(
   }
 );
 
-test('remote Spot requests decode protobuf handler replies with submit and yield',
-  { timeout: 15000 }, async (t) => {
+test(
+  'remote Spot requests decode protobuf handler replies with submit and yield',
+  { timeout: 15000 },
+  async (t) => {
     const hostClock = fixedRidHostClock(t);
     const store = new ZLinkInMemoryProviderLocationStore();
     const mesh = `first-${randomUUID()}`;
     const apps = [];
-    const { root } = require('protobufjs').parse('syntax = "proto3"; message Reply { string value = 1; }');
+    const { root } = require('protobufjs').parse(
+      'syntax = "proto3"; message Reply { string value = 1; }'
+    );
     const Reply = root.lookupType('Reply').ctor;
-    const { ZLinkSpotSerialTurnExecutor } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
+    const {
+      ZLinkSpotSerialTurnExecutor
+    } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
     const serial = new ZLinkSpotSerialTurnExecutor(true);
     class Room {
       configure() {}
@@ -198,3 +204,214 @@ test('remote Spot requests decode protobuf handler replies with submit and yield
     }
   }
 );
+
+for (const phase of ['initialization', 'handler', 'paused', 'during-read']) {
+  test(
+    `the first Instance request returns the ${phase} failure once`,
+    { timeout: 15000 },
+    async (t) => {
+      const hostClock = fixedRidHostClock(t);
+      const store = new ZLinkInMemoryProviderLocationStore();
+      const mesh = 'first-' + randomUUID();
+      const apps = [];
+      let handled = 0;
+      let initialized = 0;
+      let factories = 0;
+      let reservations = 0;
+      const paused = phase === 'paused' || phase === 'during-read';
+      let targetRight;
+      let targetStore;
+      let pause;
+      let reads = 0;
+      if (paused) {
+        const {
+          ZLinkLocationStoreRepository
+        } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
+        const repository = ZLinkLocationStoreRepository.prototype;
+        const {
+          ZLinkExecutionRight
+        } = require('../../packages/framework/dist/runtime/locations/execution-right');
+        const publish = ZLinkExecutionRight.prototype.descriptorPublished;
+        t.mock.method(ZLinkExecutionRight.prototype, 'descriptorPublished', function (token) {
+          targetRight ??= this;
+          return publish.call(this, token);
+        });
+        const {
+          encodeAuthorityKey
+        } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
+        const roomKey = encodeAuthorityKey('instance_spot', 'room-id');
+        const read = repository.readAuthority;
+        t.mock.method(repository, 'readAuthority', async function (key, ...rest) {
+          const result = await read.call(this, key, ...rest);
+          if (
+            this === targetStore &&
+            key.value === roomKey.value &&
+            ++reads === 1 &&
+            phase === 'during-read'
+          )
+            pause();
+          return result;
+        });
+        const reserve = repository.reserve;
+        t.mock.method(repository, 'reserve', function (request, ...rest) {
+          if (request.key.globalId === 'room-id') reservations++;
+          return reserve.call(this, request, ...rest);
+        });
+      }
+      function refuse() {
+        handled++;
+        throw new framework.ZLinkFrameworkException(
+          framework.ZLinkFrameworkErrorKind.Unavailable,
+          'room closed'
+        );
+      }
+
+      class Room {
+        constructor() {
+          factories++;
+        }
+        async onInitialize() {
+          initialized++;
+          if (phase === 'initialization') refuse();
+        }
+      }
+      Injectable({ scope: Scope.TRANSIENT })(Room);
+      class FirstHandler {
+        handle() {
+          refuse();
+        }
+      }
+      Injectable()(FirstHandler);
+      n.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'FirstRequest' })(FirstHandler);
+
+      async function start(role, withInstance) {
+        const builder = n.zlinkFramework().addLocationStore(store);
+        builder.configureDispatch().messageFlow('normal');
+        builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
+        const route = builder
+          .addRouteMesh(mesh)
+          .listen('tcp://127.0.0.1:0')
+          .routingId(role + '-' + mesh)
+          .objects()
+          .server();
+        if (withInstance) route.addInstanceSpotFactory('room', Room, (f) => f.disableRelocation());
+        else route.addSpotFactory('RoomUser', Room, (f) => f.disableRelocation());
+        class AppModule {}
+        Module({
+          imports: [n.ZLinkModule.forRoot(builder.build())],
+          providers: [Room, FirstHandler]
+        })(AppModule);
+        const app = await NestFactory.createApplicationContext(AppModule, {
+          logger: false,
+          abortOnError: false
+        });
+        apps.push(app);
+        await finishFixedRidHostStartup(
+          app.get(n.ZLINK_FRAMEWORK_RUNTIME),
+          hostClock,
+          framework.ZLinkFrameworkRuntimeState.Preparing
+        );
+        return app;
+      }
+
+      try {
+        const target = await start('target', true);
+        const source = await start('source', false);
+        const query = source.get(n.ZLINK_LOCATION_RUNTIME_QUERY);
+        const targetRid = 'target-' + mesh;
+        const deadline = Date.now() + 10000;
+        for (;;) {
+          const listed = await query.listMeshNodeDescriptors(mesh);
+          const found = listed.items.find(
+            (item) => String(item.rid) === targetRid && item.state === 1
+          );
+          if (found) break;
+          if (Date.now() > deadline)
+            throw new Error(
+              'target descriptor not discovered: ' +
+                JSON.stringify(listed.items.map((i) => ({ rid: String(i.rid), state: i.state })))
+            );
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        const sourceNode = source.get(n.ZLINK_FRAMEWORK_RUNTIME).spotNodeRuntime.meshNode(mesh);
+        const peerDeadline = Date.now() + 10000;
+        while (!sourceNode.stateful.raw.isPeerRouteReady(targetRid)) {
+          if (Date.now() > peerDeadline) throw new Error('peer route not ready');
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        if (paused) {
+          telemetry.reset();
+          const runtime = target.get(n.ZLINK_FRAMEWORK_RUNTIME).locationOwner.currentRuntime;
+          const beforeRequest = factories;
+          targetStore = target.get(n.ZLINK_FRAMEWORK_RUNTIME).locationOwner.currentStores
+            .locationStore;
+          const token = runtime.currentOwnerToken;
+          pause = () => {
+            const now = new Date();
+            targetRight.leaseLost(token);
+            targetRight.leaseClaimed(targetRight.startAttempt(), token, {
+              leaseExpiresAt: new Date(now.getTime() + 60000),
+              storeNow: now
+            });
+            assert.equal(runtime.ownerAdmissionOpen, false);
+            assert.deepEqual(runtime.currentOwnerToken, token);
+          };
+          if (phase === 'paused') pause();
+          await assert.rejects(
+            source
+              .get(n.ZLINK_SPOT_OUTBOUND)
+              .requestToSpot('room-id', new FirstRequest())
+              .instanceSpot('room')
+              .inMesh(mesh)
+              .timeout(5000)
+              .submit(),
+            { kind: framework.ZLinkFrameworkErrorKind.ShuttingDown }
+          );
+          await source
+            .get(n.ZLINK_SPOT_OUTBOUND)
+            .sendToSpot('room-id', new FirstRequest())
+            .instanceSpot('room')
+            .inMesh(mesh)
+            .submit();
+          const drops = () =>
+            telemetry.records.filter(
+              (record) => record.spotId === 'room-id' && record.phase === 'dropped'
+            );
+          while (drops().length === 0) {
+            if (Date.now() > peerDeadline) throw new Error('no activation drop observed');
+            await new Promise((resolve) => setImmediate(resolve));
+          }
+          await telemetry.observed();
+          assert.equal(drops().length, 1);
+          assert.equal(drops()[0].reason, 'shutdown');
+          assert.equal(reads, phase === 'paused' ? 0 : 1);
+          assert.equal(factories, beforeRequest);
+          assert.equal(reservations, 0);
+          assert.equal(initialized, 0);
+          assert.equal(handled, 0);
+          return;
+        }
+        const request = () =>
+          assert.rejects(
+            source
+              .get(n.ZLINK_SPOT_OUTBOUND)
+              .requestToSpot('room-id', new FirstRequest())
+              .instanceSpot('room')
+              .inMesh(mesh)
+              .timeout(5000)
+              .submit(),
+            { kind: framework.ZLinkFrameworkErrorKind.Unavailable, message: 'room closed' }
+          );
+        await request();
+        assert.equal(handled, 1);
+        if (phase === 'handler') {
+          // A separate request now reaches Ready. Only this caller can start a second turn.
+          await request();
+          assert.equal(handled, 2);
+        }
+      } finally {
+        for (const app of apps.reverse()) await app.close();
+      }
+    }
+  );
+}

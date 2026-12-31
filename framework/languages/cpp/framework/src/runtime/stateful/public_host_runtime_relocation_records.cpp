@@ -246,16 +246,12 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
         complete = [this, source = std::move (source), identity = std::move (identity), relay,
                     session = frozen.source ().has_case_4 ()
                                 ? std::make_optional (frozen.source ().case_4 ())
-                                : std::nullopt,
-                    instance_activation = frozen.body ().has_case_14 ()] (
+                                : std::nullopt] (
                      const std::optional<protocol::application_payload_t> &reply) {
             auto terminal = relay;
-            const auto failure =
-              !reply ? messaging::request_failure_mapper_t{}.target_failure_reply (
-                         framework_error_kind_t::internal_failure)
-              : instance_activation ? messaging::instance_spot_reply_failure (*reply)
-                                    : std::nullopt;
-            if (failure) {
+            if (!reply) {
+                const auto failure = messaging::request_failure_mapper_t{}.target_failure_reply (
+                  framework_error_kind_t::internal_failure);
                 terminal.terminal_result = failure->terminal_result;
                 terminal.failure_code =
                   static_cast<protocol::pb::FrameworkErrorCode> (failure->failure_code);
@@ -272,8 +268,7 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
                           host->_relocation_wire->resume_terminal_relay (relocation, operation,
                                                                          source);
                   });
-            return register_relocation_completion (identity, source, std::move (terminal),
-                                                   failure ? std::nullopt : reply,
+            return register_relocation_completion (identity, source, std::move (terminal), reply,
                                                    std::move (binding_turn));
         };
     } else

@@ -296,10 +296,7 @@ internal enum ZLinkHandleAvailability
 internal static class ZLinkSpotHandleRequestExecution
 {
     internal static bool IsInstanceAuthorityRefusal(ZLinkFrameworkException error) =>
-        error.FrameworkFailureCode
-            is (int)Pb.FrameworkErrorCode.SpotMoving
-                or (int)Pb.FrameworkErrorCode.ActorLocationStale
-                or (int)Pb.FrameworkErrorCode.SpotGenerationStale;
+        ZLinkPlacementFailure.Classify(error) == PlacementRefusal.RefreshAuthority;
 
     internal static async ValueTask<T> ExecuteAsync<T>(
         ZLinkResolvedSpotHandle handle,

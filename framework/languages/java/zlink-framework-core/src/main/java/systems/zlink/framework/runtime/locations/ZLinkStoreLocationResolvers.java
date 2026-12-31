@@ -674,7 +674,19 @@ public final class ZLinkStoreLocationResolvers
             Set<RoutingId> connected,
             Optional<ZLinkPlacementAllocation> ended,
             CompletableFuture<?> terminal) {
-        return selectInstancePlacement(meshName, requestedType, connected, ended, terminal, true);
+        return selectInstancePlacement(
+                meshName, requestedType, connected, ended, terminal, Set.of(), true);
+    }
+
+    public CompletionStage<InstancePlacement> selectInstancePlacement(
+            String meshName,
+            String requestedType,
+            Set<RoutingId> connected,
+            Optional<ZLinkPlacementAllocation> ended,
+            CompletableFuture<?> terminal,
+            Set<ZLinkPlacementTarget> excluded) {
+        return selectInstancePlacement(
+                meshName, requestedType, connected, ended, terminal, excluded, true);
     }
 
     private CompletionStage<InstancePlacement> selectInstancePlacement(
@@ -683,6 +695,7 @@ public final class ZLinkStoreLocationResolvers
             Set<RoutingId> connected,
             Optional<ZLinkPlacementAllocation> ended,
             CompletableFuture<?> terminal,
+            Set<ZLinkPlacementTarget> excluded,
             boolean refreshAvailable) {
         if (placementEnded(terminal)) return stoppedPlacement();
         PlacementObservation observation;
@@ -715,7 +728,7 @@ public final class ZLinkStoreLocationResolvers
                                                         node,
                                                         ZLinkPlacementObjectKind.INSTANCE_SPOT,
                                                         selectedType,
-                                                        Set.of(),
+                                                        excluded,
                                                         ended))
                                 .toList()
                         : List.<ZLinkMeshNodeDescriptor>of();
@@ -736,8 +749,11 @@ public final class ZLinkStoreLocationResolvers
                                             connected,
                                             ended,
                                             terminal,
+                                            excluded,
                                             false));
         }
+        if (!excluded.isEmpty())
+            return CompletableFuture.failedFuture(new ZLinkPlacementTarget.CandidatesExhausted());
         // The ID of an ended record exists, so it is not NOT_FOUND (§4.1).
         return CompletableFuture.failedFuture(
                 new ZLinkFrameworkException(

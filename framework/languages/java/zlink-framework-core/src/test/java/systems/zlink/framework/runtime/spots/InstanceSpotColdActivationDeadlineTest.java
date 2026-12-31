@@ -318,8 +318,13 @@ final class InstanceSpotColdActivationDeadlineTest {
             for (var reply : List.of(first, second)) {
                 var cause = unwrap(reply.get(5, TimeUnit.SECONDS));
                 assertEquals(
-                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
                         assertInstanceOf(ZLinkFrameworkException.class, cause).kind());
+                assertEquals(
+                        zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode
+                                .FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
+                        systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping
+                                .outgoingCode(cause));
             }
             assertEquals(0, echoCount.get());
             assertFalse(ZLinkSpotRuntimeTestAccess.hasLocalSpot(spots, spotId));

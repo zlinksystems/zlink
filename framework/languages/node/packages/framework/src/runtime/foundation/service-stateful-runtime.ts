@@ -7,7 +7,11 @@ import type { PendingOperation } from './operation-registry';
 import type { RequestRuntime } from './request-runtime';
 import { inspectRuntime } from '../internal-observation';
 import { awaitWithAbort, isAbortError } from '../abort';
-import { decodeChannelHeader, decodeChannelHeaderRecord } from '../channels/channel-envelope';
+import {
+  decodeChannelHeader,
+  decodeChannelHeaderRecord,
+  encodeChannelErrorReplyParts
+} from '../channels/channel-envelope';
 import { ZLinkBufferMessage } from '../backend/runtime-message';
 import { decodeStreamHeader } from '../streams/protocol';
 import { createInboundFlow } from '../diagnostics/flow-context';
@@ -155,6 +159,14 @@ import {
 
 const USER_SPOT_OPERATION_CAPACITY = 65_536;
 const USER_SPOT_OPERATION_REPLAY_RETENTION_MS = 5 * 60_000;
+
+// The queue shares a failed materialization among its participants. Each
+// request still needs an error envelope with its own original correlation.
+class InstanceMaterializationFailure extends Error {
+  constructor(readonly failure: unknown) {
+    super('Instance Spot materialization failed.', { cause: failure });
+  }
+}
 
 function writeTerminalErrorReply(
   owner: { close(): void } | undefined,
@@ -608,11 +620,13 @@ export interface ServiceAsyncInstanceActivationAuthority {
   read(
     target: ServiceInstanceActivationTarget,
     instanceIntent?: true,
-    acceptsLocal?: (route: ServiceInstanceRouteFence) => boolean
+    acceptsLocal?: (route: ServiceInstanceRouteFence) => boolean,
+    firstRequest?: boolean
   ): Promise<ServiceInstanceAuthorityRead>;
   reserve(
     target: ServiceInstanceActivationTarget,
-    deadlineUnixMs: bigint
+    deadlineUnixMs: bigint,
+    firstRequest?: boolean
   ): Promise<ServiceInstanceAuthorityReserve>;
   commit(
     target: ServiceInstanceActivationTarget,
@@ -3897,6 +3911,27 @@ export class ServiceStatefulRuntime {
   ): void {
     if (record.operationKind === 'request') {
       if (record.deadlineUnixMs <= BigInt(Date.now())) return;
+      if (error instanceof InstanceMaterializationFailure && payloadFrame !== undefined) {
+        const header = decodeChannelHeader(
+          decodeMultipartParts(payloadFrame, ZLinkBufferMessage.fromOwned)
+        );
+        const cause = error.failure;
+        const parts = encodeChannelErrorReplyParts(
+          header,
+          cause instanceof AggregateError && cause.errors.length > 0 ? cause.errors[0] : cause
+        );
+        const reply = localReply ?? this.replyPort(ingress, record.replyRouteId);
+        writeTerminalErrorReply(ingress.applicationJobOwner, () =>
+          reply(RequestResult.Ok, 0, {
+            packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+            contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
+            payload: encodeMultipartPayload(
+              parts.map((part) => (typeof part === 'object' && 'data' in part ? part.data() : part))
+            )
+          })
+        );
+        return;
+      }
       this.replyFailure(ingress, record.replyRouteId, error, localReply);
       return;
     }
@@ -4424,7 +4459,12 @@ export class ServiceStatefulRuntime {
     }
 
     const current = await this.readInstanceAuthority(requestDeadline, () =>
-      authority.read(target, true, (route) => this.localReadyInstance(target, route) !== undefined)
+      authority.read(
+        target,
+        true,
+        (route) => this.localReadyInstance(target, route) !== undefined,
+        record.operationKind === 'request'
+      )
     );
     if (isActive?.() === false) return;
     const local = this.registry.spot(target.targetSpotId);
@@ -4471,6 +4511,12 @@ export class ServiceStatefulRuntime {
       return;
     }
     if (!this.acceptsLocalMissingInstancePlacement()) {
+      if (current.kind === 'missing' && record.operationKind === 'request') {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+          'The target is not serving new Instance Spot requests.'
+        );
+      }
       // A draining or retiring node must not create a successor generation
       // from a stale client route while relocation is publishing its target.
       throw new ServiceStaleGenerationError('spot', target.targetSpotId);
@@ -4534,7 +4580,11 @@ export class ServiceStatefulRuntime {
           throw new ServiceStaleGenerationError('spot', target.targetSpotId);
         }
       }
-      const { reservation } = await authority.reserve(target, record.deadlineUnixMs);
+      const { reservation } = await authority.reserve(
+        target,
+        record.deadlineUnixMs,
+        record.operationKind === 'request'
+      );
       if (this.closed || deadline.signal.aborted) {
         await authority.abort(target, reservation);
         throw new ZLinkFrameworkException(
@@ -4550,7 +4600,12 @@ export class ServiceStatefulRuntime {
       let activation: { readonly spot: ServiceSpotState; readonly created: boolean } | undefined;
       let route: ServiceInstanceRouteFence;
       try {
-        await this.instanceApplicationLifecycle?.materialize(target, reservation.attempt);
+        try {
+          await this.instanceApplicationLifecycle?.materialize(target, reservation.attempt);
+        } catch (error) {
+          if (record.operationKind !== 'request') throw error;
+          throw new InstanceMaterializationFailure(error);
+        }
         if (isActive?.() === false) {
           throw createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.RuntimeShutdown,

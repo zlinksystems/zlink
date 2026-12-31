@@ -188,11 +188,15 @@ class first_message_host_t
                                   .lifecycle_generation = lifecycle,
                                   .descriptor_revision = 1,
                                   .advertised_endpoint = "tcp://127.0.0.1:0"},
+                   .shutdown_admission_seal = seal,
                    .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}});
         host::instance_spot_activation_materializer_t materializer;
         materializer.prepare = [this] (const auto &, const auto &,
                                        auto &preparation) -> fw::task_t<bool> {
             ++factories;
+            if (fail_factory)
+                throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                                 "room factory refused");
             preparation = [this] (bool ready) -> fw::task_t<void> {
                 local_prepared_results.push_back (ready);
                 co_return;
@@ -218,7 +222,8 @@ class first_message_host_t
             co_return;
         };
         _target->configure_instance_spot_operations (
-          std::move (store), [this] { return owner; }, std::move (materializer));
+          std::move (store), [this] { return closed ? std::nullopt : std::optional{owner}; },
+          std::move (materializer));
         _target->configure_location_execution (
           [] { return std::chrono::steady_clock::now (); },
           [this] (rt::stateful::object_ref_t)
@@ -327,6 +332,9 @@ class first_message_host_t
     }
 
     fw::location_owner_token_t owner;
+    std::shared_ptr<std::atomic_bool> seal = std::make_shared<std::atomic_bool> (false);
+    std::atomic_bool closed{false};
+    std::atomic_bool fail_factory{false};
     std::atomic_bool fail_prepare_ready{false};
     std::atomic_int factories{0};
     std::atomic_int handled{0};
@@ -433,13 +441,14 @@ struct first_message_world_t
     // The reservation of a node that did not reach Ready.
     void reserve (const std::string &rid,
                   const fw::location_owner_token_t &owner,
-                  std::shared_ptr<fw::object_reservation_attempt_t> attempt = {})
+                  std::shared_ptr<fw::object_reservation_attempt_t> attempt = {},
+                  std::uint64_t lifecycle = 1)
     {
         fw::object_reserve_request_t request;
         request.attempt = std::move (attempt);
         request.key = {fw::placement_object_kind_t::instance_spot, spot};
         request.intent.stable_type = room;
-        request.target = {mesh, fw::node_rid_t::from_string (rid), 1, owner};
+        request.target = {mesh, fw::node_rid_t::from_string (rid), lifecycle, owner};
         request.capacity_bundle = {
           0, 1,
           fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::instance_spot, room, 1}};
@@ -451,7 +460,7 @@ struct first_message_world_t
         payload.owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation);
         payload.mesh_name = mesh;
         payload.node_rid = request.target.node_rid;
-        payload.node_generation = 1;
+        payload.node_generation = lifecycle;
         request.creating_payload = rt::encode_instance_spot_authority_payload (payload);
         ASSERT_TRUE (std::holds_alternative<fw::object_reserved_t> (
           store->reserve (request).result ().value ()));
@@ -733,7 +742,97 @@ TEST (InstanceSpotFirstMessageStoreAnswer, AnUnknownReservationIsWatchedUntilItI
     // The release of an ended owner is another rule (§6.1).
     auto next = host->owner;
     ++next.lease_generation;
+    const auto ready = world.stored_record ();
     EXPECT_TRUE (world.renew (lost, next));
+    EXPECT_EQ (ready, world.stored_record ());
+    EXPECT_EQ (1, host->factories);
+    EXPECT_EQ (1, host->handled);
+}
+
+TEST (InstanceSpotFirstMessageStoreAnswer, APausedOwnerEndsTheFirstRequestWithoutReselection)
+{
+    first_message_world_t world{true};
+    const auto host = world.start ("host");
+    host->closed = true;
+    auto reply = host->submit ();
+    ASSERT_TRUE (
+      host->pump_until ([&] { return reply.wait_for (0s) == std::future_status::ready; }));
+    EXPECT_EQ (rt::protocol::pb::REQUEST_TERMINAL_RESULT_TERMINATED,
+               reply.get ().header.terminal_result);
+    EXPECT_EQ (rt::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+               reply.get ().header.failure_code);
+    EXPECT_EQ (0, world.opaque->reserve_writes);
+    EXPECT_EQ (0, host->factories);
+}
+
+TEST (InstanceSpotFirstMessageStoreAnswer, AStoppingHostRefusesTheFirstRequestBeforeReserve)
+{
+    first_message_world_t world{true};
+    const auto host = world.start ("host");
+    host->seal->store (true);
+    auto reply = host->submit ();
+    ASSERT_TRUE (
+      host->pump_until ([&] { return reply.wait_for (0s) == std::future_status::ready; }));
+    EXPECT_EQ (rt::protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+               reply.get ().header.terminal_result);
+    EXPECT_EQ (rt::protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED,
+               reply.get ().header.failure_code);
+    EXPECT_EQ (0, world.opaque->reserve_writes);
+    EXPECT_EQ (0, host->factories);
+}
+
+TEST (InstanceSpotFirstMessageStoreAnswer, AStoppingHostCannotExcludeItsRunAfterAReadFailure)
+{
+    first_message_world_t world{true};
+    const auto host = world.start ("host");
+    world.opaque->offline = true;
+    host->seal->store (true);
+    auto reply = host->submit ();
+    ASSERT_TRUE (
+      host->pump_until ([&] { return reply.wait_for (0s) == std::future_status::ready; }));
+    EXPECT_EQ (rt::protocol::pb::REQUEST_TERMINAL_RESULT_TERMINATED,
+               reply.get ().header.terminal_result);
+    EXPECT_EQ (rt::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+               reply.get ().header.failure_code);
+    EXPECT_EQ (0, world.opaque->reserve_writes);
+    EXPECT_EQ (0, host->factories);
+}
+
+TEST (InstanceSpotFirstMessageStoreAnswer, AFactoryFailureIsAnApplicationReply)
+{
+    first_message_world_t world{true};
+    const auto host = world.start ("host");
+    host->fail_factory = true;
+    auto reply = host->submit ();
+    ASSERT_TRUE (
+      host->pump_until ([&] { return reply.wait_for (0s) == std::future_status::ready; }));
+    EXPECT_EQ (rt::protocol::pb::REQUEST_TERMINAL_RESULT_OK, reply.get ().header.terminal_result);
+    EXPECT_EQ (rt::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+               reply.get ().header.failure_code);
+    EXPECT_EQ (1, host->factories);
+    EXPECT_EQ (0, host->handled);
+    EXPECT_TRUE (world.missing ());
+}
+
+TEST (InstanceSpotFirstMessageStoreAnswer, AnOldWatchLeavesTheNextOwnersReservationAlone)
+{
+    first_message_world_t world{true};
+    const auto host = world.start ("host");
+    world.lose (&interrupted_location_store_t::reserves, 1, false, true);
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, host->ask ());
+    world.opaque->offline = false;
+    ASSERT_EQ (1u, host->discarded.size ());
+    const auto lost = host->discarded.front ();
+    EXPECT_FALSE (world.renew (lost, host->owner));
+
+    world.withdraw ("host", host->owner);
+    world.end (host->owner);
+    const auto next = world.start ("host", 2);
+    ASSERT_NE (host->owner.lease_generation, next->owner.lease_generation);
+    world.reserve ("host", next->owner, {}, 2);
+    const auto creating = world.stored_record ();
+    EXPECT_TRUE (world.renew (lost, next->owner));
+    EXPECT_EQ (creating, world.stored_record ());
 }
 
 TEST (InstanceSpotFirstMessageStoreAnswer, AStoredReadyRecordWhoseAnswerIsLostRunsTheMessageOnce)

@@ -14,7 +14,8 @@ internal static class ZLinkClientCallCodec
         string? source = null,
         bool includeDeadline = true,
         IReadOnlyDictionary<string, string>? metadata = null,
-        ZLinkEnvelopeCodec.PreparedEncoding? encoding = null
+        ZLinkEnvelopeCodec.PreparedEncoding? encoding = null,
+        string? correlationId = null
     )
     {
         if (kind is ZLinkMessageKind.Response or ZLinkMessageKind.Error)
@@ -31,7 +32,7 @@ internal static class ZLinkClientCallCodec
             channelName,
             messageName,
             ZLinkEnvelopeCodec.DefaultContentType,
-            correlationRequired ? ZlinkStreamCorrelation.Next() : null,
+            correlationRequired ? correlationId ?? ZlinkStreamCorrelation.Next() : null,
             includeDeadline && timeout is { } value ? timeProvider.GetUtcNow().Add(value) : null,
             topic,
             null,

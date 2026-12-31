@@ -55,6 +55,37 @@ public sealed class InstanceSpotCreationRecordTests
         Assert.False(submitted);
     }
 
+    [Fact]
+    public async Task An_unconfirmed_reservation_is_watched_only_during_its_owner_generation()
+    {
+        var store = new ReadyCommitStore(new ZLinkInMemoryProviderLocationStore());
+        var repository = new ZLinkProviderLocationRepository(store);
+        var reservation = await ReserveAsync(repository, "spot", "node", 1, "owner");
+        var owner = reservation.TargetOwner;
+        var reservations = new ZLinkInstanceSpotReservations(repository, () => owner);
+        var reads = 0;
+        store.BeforeAuthorityRead = () =>
+        {
+            reads++;
+            return Task.FromException(new TimeoutException());
+        };
+        await reservations.ReleaseAsync(reservation);
+        Assert.True(reservations.HasUnsettled);
+        await reservations.SettleAsync();
+        Assert.Equal(2, reads);
+        Assert.True(reservations.HasUnsettled);
+
+        owner = new ZLinkLocationOwnerToken(owner.OwnerId, owner.LeaseGeneration + 1);
+        await reservations.SettleAsync();
+        Assert.False(reservations.HasUnsettled);
+        Assert.Equal(2, reads);
+        store.BeforeAuthorityRead = null;
+        Assert.Equal(
+            reservation.ReservationVersion,
+            (await ReadAsync(repository, reservation.Key)).ReservedCreation!.ReservationId
+        );
+    }
+
     /// <summary>
     /// Location runtime §7.1: the owner lease renewal asks again for the reservations that are not
     /// settled. A renewal during a slow answer adds no second reader.

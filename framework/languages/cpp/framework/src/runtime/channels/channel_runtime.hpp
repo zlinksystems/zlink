@@ -125,6 +125,11 @@ struct instance_spot_request_context_t
     const std::chrono::steady_clock::time_point deadline;
     const std::chrono::system_clock::time_point activation_deadline;
     runtime::protocol::wire_operation_id_t &operation;
+    std::optional<std::pair<zlink::routing_id_t, std::uint64_t>> selected_run;
+    std::set<std::pair<std::string, std::uint64_t>> excluded_runs;
+    std::exception_ptr last_refusal;
+    std::optional<std::pair<std::string, std::uint64_t>> moving_run;
+    std::string moving_version;
 };
 
 class channel_runtime_state_t

@@ -110,7 +110,8 @@ public final class ZLinkTargetReservation {
                 expired,
                 ownsTargetLive,
                 stopRetry,
-                RETRY_DELAY_MILLIS);
+                RETRY_DELAY_MILLIS,
+                false);
     }
 
     private static CompletionStage<ZLinkObjectReserveResult> submitReserve(
@@ -121,7 +122,8 @@ public final class ZLinkTargetReservation {
             BooleanSupplier expired,
             BooleanSupplier ownsTargetLive,
             BooleanSupplier stopRetry,
-            long delayMillis) {
+            long delayMillis,
+            boolean resubmitted) {
         if (stopRetry.getAsBoolean()) {
             tracked.finishProcessing();
             return CompletableFuture.failedFuture(
@@ -175,7 +177,8 @@ public final class ZLinkTargetReservation {
                                                 expired,
                                                 ownsTargetLive,
                                                 stopRetry,
-                                                result)
+                                                result,
+                                                resubmitted)
                                         : handleReserveFailure(
                                                 locations,
                                                 tracked,
@@ -199,8 +202,16 @@ public final class ZLinkTargetReservation {
             BooleanSupplier expired,
             BooleanSupplier ownsTargetLive,
             BooleanSupplier stopRetry,
-            ZLinkObjectReserveResult result) {
+            ZLinkObjectReserveResult result,
+            boolean resubmitted) {
         write.answered();
+        if (resubmitted && result instanceof ZLinkPlacementCapacityExhausted) {
+            tracked.finishProcessing();
+            return CompletableFuture.failedFuture(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
+                            "An earlier reservation may still land"));
+        }
         if (result instanceof ZLinkObjectReserved reserved) {
             if (expired.getAsBoolean()) {
                 return abortAndFail(
@@ -421,7 +432,8 @@ public final class ZLinkTargetReservation {
                                             expired,
                                             ownsTargetLive,
                                             stopRetry,
-                                            nextDelay));
+                                            nextDelay,
+                                            true));
         }
         if (!(read instanceof ZLinkAuthoritySnapshot snapshot)) {
             tracked.finishProcessing();
