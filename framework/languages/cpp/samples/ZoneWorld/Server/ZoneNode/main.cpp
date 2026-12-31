@@ -36,7 +36,11 @@ struct node_state_t
     std::atomic_bool fault_injected{false};
     mutable std::mutex mutex;
     std::set<std::string> zones;
-    std::set<std::string> residents;
+    struct node_resident_t
+    {
+        entry_id_t entry;
+    };
+    std::map<std::string, node_resident_t> residents;
     std::deque<fw::spot_event_t> spot_events;
 
     std::vector<std::string> zone_snapshot () const
@@ -323,23 +327,21 @@ class zone_spot_t final : public fw::spot_t<player_actor_t>
     {
         enter_zone_req_t enter;
         {
-            std::lock_guard lock (_mutex);
+            std::scoped_lock lock (_mutex, g_node_state->mutex);
             const auto found = _pending.find (actor.player_id);
             if (found == _pending.end ())
                 co_return;
             enter = found->second;
             _pending.erase (found);
-            _players[actor.player_id] = {
-              actor.player_id, enter.x, enter.y, _context.spot_id (), enter.is_bot};
+            actor.entry = std::make_shared<entry_token_t> ();
+            g_node_state->residents[actor.player_id] = {actor.entry};
+            _players[actor.player_id] = {{
+              actor.player_id, enter.x, enter.y, _context.spot_id (), enter.is_bot}, actor.entry};
         }
         actor.x = enter.x;
         actor.y = enter.y;
         actor.zone_id = _context.spot_id ();
         actor.is_bot = enter.is_bot;
-        {
-            std::lock_guard lock (g_node_state->mutex);
-            g_node_state->residents.insert (actor.player_id);
-        }
         std::osyncstream (std::cout)
           << "zoneworld-actor-joined node=" << g_node_state->node_id << " zone=" << actor.zone_id
           << " player=" << actor.player_id << " bot=" << (actor.is_bot ? "true" : "false")
@@ -355,12 +357,9 @@ class zone_spot_t final : public fw::spot_t<player_actor_t>
     fw::task_t<void> on_leave_actor (player_actor_t &actor) override
     {
         {
-            std::lock_guard lock (_mutex);
-            _players.erase (actor.player_id);
-        }
-        {
-            std::lock_guard lock (g_node_state->mutex);
-            g_node_state->residents.erase (actor.player_id);
+            std::scoped_lock lock (_mutex, g_node_state->mutex);
+            leave_if_current (_players, actor.player_id, actor.entry);
+            leave_if_current (g_node_state->residents, actor.player_id, actor.entry);
         }
         co_return;
     }
@@ -620,7 +619,11 @@ class zone_spot_t final : public fw::spot_t<player_actor_t>
     fw::timer_t _bot_timer;
     std::mutex _mutex;
     std::map<std::string, enter_zone_req_t> _pending;
-    std::map<std::string, player_view_t> _players;
+    struct resident_t : player_view_t
+    {
+        entry_id_t entry;
+    };
+    std::map<std::string, resident_t> _players;
     std::map<std::string, border_state_t> _borders;
     std::int64_t _tick = 0;
 };
