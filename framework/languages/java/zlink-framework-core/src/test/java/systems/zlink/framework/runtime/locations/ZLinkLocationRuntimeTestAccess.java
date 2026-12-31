@@ -33,6 +33,21 @@ public final class ZLinkLocationRuntimeTestAccess {
         }
     }
 
+    /** The lease is held while its descriptor has not been published yet (§5). */
+    public static void pauseBeforePublication(ZLinkLocationRuntime runtime) {
+        var token = runtime.currentOwnerToken();
+        runOnStateLane(
+                runtime,
+                () -> {
+                    var right = runtime.executionRight();
+                    var now = Instant.now();
+                    right.leaseLost(token);
+                    right.leaseClaimed(right.startAttempt(), token, now.plusSeconds(60), now);
+                    if (!right.holdsLease(token) || runtime.isOwnerAdmissionOpen())
+                        throw new AssertionError("Expected a live lease awaiting publication");
+                });
+    }
+
     public static void replaceStore(ZLinkLocationRuntime runtime) {
         runOnStateLane(runtime, runtime.executionRight()::storeReplaced);
     }

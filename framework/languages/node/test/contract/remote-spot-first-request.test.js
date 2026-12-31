@@ -205,7 +205,7 @@ test(
   }
 );
 
-for (const phase of ['initialization', 'handler', 'paused']) {
+for (const phase of ['initialization', 'handler', 'paused', 'during-read']) {
   test(
     `the first Instance request returns the ${phase} failure once`,
     { timeout: 15000 },
@@ -218,16 +218,27 @@ for (const phase of ['initialization', 'handler', 'paused']) {
       let initialized = 0;
       let factories = 0;
       let reservations = 0;
-      let targetObserver;
-      if (phase === 'paused') {
+      const paused = phase === 'paused' || phase === 'during-read';
+      let targetRight;
+      let targetStore;
+      let pause;
+      let reads = 0;
+      if (paused) {
         const {
           ZLinkLocationStoreRepository
         } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
         const repository = ZLinkLocationStoreRepository.prototype;
-        const observe = repository.setStoreObserver;
-        t.mock.method(repository, 'setStoreObserver', function (sink) {
-          targetObserver ??= sink;
-          return observe.call(this, sink);
+        const { ZLinkExecutionRight } = require('../../packages/framework/dist/runtime/locations/execution-right');
+        const publish = ZLinkExecutionRight.prototype.descriptorPublished;
+        t.mock.method(ZLinkExecutionRight.prototype, 'descriptorPublished', function (token) {
+          targetRight ??= this;
+          return publish.call(this, token);
+        });
+        const read = repository.readAuthority;
+        t.mock.method(repository, 'readAuthority', async function (key, ...rest) {
+          const result = await read.call(this, key, ...rest);
+          if (this === targetStore && key.value.endsWith('\0room-id') && ++reads === 1 && phase === 'during-read') pause();
+          return result;
         });
         const reserve = repository.reserve;
         t.mock.method(repository, 'reserve', function (request, ...rest) {
@@ -316,11 +327,22 @@ for (const phase of ['initialization', 'handler', 'paused']) {
           if (Date.now() > peerDeadline) throw new Error('peer route not ready');
           await new Promise((r) => setTimeout(r, 20));
         }
-        if (phase === 'paused') {
+        if (paused) {
           const runtime = target.get(n.ZLINK_FRAMEWORK_RUNTIME).locationOwner.currentRuntime;
           const beforeRequest = factories;
-          targetObserver.storeReplaced();
-          assert.equal(runtime.ownerAdmissionOpen, false);
+          targetStore = target.get(n.ZLINK_FRAMEWORK_RUNTIME).locationOwner.currentStores.locationStore;
+          const token = runtime.currentOwnerToken;
+          pause = () => {
+            const now = new Date();
+            targetRight.leaseLost(token);
+            targetRight.leaseClaimed(targetRight.startAttempt(), token, {
+              leaseExpiresAt: new Date(now.getTime() + 60000),
+              storeNow: now
+            });
+            assert.equal(runtime.ownerAdmissionOpen, false);
+            assert.deepEqual(runtime.currentOwnerToken, token);
+          };
+          if (phase === 'paused') pause();
           await assert.rejects(
             source
               .get(n.ZLINK_SPOT_OUTBOUND)
@@ -331,6 +353,7 @@ for (const phase of ['initialization', 'handler', 'paused']) {
               .submit(),
             { kind: framework.ZLinkFrameworkErrorKind.ShuttingDown }
           );
+          assert.equal(reads, phase === 'paused' ? 0 : 1);
           assert.equal(factories, beforeRequest);
           assert.equal(reservations, 0);
           assert.equal(initialized, 0);

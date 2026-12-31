@@ -22,7 +22,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationR
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.*;
-import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.*;
 
@@ -601,7 +600,13 @@ final class InstanceSpotColdActivationTest {
         checkRemoteRequest(RemoteCase.PAUSED);
     }
 
+    @Test
+    void ownerClosesWhileReadingMissingAuthority() throws Exception {
+        checkRemoteRequest(RemoteCase.PAUSED_DURING_READ);
+    }
+
     private enum RemoteCase {
+        PAUSED_DURING_READ,
         PAUSED,
         COLD,
         PENDING,
@@ -644,12 +649,20 @@ final class InstanceSpotColdActivationTest {
         var id = "remote-" + UUID.randomUUID();
         var key = ZLinkAuthorityKeyCodec.spot(id);
         var refused = new AtomicInteger();
+        var reads = new AtomicInteger();
+        var duringRead = new java.util.concurrent.atomic.AtomicReference<Runnable>();
+        boolean paused = scenario == RemoteCase.PAUSED || scenario == RemoteCase.PAUSED_DURING_READ;
         var targetRepository =
                 (ZLinkLocationRepository)
                         Proxy.newProxyInstance(
                                 ZLinkLocationRepository.class.getClassLoader(),
                                 new Class<?>[] {ZLinkLocationRepository.class},
                                 (proxy, method, args) -> {
+                                    if (method.getName().equals("read") && key.equals(args[0])) {
+                                        reads.incrementAndGet();
+                                        var pause = duringRead.getAndSet(null);
+                                        if (pause != null) pause.run();
+                                    }
                                     if (method.getName().equals("reserve")) {
                                         refused.incrementAndGet();
                                         return CompletableFuture.completedFuture(
@@ -685,7 +698,7 @@ final class InstanceSpotColdActivationTest {
                                     }
                                 });
         try (var target =
-                        refuse || scenario == RemoteCase.PAUSED
+                        refuse || paused
                                 ? ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
                                         targetOptions,
                                         new ZLinkJavaBackendAdapterFactory(),
@@ -727,9 +740,11 @@ final class InstanceSpotColdActivationTest {
                 Thread.sleep(10);
             }
             int beforeRequest = constructed.get();
+            var locations = ZLinkFrameworkRuntimeTestAccess.locationRuntime(target);
             if (scenario == RemoteCase.PAUSED)
-                ZLinkLocationRuntimeTestAccess.replaceStore(
-                        ZLinkFrameworkRuntimeTestAccess.locationRuntime(target));
+                ZLinkLocationRuntimeTestAccess.pauseBeforePublication(locations);
+            if (scenario == RemoteCase.PAUSED_DURING_READ)
+                duringRead.set(() -> ZLinkLocationRuntimeTestAccess.pauseBeforePublication(locations));
             var applicationJobQueue = sourceOptions.registration().applicationJobQueue();
             try {
                 var reply =
@@ -739,12 +754,13 @@ final class InstanceSpotColdActivationTest {
                                 .timeout(Duration.ofSeconds(5))
                                 .submit(Echo.class)
                                 .toCompletableFuture();
-                if (scenario == RemoteCase.PAUSED) {
+                if (paused) {
                     var failure =
                             assertThrows(
                                     ExecutionException.class, () -> reply.get(5, TimeUnit.SECONDS));
                     var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
                     assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, error.kind());
+                    assertEquals(scenario == RemoteCase.PAUSED ? 0 : 1, reads.get());
                     assertEquals(beforeRequest, constructed.get());
                     assertEquals(0, refused.get());
                     assertEquals(0, initialized.get());

@@ -18,11 +18,17 @@ public sealed class InstanceSpotArrivalOrderTests
     private const string SpotId = "ordered";
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
 
-    [Fact]
-    public async Task A_paused_owner_stops_the_remote_first_request_before_reservation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_paused_owner_stops_the_remote_first_request_before_reservation(bool duringRead)
     {
         var shared = new ZLinkInMemoryProviderLocationStore();
-        await using var target = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
+        var time = new ControllableTimeProvider();
+        await using var target = await SpotCloseHost.StartAsync(
+            new SpotCloseFaultStore(shared),
+            timeProvider: time
+        );
         await using var caller = await StartCallerAsync(shared);
         using var limit = new CancellationTokenSource(Limit);
         await caller.WaitForPeerAsync(target, limit.Token);
@@ -31,12 +37,28 @@ public sealed class InstanceSpotArrivalOrderTests
         target.Store.ObserveMissingPlacementFor = SpotId;
         caller.Store.ObserveMissingPlacementFor = SpotId;
         var runtime = target.Runtime.Services.GetRequiredService<ZLinkLocationRuntime>();
-        runtime.ExecutionRight.StoreReplaced();
+        var owner = runtime.OwnerToken;
+        var reads = 0;
+        void Pause()
+        {
+            time.AdvanceMonotonicWithoutTimers(target.Runtime.Registration.Locations.OwnerLeaseRenewInterval + runtime.OwnerLeaseRenewTimeout + TimeSpan.FromTicks(1));
+            Assert.False(runtime.IsOwnerAdmissionOpen);
+            Assert.True(runtime.ExecutionRight.HoldsOwnerLease(owner));
+        }
+        target.Store.BeforeRead = key =>
+        {
+            if (key.Value.EndsWith("\0" + SpotId, StringComparison.Ordinal) && ++reads == 1 && duringRead)
+                Pause();
+            return Task.CompletedTask;
+        };
+        if (!duringRead)
+            Pause();
 
         var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await caller.RequestInstanceAsync(SpotId, "initial", Limit)
         );
         Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
+        Assert.Equal(duringRead ? 1 : 0, reads);
         Assert.Equal(0, factories);
         Assert.Empty(target.State.InitializedGenerations);
         Assert.Equal(0, target.Store.MissingPlacementCalls);

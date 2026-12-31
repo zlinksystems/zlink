@@ -288,6 +288,8 @@ class reply_holding_store_t final : public fw::location_store_t
         bool block = false;
         {
             std::lock_guard lock (_mutex);
+            if (key.value == _key)
+                ++reads;
             block = key.value == _key && std::exchange (hold_read, false);
         }
         if (block) {
@@ -345,6 +347,7 @@ class reply_holding_store_t final : public fw::location_store_t
         _key = std::string ("authority") + '\0' + kind + '\0' + decoded->object_id;
         _hold_next = hold_next;
         _puts = 0;
+        reads = 0;
     }
 
     void pause_read (const fw::authority_key_t &key)
@@ -362,6 +365,7 @@ class reply_holding_store_t final : public fw::location_store_t
         return _puts;
     }
 
+    std::atomic_int reads{0};
     std::atomic_int terminals{0};
     fw::task_completion_source_t<void> applied;
     fw::task_completion_source_t<void> reply;
@@ -1418,6 +1422,23 @@ TEST_P (LocationOutageDuringCreation, LostReadyReplyLeavesNoObject)
     expect_new_object (object);
 }
 
+TEST_F (LocationOutageDuringCreation, PublicationClosesDuringTheFirstAuthorityRead)
+{
+    ASSERT_NO_FATAL_FAILURE (start_hosts (false));
+    store->pause_read (key_of (object_t::instance_spot));
+    auto pending = std::async (std::launch::async, [this] { return ask_quest (caller ()); });
+    const auto entered = store->reading.task ().result_for (wait_budget);
+    rt::execution_right_test_access_t::withdraw_publication (rt::lease_access::right (runtime ()));
+    store->resume_read.complete (fw::result_t<void>::success ());
+    ASSERT_TRUE (entered && *entered);
+    ASSERT_TRUE (runtime ().current_owner_token ());
+    const auto reply = pending.get ();
+    ASSERT_FALSE (reply);
+    EXPECT_EQ (fw::framework_error_kind_t::shutting_down, reply.error_kind ());
+    EXPECT_EQ (0, store->puts ());
+    EXPECT_EQ (0, gate->instances.load ());
+}
+
 TEST_P (LocationOutageDuringCreation, ClosedHostTakesNoNewOperation)
 {
     const auto [object, remote] = GetParam ();
@@ -1440,6 +1461,8 @@ TEST_P (LocationOutageDuringCreation, ClosedHostTakesNoNewOperation)
       object == object_t::instance_spot ? object_t::user_spot : object_t::instance_spot;
     store->watch (key_of (other), false);
     const auto refused = create (caller (), other);
+    if (!remote && other == object_t::instance_spot)
+        EXPECT_EQ (0, store->reads.load ());
     EXPECT_EQ (0, store->puts ());
     EXPECT_FALSE (refused.succeeded);
     EXPECT_EQ (fw::framework_error_kind_t::shutting_down, refused.error) << refused.message;
