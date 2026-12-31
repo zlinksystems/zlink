@@ -613,6 +613,13 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             }
         }
     }
+    // A Store failure cannot prove that a stopping host left this request unreserved.
+    const auto check_shutdown_read = [&] (const auto &result) {
+        if (!result && cold_request && result.error_kind () == framework_error_kind_t::unavailable
+            && _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire))
+            throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                         "Cannot confirm a missing reservation during shutdown");
+    };
     const auto read_deadline = request_deadline.value_or (std::chrono::steady_clock::now ()
                                                           + _options.default_request_timeout);
     auto reading = run_blocking_step<authority_read_result_t> (
@@ -623,10 +630,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         current = result.value ();
     } else {
         const auto result = co_await runtime::await_result (std::move (reading));
-        if (!result && cold_request && result.error_kind () == framework_error_kind_t::unavailable
-            && _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire))
-            throw framework_exception_t (framework_error_kind_t::shutting_down,
-                                         "Cannot confirm a missing reservation during shutdown");
+        check_shutdown_read (result);
         current = result.value ();
     }
     if (settled ())
@@ -679,12 +683,18 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                 object_reserve_request_t release;
                 release.key = {placement_object_kind_t::instance_spot, request.target.spot_id};
                 release.intent.stable_type = request.target.stable_type;
-                const auto released = co_await store->release_ended_reservation (
-                  authority_key, snapshot->store_version, {}, std::move (release));
-                if (released)
+                const auto released =
+                  co_await runtime::await_result (store->release_ended_reservation (
+                    authority_key, snapshot->store_version, {}, std::move (release)));
+                check_shutdown_read (released);
+                if (released.value ())
                     current = authority_missing_t{};
-                else
-                    current = co_await store->read_authority (authority_key);
+                else {
+                    const auto refreshed =
+                      co_await runtime::await_result (store->read_authority (authority_key));
+                    check_shutdown_read (refreshed);
+                    current = refreshed.value ();
+                }
                 current_ready = decode_current_authority (current);
                 require_creation_open (false);
             }
