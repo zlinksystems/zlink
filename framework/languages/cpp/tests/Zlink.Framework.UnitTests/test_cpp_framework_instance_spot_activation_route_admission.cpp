@@ -9,6 +9,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/channels/channel_runtime.hpp"
+#include "runtime/configuration/service_scope.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -173,6 +174,12 @@ TEST (ZLinkFrameworkInstanceSpotActivation, MissingRequestRechecksPlacementBefor
     EXPECT_EQ (0, store->stale_reservations.load ())
       << "The receiving node must recheck placement before reserving a Missing Instance Spot.";
 
+    // The artificial Missing lookup is only for the first request. The second
+    // request must discover the committed Ready address even when both hosts are full.
+    fw::detail::channel_runtime_t::from (first.advanced ().zlink ().message_bus ())
+      .bind_spot_address_resolver (
+        fw::detail::service_scope_access_t::get_required_shared<rt::spot_address_resolver_t> (
+          services));
     const auto placed = request ("placement-room");
     ASSERT_TRUE (placed) << (placed.error () ? placed.error ()->what () : "");
     EXPECT_EQ (8, placed.value ().value);
