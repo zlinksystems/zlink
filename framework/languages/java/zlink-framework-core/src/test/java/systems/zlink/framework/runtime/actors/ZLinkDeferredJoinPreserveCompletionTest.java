@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.ZLinkMessageContext;
@@ -20,6 +22,7 @@ import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkSourcePreservedException;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -253,6 +256,54 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
             store.releasePreserveApplied();
             store.releaseSettlementReads();
             clock.releasePending();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void expiredJoinReportsFailureOnlyWhileActorIsLive(boolean discardFirst) throws Exception {
+        var evidence = new Observations();
+        observations = evidence;
+        var shared = new ZLinkInMemoryLocationStore();
+        try (var source =
+                ZLinkFrameworkRuntimeTestAccess.start(options(SOURCE, shared, null, false))) {
+            awaitReady(source);
+            // Use an unregistered activation so retirement cannot race host teardown.
+            var actors = ZLinkFrameworkRuntimeTestAccess.actors(source);
+            var context =
+                    actors.new DefaultActorContext(new ZLinkBackendActorRef(SOURCE, ACTOR_ID, 1));
+            var player = new Player(context);
+            context.setActor(player);
+            evidence.sourceActor = player;
+            var call =
+                    new ZLinkActorSpotJoinCall(
+                            context,
+                            ROOM_ID,
+                            ZLinkActorSpotJoinCall.Request.empty(),
+                            Duration.ofSeconds(1),
+                            context.spotJoinServices());
+            var turn = new ZLinkActorCallbackTurn();
+
+            if (discardFirst) {
+                await(context.clearRetiredState());
+            }
+            var flow = context.spotJoinServices().flow();
+            long before = flow.tracedCount();
+            // An expired deadline fails before transport, so the only trace is JoinSpot
+            // REPLY_ERROR.
+            await(
+                    call.executeDeferred(
+                            ZLinkActorSpotJoinCall.newOperationId(),
+                            context.spotJoinServices().nanoTime().getAsLong() - 1,
+                            turn,
+                            null));
+            long errors = flow.tracedCount() - before;
+            if (!discardFirst) {
+                await(context.clearRetiredState());
+            }
+            int expected = discardFirst ? 0 : 1;
+            assertEquals(expected, evidence.sourceCallbackCount.get());
+            assertEquals(expected, errors);
         }
     }
 
