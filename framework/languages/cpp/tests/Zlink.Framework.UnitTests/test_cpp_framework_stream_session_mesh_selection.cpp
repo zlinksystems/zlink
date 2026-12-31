@@ -188,10 +188,13 @@ struct session_obs_t
         {
             const std::lock_guard lock (mutex);
             hook = on_disconnect_hook;
-            ++disconnected_count;
         }
         if (hook)
             hook (stream);
+        {
+            const std::lock_guard lock (mutex);
+            ++disconnected_count;
+        }
         cv.notify_all ();
     }
 
@@ -876,48 +879,40 @@ TEST (StreamSessionMeshSelection, OpensMeshConnectionOnceOnConcurrentBindsAndNev
     // 2) Bind attempted after close begins (during on_disconnected, while session scope is still
     //    alive) hits the closing guard, fails with Unavailable, and leaves no registry entry.
     {
-        std::atomic<bool> hook_ran{false};
-        std::atomic<bool> late_bind_failed{false};
-        std::optional<fw::framework_error_kind_t> late_bind_kind;
-        std::mutex kind_mutex;
-        std::atomic<fw::session_actor_manager_t *> actors_ptr{nullptr};
-        {
-            const std::lock_guard lock (sessions->mutex);
-            sessions->on_disconnect_hook = [&] (fw::stream_t &) {
-                auto *const actors = actors_ptr.load (std::memory_order_acquire);
-                if (!actors)
-                    return;
-                try {
-                    const auto late = actors->bind_or_get (actor1).async ().result_for (wait_limit);
-                    if (late && !*late) {
-                        const std::lock_guard klock (kind_mutex);
-                        late_bind_kind = late->error_kind ();
-                        late_bind_failed.store (true, std::memory_order_release);
-                    }
-                }
-                catch (const fw::framework_exception_t &ex) {
-                    const std::lock_guard klock (kind_mutex);
-                    late_bind_kind = ex.kind ();
-                    late_bind_failed.store (true, std::memory_order_release);
-                }
-                catch (...) {
-                    late_bind_failed.store (true, std::memory_order_release);
-                }
-                hook_ran.store (true, std::memory_order_release);
-            };
-        }
+        auto late_bind =
+          std::make_shared<std::promise<std::optional<fw::framework_error_kind_t>>> ();
+        auto outcome = late_bind->get_future ();
         {
             connector_client_t client (session_host.stream_endpoint ());
             auto session = sessions->pop_session (wait_limit);
-            actors_ptr.store (&session.actors (), std::memory_order_release);
+            // Keep the manager obtained while connected. The stream detaches it during close.
+            auto &manager = session.actors ();
+            const std::lock_guard lock (sessions->mutex);
+            sessions->on_disconnect_hook = [actor1, late_bind, &manager] (fw::stream_t &) {
+                std::optional<fw::framework_error_kind_t> kind;
+                try {
+                    const auto late = manager.bind_or_get (actor1).async ().result_for (wait_limit);
+                    if (late && !*late)
+                        kind = late->error_kind ();
+                }
+                catch (const fw::framework_exception_t &ex) {
+                    kind = ex.kind ();
+                }
+                catch (...) {
+                    late_bind->set_exception (std::current_exception ());
+                    return;
+                }
+                late_bind->set_value (kind);
+            };
         }
-        ASSERT_TRUE (sessions->wait_for_disconnected (2, wait_limit));
+        const bool disconnected = sessions->wait_for_disconnected (2, wait_limit);
         {
             const std::lock_guard lock (sessions->mutex);
             sessions->on_disconnect_hook = nullptr;
         }
-        EXPECT_TRUE (hook_ran.load (std::memory_order_acquire));
-        EXPECT_TRUE (late_bind_failed.load (std::memory_order_acquire));
+        ASSERT_TRUE (disconnected);
+        ASSERT_EQ (outcome.wait_for (0s), std::future_status::ready);
+        const auto late_bind_kind = outcome.get ();
         ASSERT_TRUE (late_bind_kind.has_value ());
         EXPECT_TRUE (*late_bind_kind == fw::framework_error_kind_t::unavailable
                      || *late_bind_kind == fw::framework_error_kind_t::invalid_operation);

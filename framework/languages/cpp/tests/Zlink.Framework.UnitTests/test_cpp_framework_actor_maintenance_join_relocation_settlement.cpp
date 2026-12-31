@@ -632,11 +632,25 @@ void settlement_after_target_destroy (bool drain)
     const auto actor_key = std::string (actor_type) + ":" + actor_id;
     if (drain) {
         evidence.release_leave.complete (fw::result_t<void>::success ());
+        const auto target_node =
+          fw::detail::mesh_node_runtime_t::from (target.app.advanced ().zlink (), mesh_name);
+        ASSERT_TRUE (target_node);
         const auto stop_started = std::chrono::steady_clock::now ();
         const auto target_stopped = target.app.shutdown (wait_budget).result ();
         ASSERT_TRUE (target_stopped);
+        if (target_stopped.value ().outcome != fw::termination_outcome_t::stopped) {
+            for (const auto &record : target.app.logging ().captured_records ())
+                if (record.message.starts_with ("shutdown_pending"))
+                    ADD_FAILURE () << record.message;
+        }
         ASSERT_EQ (target_stopped.value ().outcome, fw::termination_outcome_t::stopped)
-          << "reason=" << static_cast<int> (target_stopped.value ().reason) << " elapsed_ms="
+          << "reason=" << static_cast<int> (target_stopped.value ().reason)
+          << " queued=" << target_node->pending_application_callbacks ()
+          << " active=" << target_node->active_application_callbacks ()
+          << " transport=" << target_node->pending_transport_operations ()
+          << " waiters=" << target_node->active_completion_waiters ()
+          << " leave_released=" << evidence.release_leave.task ().await_ready ()
+          << " join_terminal=" << join_terminal->task ().await_ready () << " elapsed_ms="
           << std::chrono::duration_cast<std::chrono::milliseconds> (
                std::chrono::steady_clock::now () - stop_started)
                .count ();
