@@ -538,24 +538,16 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             CompletionStage<Void> acceptedPackets,
             Duration timeout,
             CompletableFuture<Void> forcedStop) {
-        if (bound.isEmpty()
-                || acceptedPackets.toCompletableFuture().isDone()
-                || forcedStop.isDone()) {
+        if (bound.isEmpty()) {
             return notifyDisconnectedAllCore(timeout, null, forcedStop);
         }
-        long deadlineNanos = System.nanoTime() + timeout.toNanos();
         var deadline =
                 ZLinkExecutionSubmission.orTimeout(
                         new CompletableFuture<Void>(), timeout.toNanos(), TimeUnit.NANOSECONDS);
         return CompletableFuture.anyOf(acceptedPackets.toCompletableFuture(), deadline, forcedStop)
                 .handle((ignored, failure) -> null)
                 .thenComposeAsync(
-                        ignored ->
-                                notifyDisconnectedAllCore(
-                                        Duration.ofNanos(
-                                                Math.max(0, deadlineNanos - System.nanoTime())),
-                                        deadline,
-                                        forcedStop),
+                        ignored -> notifyDisconnectedAllCore(timeout, deadline, forcedStop),
                         ZLinkExecutionSubmission.infrastructureExecutor())
                 .whenComplete((ignored, failure) -> deadline.complete(null));
     }
@@ -576,6 +568,10 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                         .map(terminal -> terminal.drained)
                                                         .toArray(CompletableFuture[]::new)));
         if (!remaining.isDone()) {
+            if (deadline != null)
+                remaining =
+                        CompletableFuture.anyOf(remaining, deadline)
+                                .handle((value, failure) -> null);
             if (forcedStop != null)
                 remaining =
                         CompletableFuture.anyOf(remaining, forcedStop).thenApply(ignored -> null);
@@ -744,9 +740,6 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             CompletableFuture<Void> deadline,
             CompletableFuture<Void> forcedStop) {
         try {
-            if (forcedStop != null && forcedStop.isDone()) {
-                return CompletableFuture.completedFuture(null);
-            }
             return actor instanceof ZLinkBoundActor boundActor
                     ? boundActor
                             .notifyDisconnected(timeout, deadline, forcedStop)

@@ -13,6 +13,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
@@ -632,8 +633,23 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                                                 managedActor.get(),
                                                 disconnectIdentity,
                                                 bindingToken)
-                                        : notifyRemoteDisconnected());
+                                        : notifyRemoteDisconnected(timeout));
         var notificationTerminal = notification.toCompletableFuture();
+        // Bound only the wait. A submitted request keeps its registration timeout
+        // and reports its own result even when Session cleanup has moved on.
+        notificationTerminal.whenComplete(
+                (ignored, failure) -> {
+                    if (failure != null && flow != null && flow.dispatchErrorsEnabled()) {
+                        flow.reportFailure(
+                                ZLinkDispatchErrorSurface.SPOT_ACTOR,
+                                ZLinkDispatchMessageKind.ACTOR_REQUEST,
+                                ZLinkDispatchErrorReason.HANDLER_EXCEPTION,
+                                ZLinkDispatchErrorAction.DROP,
+                                ZLinkActorSpotRoutePackets.SESSION_DISCONNECTED_PACKET_NAME,
+                                ref.actorId(),
+                                failure);
+                    }
+                });
         var boundedTerminal =
                 deadline == null
                         ? ZLinkExecutionSubmission.orTimeout(
@@ -642,7 +658,11 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
         (forcedStop == null
                         ? boundedTerminal
                         : CompletableFuture.anyOf(boundedTerminal, forcedStop))
-                .handle((ignored, notifyError) -> notifyError)
+                .handle(
+                        (ignored, failure) ->
+                                deadline == null || notificationTerminal.isCompletedExceptionally()
+                                        ? failure
+                                        : null)
                 // Leave the transport reply stack before releasing the Session slot.
                 .thenComposeAsync(
                         notifyError -> {
@@ -688,7 +708,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
         return result;
     }
 
-    private CompletionStage<Void> notifyRemoteDisconnected() {
+    private CompletionStage<Void> notifyRemoteDisconnected(Duration timeout) {
         if (!nativeSessionRelayAttached) {
             return CompletableFuture.completedFuture(null);
         }
@@ -704,12 +724,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
             CompletableFuture<Void> accepted = new CompletableFuture<>();
             CompletionStage<List<Message>> reply =
                     stream.requestExactActor(
-                            ref,
-                            header,
-                            List.of(payloadPart),
-                            ZLinkSessionActorsRuntime.RELAY_SUBMIT_TIMEOUT,
-                            actorSpotNode,
-                            accepted);
+                            ref, header, List.of(payloadPart), timeout, actorSpotNode, accepted);
             return awaitReplyOrAcceptOnDrain(reply, accepted, drainSignal)
                     .thenAccept(
                             response -> {

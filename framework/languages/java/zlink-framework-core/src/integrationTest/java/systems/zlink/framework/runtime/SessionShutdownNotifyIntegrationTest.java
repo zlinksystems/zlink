@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -16,12 +17,15 @@ import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.actors.ZLinkSessionBindingIdentity;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.handlers.ZLinkPacket;
 import systems.zlink.framework.handlers.ZLinkSpotActorSend;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
@@ -46,9 +50,13 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 final class SessionShutdownNotifyIntegrationTest {
     private static final Duration WAIT = Duration.ofSeconds(5);
@@ -217,8 +225,16 @@ final class SessionShutdownNotifyIntegrationTest {
                 return DONE;
             }
             var actor = context.actors().bound().getFirst();
-            observed.relayEntered.complete(null);
-            return observed.releaseRelay
+            if (!observed.holdRelay) {
+                return actor.relay(dispatch, payload);
+            }
+            return actor.relay(dispatch, payload)
+                    .thenCompose(ignored -> actor.relay(dispatch, payload))
+                    .thenCompose(
+                            ignored -> {
+                                observed.relayEntered.complete(null);
+                                return observed.releaseRelay;
+                            })
                     .thenCompose(ignored -> actor.relay(dispatch, payload))
                     .whenComplete(
                             (ignored, failure) -> {
@@ -281,7 +297,63 @@ final class SessionShutdownNotifyIntegrationTest {
     }
 
     @Test
+    void acceptedRelaysReachTheActorBeforeOneDisconnect() throws Exception {
+        verifyRelayOrder(Retirement.CLIENT);
+    }
+
+    @Test
     void acceptedRelayArrivesBeforeDisconnectNotificationOnHostShutdown() throws Exception {
+        verifyRelayOrder(Retirement.HOST);
+    }
+
+    @Test
+    void disconnectDeadlineRejectsTheLateRelayWhileTheHandlerIsHeld() throws Exception {
+        verifyRelayOrder(Retirement.DEADLINE);
+    }
+
+    private enum Retirement {
+        CLIENT,
+        HOST,
+        DEADLINE
+    }
+
+    private void verifyRelayOrder(Retirement retirement) throws Exception {
+        boolean expire = retirement == Retirement.DEADLINE;
+        var dropped = new CompletableFuture<String>();
+        var logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
+        Handler diagnostic =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        String message = record.getMessage();
+                        if (message != null
+                                && message.contains("outcome=dropped")
+                                && message.contains("packet=ShutdownNotify")) {
+                            dropped.complete(message);
+                        }
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {
+                        logger.removeHandler(this);
+                    }
+                };
+        if (expire) {
+            logger.addHandler(diagnostic);
+        }
+        try {
+            exerciseRelayOrder(retirement, dropped);
+        } finally {
+            diagnostic.close();
+        }
+    }
+
+    private void exerciseRelayOrder(Retirement retirement, CompletableFuture<String> dropped)
+            throws Exception {
+        boolean expire = retirement == Retirement.DEADLINE;
         String id = uniqueId("order");
         var actorObs = new ActorObservations(false);
         var sessionObs = new SessionObservations(true);
@@ -290,7 +362,7 @@ final class SessionShutdownNotifyIntegrationTest {
 
         var locations = new ZLinkInMemoryLocationStore();
         try (var actorHost = startActorHost(locations, id);
-                var sessionHost = startSessionHost(locations, id + "-s")) {
+                var sessionHost = startSessionHost(locations, id + "-s", expire)) {
             ActorRef actorRef = createActor(actorHost, id);
             awaitPeersReady(sessionHost, actorHost, 1);
             var connector = createConnector(sessionHost);
@@ -306,19 +378,44 @@ final class SessionShutdownNotifyIntegrationTest {
                                 .submit());
                 await(sessionObs.relayEntered);
 
-                CompletableFuture<ZLinkFrameworkTerminationResult> shutdown =
-                        sessionHost.shutdown(WAIT).toCompletableFuture();
+                CompletableFuture<ZLinkFrameworkTerminationResult> shutdown = null;
+                if (retirement == Retirement.HOST) {
+                    shutdown = sessionHost.shutdown(WAIT).toCompletableFuture();
+                } else {
+                    await(session.close());
+                }
                 assertFalse(actorObs.firstDisconnect.isDone());
 
+                if (expire) {
+                    await(actorObs.firstDisconnect);
+                    assertFalse(sessionObs.releaseRelay.isDone());
+                }
                 sessionObs.releaseRelay.complete(null);
+                if (expire) {
+                    var failure =
+                            assertThrows(
+                                    ExecutionException.class,
+                                    () -> await(sessionObs.relaySubmitted));
+                    var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+                    assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
+                    await(dropped);
+                    assertEquals(
+                            List.of("relay:first", "relay:first", "disconnect"), actorObs.events);
+                    assertEquals(1, actorObs.disconnectCount.get());
+                    return;
+                }
                 await(sessionObs.relaySubmitted);
-                ZLinkFrameworkTerminationResult result = await(shutdown);
-                assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, result.outcome());
-                assertEquals(ZLinkFrameworkTerminationReason.NONE, result.reason());
+                if (shutdown != null) {
+                    ZLinkFrameworkTerminationResult result = await(shutdown);
+                    assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, result.outcome());
+                    assertEquals(ZLinkFrameworkTerminationReason.NONE, result.reason());
+                }
 
                 await(actorObs.relayReceived);
                 await(actorObs.firstDisconnect);
-                assertEquals(List.of("relay:first", "disconnect"), actorObs.events);
+                assertEquals(
+                        List.of("relay:first", "relay:first", "relay:first", "disconnect"),
+                        actorObs.events);
                 assertEquals(1, actorObs.disconnectCount.get());
             } finally {
                 sessionObs.releaseRelay.complete(null);
@@ -526,7 +623,15 @@ final class SessionShutdownNotifyIntegrationTest {
 
     private static ZLinkFrameworkRuntime startSessionHost(
             ZLinkInMemoryLocationStore locations, String suffix) {
+        return startSessionHost(locations, suffix, false);
+    }
+
+    private static ZLinkFrameworkRuntime startSessionHost(
+            ZLinkInMemoryLocationStore locations, String suffix, boolean shortDeadline) {
         var options = new DefaultZLinkFrameworkOptions();
+        if (shortDeadline) {
+            options.setDefaultRequestTimeout(Duration.ofSeconds(2));
+        }
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var mesh = options.addRouteMesh("game");
