@@ -164,10 +164,11 @@ Cleanup stops the two processes and the Redis container.
 foreach ($file in 'client.pid', 'server.pid') {
   if (-not (Test-Path $file)) { continue }
   $processId = Get-Content $file
-  if ($processId -match '^[0-9]+$') { taskkill /PID $processId /T /F 2>$null | Out-Null }
+  if ($processId -match '^[0-9]+$' -and (Get-Process -Id $processId -ErrorAction SilentlyContinue)) {
+    taskkill /PID $processId /T /F | Out-Null
+    if ($LASTEXITCODE -ne 0) { continue }
+  }
   Remove-Item $file
-} | ForEach-Object {
-  if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
 }
 docker rm -f zlink-tutorial-redis *>$null || $null
 ```
@@ -250,10 +251,11 @@ docker rm -f zlink-tutorial-redis 2>/dev/null || true
 foreach ($file in 'client.pid', 'server.pid') {
   if (-not (Test-Path $file)) { continue }
   $processId = Get-Content $file
-  if ($processId -match '^[0-9]+$') { taskkill /PID $processId /T /F 2>$null | Out-Null }
+  if ($processId -match '^[0-9]+$' -and (Get-Process -Id $processId -ErrorAction SilentlyContinue)) {
+    taskkill /PID $processId /T /F | Out-Null
+    if ($LASTEXITCODE -ne 0) { continue }
+  }
   Remove-Item $file
-} | ForEach-Object {
-  if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
 }
 # Same as `|| true` in the Linux block: a failed removal does not fail shutdown.
 docker rm -f zlink-tutorial-redis *>$null || $null

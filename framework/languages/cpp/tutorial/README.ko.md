@@ -164,10 +164,11 @@ STREAM 단계의 외부 client는 `tutorial_stream_client`이고 HTTP client 단
 foreach ($file in 'client.pid', 'server.pid') {
   if (-not (Test-Path $file)) { continue }
   $processId = Get-Content $file
-  if ($processId -match '^[0-9]+$') { taskkill /PID $processId /T /F 2>$null | Out-Null }
+  if ($processId -match '^[0-9]+$' -and (Get-Process -Id $processId -ErrorAction SilentlyContinue)) {
+    taskkill /PID $processId /T /F | Out-Null
+    if ($LASTEXITCODE -ne 0) { continue }
+  }
   Remove-Item $file
-} | ForEach-Object {
-  if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
 }
 docker rm -f zlink-tutorial-redis *>$null || $null
 ```
@@ -251,10 +252,11 @@ docker rm -f zlink-tutorial-redis 2>/dev/null || true
 foreach ($file in 'client.pid', 'server.pid') {
   if (-not (Test-Path $file)) { continue }
   $processId = Get-Content $file
-  if ($processId -match '^[0-9]+$') { taskkill /PID $processId /T /F 2>$null | Out-Null }
+  if ($processId -match '^[0-9]+$' -and (Get-Process -Id $processId -ErrorAction SilentlyContinue)) {
+    taskkill /PID $processId /T /F | Out-Null
+    if ($LASTEXITCODE -ne 0) { continue }
+  }
   Remove-Item $file
-} | ForEach-Object {
-  if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
 }
 # Linux 블록의 `|| true`와 같다. 지울 컨테이너가 없어도 종료는 성공이다.
 docker rm -f zlink-tutorial-redis *>$null || $null
