@@ -2,8 +2,6 @@ package systems.zlink.framework.runtime.actors;
 
 import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
-
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ConfigResult;
 import systems.zlink.contracts.errors.ZlinkConfigException;
@@ -135,8 +133,6 @@ import java.util.stream.Collectors;
 
 public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDirectory {
     private final ZLinkActorManagerCalls callFactories;
-    private volatile LocalSessionBindingDestroyer localSessionBindingDestroyer =
-            (meshName, actor, route) -> CompletableFuture.completedFuture(false);
 
     private static final Logger LOGGER = Logger.getLogger(ZLinkActorRuntime.class.getName());
 
@@ -148,14 +144,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 ZLinkMessage createRequest,
                 Object createContext,
                 long deadlineUnixMs);
-    }
-
-    @FunctionalInterface
-    public interface LocalSessionBindingDestroyer {
-        CompletionStage<Boolean> destroy(
-                String actorMeshName,
-                ZLinkBackendActorRef actor,
-                ZLinkInternalSpotNode.BoundSessionRoute route);
     }
 
     /**
@@ -3460,53 +3448,20 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     CompletionStage<Void> closeNativeSessionBindingForDestroy(
-            ZLinkActor actor, ZLinkInternalSpotNode node, Duration timeout) {
-        return closeNativeSessionBinding(
-                timeout,
-                remaining -> {
-                    var actorRef = requireContext(actor).actorRef();
-                    var route = node.boundSessionRoute(actorRef);
-                    if (route.isEmpty()) {
-                        return closeNativeSessionForDestroy(actorRef, node, remaining);
-                    }
-                    return localSessionBindingDestroyer
-                            .destroy(
-                                    requireContext(actor).meshName(), actorRef, route.orElseThrow())
-                            .thenCompose(
-                                    handled ->
-                                            handled
-                                                    ? CompletableFuture.completedFuture(null)
-                                                    : closeNativeSessionForDestroy(
-                                                            actorRef, node, remaining));
-                });
-    }
-
-    private CompletionStage<Void> closeNativeSessionForDestroy(
-            ZLinkBackendActorRef actorRef, ZLinkInternalSpotNode node, Duration timeout) {
-        var requested =
-                node.closeActorBoundSessionAsync(
-                        actorRef, timeout, () -> CompletableFuture.completedFuture(null));
-        var terminal =
-                requested.exceptionallyCompose(
-                        failure -> {
-                            // §5: destroy retires its own binding without retrying a missing
-                            // route, a different owner fence or a replaced binding. All three
-                            // return ROUTE_NOT_CONNECTED. An application close keeps that error.
-                            if (unwrap(failure) instanceof ZLinkFrameworkException error
-                                    && error.kind() == ZLinkFrameworkErrorKind.UNAVAILABLE
-                                    && ZLinkRequestFailureMapping.causeCode(error)
-                                            == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE) {
-                                return CompletableFuture.completedFuture(null);
+            ZLinkActor actor, ZLinkInternalSpotNode node) {
+        var actorRef = requireContext(actor).actorRef();
+        node.sendActorBoundSessionUnboundAsync(actorRef)
+                .whenComplete(
+                        (ignored, failure) -> {
+                            if (failure != null) {
+                                LOGGER.log(
+                                        Level.WARNING,
+                                        "Actor bound session unbound notification failed for "
+                                                + actorRef.actorId(),
+                                        failure);
                             }
-                            return CompletableFuture.failedFuture(failure);
                         });
-        systems.zlink.framework.runtime.internal.ZLinkCompletionBridge.forwardCancellation(
-                terminal.toCompletableFuture(), requested);
-        return terminal;
-    }
-
-    public void setLocalSessionBindingDestroyer(LocalSessionBindingDestroyer destroyer) {
-        localSessionBindingDestroyer = Objects.requireNonNull(destroyer, "destroyer");
+        return CompletableFuture.completedFuture(null);
     }
 
     private CompletionStage<Void> closeNativeSessionBinding(

@@ -89,6 +89,7 @@ reply_relay_ack_t read_reply_relay_ack (const service::v1::ReplyRelayAck &record
 
 bound_session_bind_t read_bound_session_bind (const service::v1::BoundSessionBind &record);
 bound_session_close_t read_bound_session_close (const service::v1::BoundSessionClose &record);
+bound_session_unbound_t read_bound_session_unbound (const service::v1::BoundSessionUnbound &record);
 actor_create_header_t read_actor_create (const service::v1::ActorCreate &record);
 user_spot_create_header_t read_user_spot_create (const service::v1::UserSpotCreate &record);
 user_spot_close_header_t read_user_spot_close (const service::v1::UserSpotClose &record);

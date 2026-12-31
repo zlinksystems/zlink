@@ -4876,6 +4876,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     CompletionStage<Void>>
             boundSessionCloseHandler;
 
+    private volatile Function<ZLinkServiceM6BWireCodec.BoundSessionUnbound, CompletionStage<Void>>
+            boundSessionUnboundHandler;
+
     @Override
     public void setBoundSessionCloseHandler(
             BiFunction<
@@ -4884,6 +4887,56 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                             CompletionStage<Void>>
                     handler) {
         boundSessionCloseHandler = Objects.requireNonNull(handler);
+    }
+
+    @Override
+    public void setBoundSessionUnboundHandler(
+            Function<ZLinkServiceM6BWireCodec.BoundSessionUnbound, CompletionStage<Void>> handler) {
+        boundSessionUnboundHandler = Objects.requireNonNull(handler);
+    }
+
+    @Override
+    public CompletionStage<Void> sendBoundSessionUnbound(
+            ZLinkServiceM6BWireCodec.BoundSessionUnbound request) {
+        var session = request.session();
+        var key =
+                new ZLinkBindingSubmissions.Binding(
+                        session.sessionOwnerNodeRid(),
+                        session.sessionRid(),
+                        session.retiredBindingGeneration());
+        if (session.sessionOwnerNodeRid().equals(routingId)) {
+            return sessionSubmissions.submit(key, () -> acceptBoundSessionUnbound(request));
+        }
+        return sessionSubmissions.submit(
+                key,
+                current ->
+                        sendApplication(
+                                session.sessionOwnerNodeRid(),
+                                List.of(statefulWire.encodeBoundSessionUnbound(request)),
+                                current));
+    }
+
+    private CompletionStage<Void> acceptBoundSessionUnbound(
+            ZLinkServiceM6BWireCodec.BoundSessionUnbound request) {
+        var handler = boundSessionUnboundHandler;
+        if (handler == null) return CompletableFuture.completedFuture(null);
+        return handler.apply(request);
+    }
+
+    private void dispatchBoundSessionUnbound(ServiceWireV1.BoundSessionUnbound body) {
+        var request = statefulWire.projectBoundSessionUnbound(body);
+        acceptBoundSessionUnbound(request)
+                .whenComplete(
+                        (ignored, failure) -> {
+                            if (failure != null) {
+                                ZLinkTelemetryOwner.log(
+                                        telemetryHost,
+                                        LOGGER,
+                                        Level.FINE,
+                                        () -> "Bound Session unbound handling failed",
+                                        failure);
+                            }
+                        });
     }
 
     @Override
@@ -7227,6 +7280,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             }
             if (command == CommandCase.BOUND_SESSION_CLOSE) {
                 dispatchBoundSessionClose(inbound, record.wireRecord.getBoundSessionClose());
+                return;
+            }
+            if (command == CommandCase.BOUND_SESSION_UNBOUND) {
+                dispatchBoundSessionUnbound(record.wireRecord.getBoundSessionUnbound());
                 return;
             }
             if (command == CommandCase.BOUND_SESSION_REPLACED) {

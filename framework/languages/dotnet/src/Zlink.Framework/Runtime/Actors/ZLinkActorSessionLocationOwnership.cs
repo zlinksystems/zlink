@@ -308,7 +308,18 @@ internal sealed partial class ZLinkActorSessionManager
                 await state.DisposeHandlerActivationAsync().ConfigureAwait(false);
 
                 if (state.TryGetBoundSession(out var session))
+                {
                     runtime.RemoveActorSessionBinding(state.ActorId, session.BindingToken);
+                    ZLinkUnawaitedSubmit.Observe(
+                        runtime.SendActorBoundSessionUnboundAsync(
+                            state.ActorId,
+                            session,
+                            CancellationToken.None
+                        ),
+                        "actor bound session unbound",
+                        runtime.ErrorSink
+                    );
+                }
 
                 if (LocationLifecycle is { } lifecycle)
                     await lifecycle

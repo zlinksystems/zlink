@@ -1342,7 +1342,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                 targetActors, ACTOR_ID)
                         .toCompletableFuture()
                         .get(4, TimeUnit.SECONDS);
-                assertTrue(EVENTS.contains("client.closed"));
+                assertTrue(EVENTS.contains("client.unbound"));
+                assertFalse(EVENTS.contains("client.closed"));
                 assertInstanceOf(
                         ZLinkAuthorityMissing.class,
                         repository
@@ -3019,6 +3020,10 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                     switch (method.getName()) {
                                         case "boundSessionRoute" -> Optional.of(binding);
                                         case "hasRemoteActorBoundSessionRoute" -> true;
+                                        case "sendActorBoundSessionUnboundAsync" -> {
+                                            EVENTS.add("client.unbound");
+                                            yield CompletableFuture.completedFuture(null);
+                                        }
                                         case "closeActorBoundSessionAsync" -> {
                                             EVENTS.add("client.closed");
                                             yield CompletableFuture.completedFuture(null);

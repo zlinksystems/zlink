@@ -1507,7 +1507,8 @@ public sealed partial class HostRelocationSealStageTests
                                     ZLinkStreamProtocolDefaults.EncodeHeader(pushHeader).Span,
                                     push.Payload.Span
                                 ),
-                                token
+                                token,
+                                default
                             );
                             await received.Task.WaitAsync(token);
                             reopen.SetResult();
@@ -1606,12 +1607,22 @@ public sealed partial class HostRelocationSealStageTests
                         .Target.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
                         .Node.RequestOperations;
                     await target.ScheduleBindingSubmissionAsync(
-                        (context.ActorId, 0),
+                        new ZLinkManagedMeshNode.BoundSessionOrderKey(
+                            context.ActorId,
+                            default,
+                            default,
+                            0
+                        ),
                         _ =>
                         {
                             Assert.NotNull(
                                 target.BindingSubmissionTail(
-                                    (context.ActorId, route.BindingGeneration)
+                                    new ZLinkManagedMeshNode.BoundSessionOrderKey(
+                                        context.ActorId,
+                                        route.SessionNodeRid!.Value,
+                                        route.SessionRid,
+                                        route.BindingGeneration
+                                    )
                                 )
                             );
                             return ValueTask.CompletedTask;

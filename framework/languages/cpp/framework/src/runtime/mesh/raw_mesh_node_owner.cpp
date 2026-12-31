@@ -2502,6 +2502,14 @@ task_t<bool> raw_mesh_node_owner_t::send_bound_session_replaced (
     co_return co_await send_control (retired_session_owner_routing_id, std::move (parts));
 }
 
+task_t<bool>
+raw_mesh_node_owner_t::send_bound_session_unbound (protocol::bound_session_unbound_t record)
+{
+    const auto target = record.session.session_owner_node_routing_id;
+    detail::backend::raw_message_t parts{protocol::encode_bound_session_unbound (record)};
+    co_return co_await send_control (target, std::move (parts));
+}
+
 task_t<void>
 raw_mesh_node_owner_t::request_bound_session_close (protocol::bound_session_close_t record,
                                                     std::chrono::milliseconds timeout,
@@ -3477,6 +3485,29 @@ raw_mesh_node_owner_t::admit_control (const service_node_descriptor_t &local,
                     || replacement.retired_session.session_owner_node_generation
                          != local.lifecycle_generation)
                     return raw_mesh_pump_result_t::protocol_error;
+                break;
+            }
+            case protocol::service_command_t::kBoundSessionUnbound: {
+                if (!record.service_control)
+                    return raw_mesh_pump_result_t::protocol_error;
+                if (!record.outbound_ticket) {
+                    const auto unbound = protocol::read_bound_session_unbound (
+                      record.service_control->record.bound_session_unbound ());
+                    std::function<std::pair<task_t<void>, std::shared_ptr<void>> (
+                      const std::string &, std::uint64_t, std::uint64_t)>
+                      reserve_slot;
+                    {
+                        std::lock_guard lock (_bound_session_outbound_order_mutex);
+                        reserve_slot = _bound_session_outbound_order.reserve_slot;
+                    }
+                    if (reserve_slot) {
+                        auto [ready, ticket] =
+                          reserve_slot (unbound.actor_id, unbound.object_generation,
+                                        unbound.session.retired_binding_generation);
+                        record.outbound_ready.emplace (std::move (ready));
+                        record.outbound_ticket = std::move (ticket);
+                    }
+                }
                 break;
             }
             case protocol::service_command_t::kSessionRelocationRoute: {

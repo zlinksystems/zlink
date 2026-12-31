@@ -217,6 +217,28 @@ public final class ZLinkServiceM6BWireCodec {
                 projectRetiredSession(close.getSession()));
     }
 
+    public record BoundSessionUnbound(
+            String actorId, long objectGeneration, RetiredSessionRouteFence session) {}
+
+    public byte[] encodeBoundSessionUnbound(BoundSessionUnbound unbound) {
+        return ZLinkServiceM6AWireCodec.encodeRecord(
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setBoundSessionUnbound(
+                                ServiceWireV1.BoundSessionUnbound.newBuilder()
+                                        .setActorId(unbound.actorId())
+                                        .setActorObjectGeneration(unbound.objectGeneration())
+                                        .setSession(protobufRetiredSession(unbound.session())))
+                        .build());
+    }
+
+    public BoundSessionUnbound projectBoundSessionUnbound(
+            ServiceWireV1.BoundSessionUnbound unbound) {
+        return new BoundSessionUnbound(
+                unbound.getActorId(),
+                unbound.getActorObjectGeneration(),
+                projectRetiredSession(unbound.getSession()));
+    }
+
     public byte[] encodeBoundSessionReplaced(BoundSessionReplaced replacement) {
         return ZLinkServiceM6AWireCodec.encodeRecord(
                 ServiceWireV1.ServiceRecord.newBuilder()

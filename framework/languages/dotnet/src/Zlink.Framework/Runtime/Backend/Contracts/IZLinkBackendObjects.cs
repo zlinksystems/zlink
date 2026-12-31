@@ -350,6 +350,13 @@ internal interface IZLinkBackendBoundSessionClose
         TimeSpan timeout,
         CancellationToken cancellationToken
     );
+    void SetBoundSessionUnboundHandler(
+        Func<Pb.BoundSessionUnbound, CancellationToken, ValueTask> handler
+    );
+    ValueTask SendBoundSessionUnboundAsync(
+        Pb.BoundSessionUnbound request,
+        CancellationToken cancellationToken
+    );
 }
 
 internal interface IZLinkBackendBoundSessionBind
@@ -380,12 +387,14 @@ internal interface IZLinkBackendBoundSessionSend
         RoutingId sessionNodeRid,
         Pb.BoundSessionSend record,
         byte[] frame,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        RoutingId sessionRid
     );
     ValueTask SendBoundSessionAsync(
         RoutingId sessionNodeRid,
         Pb.BoundSessionSend record,
         byte[] frame,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        RoutingId sessionRid
     );
 }

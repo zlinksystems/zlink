@@ -400,6 +400,7 @@ struct bound_session_operations_t
                                 runtime::stateful::stream_push_diagnostics_t *)>
       send;
     std::function<void (const protocol::bound_session_replaced_t &)> replaced;
+    std::function<task_t<void> (const stateful::stream_binding_t &)> unbound = {};
     std::function<bool (const protocol::session_relocation_route_t &,
                         const stateful::stream_binding_t &,
                         const stateful::stream_binding_t &)>

@@ -721,6 +721,15 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 new UnsupportedOperationException("Session close is unavailable"));
     }
 
+    default void setBoundSessionUnboundHandler(
+            Function<ZLinkServiceM6BWireCodec.BoundSessionUnbound, CompletionStage<Void>>
+                    handler) {}
+
+    default CompletionStage<Void> sendBoundSessionUnbound(
+            ZLinkServiceM6BWireCodec.BoundSessionUnbound request) {
+        return CompletableFuture.completedFuture(null);
+    }
+
     default void setBoundSessionReplacedHandler(BoundSessionReplacedHandler handler) {
         // Alternate backends may not support bound-session replacement.
     }

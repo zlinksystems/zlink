@@ -281,11 +281,11 @@ internal sealed partial class ZLinkManagedMeshNode
 
     // Keep the encoded record through ACK, including the interval between store polls.
     internal sealed class BindingRelay(
-        (string ActorId, ulong Generation) binding,
+        BoundSessionOrderKey binding,
         Action? releaseReplyReservation = null
     ) : IDisposable
     {
-        internal (string ActorId, ulong Generation) Binding { get; } = binding;
+        internal BoundSessionOrderKey Binding { get; } = binding;
         internal TaskCompletionSource Submitted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal RoutingId Target { get; set; }
@@ -305,7 +305,7 @@ internal sealed partial class ZLinkManagedMeshNode
         }
     }
 
-    private readonly Dictionary<(string, ulong), List<BindingRelay>> _bindingRelays = new();
+    private readonly Dictionary<BoundSessionOrderKey, List<BindingRelay>> _bindingRelays = new();
 
     private async Task SubmitRelayAsync(
         BindingRelay relay,
@@ -357,7 +357,7 @@ internal sealed partial class ZLinkManagedMeshNode
     }
 
     private async ValueTask ReplayBindingRepliesAsync(
-        (string ActorId, ulong Generation) binding,
+        BoundSessionOrderKey binding,
         CancellationToken token
     )
     {
@@ -386,7 +386,7 @@ internal sealed partial class ZLinkManagedMeshNode
     }
 
     internal Task ScheduleBindingSubmissionAsync(
-        (string ActorId, ulong Generation) binding,
+        BoundSessionOrderKey binding,
         Func<CancellationToken, ValueTask> submit,
         CancellationToken cancellationToken
     ) =>
@@ -457,7 +457,14 @@ internal sealed partial class ZLinkManagedMeshNode
             {
                 await SubmitOrderedBoundSessionAsync(
                         route,
-                        (actorId, tail.SourceBindingGeneration),
+                        new BoundSessionOrderKey(
+                            actorId,
+                            target,
+                            tail.SourceSessionRid.IsEmpty
+                                ? default
+                                : RoutingId.From(tail.SourceSessionRid.Span),
+                            tail.SourceBindingGeneration
+                        ),
                         wire,
                         cancellationToken
                     )

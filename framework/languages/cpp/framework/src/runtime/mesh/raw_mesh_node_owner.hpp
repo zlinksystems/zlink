@@ -441,6 +441,7 @@ class raw_mesh_node_owner_t
     task_t<void> request_bound_session_close (protocol::bound_session_close_t record,
                                               std::chrono::milliseconds timeout,
                                               infrastructure_submit_t submit = {});
+    task_t<bool> send_bound_session_unbound (protocol::bound_session_unbound_t record);
     bool reply_bound_session_bind (
       const service_mailbox_record_t &request,
       std::uint32_t terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_OK,

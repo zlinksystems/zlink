@@ -1264,18 +1264,15 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                 state.routingId(), actorSlot, closePending));
     }
 
-    public CompletionStage<Boolean> unbindActorForDestroy(
-            String actorMeshName,
-            ZLinkBackendActorRef actor,
-            ZLinkInternalSpotNode.BoundSessionRoute route) {
-        Objects.requireNonNull(actor, "actor");
-        Objects.requireNonNull(route, "route");
-        ZLinkInternalMeshNode ownerNode =
-                localSessionOwnerNode(actorMeshName, route.sessionOwnerNodeRid());
-        // Only a different owner needs a remote request. A local Session can already have
-        // retired the binding while the accepted destroy waited for its Actor turn (§5).
-        if (!matchesLocalSessionOwner(ownerNode, route))
-            return CompletableFuture.completedFuture(false);
+    public CompletionStage<Void> handleBoundSessionUnbound(
+            String receivingMeshName,
+            RoutingId receivingNodeRid,
+            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
+                            .BoundSessionUnbound
+                    request) {
+        var ownerFence = request.session();
+        ZLinkInternalMeshNode receivingNode =
+                localSessionOwnerNode(receivingMeshName, receivingNodeRid);
         SessionState state =
                 inStateLane(
                         () ->
@@ -1284,14 +1281,26 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                 candidate ->
                                                         candidate
                                                                 .routingId()
-                                                                .equals(route.sessionRid()))
+                                                                .equals(ownerFence.sessionRid()))
                                         .findFirst()
                                         .orElse(null));
-        if (state == null || state.actorRuntime() == null)
-            return CompletableFuture.completedFuture(true);
+        if (state == null
+                || state.actorRuntime() == null
+                || receivingNode == null
+                || !matchesLocalSessionOwner(receivingNode, ownerFence)) {
+            return CompletableFuture.completedFuture(null);
+        }
         return state.actorRuntime()
-                .unbindActorForDestroy(actor, route.bindingGeneration())
-                .thenApply(removed -> true);
+                .unbindCurrentBinding(
+                        request,
+                        () ->
+                                matchesLocalSessionOwner(receivingNode, request.session())
+                                        && !state.matchesReplacement(
+                                                new ReplacementIdentity(
+                                                        request.actorId(),
+                                                        request.session().sessionRid(),
+                                                        request.session()
+                                                                .retiredBindingGeneration())));
     }
 
     /**

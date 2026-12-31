@@ -1447,64 +1447,6 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                         });
     }
 
-    public CompletionStage<Boolean> unbindActorForDestroy(
-            ZLinkBackendActorRef actorRef, long bindingGeneration) {
-        Objects.requireNonNull(actorRef, "actorRef");
-        return onStateLane(
-                        () -> {
-                            StoredBindingRoute route = bindingRoutes.get(actorRef.actorId());
-                            if (route == null
-                                    || route.objectGeneration() != actorRef.generation()
-                                    || !route.nodeRid().equals(actorRef.nodeRid())
-                                    || route.bindingGeneration() != bindingGeneration) {
-                                return null;
-                            }
-                            return bound.stream()
-                                    .filter(ZLinkBoundActor.class::isInstance)
-                                    .map(ZLinkBoundActor.class::cast)
-                                    .filter(
-                                            candidate ->
-                                                    candidate
-                                                            .ref()
-                                                            .actorId()
-                                                            .equals(actorRef.actorId()))
-                                    .filter(
-                                            candidate ->
-                                                    candidate.ref().objectGeneration()
-                                                            == actorRef.generation())
-                                    .filter(
-                                            candidate ->
-                                                    candidate
-                                                            .ref()
-                                                            .nodeRid()
-                                                            .equals(actorRef.nodeRid()))
-                                    .filter(
-                                            candidate ->
-                                                    candidate.bindingGeneration()
-                                                            == bindingGeneration)
-                                    .findFirst()
-                                    .orElse(null);
-                        })
-                .thenCompose(
-                        binding ->
-                                binding == null
-                                        ? CompletableFuture.completedFuture(false)
-                                        : removeBindingCore(binding)
-                                                .thenCompose(
-                                                        removed ->
-                                                                removed
-                                                                        ? unbindNativeGeneration(
-                                                                                        actorRef
-                                                                                                .actorId(),
-                                                                                        bindingGeneration)
-                                                                                .thenApply(
-                                                                                        ignored ->
-                                                                                                true)
-                                                                        : CompletableFuture
-                                                                                .completedFuture(
-                                                                                        false)));
-    }
-
     private CompletionStage<Void> finishRemoval(ZLinkSessionActor actor, BindingCleanup cleanup) {
         return stateLane
                 .runNowOrQueue(() -> relocationStopped)
@@ -1890,6 +1832,44 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                     return close.apply(
                             currentBoundActor(request.actorId()).actorSlot(), requestPending);
                 });
+    }
+
+    public CompletionStage<Void> unbindCurrentBinding(
+            ZLinkServiceM6BWireCodec.BoundSessionUnbound request,
+            BooleanSupplier matchesPhysicalSession) {
+        return pushRoutes.unbind(
+                request,
+                matchesPhysicalSession,
+                () ->
+                        stateLane
+                                .runNowOrQueue(
+                                        () -> {
+                                            var route = bindingRoutes.get(request.actorId());
+                                            if (route == null
+                                                    || route.objectGeneration()
+                                                            != request.objectGeneration()
+                                                    || route.bindingGeneration()
+                                                            != request.session()
+                                                                    .retiredBindingGeneration()) {
+                                                return null;
+                                            }
+                                            return bound.stream()
+                                                    .filter(
+                                                            candidate ->
+                                                                    candidate
+                                                                            .actorId()
+                                                                            .equals(
+                                                                                    request
+                                                                                            .actorId()))
+                                                    .findFirst()
+                                                    .orElse(null);
+                                        })
+                                .thenCompose(
+                                        binding ->
+                                                binding == null
+                                                        ? CompletableFuture.completedFuture(null)
+                                                        : removeBindingCore(binding)
+                                                                .thenApply(ignored -> null)));
     }
 
     /**

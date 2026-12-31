@@ -94,7 +94,7 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
 
     @Override
     public CompletionStage<Void> disconnectForDestroy() {
-        return actorRuntime.closeNativeSessionBindingForDestroy(actor, spotNode, timeout);
+        return actorRuntime.closeNativeSessionBindingForDestroy(actor, spotNode);
     }
 
     private static final class SendCall implements ZLinkBoundSessionSendCall {

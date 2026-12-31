@@ -417,6 +417,44 @@ public final class ZLinkStreamBindingIndex {
                     .thenCompose(terminal -> terminal);
         }
 
+        public CompletionStage<Void> unbind(
+                ZLinkServiceM6BWireCodec.BoundSessionUnbound request,
+                BooleanSupplier matchesPhysicalSession,
+                Supplier<CompletionStage<Void>> unbind) {
+            return lane.<CompletionStage<Boolean>>runNowOrQueue(
+                            () -> {
+                                if (!sessionRid.equals(request.session().sessionRid())
+                                        || !matchesPhysicalSession.getAsBoolean()
+                                        || retired) {
+                                    return CompletableFuture.completedFuture(false);
+                                }
+                                var route =
+                                        resolve(
+                                                request.actorId(),
+                                                request.objectGeneration(),
+                                                request.session().retiredBindingGeneration(),
+                                                this);
+                                if (route instanceof Binding) {
+                                    return CompletableFuture.completedFuture(true);
+                                }
+                                if (!(route instanceof Attempt attempt)) {
+                                    return CompletableFuture.completedFuture(false);
+                                }
+                                return attempt.enqueue(
+                                        binding ->
+                                                CompletableFuture.completedFuture(
+                                                        binding != null
+                                                                && matchesPhysicalSession
+                                                                        .getAsBoolean()));
+                            })
+                    .thenCompose(ready -> ready)
+                    .thenCompose(
+                            shouldUnbind ->
+                                    shouldUnbind
+                                            ? unbind.get()
+                                            : CompletableFuture.completedFuture(null));
+        }
+
         public CompletionStage<Void> retire(String actorId, long bindingGeneration) {
             return update(
                     () -> {

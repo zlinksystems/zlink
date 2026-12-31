@@ -1519,6 +1519,22 @@ bound_session_close_t read_bound_session_close (const pb::BoundSessionClose &clo
             read_retired_session (close.session ())};
 }
 
+std::vector<std::uint8_t> encode_bound_session_unbound (const bound_session_unbound_t &value)
+{
+    pb::ServiceRecord record;
+    auto &unbound = *record.mutable_bound_session_unbound ();
+    unbound.set_actor_id (value.actor_id);
+    unbound.set_actor_object_generation (value.object_generation);
+    write_retired_session (*unbound.mutable_session (), value.session);
+    return serialize_service_record (record);
+}
+
+bound_session_unbound_t read_bound_session_unbound (const pb::BoundSessionUnbound &unbound)
+{
+    return {unbound.actor_id (), unbound.actor_object_generation (),
+            read_retired_session (unbound.session ())};
+}
+
 namespace
 {
 template <class Value, class Wire> void write_durable_request (const Value &value, Wire &wire)

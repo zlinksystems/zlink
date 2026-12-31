@@ -145,7 +145,12 @@ public sealed partial class HostRelocationSealStageTests
         using var lost = CancellationTokenSource.CreateLinkedTokenSource(limit.Token);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gate = node.ScheduleBindingSubmissionAsync(
-            (context.ActorId, route.BindingGeneration),
+            new ZLinkManagedMeshNode.BoundSessionOrderKey(
+                context.ActorId,
+                seal.Session.SessionOwnerNodeRid,
+                seal.Session.SessionRid,
+                route.BindingGeneration
+            ),
             token => new ValueTask(release.Task.WaitAsync(token)),
             limit.Token
         );

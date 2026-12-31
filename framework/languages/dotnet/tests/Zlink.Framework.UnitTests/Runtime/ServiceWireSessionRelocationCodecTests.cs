@@ -257,7 +257,12 @@ public sealed class ServiceWireSessionRelocationCodecTests
         // A turn on the same binding completes only after the preceding 42 was submitted.
         Task WaitForSubmissionAsync() =>
             source.ScheduleBindingSubmissionAsync(
-                (seal.Actor.Actor.ActorId, seal.Session.BindingGeneration),
+                new ZLinkManagedMeshNode.BoundSessionOrderKey(
+                    seal.Actor.Actor.ActorId,
+                    seal.Session.SessionOwnerNodeRid,
+                    seal.Session.SessionRid,
+                    seal.Session.BindingGeneration
+                ),
                 _ => ValueTask.CompletedTask,
                 token
             );
@@ -323,7 +328,12 @@ public sealed class ServiceWireSessionRelocationCodecTests
             request,
             connection.Token
         );
-        var binding = (request.Actor.Actor.ActorId, request.Session.BindingGeneration);
+        var binding = new ZLinkManagedMeshNode.BoundSessionOrderKey(
+            request.Actor.Actor.ActorId,
+            request.Session.SessionOwnerNodeRid,
+            request.Session.SessionRid,
+            request.Session.BindingGeneration
+        );
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var held = node.ScheduleBindingSubmissionAsync(
             binding,
@@ -345,7 +355,10 @@ public sealed class ServiceWireSessionRelocationCodecTests
             CancellationToken.None
         );
         await node.ScheduleBindingSubmissionAsync(
-            (binding.ActorId, binding.BindingGeneration + 1),
+            binding with
+            {
+                Generation = binding.Generation + 1,
+            },
             _ => ValueTask.CompletedTask,
             CancellationToken.None
         );
@@ -486,7 +499,12 @@ public sealed class ServiceWireSessionRelocationCodecTests
             request.Actor,
             request.Session
         );
-        var binding = (request.Actor.Actor.ActorId, request.Session.BindingGeneration);
+        var binding = new ZLinkManagedMeshNode.BoundSessionOrderKey(
+            request.Actor.Actor.ActorId,
+            request.Session.SessionOwnerNodeRid,
+            request.Session.SessionRid,
+            request.Session.BindingGeneration
+        );
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var held = node.ScheduleBindingSubmissionAsync(
             binding,

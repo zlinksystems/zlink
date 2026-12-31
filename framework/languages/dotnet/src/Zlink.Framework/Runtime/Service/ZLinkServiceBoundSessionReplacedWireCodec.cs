@@ -117,6 +117,9 @@ internal static partial class ZLinkServiceWireCodec
     internal static byte[] EncodeBoundSessionClose(Pb.BoundSessionClose request) =>
         EncodeInfrastructureRecord(new() { BoundSessionClose = request });
 
+    internal static byte[] EncodeBoundSessionUnbound(Pb.BoundSessionUnbound request) =>
+        EncodeInfrastructureRecord(new() { BoundSessionUnbound = request });
+
     internal static Pb.MeshOperationKind BoundSessionOperationKind(Pb.BoundSessionBind request) =>
         request.Binding.Case1 is not null
             ? Pb.MeshOperationKind.StreamBind

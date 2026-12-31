@@ -101,13 +101,30 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
             },
             (bound, replaced) =>
             {
+                List<ushort>? sameSessionUnboundSlots = null;
                 foreach (var previous in replaced)
+                {
+                    if (ReferenceEquals(previous.Context, context))
+                    {
+                        sameSessionUnboundSlots ??= [];
+                        sameSessionUnboundSlots.Add(previous.ActorRef.Slot);
+                        continue;
+                    }
                     ZLinkUnawaitedSubmit.Observe(
                         previous.Context.SendActorUnboundAsync(previous.ActorRef.Slot),
                         "retired actor unbound",
                         runtime.ErrorSink
                     );
-                announcement = bound.EgressLane.RunAsync(() => context.SendActorBoundAsync(bound));
+                }
+                announcement = bound.EgressLane.RunAsync(async () =>
+                {
+                    if (sameSessionUnboundSlots is not null)
+                    {
+                        foreach (var slot in sameSessionUnboundSlots)
+                            await context.SendActorUnboundAsync(slot).ConfigureAwait(false);
+                    }
+                    await context.SendActorBoundAsync(bound).ConfigureAwait(false);
+                });
                 attempt?.Publish(bound);
             }
         );

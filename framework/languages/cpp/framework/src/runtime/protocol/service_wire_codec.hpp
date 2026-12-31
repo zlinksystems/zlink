@@ -188,6 +188,17 @@ struct bound_session_close_t
 };
 std::vector<std::uint8_t> encode_bound_session_close (const bound_session_close_t &record);
 
+struct bound_session_unbound_t
+{
+    std::string actor_id;
+    std::uint64_t object_generation = 0;
+    retired_bound_session_route_fence_t session;
+
+    friend bool operator== (const bound_session_unbound_t &,
+                            const bound_session_unbound_t &) = default;
+};
+std::vector<std::uint8_t> encode_bound_session_unbound (const bound_session_unbound_t &record);
+
 struct bound_session_replaced_t
 {
     actor_route_fence_t actor_authority;

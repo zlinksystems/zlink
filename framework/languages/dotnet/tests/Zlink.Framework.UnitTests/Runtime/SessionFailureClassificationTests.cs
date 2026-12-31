@@ -155,7 +155,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 sessionOwner.RoutingId,
                 record,
                 pushFrame,
-                CancellationToken.None
+                CancellationToken.None,
+                default
             );
             await PollAsync(() => drops() == 1);
             Assert.Equal(1, stream.Attempts);
@@ -182,7 +183,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 sessionOwner.RoutingId,
                 record,
                 pushFrame,
-                CancellationToken.None
+                CancellationToken.None,
+                default
             );
             await PollAsync(() => drops() == 2);
             Assert.Equal(2, stream.Attempts);

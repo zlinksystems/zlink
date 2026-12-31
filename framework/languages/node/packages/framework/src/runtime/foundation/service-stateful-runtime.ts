@@ -110,6 +110,7 @@ import {
   encodeBoundSessionReplyHeader,
   encodeBoundSessionReplacedHeader,
   encodeBoundSessionSendHeader,
+  encodeBoundSessionUnboundHeader,
   encodeInstanceSpotActivationHeader,
   encodeInstanceSpotFollow,
   freezeReadyInstanceSpot,
@@ -468,6 +469,7 @@ export interface ServiceSessionDelivery {
     channel?: number
   ) => Promise<boolean>;
   readonly close?: () => Promise<void>;
+  readonly unbind?: () => Promise<void>;
   /** Enqueues the replacement lifecycle callback on the owning STREAM session. */
   readonly onBindingReplaced?: (
     actorId: string,
@@ -489,6 +491,7 @@ interface ActiveBoundSessionSubmissionReservation {
 export interface SessionBindingActivation {
   readonly ready: Promise<boolean>;
   readonly signal: AbortSignal;
+  readonly onUnbound?: () => Promise<void>;
 }
 
 interface PendingSessionDelivery {
@@ -2242,7 +2245,11 @@ export class ServiceStatefulRuntime {
     const pending = this.operations.register(timeoutMs);
     queueMicrotask(() => {
       try {
+        const binding = this.registry.binding(actor);
         this.registry.destroyActor(actor);
+        if (binding !== undefined) {
+          this.sendBoundSessionUnbound(actor, binding);
+        }
         pending.reply({
           terminalResult: RequestResult.Ok,
           failureCode: ServiceWireFrameworkErrorCode.none
@@ -2252,6 +2259,30 @@ export class ServiceStatefulRuntime {
       }
     });
     return pending;
+  }
+
+  private sendBoundSessionUnbound(actor: ServiceActorRef, binding: ServiceSessionBinding): void {
+    if (
+      binding.sessionOwnerNodeGeneration === undefined ||
+      binding.sessionOwnerId === undefined ||
+      binding.sessionOwnerLeaseGeneration === undefined
+    ) {
+      return;
+    }
+    const header = encodeBoundSessionUnboundHeader(actor, {
+      sessionOwnerNodeRid: binding.sessionOwnerNodeRid,
+      sessionOwnerNodeGeneration: binding.sessionOwnerNodeGeneration,
+      sessionOwnerId: binding.sessionOwnerId,
+      sessionOwnerLeaseGeneration: binding.sessionOwnerLeaseGeneration,
+      sessionRid: binding.sessionRid,
+      retiredBindingGeneration: binding.bindingGeneration
+    });
+    void this.sessionOrder
+      .submit(binding, () =>
+        this.submitOneWay(binding.sessionOwnerNodeRid, [header], binding.sessionOwnerNodeGeneration)
+      )
+      .catch(() => {});
+    this.sessionOrder.seal(binding);
   }
 
   async sendActorDestroy(route: ServiceActorRouteFence): Promise<void> {
@@ -2470,6 +2501,7 @@ export class ServiceStatefulRuntime {
       binding: localBinding,
       deliver,
       ...(close === undefined ? {} : { close }),
+      ...(activation?.onUnbound === undefined ? {} : { unbind: activation.onUnbound }),
       ...(onBindingReplaced === undefined ? {} : { onBindingReplaced })
     };
     if (actor.nodeRid === this.nodeRid) {
@@ -3286,6 +3318,8 @@ export class ServiceStatefulRuntime {
         return await this.replySessionBind(ingress, record);
       case 'boundSessionClose':
         return await this.handleBoundSessionClose(ingress, record);
+      case 'boundSessionUnbound':
+        return await this.handleBoundSessionUnbound(ingress, record);
       case replacementAuthorityCommand:
         return this.handleBoundSessionReplaced(ingress, record);
       case 'boundSessionReply': {
@@ -4981,6 +5015,64 @@ export class ServiceStatefulRuntime {
     if (!valid(target)) {
       reject(unavailable());
     } else if (attempt !== undefined) {
+      this.deferSessionDelivery(attempt, (delivery) => {
+        void submit(delivery).catch((error) =>
+          this.reportSessionSubmissionError(ingress, record.actor.actorId, error)
+        );
+      });
+    } else if (target !== undefined && target.pendingTerminalSubmissions.count > 0) {
+      void submit(target).catch((error) =>
+        this.reportSessionSubmissionError(ingress, record.actor.actorId, error)
+      );
+    } else {
+      await submit(target);
+    }
+    return 'infrastructure';
+  }
+
+  private async handleBoundSessionUnbound(
+    ingress: RawServiceIngressRecord,
+    record: Extract<ServiceStatefulWireRecord, { readonly kind: 'boundSessionUnbound' }>
+  ): Promise<RawServicePumpResult> {
+    if (ingress.requestSequence !== undefined) return 'protocolError';
+    const generation = record.session.retiredBindingGeneration;
+    const deliveryKey = actorKey(record.actor);
+    const current = this.sessionDeliveries.get(deliveryKey);
+    const attempt = this.pendingSessionDelivery(record.actor, generation, current);
+    const target = attempt?.delivery ?? current;
+    const valid = (delivery: ServiceSessionDelivery | undefined) => {
+      const owner = this.localSessionOwner();
+      return (
+        owner !== undefined &&
+        sessionOwnerFenceMatches(owner, record.session) &&
+        delivery !== undefined &&
+        delivery.binding.actor.generation === record.actor.generation &&
+        exactRetiredDelivery(delivery.binding, record.session)
+      );
+    };
+    const submit = async (delivery?: ServiceSessionDelivery) => {
+      if (delivery === undefined || !valid(delivery)) return;
+      try {
+        await this.enqueueBoundSessionSubmission(
+          delivery,
+          async () => {
+            if (!valid(delivery)) return;
+            if (this.sessionDeliveries.get(deliveryKey) === delivery) {
+              this.sessionDeliveries.delete(deliveryKey);
+            }
+            this.retiredSessionDeliveries.delete(sessionDeliveryKey(delivery.binding));
+            await delivery.unbind?.();
+          },
+          async () => {}
+        );
+      } catch {
+        // Stale or disconnected session delivery drops command 57 silently.
+      }
+    };
+    if (!valid(target)) {
+      return 'infrastructure';
+    }
+    if (attempt !== undefined) {
       this.deferSessionDelivery(attempt, (delivery) => {
         void submit(delivery).catch((error) =>
           this.reportSessionSubmissionError(ingress, record.actor.actorId, error)
@@ -8488,7 +8580,8 @@ function acceptsStatefulIngress(command: number): boolean {
       command !== M6bServiceWireCommand.instanceSpotFollow &&
       command !== M6bServiceWireCommand.boundSessionReplaced &&
       command !== M6bServiceWireCommand.boundSessionReply &&
-      command !== M6bServiceWireCommand.boundSessionClose)
+      command !== M6bServiceWireCommand.boundSessionClose &&
+      command !== M6bServiceWireCommand.boundSessionUnbound)
   ) {
     return false;
   }

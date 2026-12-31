@@ -492,7 +492,8 @@ export class ZLinkManagedStream implements ZLinkStream {
       retiredSession: ServiceRetiredBoundSessionRouteFence
     ) => void,
     authorityFence?: ZLinkActorSessionAuthorityFence,
-    ready: Promise<boolean> = Promise.resolve(true)
+    ready: Promise<boolean> = Promise.resolve(true),
+    onBindingUnbound?: () => Promise<void>
   ): Promise<void> {
     const operationName = `Actor '${actor.actorId}' native session bind`;
     // A positive timeout covers the bind, including logical request admission.
@@ -531,7 +532,21 @@ export class ZLinkManagedStream implements ZLinkStream {
                   this.transportClosed.signal,
                   ...(signal === undefined ? [] : [signal]),
                   ...(this.shutdownSignal === undefined ? [] : [this.shutdownSignal])
-                ])
+                ]),
+                ...(onBindingUnbound === undefined
+                  ? {}
+                  : {
+                      onUnbound: async () => {
+                        const current = this.nativeActorBindings.get(actor.actorId);
+                        if (
+                          current !== undefined &&
+                          current.actor.generation === nativeActor.generation
+                        ) {
+                          this.nativeActorBindings.delete(actor.actorId);
+                        }
+                        await onBindingUnbound();
+                      }
+                    })
               }
             ),
           signal
