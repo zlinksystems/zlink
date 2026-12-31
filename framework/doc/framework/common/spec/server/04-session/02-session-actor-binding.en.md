@@ -1439,10 +1439,10 @@ here.
   bind is required.
 - When the connection drops before an accepted callback that submits two relays
   has finished, the Actor processes both relays and then receives one disconnect
-  notification. If the callback doesn't finish, the Actor receives the
+  notification. If the callback doesn't finish, the Session owner submits the
   notification at the lifecycle deadline.
-- A session whose callback hasn't finished doesn't delay another session's
-  disconnect notification.
+- A session whose callback hasn't finished doesn't delay the submission of
+  another session's disconnect notification.
 - Even when the Session owner and the Actor owner use different languages, the
   disconnect notification carries the same binding identity in §7's body form, and
   the Actor owner runs the callback for the same binding and drops the notification

@@ -1161,7 +1161,8 @@ lane 정책 타입, 검증 지점 하나)은 [§10](#10-실행과-수명)·[§11
   관찰한다. push 뒤 close도 같다.
 - Client가 재접속하면 이전 binding이 복원되지 않고 새 bind가 필요하다.
 - 수락한 callback이 relay를 두 번 제출하고 끝나기 전에 연결이 끊겨도 Actor는 두 relay를 모두 처리한 뒤
-  disconnect 통지를 한 번 받는다. Callback이 끝나지 않으면 lifecycle deadline에 통지를 받는다.
+  disconnect 통지를 한 번 받는다. Callback이 끝나지 않으면 Session owner는 lifecycle deadline에 통지를
+  제출한다.
 - 한 Session의 callback이 끝나지 않아도 다른 Session의 disconnect 통지는 기다리지 않고 제출된다.
 - Session owner와 Actor owner가 다른 언어여도 disconnect 통지는 §7의 본문 형식으로 같은 binding
   identity를 전하며, Actor owner는 같은 binding이면 callback을 실행하고 다른 current binding이 있으면
