@@ -208,12 +208,21 @@ for (const phase of ['initialization', 'handler', 'paused']) {
   let handled = 0;
   let initialized = 0;
   let reservations = 0;
-  let observer;
-  const write = store.write.bind(store);
-  store.write = (request, ...rest) => {
-    if (request.conditions.some((c) => c.kind === 'missing' && c.key.value.endsWith('\0room-id'))) reservations++;
-    return write(request, ...rest);
-  };
+  let targetObserver;
+  if (phase === 'paused') {
+    const { ZLinkLocationStoreRepository } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
+    const repository = ZLinkLocationStoreRepository.prototype;
+    const observe = repository.setStoreObserver;
+    t.mock.method(repository, 'setStoreObserver', function (sink) {
+      targetObserver ??= sink;
+      return observe.call(this, sink);
+    });
+    const reserve = repository.reserve;
+    t.mock.method(repository, 'reserve', function (request, ...rest) {
+      if (request.key.globalId === 'room-id') reservations++;
+      return reserve.call(this, request, ...rest);
+    });
+  }
   function refuse() {
     handled++;
     throw new framework.ZLinkFrameworkException(framework.ZLinkFrameworkErrorKind.Unavailable, 'room closed');
@@ -250,9 +259,7 @@ for (const phase of ['initialization', 'handler', 'paused']) {
   }
 
   try {
-    if (phase === 'paused') store.setStoreObserver = (value) => { observer = value; };
     const target = await start('target', true);
-    const targetObserver = observer;
     const source = await start('source', false);
     const query = source.get(n.ZLINK_LOCATION_RUNTIME_QUERY);
     const targetRid = 'target-' + mesh;
