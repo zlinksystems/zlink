@@ -222,6 +222,7 @@ task_t<void> request_instance_activation_t::run (
                 request.excluded_runs.emplace (request.selected_run->first.to_hex (),
                                                request.selected_run->second);
             } else if (request.selected_run) {
+                request.moving_version = address ? address->store_version : std::string{};
                 request.moving_run.emplace (request.selected_run->first.to_hex (),
                                             request.selected_run->second);
             }
@@ -459,15 +460,26 @@ void configure_app_instance_spot (
                 co_return detail::propagate_failure<zlink::message_t> (
                   selected, "Instance Spot target selection failed");
             }
-            const auto &destination = selected.value ().target;
-            if (request.moving_run && request.moving_run->first == destination.rid.to_hex ()
-                && request.moving_run->second == destination.lifecycle_generation
-                && (!cached_route || cached_route->authority_owner_generation == 0)) {
+            if (request.moving_run
+                && request.moving_run->first == selected.value ().target.rid.to_hex ()
+                && request.moving_run->second == selected.value ().target.lifecycle_generation
+                && request.moving_version == (cached_route ? cached_route->store_version : "")) {
                 co_await detail::delay (delays, std::min (runtime::creation_authority_poll_interval,
                                                           request.remaining ()));
                 (void) request.remaining ();
+                resolver.invalidate_spot_address (spot_id);
+                cached_route =
+                  co_await resolver.resolve_spot_address ({}, std::string (spot_id), true);
+                co_await await_instance_creation_authority (resolver, delays, spot_id, cached_route,
+                                                            request.deadline);
+                selected =
+                  co_await select_instance_target (spot_id, intent, cached_route, &request);
+                if (!selected)
+                    co_return detail::propagate_failure<zlink::message_t> (
+                      selected, "Instance Spot target selection after authority refresh failed");
             }
             request.moving_run.reset ();
+            const auto &destination = selected.value ().target;
             request.selected_run.emplace (destination.rid, destination.lifecycle_generation);
             auto header = make_activation (selected.value (), spot_id, true, !metadata.empty (),
                                            request.activation_deadline, intent, cached_route,

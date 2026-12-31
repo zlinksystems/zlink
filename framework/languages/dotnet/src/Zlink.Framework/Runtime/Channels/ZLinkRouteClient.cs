@@ -727,7 +727,8 @@ internal sealed class ZLinkRouteSpotRequestCall<TRequest>(
     ZLinkFrameworkRuntime runtime,
     ZLinkResolvedSpotHandle target,
     TRequest request,
-    string? instanceSpotType = null
+    string? instanceSpotType = null,
+    string? correlationId = null
 ) : IZLinkRequestCall
 {
     private ZLinkCallMetadata? _metadata;
@@ -820,7 +821,8 @@ internal sealed class ZLinkRouteSpotRequestCall<TRequest>(
                     ZLinkMessageKind.Request,
                     snapshot.RouterChannelId,
                     packetName,
-                    timeout
+                    timeout,
+                    correlationId: correlationId
                 );
                 var parts = ZLinkClientCallCodec.EncodeOutboundParts(
                     runtime.Flow,

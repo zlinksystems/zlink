@@ -3039,7 +3039,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 operation,
                                 replyDecoder,
                                 requestAdmission,
-                                Set.of())
+                                Set.of(),
+                                null)
                         .whenComplete((ignored, failure) -> parts.forEach(Message::close))
                         .thenApply(reply -> reply == null ? null : replyDecoder.apply(reply));
             }
@@ -3057,7 +3058,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     ZLinkServiceOperationRegistry.Operation<?> operation,
                     java.util.function.Function<List<Message>, ?> replyDecoder,
                     CompletableFuture<Void> requestAdmission,
-                    Set<ZLinkPlacementTarget> excluded) {
+                    Set<ZLinkPlacementTarget> excluded,
+                    Throwable lastRefusal) {
                 var resolved =
                         resolveInstanceSpotRoute(
                                         spotId,
@@ -3136,10 +3138,19 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                         .infrastructureExecutor())))
                         .exceptionallyComposeAsync(
                                 failure -> {
+                                    if (resolved.isCompletedExceptionally()
+                                            && lastRefusal != null
+                                            && unwrapCompletion(failure)
+                                                    instanceof ZLinkFrameworkException lookup
+                                            && (lookup.kind() == ZLinkFrameworkErrorKind.NOT_FOUND
+                                                    || lookup.kind()
+                                                            == ZLinkFrameworkErrorKind.UNAVAILABLE))
+                                        return CompletableFuture.failedFuture(lastRefusal);
                                     if (!resolved.isDone() || resolved.isCompletedExceptionally())
                                         return CompletableFuture.failedFuture(failure);
                                     var activation = resolved.getNow(null);
                                     var next = excluded;
+                                    Throwable refusal = lastRefusal;
                                     if (activation.route()
                                                     instanceof
                                                     systems.zlink.framework.runtime.internal.service
@@ -3155,12 +3166,14 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                         cold.targetNodeRid(),
                                                         cold.targetNodeGeneration()));
                                         next = Set.copyOf(refused);
+                                        refusal = unwrapCompletion(failure);
                                     } else if (!isInstanceSpotAuthorityRefusal(failure))
                                         return CompletableFuture.failedFuture(failure);
                                     if (operationOwner.remainingTimeout(operation.id()).isZero())
                                         return operation.thenApply(ignored -> null);
                                     operationOwner.releaseRelocationReplyAfterRefusal(operation);
                                     var omitted = next;
+                                    var previous = refusal;
                                     CompletionStage<Void> refresh =
                                             placementRefusal(failure)
                                                             == ZLinkPlacementTarget.Refusal
@@ -3184,7 +3197,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                             operation,
                                                             replyDecoder,
                                                             requestAdmission,
-                                                            omitted));
+                                                            omitted,
+                                                            previous));
                                 },
                                 ZLinkExecutionSubmission.infrastructureExecutor());
             }

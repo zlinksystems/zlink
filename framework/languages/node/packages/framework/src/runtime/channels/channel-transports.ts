@@ -1007,7 +1007,8 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
             requestName,
             request,
             options.timeoutMs,
-            options.metadata
+            options.metadata,
+            options.correlationId
           );
           this.completionTable(meshName).submit(
             (completion) =>

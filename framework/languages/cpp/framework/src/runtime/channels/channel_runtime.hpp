@@ -129,6 +129,7 @@ struct instance_spot_request_context_t
     std::set<std::pair<std::string, std::uint64_t>> excluded_runs;
     std::exception_ptr last_refusal;
     std::optional<std::pair<std::string, std::uint64_t>> moving_run;
+    std::string moving_version;
 };
 
 class channel_runtime_state_t

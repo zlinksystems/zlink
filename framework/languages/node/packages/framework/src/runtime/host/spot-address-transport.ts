@@ -29,6 +29,7 @@ import {
   ZLinkChannelMessageKind,
   decodeChannelReply,
   encodeChannelEnvelopePartsAtDeadline,
+  newChannelCorrelationId,
   type ZLinkChannelEnvelopeCodecRegistry
 } from '../channels/channel-envelope';
 import { flowIfEnabled } from '../diagnostics';
@@ -369,14 +370,12 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
             }
             // §9 keeps admission-before-stale-route handling in this logical request.
             if (call.instanceSpot && isPreAdmissionStaleRoute(error)) {
-              if (existing === undefined) {
-                await waitRequestReply(
+              await waitRequestReply(
                   waitForAuthorityChange(deadline.signal),
                   'Instance Spot authority observation',
                   deadline.operation,
                   () => deadline.close()
                 );
-              }
               continue;
             }
             if (existing !== undefined && requestOperation.payloadEncodeFailed !== true) {
@@ -433,6 +432,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
           signal: deadline.signal,
           metadata: call.metadata,
           onAdmitted: call.onAdmitted,
+          correlationId: deadline.correlationId,
           requestOperation: deadline.operation
         },
         {
@@ -532,7 +532,8 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
       ZLinkChannelMessageKind.Request,
       selected.target,
       request,
-      deadline.deadlineUnixMs
+      deadline.deadlineUnixMs,
+      deadline.correlationId
     );
     deadline.requireRemaining();
     const table = this.options.completions(selected.meshName);
@@ -830,7 +831,8 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     kind: ZLinkChannelMessageKind,
     target: ServiceInstanceColdActivationTarget,
     payload: unknown,
-    deadlineUnixMs?: number
+    deadlineUnixMs?: number,
+    correlationId?: string
   ): readonly MessageLike[] {
     try {
       return encodeChannelEnvelopePartsAtDeadline(
@@ -841,7 +843,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
         deadlineUnixMs,
         undefined,
         this.options.codecs,
-        undefined,
+        correlationId,
         true,
         new Map()
       );
@@ -998,6 +1000,7 @@ function addressedInstanceErrorReason(error: unknown): ZLinkDispatchErrorReason 
 interface ZLinkSpotAddressDeadline {
   readonly operation: PendingOperation<unknown>;
   readonly deadlineUnixMs: number;
+  readonly correlationId: string;
   readonly deadlineMs: number;
   readonly signal: AbortSignal;
   requireRemaining(): number;
@@ -1018,6 +1021,7 @@ function createSpotAddressDeadline(
   return {
     operation,
     deadlineMs,
+    correlationId: newChannelCorrelationId(),
     get deadlineUnixMs() {
       return Math.round(startedAtUnixMs + (deadlineMs - startedAtMs));
     },

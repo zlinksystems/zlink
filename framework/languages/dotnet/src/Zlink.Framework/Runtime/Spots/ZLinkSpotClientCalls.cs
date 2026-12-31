@@ -203,6 +203,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
 ) : ZLinkInstancePlacement, IZLinkRequestCall, IZLinkSpotRequestCall
 {
     private ZLinkCallMetadata? _metadata;
+    private string? _correlationId;
     private readonly ZLinkApplicationExecutionScope? _executionScope =
         ZLinkApplicationExecutionContext.Current;
     private readonly ZLinkSerialTurn? _turn = ZLinkSerialTurn.Current;
@@ -326,6 +327,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
             await runtime.AdmitOperationAsync(boundExecution: true).ConfigureAwait(false)
         ).Enter();
         _submission.Claim();
+        _correlationId = Systems.Zlink.Stream.Connector.Runtime.ZlinkStreamCorrelation.Next();
         if (_meshSelected && !_instanceIntent)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.InvalidOperation,
@@ -363,7 +365,8 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                     ZLinkMessageKind.Request,
                     target.MeshName,
                     ZLinkMessageNameResolver.ResolveFromMessage(request),
-                    activationTimeout
+                    activationTimeout,
+                    correlationId: _correlationId
                 );
                 var metadata = ZLinkCallMetadata.Encode(_metadata);
                 var parts = ZLinkClientCallCodec.EncodeOutboundParts(
@@ -457,7 +460,8 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
             runtime,
             handle,
             request,
-            _instanceIntent ? target.InstanceSpotType : null
+            _instanceIntent ? target.InstanceSpotType : null,
+            _correlationId
         );
         call.Timeout(timeout);
         call.Metadata(ZLinkCallMetadata.Snapshot(_metadata));
