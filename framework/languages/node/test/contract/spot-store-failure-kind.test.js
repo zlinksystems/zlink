@@ -149,3 +149,73 @@ test('repository surfaces unreadable authority as DataLost with its decode cause
   );
   assert.deepEqual((await provider.read(key)).value.version, inserted.putVersions[0].version);
 });
+
+test('first request skips each refusing run until placement is exhausted', async () => {
+  await checkPlacementAfterRefusal(false);
+});
+
+test('the authority read failure after a refusal reaches the caller', async () => {
+  await checkPlacementAfterRefusal(true);
+});
+
+async function checkPlacementAfterRefusal(failRead) {
+  const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+  const {
+    ServiceWireFrameworkErrorCode
+  } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+  const runs = [
+    ['a', 1n],
+    ['b', 1n],
+    ['a', 2n]
+  ];
+  const {
+    decodeChannelHeader
+  } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+  const readFailure = new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, 'authority refresh failed');
+  const attempts = [];
+  const correlations = [];
+  const node = {
+    selectObjectPlacement(type, excluded) {
+      assert.equal(type, 'room');
+      const candidate = runs.find(([rid, generation]) => !excluded?.(rid, generation));
+      if (!candidate) return { kind: 'unavailable' };
+      const [targetNodeRid, targetNodeGeneration] = candidate;
+      return { kind: 'selected', target: { targetNodeRid, targetNodeGeneration } };
+    },
+    requestToMissingInstanceSpot(target, parts) {
+      const header = Buffer.isBuffer(parts[0]) ? { data: () => parts[0] } : parts[0];
+      correlations.push(decodeChannelHeader([header]).correlationId);
+      attempts.push([target.targetNodeRid, target.targetNodeGeneration]);
+      return {
+        parts: [],
+        terminalResult: RequestResult.InternalError,
+        failureCode: ServiceWireFrameworkErrorCode.routeNotConnected
+      };
+    }
+  };
+  const transport = new ZLinkHostSpotAddressTransport({
+    resolver: () => ({
+      resolve: async () => {
+        if (failRead && attempts.length > 0) throw readFailure;
+        return undefined;
+      }
+    }),
+    routed: {},
+    meshNames: () => ['mesh'],
+    meshNode: () => node,
+    completions: () => ({ submit: async (send) => send() }),
+    defaultRequestTimeoutMs: 5000
+  });
+  const outbound = new DefaultZLinkSpotOutbound({
+    serial: new ZLinkSpotSerialTurnExecutor(),
+    addressTransport: transport
+  });
+  class Packet {}
+  await assert.rejects(
+    outbound.requestToSpot('new-room', new Packet()).instanceSpot('room').inMesh('mesh').submit(),
+    failRead ? (error) => error === readFailure : { kind: ZLinkFrameworkErrorKind.Unavailable }
+  );
+  assert.deepEqual(attempts, failRead ? runs.slice(0, 1) : runs);
+  assert.ok(correlations[0]);
+  assert.equal(new Set(correlations).size, 1);
+}

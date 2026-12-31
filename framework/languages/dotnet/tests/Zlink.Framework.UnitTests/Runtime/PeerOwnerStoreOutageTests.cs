@@ -5107,41 +5107,6 @@ public sealed class PeerOwnerStoreOutageTests
         await server.RequestInstanceAsync(spotId, "init").WaitAsync(TimeSpan.FromSeconds(5));
         var beforeCalls = server.State.HandlerCalls;
 
-        // Register a distinct remote source node and owner lease so AcceptSourceAsync reads the
-        // Store descriptor scan before returning a valid RequestSourceFence.
-        var repository = server.Runtime.Services.GetRequiredService<IZLinkLocationRepository>();
-        var remoteOwner = Assert
-            .IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
-                await repository.ClaimOwnerLeaseAsync("remote-source-owner", LeaseTtl)
-            )
-            .Token;
-        var remoteRid = RoutingId.From("remote-source-node");
-        const ulong remoteGen = 7;
-        Assert.Equal(
-            ZLinkLocationWriteStatus.Stored,
-            (
-                await repository.UpdateMeshNodeAsync(
-                    new ZLinkMeshNodeDescriptor(
-                        SpotCloseHost.MeshName,
-                        remoteRid,
-                        remoteGen,
-                        1,
-                        "tcp://127.0.0.1:7450",
-                        new Dictionary<string, int>(),
-                        "plain",
-                        remoteOwner.OwnerId,
-                        remoteOwner.LeaseGeneration,
-                        time.GetUtcNow()
-                    )
-                    {
-                        ObjectRole = ZLinkMeshNodeObjectRole.Client,
-                        State = ZLinkFrameworkRuntimeState.Serving,
-                    },
-                    ZLinkLocationWriteIntent.NewClaim
-                )
-            ).Status
-        );
-
         var nodeRuntime = server.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
         var nodeGen = nodeRuntime.Node.MeshStatus().LifecycleGeneration;
         var activation = Assert.IsType<ZLinkInstanceSpotActivation>(
@@ -5158,59 +5123,117 @@ public sealed class PeerOwnerStoreOutageTests
         var scanStarted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        var leaseReadStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var releaseScan = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var releaseLease = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        nodeRuntime.Catalog.ReadyFallbackWaitingForSource = () =>
-            readyFallbackWaiting.TrySetResult();
-        // When the descriptor is already observed, source verification reads only the owner
-        // lease (no descriptor scan), so gate that read too: the source check must stay
-        // pending until the seal is held on either path.
-        outage.OnRead = key =>
-            key.Value.Contains("remote-source-owner", StringComparison.Ordinal)
-                ? releaseLease.Task
-                : null;
-        outage.FailRead = key =>
-        {
-            if (key.Value.Contains(spotId, StringComparison.Ordinal))
-            {
-                authorityReadFailed.TrySetResult();
-                return true;
-            }
-            return false;
-        };
-        outage.OnScan = async (request, ct) =>
-        {
-            // Discovery can scan first. Keep the source check pending until the seal is held.
-            if (request.Prefix.Contains("mesh-node", StringComparison.Ordinal))
-            {
-                scanStarted.TrySetResult();
-                await releaseScan.Task.WaitAsync(ct).ConfigureAwait(false);
-                return await backing.ScanAsync(request, ct).ConfigureAwait(false);
-            }
-            return null;
-        };
 
-        var payload = ZLinkClientCallCodec
-            .EncodeEnvelopeParts(
-                ZLinkClientCallCodec.CreateEnvelope(
-                    time,
-                    ZLinkMessageKind.Request,
-                    SpotCloseHost.MeshName,
-                    nameof(SpotCloseProbeRequest)
-                ),
-                new SpotCloseProbeRequest("mid-wait-seal"),
-                null
+        // Register a distinct remote source node and owner lease, gating both descriptor scans and
+        // remote owner-lease reads BEFORE publishing the descriptor so background discovery cannot
+        // verify and cache the peer owner ahead of the source wait.
+        var repository = server.Runtime.Services.GetRequiredService<IZLinkLocationRepository>();
+        var remoteOwner = Assert
+            .IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
+                await repository.ClaimOwnerLeaseAsync("remote-source-owner", LeaseTtl)
             )
-            .Select(static part => (ReadOnlyMemory<byte>)part.ToArray())
-            .ToArray();
+            .Token;
+        var remoteRid = RoutingId.From("remote-source-node");
+        const ulong remoteGen = 7;
 
+        var inTestSetup = new AsyncLocal<bool>();
         ZLinkSpotRelocationSeal? seal = null;
         try
         {
+            outage.OnRead = key =>
+            {
+                if (
+                    !inTestSetup.Value
+                    && key.Value.Contains("remote-source-owner", StringComparison.Ordinal)
+                )
+                {
+                    leaseReadStarted.TrySetResult();
+                    return releaseLease.Task;
+                }
+                return null;
+            };
+            outage.OnScan = async (request, ct) =>
+            {
+                if (
+                    !inTestSetup.Value
+                    && request.Prefix.Contains("mesh-node", StringComparison.Ordinal)
+                )
+                {
+                    scanStarted.TrySetResult();
+                    await releaseScan.Task.WaitAsync(ct).ConfigureAwait(false);
+                    return await backing.ScanAsync(request, ct).ConfigureAwait(false);
+                }
+                return null;
+            };
+
+            inTestSetup.Value = true;
+            try
+            {
+                Assert.Equal(
+                    ZLinkLocationWriteStatus.Stored,
+                    (
+                        await repository.UpdateMeshNodeAsync(
+                            new ZLinkMeshNodeDescriptor(
+                                SpotCloseHost.MeshName,
+                                remoteRid,
+                                remoteGen,
+                                1,
+                                "tcp://127.0.0.1:7450",
+                                new Dictionary<string, int>(),
+                                "plain",
+                                remoteOwner.OwnerId,
+                                remoteOwner.LeaseGeneration,
+                                time.GetUtcNow()
+                            )
+                            {
+                                ObjectRole = ZLinkMeshNodeObjectRole.Client,
+                                State = ZLinkFrameworkRuntimeState.Serving,
+                            },
+                            ZLinkLocationWriteIntent.NewClaim
+                        )
+                    ).Status
+                );
+            }
+            finally
+            {
+                inTestSetup.Value = false;
+            }
+
+            nodeRuntime.Catalog.ReadyFallbackWaitingForSource = () =>
+                readyFallbackWaiting.TrySetResult();
+            outage.FailRead = key =>
+            {
+                if (key.Value.Contains(spotId, StringComparison.Ordinal))
+                {
+                    authorityReadFailed.TrySetResult();
+                    return true;
+                }
+                return false;
+            };
+
+            var payload = ZLinkClientCallCodec
+                .EncodeEnvelopeParts(
+                    ZLinkClientCallCodec.CreateEnvelope(
+                        time,
+                        ZLinkMessageKind.Request,
+                        SpotCloseHost.MeshName,
+                        nameof(SpotCloseProbeRequest)
+                    ),
+                    new SpotCloseProbeRequest("mid-wait-seal"),
+                    null
+                )
+                .Select(static part => (ReadOnlyMemory<byte>)part.ToArray())
+                .ToArray();
+
             var invokeTask = nodeRuntime.ActivateInstanceSpotLocalAsync(
                 new InstanceSpotActivationTarget(
                     SpotCloseHost.MeshName,
@@ -5232,7 +5255,8 @@ public sealed class PeerOwnerStoreOutageTests
             );
 
             await authorityReadFailed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await scanStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await await Task.WhenAny(scanStarted.Task, leaseReadStarted.Task)
+                .WaitAsync(TimeSpan.FromSeconds(5));
             await readyFallbackWaiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             seal = await activation
@@ -5255,7 +5279,9 @@ public sealed class PeerOwnerStoreOutageTests
         finally
         {
             nodeRuntime.Catalog.ReadyFallbackWaitingForSource = null;
+            outage.FailRead = null;
             outage.OnRead = null;
+            outage.OnScan = null;
             releaseScan.TrySetResult();
             releaseLease.TrySetResult();
             if (seal is not null)

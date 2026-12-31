@@ -514,7 +514,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         }
 
         var terminal = new TaskCompletionSource<IReadOnlyList<Message>>();
-        var correlationId = _node.AllocateOperationId();
+        var correlationId = target.SourceOperation ?? _node.AllocateOperationId();
         var submit = _completions.RegisterBeforeSubmit(
             correlationId,
             (record, reply) =>

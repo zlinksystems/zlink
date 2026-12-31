@@ -45,6 +45,8 @@ interface FrameworkIntegrationModule {
   resolveHandlerMessageType(handlerType: Type): ZLinkHandlerMessageType | undefined;
   ZLinkSpotActorSend(packetName?: string): MethodDecorator;
   ZLinkSpotActorRequest(packetName?: string): MethodDecorator;
+  handlerInstanceCleanup(instance: unknown): (() => unknown) | undefined;
+  isPromiseLike(value: unknown): value is PromiseLike<unknown>;
   disposeIntegrationHandler(instance: unknown): Promise<void>;
   disposeIntegrationHandlers(instances: readonly unknown[]): Promise<void>;
   registerIntegrationHandlerInstanceScopeFactory(

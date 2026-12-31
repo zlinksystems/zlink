@@ -412,7 +412,9 @@ export interface ZLinkChannelRequestHandlerRegistration {
 export interface ZLinkChannelSendHandlerRegistration {
   readonly packetName: string;
   readonly messageType?: ZLinkHandlerMessageType;
-  readonly handler: { handle(payload: unknown, context: ZLinkMessageContext): Promise<void> };
+  readonly handler: {
+    handle(payload: unknown, context: ZLinkMessageContext): void | Promise<void>;
+  };
 }
 
 export interface ZLinkEntrySpotTimerHandlerRegistration {

@@ -462,8 +462,20 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                      terminal_flow = std::move (terminal_flow),
                                      done] (const result_t<zlink::message_t> &reply) mutable {
                               // Ended before the handler started.
+                              const bool entered = !*job;
                               job->release_without_handler ();
                               if (!reply) {
+                                  if (entered && is_request) {
+                                      // Application errors end this request even when their
+                                      // cause originated in another Spot's routing layer.
+                                      done ({protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                             protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+                                             messaging::instance_spot_error_reply (decoded_header,
+                                                                                   reply.error ()),
+                                             std::move (*terminal), reply.exception (),
+                                             std::move (terminal_flow)});
+                                      return;
+                                  }
                                   const auto failure =
                                     messaging::request_failure_mapper_t{}.target_failure_reply (
                                       reply.exception ());

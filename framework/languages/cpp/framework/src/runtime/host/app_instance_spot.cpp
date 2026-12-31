@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/locations/placement_refusal.hpp"
 #include "runtime/host/app_internal.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
@@ -195,6 +196,7 @@ task_t<void> request_instance_activation_t::run (
 
     for (;;) {
         (void) request.remaining ();
+        request.selected_run.reset ();
         try {
             auto pending =
               activate (target, intent, address, packet_name, encode_payload, request, metadata);
@@ -208,15 +210,23 @@ task_t<void> request_instance_activation_t::run (
             co_return;
         }
         catch (const framework_exception_t &error) {
-            // Source submission must still own the public request. The target's
-            // §9 refusal codes identify requests that never entered its queue.
-            const auto code =
-              static_cast<runtime::protocol::pb::FrameworkErrorCode> (detail::failure_code (error));
-            if (!admission.await_ready () || !detail::task_result_access_t::read (admission)
-                || (code != runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING
-                    && code != runtime::protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE
-                    && code != runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE))
+            if (!admission.await_ready () || !detail::task_result_access_t::read (admission))
                 throw;
+            const auto decision = runtime::placement_refusal (detail::failure_code (error));
+            if (decision == runtime::placement_refusal_t::terminal)
+                throw;
+            if (decision == runtime::placement_refusal_t::exclude_run) {
+                if (!intent.instance || !request.selected_run
+                    || (address && address->authority_owner_generation != 0))
+                    throw;
+                request.last_refusal = std::current_exception ();
+                request.excluded_runs.emplace (request.selected_run->first.to_hex (),
+                                               request.selected_run->second);
+            } else if (request.selected_run) {
+                request.moving_version = address ? address->store_version : std::string{};
+                request.moving_run.emplace (request.selected_run->first.to_hex (),
+                                            request.selected_run->second);
+            }
         }
         resolver->invalidate_spot_address (target);
         (void) request.remaining ();
@@ -240,10 +250,13 @@ void configure_app_instance_spot (
         mesh_node_descriptor_t target;
         std::string stable_type;
     };
-    auto select_instance_target = [weak_mesh_nodes, &mesh_node_service, &location_resolvers] (
-                                    spot_id_t spot_id, detail::spot_activation_intent_t intent,
-                                    std::optional<runtime::spot_address_t> cached_route = {})
-      -> task_t<result_t<selected_instance_target_t>> {
+    auto select_instance_target =
+      [weak_mesh_nodes, &mesh_node_service,
+       &location_resolvers] (spot_id_t spot_id, detail::spot_activation_intent_t intent,
+                             std::optional<runtime::spot_address_t> cached_route = {},
+                             const instance_spot_request_context_t *request = nullptr,
+                             const runtime::protocol::instance_spot_activation_header_t *receiving =
+                               nullptr) -> task_t<result_t<selected_instance_target_t>> {
         const bool ready = cached_route && cached_route->authority_owner_generation != 0;
         // A Ready route without an owner fence is the stored record of an owner that ended.
         const bool has_ended_record =
@@ -299,6 +312,8 @@ void configure_app_instance_spot (
                 if (capability.object_kind == placement_object_kind_t::instance_spot
                     && (!intent.stable_type || capability.stable_type == *intent.stable_type))
                     stable_types.insert (capability.stable_type);
+        if (stable_types.empty () && request && request->last_refusal)
+            std::rethrow_exception (request->last_refusal);
         if (stable_types.empty ())
             co_return result_t<selected_instance_target_t>::failure (
               has_ended_record ? framework_error_kind_t::unavailable
@@ -310,6 +325,10 @@ void configure_app_instance_spot (
               "Instance Spot stable type is required when the Mesh publishes multiple types");
         const auto stable_type = intent.stable_type ? *intent.stable_type : *stable_types.begin ();
         for (const auto &candidate : visible_targets) {
+            if (receiving
+                && (candidate.rid.to_bytes () != receiving->target.target_node_routing_id
+                    || candidate.lifecycle_generation != receiving->target.target_node_generation))
+                continue;
             if (candidate.placement_weight <= 0)
                 continue;
             const auto capable = std::any_of (
@@ -336,9 +355,15 @@ void configure_app_instance_spot (
             const auto spots_full = full (candidate.capacity.spots);
             const auto type_full =
               typed != candidate.capacity.spot_types.end () && full (typed->usage);
+            if (request && !request->excluded_runs.empty ()
+                && request->excluded_runs.contains (
+                  {candidate.rid.to_hex (), candidate.lifecycle_generation}))
+                continue;
             if (capable && !spots_full && !type_full)
                 candidates.push_back (&candidate);
         }
+        if (candidates.empty () && request && request->last_refusal)
+            std::rethrow_exception (request->last_refusal);
         if (candidates.empty ())
             co_return result_t<selected_instance_target_t>::failure (
               framework_error_kind_t::unavailable, "No eligible Instance Spot target has capacity");
@@ -356,8 +381,9 @@ void configure_app_instance_spot (
                                                           .stable_type =
                                                             original.target.stable_type,
                                                           .mesh_name = original.target.mesh_name};
-            const auto selected =
-              co_await select_instance_target (spot_id_t (original.target.spot_id), intent);
+            const auto selected = co_await select_instance_target (
+              spot_id_t (original.target.spot_id), intent, {}, nullptr,
+              original.target.authority_owner_generation == 0 ? &original : nullptr);
             if (!selected)
                 co_return detail::propagate_failure<
                   runtime::protocol::instance_spot_activation_header_t> (
@@ -437,10 +463,32 @@ void configure_app_instance_spot (
             co_await await_instance_creation_authority (resolver, delays, spot_id, cached_route,
                                                         request.deadline);
             const auto flow = runtime::flow_context_t::current ();
-            auto selected = co_await select_instance_target (spot_id, intent, cached_route);
+            auto selected =
+              co_await select_instance_target (spot_id, intent, cached_route, &request);
             if (!selected)
                 co_return detail::propagate_failure<zlink::message_t> (
                   selected, "Instance Spot target selection failed");
+            if (request.moving_run
+                && request.moving_run->first == selected.value ().target.rid.to_hex ()
+                && request.moving_run->second == selected.value ().target.lifecycle_generation
+                && request.moving_version == (cached_route ? cached_route->store_version : "")) {
+                co_await detail::delay (delays, std::min (runtime::creation_authority_poll_interval,
+                                                          request.remaining ()));
+                (void) request.remaining ();
+                resolver.invalidate_spot_address (spot_id);
+                cached_route =
+                  co_await resolver.resolve_spot_address ({}, std::string (spot_id), true);
+                co_await await_instance_creation_authority (resolver, delays, spot_id, cached_route,
+                                                            request.deadline);
+                selected =
+                  co_await select_instance_target (spot_id, intent, cached_route, &request);
+                if (!selected)
+                    co_return detail::propagate_failure<zlink::message_t> (
+                      selected, "Instance Spot target selection after authority refresh failed");
+            }
+            request.moving_run.reset ();
+            const auto &destination = selected.value ().target;
+            request.selected_run.emplace (destination.rid, destination.lifecycle_generation);
             auto header = make_activation (selected.value (), spot_id, true, !metadata.empty (),
                                            request.activation_deadline, intent, cached_route,
                                            request.operation);
@@ -515,9 +563,12 @@ void configure_app_instance_spot (
                     if (!decoded
                         || (expected_reply
                             && decoded.value ().header.message_name != *expected_reply)) {
-                        auto failure = result_t<zlink::message_t>::failure (
-                          framework_error_kind_t::protocol_error,
-                          "Invalid Instance Spot activation reply envelope");
+                        auto failure = decoded
+                                         ? result_t<zlink::message_t>::failure (
+                                             framework_error_kind_t::protocol_error,
+                                             "Invalid Instance Spot activation reply envelope")
+                                         : detail::result_access_t::failure<zlink::message_t> (
+                                             decoded.exception ());
                         const auto error = failure.exception ();
                         if (completion->complete (std::move (failure)) && trace_context) {
                             trace_instance_spot_activation (

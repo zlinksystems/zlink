@@ -258,6 +258,7 @@ export interface ZLinkSpotRoutedRequestOptions<
   readonly deadlineMs?: number;
   readonly onAdmitted?: () => void;
   readonly timeoutMs?: number;
+  readonly correlationId?: string;
   readonly requestOperation?: PendingOperation<unknown>;
   readonly signal?: AbortSignal;
 }

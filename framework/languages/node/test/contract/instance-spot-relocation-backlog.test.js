@@ -1,4 +1,8 @@
-const { readRelocationStream, readSavedWork, encodeSavedWork } = require('./helpers/relocation-stream');
+const {
+  readRelocationStream,
+  readSavedWork,
+  encodeSavedWork
+} = require('./helpers/relocation-stream');
 const relocationControlIngress = require('./helpers/relocation-control-ingress');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -7,7 +11,10 @@ const test = require('node:test');
 function deferred() {
   let resolve;
   let reject;
-  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
   return { promise, resolve, reject };
 }
 const { replyFixture } = require('./helpers/relocation-reply');
@@ -25,7 +32,9 @@ const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-const { decodeServiceWireFields } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const {
+  decodeServiceWireFields
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
@@ -38,7 +47,9 @@ const {
   encodeChannelEnvelopeParts,
   decodeChannelReply
 } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
-const { decodeMultipartParts } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const {
+  decodeMultipartParts
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 
 const {
   ApplicationIngressRecordOwner
@@ -77,27 +88,34 @@ const payload = {
   payload: Buffer.from([3, 5, 8])
 };
 const metadata = { items: [{ key: 'k', value: 'v' }] };
-const instanceGolden = require('../fixtures/frozen-record-protoc-v2.json').instanceSpot
-  .map((hex) => Buffer.from(hex, 'hex'));
+const instanceGolden = require('../fixtures/frozen-record-protoc-v2.json').instanceSpot.map((hex) =>
+  Buffer.from(hex, 'hex')
+);
 
-const readMaintenanceAck = (bytes) => wire.projectMaintenanceReplyRelayAck(decodeServiceWireFields([bytes]).value);
+const readMaintenanceAck = (bytes) =>
+  wire.projectMaintenanceReplyRelayAck(decodeServiceWireFields([bytes]).value);
 
 function frozenRecord(
   request,
   { application = payload, operation = requestOperation, replyRouteId = 41n } = {}
 ) {
-  return wire.freezeReadyInstanceSpot(source, {
-    kind: 'instanceSpot',
-    activation: 'ready',
-    route,
-    instanceIntent: true,
-    sourceNodeRid: source.nodeRid,
-    sourceNodeGeneration: source.nodeGeneration,
-    sourceSpotId: 'source-room',
-    operationKind: request ? 'request' : 'send',
-    operation: request ? operation : sendOperation,
-    replyRouteId: request ? replyRouteId : undefined
-  }, application, metadata);
+  return wire.freezeReadyInstanceSpot(
+    source,
+    {
+      kind: 'instanceSpot',
+      activation: 'ready',
+      route,
+      instanceIntent: true,
+      sourceNodeRid: source.nodeRid,
+      sourceNodeGeneration: source.nodeGeneration,
+      sourceSpotId: 'source-room',
+      operationKind: request ? 'request' : 'send',
+      operation: request ? operation : sendOperation,
+      replyRouteId: request ? replyRouteId : undefined
+    },
+    application,
+    metadata
+  );
 }
 
 // Node targets receive User Spot sends and requests from the other languages.
@@ -129,14 +147,21 @@ test('reads v2 Instance Spot frozen send and request records', () => {
     assert.equal(decoded.instanceSpot?.route.targetSpotId, 'room');
     assert.equal(decoded.instanceSpot?.route.objectGeneration, 17n);
     assert.equal(decoded.instanceSpot?.instanceIntent, true);
-    assert.throws(() => readSavedWork(bytes.subarray(0, -1)), { name: 'ServiceWireValidationError' });
+    assert.throws(() => readSavedWork(bytes.subarray(0, -1)), {
+      name: 'ServiceWireValidationError'
+    });
   }
 });
 
 const relocation = { high: 1n, low: 2n };
 const relocationId = '00000000-0000-0001-0000-000000000002';
 const objects = {
-  instance_spot: { kind: 'instanceSpot', stableType: 'Room', spotId: 'room', objectGeneration: 17n },
+  instance_spot: {
+    kind: 'instanceSpot',
+    stableType: 'Room',
+    spotId: 'room',
+    objectGeneration: 17n
+  },
   user_spot: {
     kind: 'userSpot',
     spotId: 'room',
@@ -170,7 +195,7 @@ function application(label, request) {
   );
 }
 
-async function targetFixture(kind, queuedMessages, seen, sendReply, shutdown) {
+async function targetFixture(kind, queuedMessages, seen, sendReply, shutdown, refuse = false) {
   const key = authorityKey(kind);
   const jobs = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration({}, () => 1n));
   let permitsAcquired = 0;
@@ -183,6 +208,16 @@ async function targetFixture(kind, queuedMessages, seen, sendReply, shutdown) {
     handle(spot, message) {
       assert.equal(permitsAcquired, seen.length + 1);
       seen.push([spot, message.label]);
+      if (refuse && message.label === 'request') {
+        const {
+          ZLinkFrameworkException,
+          ZLinkFrameworkErrorKind
+        } = require('../../packages/framework/dist');
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          'relocated room refused'
+        );
+      }
       if (shutdown && message.label === 'saved-send') {
         shutdown.started.resolve();
         return shutdown.release.promise.then(() => {
@@ -245,7 +280,9 @@ async function targetFixture(kind, queuedMessages, seen, sendReply, shutdown) {
         [
           'mesh',
           {
-            [kind === 'user_spot' ? 'spotFactoryRegistrations' : 'instanceSpotFactoryRegistrations']: {
+            [kind === 'user_spot'
+              ? 'spotFactoryRegistrations'
+              : 'instanceSpotFactoryRegistrations']: {
               Room: { implementation: Room, relocation: { kind: 'recreate' } }
             }
           }
@@ -359,19 +396,23 @@ function crc32cReference(bytes) {
       crc = (crc >>> 1) ^ ((crc & 1) === 0 ? 0 : 0x82f6_3b78);
     }
   }
-  return (~crc) >>> 0;
+  return ~crc >>> 0;
 }
 
 function receiveControl(runtime, sender, frames) {
-  return runtime.tryHandleControl('mesh', relocationControlIngress({
-    kind: ReceiveKind.NodeSend,
-    sourceNodeRid: sender.nodeRid,
-    sourceNodeGeneration: sender.nodeGeneration,
-    parts: (Array.isArray(frames) ? frames : [frames]).map(ZLinkBufferMessage.from)
-  }));
+  return runtime.tryHandleControl(
+    'mesh',
+    relocationControlIngress({
+      kind: ReceiveKind.NodeSend,
+      sourceNodeRid: sender.nodeRid,
+      sourceNodeGeneration: sender.nodeGeneration,
+      parts: (Array.isArray(frames) ? frames : [frames]).map(ZLinkBufferMessage.from)
+    })
+  );
 }
 
-for (const [kind, relay, closing] of [
+for (const [kind, relay, closing, refuse] of [
+  ['instance_spot', true, false, true],
   ['instance_spot', false],
   ['instance_spot', true],
   ['user_spot', false],
@@ -381,11 +422,13 @@ for (const [kind, relay, closing] of [
   const name = kind === 'user_spot' ? 'User' : 'Instance';
   const freeze = kind === 'user_spot' ? userSpotRecord : frozenRecord;
   test(
-    closing
-      ? 'HostShutdown drains accepted Spot turns before OnClosing'
-      : relay
-      ? `cutover replays command 31 ${name} Spot send and request after saved work`
-      : `saved work replays ${name} Spot send and request on the restored handler`,
+    refuse
+      ? 'a relocated Instance request returns the handler error through the boundary relay'
+      : closing
+        ? 'HostShutdown drains accepted Spot turns before OnClosing'
+        : relay
+          ? `cutover replays command 31 ${name} Spot send and request after saved work`
+          : `saved work replays ${name} Spot send and request on the restored handler`,
     async () => {
       const key = authorityKey(kind);
       const object = objects[kind];
@@ -417,9 +460,15 @@ for (const [kind, relay, closing] of [
       });
       const messages = relay ? [savedSend] : [savedSend, request];
       if (closing) {
-        messages.splice(1, 0, ...['B', 'C'].map((label) => freeze(false, {
-          application: application(label, false)
-        })));
+        messages.splice(
+          1,
+          0,
+          ...['B', 'C'].map((label) =>
+            freeze(false, {
+              application: application(label, false)
+            })
+          )
+        );
       }
       const saved = messages.map((payload, index) => ({
         sequence: BigInt(index + 1),
@@ -455,12 +504,19 @@ for (const [kind, relay, closing] of [
         })
       });
       let replyFrames;
-      const stage = await targetFixture(kind, saved, seen, async (rid, frames) => {
-        assert.equal(rid, source.nodeRid);
-        replyFrames = frames;
-        await receiveControl(caller, target, frames);
-        return SubmitResult.Ok;
-      }, shutdown);
+      const stage = await targetFixture(
+        kind,
+        saved,
+        seen,
+        async (rid, frames) => {
+          assert.equal(rid, source.nodeRid);
+          replyFrames = frames;
+          await receiveControl(caller, target, frames);
+          return SubmitResult.Ok;
+        },
+        shutdown,
+        refuse
+      );
       const stagingId = '1:2:29';
       stage.runtime.targetStages.set(stagingId, stage);
       try {
@@ -468,9 +524,13 @@ for (const [kind, relay, closing] of [
         const decoded = readRelocationStream(encoded, 1n, object.kind);
         assert.deepEqual(
           decoded.participants[0].queuedMessages.map(({ sequence, payload }) => [
-            sequence, encodeSavedWork(payload.wire, payload.rawPayload)
+            sequence,
+            encodeSavedWork(payload.wire, payload.rawPayload)
           ]),
-          saved.map(({ sequence, payload }) => [sequence, encodeSavedWork(payload.wire, payload.rawPayload)])
+          saved.map(({ sequence, payload }) => [
+            sequence,
+            encodeSavedWork(payload.wire, payload.rawPayload)
+          ])
         );
         await stage.owner.restoreSavedWork(stage.staging);
         assert.deepEqual(seen, []);
@@ -487,7 +547,8 @@ for (const [kind, relay, closing] of [
           : [];
         const recordBytes = [];
         for (const frozenRecord of records) {
-          const { frame: command, recordBytes: encodedRecord } = wire.encodeMaintenanceRelocationData({ ...control, kind: 'data', frozenRecord });
+          const { frame: command, recordBytes: encodedRecord } =
+            wire.encodeMaintenanceRelocationData({ ...control, kind: 'data', frozenRecord });
           recordBytes.push(encodedRecord);
           assert.equal(await receiveControl(stage.runtime, coordinator, command), true);
         }
@@ -524,7 +585,10 @@ for (const [kind, relay, closing] of [
         if (closing) {
           const framework = require('../../packages/framework/dist/internal');
           const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
-            builder.addRouteMesh('mesh').listen(`inproc://closing-${process.pid}`).routingId('target');
+            builder
+              .addRouteMesh('mesh')
+              .listen(`inproc://closing-${process.pid}`)
+              .routingId('target');
           });
           const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
           host.setSpotManager(stage.spotManager);
@@ -551,8 +615,9 @@ for (const [kind, relay, closing] of [
               (value) => value,
               (error) => ({ kind: error.kind, message: error.message })
             );
-            const order = JSON.stringify({ events: shutdown.events, response, result }, (_, value) =>
-              typeof value === 'bigint' ? String(value) : value
+            const order = JSON.stringify(
+              { events: shutdown.events, response, result },
+              (_, value) => (typeof value === 'bigint' ? String(value) : value)
             );
             assert.ok(shutdown.events.includes('request'), order);
             assert.deepEqual(
@@ -581,12 +646,19 @@ for (const [kind, relay, closing] of [
         );
         await receiveControl(caller, target, replyFrames);
         const result = await reply;
-        assert.deepEqual(
+        const decode = () =>
           decodeChannelReply(
             decodeMultipartParts(result.payload.payload, ZLinkBufferMessage.fromOwned)
-          ),
-          { echoed: 'request' }
-        );
+          );
+        if (refuse) {
+          const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
+          assert.throws(decode, {
+            kind: ZLinkFrameworkErrorKind.Unavailable,
+            message: 'relocated room refused'
+          });
+        } else {
+          assert.deepEqual(decode(), { echoed: 'request' });
+        }
         const activation = stage.spotManager.resolveRelocationActivation('mesh', 'room');
         assert.deepEqual(
           seen,

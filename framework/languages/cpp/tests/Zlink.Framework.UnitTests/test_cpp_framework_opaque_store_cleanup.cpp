@@ -710,3 +710,209 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, ShutdownCleanupOwnerThrowClassifiesDea
     }
 }
 }
+
+struct owner_renewal_probe_t
+{
+    std::atomic_bool armed{false};
+    std::atomic_int renewal_writes{0};
+    std::atomic_int owner_deletes{0};
+    std::atomic_int destroyed{0};
+    std::promise<void> entered;
+    std::promise<void> disposed;
+    task_completion_source_t<void> release;
+    std::mutex events_mutex;
+    std::vector<std::string> events;
+
+    void record (std::string event)
+    {
+        std::lock_guard<std::mutex> lock (events_mutex);
+        events.push_back (std::move (event));
+    }
+};
+
+class pending_owner_renewal_store_t final : public location_store_t
+{
+  public:
+    explicit pending_owner_renewal_store_t (std::shared_ptr<owner_renewal_probe_t> probe) :
+        _probe (std::move (probe))
+    {
+    }
+
+    ~pending_owner_renewal_store_t () override
+    {
+        ++_probe->destroyed;
+        _probe->disposed.set_value ();
+    }
+
+    task_t<store_read_result_t> read (store_key_t key) override
+    {
+        return _inner.read (std::move (key));
+    }
+
+    task_t<store_write_result_t> write (store_write_request_t request) override
+    {
+        bool is_owner_put = false;
+        bool is_owner_delete = false;
+        for (const auto &mutation : request.mutations) {
+            if (const auto *put = std::get_if<store_put_t> (&mutation);
+                put && put->key.value.find ("owner-lease") != std::string::npos)
+                is_owner_put = true;
+            if (const auto *del = std::get_if<store_delete_t> (&mutation);
+                del && del->key.value.find ("owner-lease") != std::string::npos)
+                is_owner_delete = true;
+        }
+        if (is_owner_delete) {
+            _probe->record ("owner_delete_started");
+            ++_probe->owner_deletes;
+        } else if (is_owner_put) {
+            bool has_version_cond = false;
+            for (const auto &cond : request.conditions) {
+                if (std::holds_alternative<store_version_condition_t> (cond))
+                    has_version_cond = true;
+            }
+            if (has_version_cond) {
+                ++_probe->renewal_writes;
+                if (_probe->armed.exchange (false)) {
+                    _probe->entered.set_value ();
+                    co_await _probe->release.task ();
+                    auto result = co_await _inner.write (std::move (request));
+                    _probe->record ("renewal_completed");
+                    co_return result;
+                }
+            }
+        }
+        co_return co_await _inner.write (std::move (request));
+    }
+
+    task_t<store_scan_result_t> scan (store_scan_request_t request) override
+    {
+        return _inner.scan (std::move (request));
+    }
+
+  private:
+    std::shared_ptr<owner_renewal_probe_t> _probe;
+    in_memory_location_store_t _inner;
+};
+
+TEST (ZLinkFrameworkOpaqueStoreProviders, HostShutdownWaitsForActiveRenewalBeforeDeadline)
+{
+    auto probe = std::make_shared<owner_renewal_probe_t> ();
+    auto entered = probe->entered.get_future ();
+    auto disposed = probe->disposed.get_future ();
+    {
+        auto app = app_t::create ();
+        auto &options = app.add_zlink_framework ();
+        options.configure_locations ().owner_lease_renew_interval = 10ms;
+        options.configure_locations ().owner_lease_ttl = 30s;
+        options.configure_locations ().owner_isolation_timeout = 60s;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
+        options.add_location_store (std::make_shared<pending_owner_renewal_store_t> (probe));
+        std::promise<void> draining_entered;
+        auto draining = draining_entered.get_future ();
+        auto stage_probe = std::make_unique<shutdown_stage_probe_service_t> ();
+        stage_probe->on_drain_sessions =
+          [&draining_entered] (std::chrono::steady_clock::time_point) {
+              draining_entered.set_value ();
+              return true;
+          };
+        app.add_hosted_service (std::move (stage_probe));
+        std::jthread running ([&] { app.run (0, nullptr); });
+        struct stop_on_exit_t
+        {
+            app_t &app;
+            owner_renewal_probe_t &probe;
+            bool release_on_exit = true;
+            ~stop_on_exit_t ()
+            {
+                if (release_on_exit)
+                    probe.release.complete (result_t<void>::success ());
+                app.request_stop ();
+            }
+        } guard{app, *probe};
+        const auto ready_by = std::chrono::steady_clock::now () + 5s;
+        while (!app.is_ready () && std::chrono::steady_clock::now () < ready_by)
+            std::this_thread::yield ();
+        ASSERT_TRUE (app.is_ready ());
+        probe->armed = true;
+        ASSERT_EQ (entered.wait_for (3s), std::future_status::ready);
+        auto shutdown = app.shutdown (5s);
+        ASSERT_EQ (draining.wait_for (3s), std::future_status::ready);
+        // Shutdown must wait for the in-flight renewal instead of handing it off early.
+        EXPECT_FALSE (shutdown.result_for (50ms).has_value ());
+        EXPECT_EQ (probe->owner_deletes.load (), 0);
+        const auto writes_at_stop = probe->renewal_writes.load ();
+        // Release the in-flight renewal well before the shutdown deadline.
+        probe->release.complete (result_t<void>::success ());
+        guard.release_on_exit = false;
+        const auto terminal = shutdown.result_for (5s);
+        ASSERT_TRUE (terminal.has_value ());
+        ASSERT_TRUE (*terminal);
+        EXPECT_EQ (terminal->value ().outcome, termination_outcome_t::stopped);
+        EXPECT_EQ (terminal->value ().reason, termination_reason_t::none);
+        EXPECT_GE (probe->owner_deletes.load (), 1);
+        EXPECT_EQ (probe->renewal_writes.load (), writes_at_stop);
+        {
+            std::lock_guard<std::mutex> lock (probe->events_mutex);
+            const auto renewal_it =
+              std::find (probe->events.begin (), probe->events.end (), "renewal_completed");
+            const auto delete_it =
+              std::find (probe->events.begin (), probe->events.end (), "owner_delete_started");
+            ASSERT_NE (renewal_it, probe->events.end ());
+            ASSERT_NE (delete_it, probe->events.end ());
+            EXPECT_LT (renewal_it, delete_it);
+        }
+        running.join ();
+        ASSERT_EQ (disposed.wait_for (2s), std::future_status::ready);
+    }
+}
+
+TEST (ZLinkFrameworkOpaqueStoreProviders,
+      HostShutdownReportsTeardownFailedWhenRenewalExceedsDeadline)
+{
+    auto probe = std::make_shared<owner_renewal_probe_t> ();
+    auto entered = probe->entered.get_future ();
+    auto disposed = probe->disposed.get_future ();
+    {
+        auto app = app_t::create ();
+        auto &options = app.add_zlink_framework ();
+        options.configure_locations ().owner_lease_renew_interval = 10ms;
+        options.configure_locations ().owner_lease_ttl = 30s;
+        options.configure_locations ().owner_isolation_timeout = 60s;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
+        options.add_location_store (std::make_shared<pending_owner_renewal_store_t> (probe));
+        std::jthread running ([&] { app.run (0, nullptr); });
+        struct stop_on_exit_t
+        {
+            app_t &app;
+            owner_renewal_probe_t &probe;
+            bool release_on_exit = true;
+            ~stop_on_exit_t ()
+            {
+                if (release_on_exit)
+                    probe.release.complete (result_t<void>::success ());
+                app.request_stop ();
+            }
+        } guard{app, *probe};
+        const auto ready_by = std::chrono::steady_clock::now () + 5s;
+        while (!app.is_ready () && std::chrono::steady_clock::now () < ready_by)
+            std::this_thread::yield ();
+        ASSERT_TRUE (app.is_ready ());
+        probe->armed = true;
+        ASSERT_EQ (entered.wait_for (3s), std::future_status::ready);
+        auto shutdown = app.shutdown (150ms);
+        const auto terminal = shutdown.result_for (5s);
+        ASSERT_TRUE (terminal.has_value ());
+        ASSERT_TRUE (*terminal);
+        EXPECT_EQ (terminal->value ().outcome, termination_outcome_t::force_stopped);
+        EXPECT_EQ (terminal->value ().reason, termination_reason_t::teardown_failed);
+        EXPECT_EQ (probe->owner_deletes.load (), 0);
+        running.join ();
+        EXPECT_EQ (probe->destroyed.load (), 0);
+        probe->release.complete (result_t<void>::success ());
+        guard.release_on_exit = false;
+        ASSERT_EQ (disposed.wait_for (2s), std::future_status::ready);
+        EXPECT_EQ (probe->destroyed.load (), 1);
+    }
+}

@@ -46,6 +46,7 @@ interface PendingReservation {
 export interface ZLinkInstanceActivationAuthorityOptions {
   readonly store: ZLinkObjectCreationStore & ZLinkAuthorityStore;
   readonly meshName: string;
+  readonly ownerAdmissionOpen?: () => boolean;
   readonly owner: () => ZLinkLocationOwnerToken | undefined;
   readonly shutdownSignal?: AbortSignal;
   readonly tracker?: ZLinkUnconfirmedReservationTracker;
@@ -65,9 +66,19 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     this.tracker = options.tracker ?? new ZLinkUnconfirmedReservationTracker();
   }
 
+  private requireOwnerAdmission(): void {
+    if (this.options.ownerAdmissionOpen?.() === false) {
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.ShuttingDown,
+        'Owner admission is closed.'
+      );
+    }
+  }
+
   private requireActivationOpen(
     target: ServiceInstanceActivationTarget,
-    current?: ZLinkAuthoritySnapshot
+    current?: ZLinkAuthoritySnapshot,
+    firstRequest = false
   ): void {
     if (this.options.shutdownSignal?.aborted !== true) return;
     if (current !== undefined) {
@@ -86,6 +97,12 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
         throw this.reservationRefused(target, { kind: 'conflict', current });
       }
     }
+    if (current === undefined && firstRequest) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+        'Instance Spot creation admission is closed.'
+      );
+    }
     throw new ZLinkFrameworkException(
       ZLinkFrameworkErrorKind.ShuttingDown,
       'Runtime stopped during Instance activation.'
@@ -95,12 +112,18 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
   async read(
     target: ServiceInstanceActivationTarget,
     instanceIntent?: true,
-    acceptsLocal?: (route: ServiceInstanceRouteFence) => boolean
+    acceptsLocal?: (route: ServiceInstanceRouteFence) => boolean,
+    firstRequest?: boolean
   ): Promise<ServiceInstanceAuthorityRead> {
+    this.requireOwnerAdmission();
     const key = authorityKey(target.targetSpotId);
     const current = await this.options.store.readAuthority(key);
     if (instanceIntent)
-      this.requireActivationOpen(target, current.kind === 'snapshot' ? current : undefined);
+      this.requireActivationOpen(
+        target,
+        current.kind === 'snapshot' ? current : undefined,
+        firstRequest
+      );
     if (current.kind !== 'snapshot') return { kind: 'missing' };
     const ready = readInstanceAuthorityPayload(current);
     const resolved = readyRead(current, target, ready);
@@ -141,7 +164,11 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       );
       if (released === true) return { kind: 'missing' };
       const refreshed = await this.options.store.readAuthority(key);
-      this.requireActivationOpen(target, refreshed.kind === 'snapshot' ? refreshed : undefined);
+      this.requireActivationOpen(
+        target,
+        refreshed.kind === 'snapshot' ? refreshed : undefined,
+        firstRequest
+      );
       return refreshed.kind === 'snapshot'
         ? readyRead(refreshed, target, readInstanceAuthorityPayload(refreshed), true)
         : { kind: 'missing' };
@@ -151,9 +178,11 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
 
   async reserve(
     target: ServiceInstanceActivationTarget,
-    deadlineUnixMs: bigint
+    deadlineUnixMs: bigint,
+    firstRequest?: boolean
   ): Promise<ServiceInstanceAuthorityReserve> {
-    this.requireActivationOpen(target);
+    this.requireActivationOpen(target, undefined, firstRequest);
+    this.requireOwnerAdmission();
     const owner = this.requireOwner();
     // §7.1: made before the first request, reused across retries, tracked by shared state machine.
     const reservationId = randomUUID();
@@ -234,8 +263,14 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     }
     if (refused.kind === 'placementCapacityExhausted') {
       return createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted,
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected,
         `Instance Spot placement capacity is exhausted for '${String(target.targetSpotId)}'.`
+      );
+    }
+    if (refused.kind === 'conflict' || refused.kind === 'alreadyExists') {
+      return createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.SpotMoving,
+        'Instance Spot authority changed before activation.'
       );
     }
     return activationReservationFailed(refused.kind);

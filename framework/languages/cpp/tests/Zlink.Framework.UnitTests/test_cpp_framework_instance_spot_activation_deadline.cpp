@@ -554,7 +554,9 @@ TEST (ZLinkFrameworkInstanceSpotActivation, LocationRuntimeSection7_1)
         ASSERT_TRUE (*reply);
         const auto error = rt::messaging::request_failure_mapper_t{}.reply_header_exception (
           (*reply)->terminal_result, (*reply)->failure_code, "Instance Spot activation");
-        EXPECT_EQ (fw::framework_error_kind_t::shutting_down, error.kind ());
+        EXPECT_EQ (fw::framework_error_kind_t::unavailable, error.kind ());
+        EXPECT_EQ (rt::protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED,
+                   (*reply)->failure_code);
     }
 }
 

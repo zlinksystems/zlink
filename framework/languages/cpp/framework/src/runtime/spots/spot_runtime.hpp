@@ -1971,7 +1971,8 @@ class spot_node_runtime_t
         spot_handler_registry_t::actor_queue_dispatch_t::acquire,
       std::optional<handoff_identity_t> accepted_handoff = std::nullopt,
       bool allow_implicit_entry_creation = true,
-      std::shared_ptr<stream_reply_submission_t> reply_submission = {});
+      std::shared_ptr<stream_reply_submission_t> reply_submission = {},
+      std::function<void (const result_t<zlink::message_t> &)> settle_before_turn_end = {});
     task_t<zlink::message_t> notify_actor_disconnected_erased (void *instance,
                                                                std::type_index actor_type,
                                                                actor_gateway_runtime_t gateway,

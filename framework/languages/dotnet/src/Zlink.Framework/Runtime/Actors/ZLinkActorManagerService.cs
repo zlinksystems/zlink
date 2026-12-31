@@ -541,7 +541,8 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 // Location runtime §7: routeNotConnected means no reservation was created on this
                 // target host run generation; exclude it and try another candidate before deadline.
                 if (
-                    IsTargetHostRunUnavailable(error) || (!isLocal && error is ZlinkSubmitException)
+                    ZLinkPlacementFailure.Classify(error) == PlacementRefusal.ExcludeRun
+                    || (!isLocal && ZLinkPlacementFailure.BeforeSubmission(error))
                 )
                 {
                     excluded.ExcludeNode(target);
@@ -550,7 +551,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 }
                 // Location runtime §7: actorLocationStale means another authority record or
                 // reservation exists; re-read without excluding this candidate.
-                if (IsActorLocationStale(error))
+                if (ZLinkPlacementFailure.Classify(error) == PlacementRefusal.RefreshAuthority)
                 {
                     await DelayJoinRetryAsync(actorId, joinRetryAttempt++, deadlineToken)
                         .ConfigureAwait(false);
@@ -628,23 +629,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             }
         }
     }
-
-    //  `routeNotConnected` (Unavailable) means the target cannot be used for
-    //  this operation, for example when no registered Entry Spot type accepts
-    //  the Actor type (Actor model §6.3, Framework error model §2.1).
-    private static bool IsTargetHostRunUnavailable(Exception error) =>
-        error
-            is ZLinkFrameworkException
-            {
-                FrameworkFailureCode: (int)Pb.FrameworkErrorCode.RouteNotConnected,
-            };
-
-    private static bool IsActorLocationStale(Exception error) =>
-        error
-            is ZLinkFrameworkException
-            {
-                FrameworkFailureCode: (int)Pb.FrameworkErrorCode.ActorLocationStale,
-            };
 
     private static MeshOperationId CreateOperationId()
     {

@@ -1,8 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -73,14 +71,18 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToke
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectAlreadyExists;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCommitResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectConflict;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservationRequest;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReserveResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReserved;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectTypeMismatch;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityExhausted;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementTarget;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkTargetReservation;
@@ -2019,11 +2021,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                     && framework.kind() == ZLinkFrameworkErrorKind.DATA_LOST) {
                                 return CompletableFuture.failedFuture(framework);
                             }
-                            if (isRouteNotConnected(cause)
-                                    || (cause instanceof ZLinkFrameworkException framework
-                                            && framework.kind()
-                                                    == ZLinkFrameworkErrorKind.SHUTTING_DOWN
-                                            && closedForNewState() == null)) {
+                            if (placementRefusal(cause) == ZLinkPlacementTarget.Refusal.EXCLUDE_RUN
+                                    || (cause
+                                                    instanceof
+                                                    systems.zlink.contracts.errors
+                                                            .ZlinkSubmitException
+                                            && terminal.wasDefinitelyNotSubmitted())) {
                                 return placeUserSpot(
                                         locations,
                                         meshName,
@@ -2038,7 +2041,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         terminal,
                                         acceptedCreation);
                             }
-                            if (isSpotMoving(cause)) {
+                            if (placementRefusal(cause)
+                                    == ZLinkPlacementTarget.Refusal.READ_AUTHORITY) {
                                 return delayForAuthorityPoll(OptionalLong.of(deadline), terminal)
                                         .thenCompose(
                                                 ignored ->
@@ -2086,18 +2090,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return remainingMillis <= 0 ? Duration.ofNanos(1) : Duration.ofMillis(remainingMillis);
     }
 
-    private static boolean isRouteNotConnected(Throwable cause) {
-        return cause instanceof ZLinkFrameworkException framework
-                && ZLinkRequestFailureMapping.causeCode(framework)
-                        == zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode
-                                .FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
-    }
-
-    private static boolean isSpotMoving(Throwable cause) {
-        return cause instanceof ZLinkFrameworkException framework
-                && ZLinkRequestFailureMapping.causeCode(framework)
-                        == zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode
-                                .FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
+    private static ZLinkPlacementTarget.Refusal placementRefusal(Throwable failure) {
+        return ZLinkPlacementTarget.refusal(ZLinkRequestFailureMapping.causeCode(failure));
     }
 
     private ZLinkSpotCreateResult toSpotCreateResult(
@@ -2954,7 +2948,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 OptionalLong.empty(),
                                 null,
                                 null,
-                                readyRoute)
+                                readyRoute,
+                                Set.of())
                         .thenCompose(
                                 activation -> {
                                     List<Message> parts =
@@ -3043,7 +3038,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 operationOwner,
                                 operation,
                                 replyDecoder,
-                                requestAdmission)
+                                requestAdmission,
+                                Set.of(),
+                                null)
                         .whenComplete((ignored, failure) -> parts.forEach(Message::close))
                         .thenApply(reply -> reply == null ? null : replyDecoder.apply(reply));
             }
@@ -3060,101 +3057,145 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     ZLinkServiceOperationRegistry operationOwner,
                     ZLinkServiceOperationRegistry.Operation<?> operation,
                     java.util.function.Function<List<Message>, ?> replyDecoder,
-                    CompletableFuture<Void> requestAdmission) {
+                    CompletableFuture<Void> requestAdmission,
+                    Set<ZLinkPlacementTarget> excluded,
+                    Throwable lastRefusal) {
+                var resolved =
+                        resolveInstanceSpotRoute(
+                                        spotId,
+                                        stableType,
+                                        meshName,
+                                        deadlineUnixMs,
+                                        OptionalLong.of(deadlineUnixMs),
+                                        null,
+                                        operation,
+                                        readyRoute,
+                                        excluded)
+                                .toCompletableFuture();
                 return resolver.observeTerminal(
                                 spotId,
-                                resolveInstanceSpotRoute(
-                                                spotId,
-                                                stableType,
-                                                meshName,
-                                                deadlineUnixMs,
-                                                OptionalLong.of(deadlineUnixMs),
-                                                null,
-                                                operation,
-                                                readyRoute)
-                                        .thenCompose(
-                                                activation ->
-                                                        activation
-                                                                .source()
-                                                                .requestInstanceSpot(
-                                                                        activation.route(),
-                                                                        activation.stableType(),
-                                                                        activation
-                                                                                .source()
-                                                                                .spotNode()
-                                                                                .entrySpot()
-                                                                                .spotId(),
-                                                                        applicationMetadata,
-                                                                        parts,
-                                                                        operationOwner,
-                                                                        operation,
-                                                                        replyDecoder,
-                                                                        requestAdmission)
-                                                                .exceptionallyComposeAsync(
-                                                                        failure -> {
-                                                                            Throwable cause =
-                                                                                    unwrapCompletion(
-                                                                                            failure);
-                                                                            if (dispatchErrors
-                                                                                            .errorsEnabled()
-                                                                                    && (requestAdmission
-                                                                                                    != null
-                                                                                            ? !requestAdmission
-                                                                                                            .isDone()
-                                                                                                    || requestAdmission
-                                                                                                            .isCompletedExceptionally()
-                                                                                            : cause
-                                                                                                            instanceof
-                                                                                                            systems
-                                                                                                                    .zlink
-                                                                                                                    .contracts
-                                                                                                                    .errors
-                                                                                                                    .ZlinkSubmitException
-                                                                                                    || cause
-                                                                                                                    .getCause()
-                                                                                                            instanceof
-                                                                                                            systems
-                                                                                                                    .zlink
-                                                                                                                    .contracts
-                                                                                                                    .errors
-                                                                                                                    .ZlinkSubmitException)
-                                                                                    && !isInstanceSpotAuthorityRefusal(
-                                                                                            failure)) {
-                                                                                reportInstanceSpotFailure(
-                                                                                        activation,
-                                                                                        activation
-                                                                                                .route()
-                                                                                                .targetSpotId(),
-                                                                                        null,
-                                                                                        true,
-                                                                                        failure);
-                                                                            }
-                                                                            return CompletableFuture
-                                                                                    .failedFuture(
-                                                                                            failure);
-                                                                        },
-                                                                        ZLinkExecutionSubmission
-                                                                                .infrastructureExecutor())))
+                                resolved.thenCompose(
+                                        activation ->
+                                                activation
+                                                        .source()
+                                                        .requestInstanceSpot(
+                                                                activation.route(),
+                                                                activation.stableType(),
+                                                                activation
+                                                                        .source()
+                                                                        .spotNode()
+                                                                        .entrySpot()
+                                                                        .spotId(),
+                                                                applicationMetadata,
+                                                                parts,
+                                                                operationOwner,
+                                                                operation,
+                                                                replyDecoder,
+                                                                requestAdmission)
+                                                        .exceptionallyComposeAsync(
+                                                                failure -> {
+                                                                    Throwable cause =
+                                                                            unwrapCompletion(
+                                                                                    failure);
+                                                                    if (dispatchErrors
+                                                                                    .errorsEnabled()
+                                                                            && (requestAdmission
+                                                                                            != null
+                                                                                    ? !requestAdmission
+                                                                                                    .isDone()
+                                                                                            || requestAdmission
+                                                                                                    .isCompletedExceptionally()
+                                                                                    : cause
+                                                                                                    instanceof
+                                                                                                    systems
+                                                                                                            .zlink
+                                                                                                            .contracts
+                                                                                                            .errors
+                                                                                                            .ZlinkSubmitException
+                                                                                            || cause
+                                                                                                            .getCause()
+                                                                                                    instanceof
+                                                                                                    systems
+                                                                                                            .zlink
+                                                                                                            .contracts
+                                                                                                            .errors
+                                                                                                            .ZlinkSubmitException)
+                                                                            && !isInstanceSpotAuthorityRefusal(
+                                                                                    failure)) {
+                                                                        reportInstanceSpotFailure(
+                                                                                activation,
+                                                                                activation
+                                                                                        .route()
+                                                                                        .targetSpotId(),
+                                                                                null,
+                                                                                true,
+                                                                                failure);
+                                                                    }
+                                                                    return CompletableFuture
+                                                                            .failedFuture(failure);
+                                                                },
+                                                                ZLinkExecutionSubmission
+                                                                        .infrastructureExecutor())))
                         .exceptionallyComposeAsync(
                                 failure -> {
-                                    if (!isInstanceSpotAuthorityRefusal(failure))
+                                    if (lastRefusal != null
+                                            && unwrapCompletion(failure)
+                                                    instanceof
+                                                    ZLinkPlacementTarget.CandidatesExhausted)
+                                        return CompletableFuture.failedFuture(lastRefusal);
+                                    if (!resolved.isDone() || resolved.isCompletedExceptionally())
+                                        return CompletableFuture.failedFuture(failure);
+                                    var activation = resolved.getNow(null);
+                                    var next = excluded;
+                                    Throwable refusal = lastRefusal;
+                                    if (activation.route()
+                                                    instanceof
+                                                    systems.zlink.framework.runtime.internal.service
+                                                                    .ZLinkServiceM6BWireCodec
+                                                                    .InstanceColdActivation
+                                                            cold
+                                            && placementRefusal(failure)
+                                                    == ZLinkPlacementTarget.Refusal.EXCLUDE_RUN) {
+                                        var refused = new java.util.HashSet<>(excluded);
+                                        refused.add(
+                                                new ZLinkPlacementTarget(
+                                                        cold.targetMeshName(),
+                                                        cold.targetNodeRid(),
+                                                        cold.targetNodeGeneration()));
+                                        next = Set.copyOf(refused);
+                                        refusal = unwrapCompletion(failure);
+                                    } else if (!isInstanceSpotAuthorityRefusal(failure))
                                         return CompletableFuture.failedFuture(failure);
                                     if (operationOwner.remainingTimeout(operation.id()).isZero())
                                         return operation.thenApply(ignored -> null);
                                     operationOwner.releaseRelocationReplyAfterRefusal(operation);
-                                    return requestInstanceSpot(
-                                            spotId,
-                                            stableType,
-                                            meshName,
-                                            null,
-                                            resolver,
-                                            applicationMetadata,
-                                            parts,
-                                            deadlineUnixMs,
-                                            operationOwner,
-                                            operation,
-                                            replyDecoder,
-                                            requestAdmission);
+                                    var omitted = next;
+                                    var previous = refusal;
+                                    CompletionStage<Void> refresh =
+                                            placementRefusal(failure)
+                                                            == ZLinkPlacementTarget.Refusal
+                                                                    .READ_AUTHORITY
+                                                    ? delayForAuthorityPoll(
+                                                            OptionalLong.of(deadlineUnixMs),
+                                                            operation)
+                                                    : CompletableFuture.completedFuture(null);
+                                    return refresh.thenCompose(
+                                            unused ->
+                                                    requestInstanceSpot(
+                                                            spotId,
+                                                            stableType,
+                                                            meshName,
+                                                            null,
+                                                            resolver,
+                                                            applicationMetadata,
+                                                            parts,
+                                                            deadlineUnixMs,
+                                                            operationOwner,
+                                                            operation,
+                                                            replyDecoder,
+                                                            requestAdmission,
+                                                            omitted,
+                                                            previous));
                                 },
                                 ZLinkExecutionSubmission.infrastructureExecutor());
             }
@@ -3162,13 +3203,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     private static boolean isInstanceSpotAuthorityRefusal(Throwable failure) {
-        return switch (ZLinkRequestFailureMapping.causeCode(failure)) {
-            case FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
-                    FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE,
-                    FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE ->
-                    true;
-            default -> false;
-        };
+        return placementRefusal(failure) == ZLinkPlacementTarget.Refusal.READ_AUTHORITY;
     }
 
     private void reportInstanceSpotFailure(
@@ -3210,7 +3245,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             OptionalLong requestDeadline,
             InstanceSpotReadDeadline sharedDeadline,
             ZLinkServiceOperationRegistry.Operation<?> terminal,
-            systems.zlink.framework.runtime.internal.spots.SpotTransportAddress readyRoute) {
+            systems.zlink.framework.runtime.internal.spots.SpotTransportAddress readyRoute,
+            Set<ZLinkPlacementTarget> excluded) {
         systems.zlink.framework.runtime.internal.spots.ZLinkSpotIdValidator.requireCallerAssignable(
                 spotId);
         var admissionFailure = spotHostAdmissionFailure(spotId);
@@ -3258,6 +3294,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                 requestDeadline,
                                                 readDeadline,
                                                 terminal,
+                                                excluded,
                                                 store,
                                                 key,
                                                 current));
@@ -3274,6 +3311,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             OptionalLong requestDeadline,
             InstanceSpotReadDeadline readDeadline,
             ZLinkServiceOperationRegistry.Operation<?> terminal,
+            Set<ZLinkPlacementTarget> excluded,
             ZLinkLocationRepository store,
             String key,
             ZLinkAuthorityReadResult current) {
@@ -3308,7 +3346,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                         spotId,
                                                         activationDeadline,
                                                         Optional.of(existing.allocation()),
-                                                        terminal)
+                                                        terminal,
+                                                        excluded)
                                                 : resolveInstanceSpotRoute(
                                                         spotId,
                                                         requestedType,
@@ -3317,7 +3356,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                         requestDeadline,
                                                         readDeadline,
                                                         terminal,
-                                                        route));
+                                                        route,
+                                                        excluded));
             }
             if (existing.allocation().state()
                     == systems.zlink.framework.runtime.internal.locations
@@ -3369,6 +3409,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                     requestDeadline,
                                                                     readDeadline,
                                                                     terminal,
+                                                                    excluded,
                                                                     store,
                                                                     key,
                                                                     changed));
@@ -3380,11 +3421,18 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     spotId,
                     activationDeadline,
                     Optional.empty(),
-                    terminal);
+                    terminal,
+                    excluded);
         }
         String meshName = resolveObjectMesh(requestedMesh);
         return coldInstanceActivation(
-                meshName, requestedType, spotId, activationDeadline, Optional.empty(), terminal);
+                meshName,
+                requestedType,
+                spotId,
+                activationDeadline,
+                Optional.empty(),
+                terminal,
+                excluded);
     }
 
     private static CompletionStage<ZLinkAuthorityReadResult> readInstanceSpotAuthority(
@@ -3547,8 +3595,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             long activationDeadline,
             Optional<systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocation>
                     ended,
-            CompletableFuture<?> terminal) {
-        return selectInstanceSpotTarget(meshName, stableType, ended, terminal)
+            CompletableFuture<?> terminal,
+            Set<ZLinkPlacementTarget> excluded) {
+        return selectInstanceSpotTarget(meshName, stableType, ended, terminal, excluded)
                 .thenApply(
                         target ->
                                 coldInstanceActivation(
@@ -3600,13 +3649,28 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             Optional<systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocation>
                     ended,
             CompletableFuture<?> terminal) {
+        return selectInstanceSpotTarget(meshName, stableType, ended, terminal, Set.of());
+    }
+
+    private CompletionStage<InstanceTarget> selectInstanceSpotTarget(
+            String meshName,
+            String stableType,
+            Optional<systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocation>
+                    ended,
+            CompletableFuture<?> terminal,
+            Set<ZLinkPlacementTarget> excluded) {
         var admissionFailure = spotHostAdmissionFailure(stableType);
         if (admissionFailure != null) {
             return CompletableFuture.failedFuture(admissionFailure);
         }
         return userSpotLocationResolvers
                 .selectInstancePlacement(
-                        meshName, stableType, connectedInstanceTargets(meshName), ended, terminal)
+                        meshName,
+                        stableType,
+                        connectedInstanceTargets(meshName),
+                        ended,
+                        terminal,
+                        excluded)
                 .thenApply(target -> new InstanceTarget(target.stableType(), target.descriptor()));
     }
 
@@ -3625,11 +3689,19 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     private void requireInstanceCreationOpen(
             ZLinkInstanceActivationRequest envelope, ZLinkAuthoritySnapshot current) {
+        if (current == null) ensureOwnerAdmissionOpen();
         // A relocation keeps the admission already held.
         if (!activationAdmission(envelope.targetMeshName()).isShuttingDown()) return;
         if (current != null && !ownerOf(current).equals(currentLocationOwnerToken())) {
+            throw ZLinkFrameworkErrorOrigin.ownerFenceRefusal(
+                    "Instance Spot activation conflicted");
+        }
+        if (current == null && envelope.request()) {
             throw ZLinkFrameworkErrorOrigin.framework(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE, "Instance Spot activation conflicted");
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    "Instance Spot creation admission is closed",
+                    zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode
+                            .FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE);
         }
         throw ZLinkFrameworkErrorOrigin.framework(
                 ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Instance Spot activation is closed");
@@ -3637,6 +3709,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     CompletionStage<ZLinkAuthorityReadResult> readInstanceSpotActivationTarget(
             ZLinkInstanceActivationRequest envelope) {
+        ensureOwnerAdmissionOpen();
         var store = requireUserSpotLocationStore();
         ZLinkStoreCancellation cancellation =
                 () -> instanceSpotActivationExpired(envelope.deadlineUnixMs());
@@ -3651,6 +3724,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         store.read(
                                                 key,
                                                 envelope.request() ? cancellation : () -> false))
+                        .thenApply(
+                                authority -> {
+                                    if (authority instanceof ZLinkAuthorityMissing)
+                                        requireInstanceCreationOpen(envelope, null);
+                                    return authority;
+                                })
                         .exceptionallyCompose(
                                 failure ->
                                         CompletableFuture.failedFuture(
@@ -3872,20 +3951,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                     }
                                                                     return CompletableFuture
                                                                             .failedFuture(
-                                                                                    ZLinkFrameworkErrorOrigin
-                                                                                            .framework(
-                                                                                                    result
-                                                                                                                    instanceof
-                                                                                                                    ZLinkObjectTypeMismatch
-                                                                                                            ? ZLinkFrameworkErrorKind
-                                                                                                                    .TYPE_MISMATCH
-                                                                                                            : ZLinkFrameworkErrorKind
-                                                                                                                    .UNAVAILABLE,
-                                                                                                    "Instance"
-                                                                                                            + " cold"
-                                                                                                            + " activation"
-                                                                                                            + " reservation"
-                                                                                                            + " was refused"));
+                                                                                    instanceReservationFailure(
+                                                                                            result));
                                                                 });
                                             });
                         })
@@ -4559,6 +4626,15 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         ignored ->
                                 activationFactory.activateInstance(
                                         meshName, route.targetNodeRid(), spotType, backendSpot))
+                .exceptionallyCompose(
+                        failure -> {
+                            var cause = unwrapCompletion(failure);
+                            return CompletableFuture.failedFuture(
+                                    cause instanceof CancellationException
+                                            ? cause
+                                            : new ZLinkObjectCreationDeadline.ApplicationFailure(
+                                                    cause));
+                        })
                 .thenCompose(
                         activation -> {
                             activation.setAuthorityFence(route);
@@ -4578,6 +4654,26 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     /** Refuses the Ready submission when the deadline has already ended the activation. */
+    private static ZLinkFrameworkException instanceReservationFailure(
+            ZLinkObjectReserveResult result) {
+        String message = "Instance cold activation reservation was refused";
+        if (result instanceof ZLinkObjectConflict || result instanceof ZLinkObjectAlreadyExists) {
+            return ZLinkFrameworkErrorOrigin.ownerFenceRefusal(message);
+        }
+        if (result instanceof ZLinkPlacementCapacityExhausted) {
+            return ZLinkFrameworkErrorOrigin.framework(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    message,
+                    zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode
+                            .FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE);
+        }
+        return ZLinkFrameworkErrorOrigin.framework(
+                result instanceof ZLinkObjectTypeMismatch
+                        ? ZLinkFrameworkErrorKind.TYPE_MISMATCH
+                        : ZLinkFrameworkErrorKind.UNAVAILABLE,
+                message);
+    }
+
     private void claimReadySubmission(
             CompletableFuture<Void> readySubmission, long deadlineUnixMs) {
         if (instanceSpotActivationExpired(deadlineUnixMs) || !readySubmission.complete(null)) {

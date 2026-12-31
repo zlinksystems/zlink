@@ -336,14 +336,14 @@ task_t<TResult> apply_worker_deadline (task_t<TResult> task,
                                             "worker host is shutting down"));
     });
 
-    detail::observe_task_completion (task,
-                                     [control, finish] (const result_t<TResult> &result) mutable {
-                                         /* Keep the cancellation source registered until the inner task has
+    detail::observe_task_terminal (task,
+                                   [control, finish] (const result_t<TResult> &result) mutable {
+                                       /* Keep the cancellation source registered until the inner task has
            * reached a terminal state. The callback uses a weak control
            * reference, so this ownership does not form a cycle. */
-                                         static_cast<void> (control);
-                                         finish (result);
-                                     });
+                                       static_cast<void> (control);
+                                       finish (result);
+                                   });
     control->arm_deadline (
       timeout.value_or (std::chrono::milliseconds::zero ()), [&weak_control, &finish] {
           return [weak_control, finish] () mutable {

@@ -497,6 +497,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     std::optional<framework_error_kind_t> injected_activation_failure;
     dispatch_error_reason_t injected_failure_reason = dispatch_error_reason_t::handler_exception;
     bool close_during_instance_turn = false;
+    std::shared_ptr<std::promise<void>> instance_close_completed;
     const std::weak_ptr<host::public_host_runtime_t> weak_target = target;
     target->configure_instance_spot_operations (
       store, [owner] { return owner->token; },
@@ -510,7 +511,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
             co_return true;
         },
         [&instance_activation_count, &store, &fail_dispatch_once, &close_during_instance_turn,
-         &injected_activation_failure,
+         &instance_close_completed, &injected_activation_failure,
          weak_target] (std::shared_ptr<const protocol::instance_activation_message_t> command,
                        std::function<task_t<zlink::message_t> (std::function<void ()> &)>,
                        std::function<void ()> accept_activation) {
@@ -553,9 +554,12 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                                  authority_snapshot->authority_owner_generation)
                                .result ();
                 assert (close && close.value ().release);
-                accepted_turn_terminal = [release = std::move (close.value ().release)] () mutable {
+                accepted_turn_terminal = [release = std::move (close.value ().release),
+                                          completed = instance_close_completed] () mutable {
                     const auto released = release ().result ();
                     assert (released && released.value ());
+                    if (completed)
+                        completed->set_value ();
                 };
             }
             return task_t<host::instance_spot_activation_result_t> (
@@ -1064,6 +1068,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                                     std::chrono::system_clock::now ().time_since_epoch () + 5s)
                                     .count ());
     close_during_instance_turn = true;
+    instance_close_completed = std::make_shared<std::promise<void>> ();
+    auto close_done = instance_close_completed->get_future ();
     instance_reply_header.reset ();
     instance_reply_payload.reset ();
     assert (source
@@ -1088,10 +1094,13 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (instance_reply_header
             && instance_reply_header->terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (instance_reply_payload && instance_reply_payload->packet_name () == "quest.reply");
+    // Spot address messaging: Instance Spot close finishes after handing off the reply.
+    assert (close_done.wait_for (5s) == std::future_status::ready);
     assert (std::holds_alternative<authority_missing_t> (
       store->read_authority (zlink::framework::runtime::spot_authority_key ("instance-1"))
         .result ()
         .value ()));
+    instance_close_completed.reset ();
     close_during_instance_turn = false;
 
     verify_ready_route_cases ("Missing", *released);

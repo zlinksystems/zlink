@@ -43,6 +43,7 @@ final class InstanceSpotColdActivationTest {
     private static CompletableFuture<Void> release;
     private static CompletableFuture<Void> echoHandled;
     private static CompletableFuture<Void> echoRelease;
+    private static final AtomicInteger constructed = new AtomicInteger();
     private static AtomicInteger initialized;
     private static AtomicInteger handled;
     private static java.util.logging.FileHandler flowLog;
@@ -525,6 +526,7 @@ final class InstanceSpotColdActivationTest {
     }
 
     private static final class ActivationDropObservation implements AutoCloseable {
+        private final AtomicInteger count = new AtomicInteger();
         private final CompletableFuture<String> dropped = new CompletableFuture<>();
         private final CompletableFuture<Void> resume = new CompletableFuture<>();
         private final java.util.logging.Logger logger =
@@ -539,6 +541,7 @@ final class InstanceSpotColdActivationTest {
                             if (record.getMessage().contains(spotId)
                                     && record.getMessage().contains("phase=dropped")) {
                                 if (holdDelivery) resume.join();
+                                count.incrementAndGet();
                                 dropped.complete(record.getMessage());
                             }
                         }
@@ -576,16 +579,47 @@ final class InstanceSpotColdActivationTest {
 
     @Test
     void remoteTargetCreatesAndRepliesWhileSourceNeverReserves() throws Exception {
-        checkRemoteRequest(false);
+        checkRemoteRequest(RemoteCase.COLD);
     }
 
     @Test
     void remoteInstanceRequestKeepsOneSourceEntryThroughReply() throws Exception {
-        checkRemoteRequest(true);
+        checkRemoteRequest(RemoteCase.PENDING);
+    }
+
+    @Test
+    void authorityReadFailureAfterRefusalEndsTheRequest() throws Exception {
+        checkRemoteRequest(RemoteCase.FAILED_REFRESH);
+    }
+
+    @Test
+    void aTargetThatIsFullAfterSelectionRunsNoFactory() throws Exception {
+        checkRemoteRequest(RemoteCase.FULL);
+    }
+
+    @Test
+    void pausedOwnerStopsTheFirstRequestBeforeReserve() throws Exception {
+        checkRemoteRequest(RemoteCase.PAUSED);
+    }
+
+    @Test
+    void ownerClosesWhileReadingMissingAuthority() throws Exception {
+        checkRemoteRequest(RemoteCase.PAUSED_DURING_READ);
+    }
+
+    private enum RemoteCase {
+        PAUSED_DURING_READ,
+        PAUSED,
+        COLD,
+        PENDING,
+        FULL,
+        FAILED_REFRESH
     }
 
     @SuppressWarnings("unchecked")
-    private void checkRemoteRequest(boolean checkSourceEntries) throws Exception {
+    private void checkRemoteRequest(RemoteCase scenario) throws Exception {
+        boolean checkSourceEntries = scenario == RemoteCase.PENDING;
+        boolean refuse = scenario == RemoteCase.FULL || scenario == RemoteCase.FAILED_REFRESH;
         initialized = new AtomicInteger();
         echoHandled = new CompletableFuture<>();
         echoRelease = new CompletableFuture<>();
@@ -614,12 +648,48 @@ final class InstanceSpotColdActivationTest {
 
         sourceOptions.addRouteMesh("cold-test").listen("tcp://127.0.0.1:0").objects().client();
         var sourceRepository = new ZLinkProviderLocationRepository(store);
+        var id = "remote-" + UUID.randomUUID();
+        var key = ZLinkAuthorityKeyCodec.spot(id);
+        var refused = new AtomicInteger();
+        var reads = new AtomicInteger();
+        var duringRead = new java.util.concurrent.atomic.AtomicReference<Runnable>();
+        boolean paused = scenario == RemoteCase.PAUSED || scenario == RemoteCase.PAUSED_DURING_READ;
+        var targetRepository =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) -> {
+                                    if (method.getName().equals("read") && key.equals(args[0])) {
+                                        reads.incrementAndGet();
+                                        var pause = duringRead.getAndSet(null);
+                                        if (pause != null) pause.run();
+                                    }
+                                    if (method.getName().equals("reserve")) {
+                                        refused.incrementAndGet();
+                                        return CompletableFuture.completedFuture(
+                                                new ZLinkPlacementCapacityExhausted());
+                                    }
+                                    try {
+                                        return method.invoke(sourceRepository, args);
+                                    } catch (InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
         var observer =
                 (ZLinkLocationRepository)
                         java.lang.reflect.Proxy.newProxyInstance(
                                 ZLinkLocationRepository.class.getClassLoader(),
                                 new Class<?>[] {ZLinkLocationRepository.class},
                                 (proxy, method, arguments) -> {
+                                    if (method.getName().equals("read")
+                                            && key.equals(arguments[0])
+                                            && scenario == RemoteCase.FAILED_REFRESH
+                                            && refused.get() > 0)
+                                        return CompletableFuture.failedFuture(
+                                                new ZLinkFrameworkException(
+                                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                        "authority refresh failed"));
                                     if (method.getName().equals("reserve"))
                                         throw new AssertionError(
                                                 "source must not reserve a Missing Instance");
@@ -629,7 +699,16 @@ final class InstanceSpotColdActivationTest {
                                         throw failure.getCause();
                                     }
                                 });
-        try (var target = ZLinkFrameworkRuntimeTestAccess.start(targetOptions);
+        try (var target =
+                        refuse || paused
+                                ? ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                                        targetOptions,
+                                        new ZLinkJavaBackendAdapterFactory(),
+                                        ZLinkHandlerActivator.reflection(),
+                                        null,
+                                        new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                                .hostLocationStore(targetRepository))
+                                : ZLinkFrameworkRuntimeTestAccess.start(targetOptions);
                 var source =
                         ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
                                 sourceOptions,
@@ -662,15 +741,57 @@ final class InstanceSpotColdActivationTest {
                         "source and target must complete their existing peer handshake");
                 Thread.sleep(10);
             }
+            int beforeRequest = constructed.get();
+            var locations = ZLinkFrameworkRuntimeTestAccess.locationRuntime(target);
+            if (scenario == RemoteCase.PAUSED)
+                ZLinkLocationRuntimeTestAccess.pauseBeforePublication(locations);
+            if (scenario == RemoteCase.PAUSED_DURING_READ)
+                duringRead.set(
+                        () -> ZLinkLocationRuntimeTestAccess.pauseBeforePublication(locations));
             var applicationJobQueue = sourceOptions.registration().applicationJobQueue();
             try {
                 var reply =
                         source.route()
-                                .requestToSpot("remote-" + UUID.randomUUID(), new Echo("remote"))
+                                .requestToSpot(id, new Echo("remote"))
                                 .instanceSpot("cold")
                                 .timeout(Duration.ofSeconds(5))
                                 .submit(Echo.class)
                                 .toCompletableFuture();
+                if (paused) {
+                    var failure =
+                            assertThrows(
+                                    ExecutionException.class, () -> reply.get(5, TimeUnit.SECONDS));
+                    var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+                    assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, error.kind());
+                    try (var flow = new ActivationDropObservation(id, false)) {
+                        source.route()
+                                .sendToSpot(id, new Initial("first"))
+                                .instanceSpot("cold")
+                                .submit()
+                                .toCompletableFuture()
+                                .get(5, TimeUnit.SECONDS);
+                        assertTrue(
+                                flow.dropped.get(5, TimeUnit.SECONDS).contains("reason=shutdown"));
+                        assertEquals(1, flow.count.get());
+                    }
+                    assertEquals(scenario == RemoteCase.PAUSED ? 0 : 1, reads.get());
+                    assertEquals(beforeRequest, constructed.get());
+                    assertEquals(0, refused.get());
+                    assertEquals(0, initialized.get());
+                    return;
+                }
+                if (refuse) {
+                    var failure =
+                            assertThrows(
+                                    ExecutionException.class, () -> reply.get(5, TimeUnit.SECONDS));
+                    var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+                    assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
+                    if (scenario == RemoteCase.FAILED_REFRESH)
+                        assertEquals("authority refresh failed", error.getMessage());
+                    assertEquals(1, refused.get());
+                    assertEquals(0, initialized.get());
+                    return;
+                }
                 echoHandled.get(4, TimeUnit.SECONDS);
                 var sourceOperations =
                         ZLinkFrameworkRuntimeTestAccess.channels(source).spotRequestOperations();
@@ -704,6 +825,65 @@ final class InstanceSpotColdActivationTest {
             } finally {
                 echoRelease.complete(null);
             }
+        }
+    }
+
+    @Test
+    void firstRequestReturnsTheHandlerFailureOnce() throws Exception {
+        handled = new AtomicInteger();
+        initialized = new AtomicInteger();
+        var store = new ZLinkInMemoryLocationStore();
+        var options = new DefaultZLinkFrameworkOptions();
+        options.configureDispatch()
+                .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
+        options.addLocationStore(store);
+        options.addRouteMesh("cold-test")
+                .listen("inproc://cold-" + UUID.randomUUID())
+                .objects()
+                .server()
+                .addInstanceSpotFactory(
+                        "cold", Instance.class, factory -> factory.disableRelocation());
+        String spotId = "cold-" + UUID.randomUUID();
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                // The first request initializes the room. The next one addresses its Ready owner.
+                var reply =
+                        runtime.route()
+                                .requestToSpot(spotId, new Echo("closed"))
+                                .instanceSpot("cold")
+                                .timeout(Duration.ofSeconds(5))
+                                .submit(Echo.class)
+                                .toCompletableFuture();
+                var failure =
+                        assertThrows(
+                                java.util.concurrent.ExecutionException.class,
+                                () -> reply.get(6, TimeUnit.SECONDS));
+                var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+                assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
+                assertEquals("room closed", error.getMessage());
+                assertEquals(attempt, handled.get());
+                assertEquals(1, initialized.get());
+            }
+
+            var initialization =
+                    runtime.route()
+                            .requestToSpot("refuse-init-" + UUID.randomUUID(), new Echo("closed"))
+                            .instanceSpot("cold")
+                            .timeout(Duration.ofSeconds(5))
+                            .submit(Echo.class)
+                            .toCompletableFuture();
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> initialization.get(6, TimeUnit.SECONDS));
+            var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
+            assertEquals("initialization refused", error.getMessage());
+            assertEquals(2, initialized.get());
+            assertEquals(2, handled.get());
         }
     }
 
@@ -773,6 +953,7 @@ final class InstanceSpotColdActivationTest {
         private final ZLinkInstanceSpotContext context;
 
         public Instance(ZLinkInstanceSpotContext context) {
+            constructed.incrementAndGet();
             this.context = context;
         }
 
@@ -787,6 +968,9 @@ final class InstanceSpotColdActivationTest {
 
         public CompletionStage<Void> onInitialize() {
             initialized.incrementAndGet();
+            if (context.spotId().startsWith("refuse-init-"))
+                throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE, "initialization refused");
             return CompletableFuture.completedFuture(null);
         }
     }
@@ -802,6 +986,11 @@ final class InstanceSpotColdActivationTest {
 
     public static final class EchoHandler implements ZLinkSpotRequestHandler<Instance, Echo, Echo> {
         public CompletionStage<Echo> handle(Instance spot, Echo request) {
+            if ("closed".equals(request.value())) {
+                handled.incrementAndGet();
+                throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE, "room closed");
+            }
             echoHandled.complete(null);
             return echoRelease.thenApply(ignored -> request);
         }

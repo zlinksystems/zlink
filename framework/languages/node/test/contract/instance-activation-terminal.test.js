@@ -10,9 +10,7 @@ const {
 const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
-const {
-  ServiceStatefulRuntime
-} = require('../../packages/framework/dist/internal');
+const { ServiceStatefulRuntime } = require('../../packages/framework/dist/internal');
 const {
   encodeMultipartPayload
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
@@ -31,7 +29,9 @@ const {
   ZLinkRuntimeTaskRunner,
   ZLinkRuntimeTaskErrorSink
 } = require('../../packages/framework/dist/runtime/execution');
-const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const {
+  decodeRouteMeshIngress
+} = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 
 function providerFailure(signal) {
   const repository = new ZLinkLocationStoreRepository(new ZLinkInMemoryProviderLocationStore());
@@ -399,7 +399,7 @@ test('Location runtime §7.1 (1)', { timeout: 10000 }, async (t) => {
   assert.equal((await f.read()).kind, 'missing');
   for (const result of results) {
     assert.equal(result.status, 'rejected');
-    assert.equal(result.reason.kind, framework.ZLinkFrameworkErrorKind.ShuttingDown);
+    assert.equal(result.reason.kind, framework.ZLinkFrameworkErrorKind.Unavailable);
   }
 });
 
@@ -446,11 +446,42 @@ test('Location runtime §7.1 (3)', async () => {
   }
 });
 
+test('a first request rechecks capacity at the target before the factory runs', async (t) => {
+  const { fixture, SPOT } = require('./fixtures/instance-activation-host');
+  const f = await fixture(t, true, { spotLimit: 1 });
+  const host = await f.start('target', 'owner');
+  await host.activate('occupied');
+  const {
+    internalFrameworkErrorKind,
+    ZLinkFrameworkInternalErrorKind
+  } = require('../../packages/framework/dist/runtime/framework-errors-internal');
+  await assert.rejects(
+    host.receive(host.record(SPOT, 'room', 'request'), () => assert.fail()),
+    (error) => {
+      assert.equal(error.kind, framework.ZLinkFrameworkErrorKind.Unavailable);
+      assert.equal(
+        internalFrameworkErrorKind(error),
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected
+      );
+      return true;
+    }
+  );
+  assert.equal(host.factories, 1);
+  assert.equal((await f.read()).kind, 'missing');
+});
+
 test('Location runtime §7.1 (4)', async (t) => {
   const { fixture } = require('./fixtures/instance-activation-host');
   const f = await fixture(t, true);
   const host = await f.start('target', 'owner');
   host.descriptor = { state: 'retiring', placementWeight: 0 };
+  const { SPOT } = require('./fixtures/instance-activation-host');
+  await assert.rejects(
+    host.receive(host.record(SPOT, 'room', 'request'), () => assert.fail()),
+    {
+      kind: framework.ZLinkFrameworkErrorKind.Unavailable
+    }
+  );
   await assert.rejects(host.activate(), { name: 'ServiceStaleGenerationError' });
   host.shutdown.abort();
   await assert.rejects(host.activate(), { kind: framework.ZLinkFrameworkErrorKind.ShuttingDown });
@@ -464,7 +495,10 @@ for (const [index, own, type, expected] of [
 ]) {
   test(`Location runtime §7.1 (${index})`, async (t) => {
     const { fixture } = require('./fixtures/instance-activation-host');
-    const { internalFrameworkErrorKind, ZLinkFrameworkInternalErrorKind } = require('../../packages/framework/dist/runtime/framework-errors-internal');
+    const {
+      internalFrameworkErrorKind,
+      ZLinkFrameworkInternalErrorKind
+    } = require('../../packages/framework/dist/runtime/framework-errors-internal');
     const f = await fixture(t, true);
     const owner = await f.start('first', 'owner');
     const target = own ? owner : await f.start('second', 'other');

@@ -1,4 +1,7 @@
+using Microsoft.Extensions.DependencyInjection;
+using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
@@ -14,6 +17,245 @@ public sealed class InstanceSpotArrivalOrderTests
 {
     private const string SpotId = "ordered";
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(20);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_paused_owner_stops_the_remote_first_request_before_reservation(
+        bool duringRead
+    )
+    {
+        var shared = new ZLinkInMemoryProviderLocationStore();
+        await using var target = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
+        await using var caller = await StartCallerAsync(shared);
+        using var limit = new CancellationTokenSource(Limit);
+        await caller.WaitForPeerAsync(target, limit.Token);
+        var dropped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var drops = 0;
+        using var observer = new TestHostMessageFlowListener(
+            Path.Combine(Path.GetTempPath(), $"spot-owner-{Guid.NewGuid():N}.flow"),
+            activity =>
+            {
+                if (
+                    activity.OperationName == "zlink.message_flow"
+                    && Equals(activity.GetTagItem("phase"), "dropped")
+                    && Equals(activity.GetTagItem("spot_id"), SpotId)
+                )
+                {
+                    Interlocked.Increment(ref drops);
+                    dropped.TrySetResult();
+                }
+            }
+        );
+        var factories = 0;
+        target.State.OnInstanceConstructed = _ => Interlocked.Increment(ref factories);
+        target.Store.ObserveMissingPlacementFor = SpotId;
+        caller.Store.ObserveMissingPlacementFor = SpotId;
+        var runtime = target.Runtime.Services.GetRequiredService<ZLinkLocationRuntime>();
+        var owner = runtime.OwnerToken;
+        var reads = 0;
+        void Pause()
+        {
+            // Install the live lease before acknowledging its descriptor publication.
+            var right = runtime.ExecutionRight;
+            var now = runtime.TimeProvider.GetUtcNow();
+            right.LeaseLost(owner);
+            right.LeaseClaimed(right.StartAttempt(), owner, now.AddMinutes(1), now);
+            Assert.False(runtime.IsOwnerAdmissionOpen);
+            Assert.True(runtime.ExecutionRight.HoldsOwnerLease(owner));
+        }
+        target.Store.BeforeRead = key =>
+        {
+            if (
+                key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+                && key.Value.EndsWith("\0" + SpotId, StringComparison.Ordinal)
+                && Interlocked.Increment(ref reads) == 1
+                && duringRead
+            )
+                Pause();
+            return Task.CompletedTask;
+        };
+        if (!duringRead)
+            Pause();
+
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await caller.RequestInstanceAsync(SpotId, "initial", Limit)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
+        // A single authority lookup can resolve more than one provider row.
+        var afterRequest = reads;
+        Assert.Equal(duringRead, afterRequest > 0);
+        await caller.SendInstanceAsync(SpotId, "paused");
+        await dropped.Task.WaitAsync(limit.Token);
+        global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+        Assert.Equal(1, drops);
+        Assert.Equal(afterRequest, reads);
+        Assert.Equal(0, factories);
+        Assert.Empty(target.State.InitializedGenerations);
+        Assert.Equal(0, target.Store.MissingPlacementCalls);
+        Assert.Equal(0, caller.Store.MissingPlacementCalls);
+    }
+
+    [Fact]
+    public async Task The_target_rechecks_capacity_after_the_first_request_was_routed()
+    {
+        var shared = new ZLinkInMemoryProviderLocationStore();
+        await using var target = await SpotCloseHost.StartAsync(
+            new SpotCloseFaultStore(shared),
+            spotLimit: 1
+        );
+        await using var caller = await StartCallerAsync(shared);
+        using var limit = new CancellationTokenSource(Limit);
+        await caller.WaitForPeerAsync(target, limit.Token);
+
+        var entered = Signal();
+        var release = Signal();
+        target.Store.BeforeRead = key =>
+        {
+            if (!key.Value.EndsWith("\0" + SpotId, StringComparison.Ordinal))
+                return Task.CompletedTask;
+            entered.TrySetResult();
+            return release.Task;
+        };
+        var first = caller.RequestInstanceAsync(SpotId, "initial", Limit);
+        try
+        {
+            await entered.Task.WaitAsync(limit.Token);
+            await caller.RequestInstanceAsync("occupied", "other", Limit);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () => await first);
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
+        Assert.Single(target.State.InitializedGenerations);
+        Assert.Equal("other", Assert.Single(target.State.InstanceHandlerMarkers));
+    }
+
+    [Fact]
+    public async Task The_first_request_uses_a_serving_candidate_when_admission_closes()
+    {
+        var shared = new ZLinkInMemoryProviderLocationStore();
+        await using var left = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
+        await using var right = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
+        await using var caller = await StartCallerAsync(shared);
+        using var limit = new CancellationTokenSource(Limit);
+        await caller.WaitForPeerAsync(left, limit.Token);
+        await caller.WaitForPeerAsync(right, limit.Token);
+
+        // Discovery has already chosen a run when that target first reads this key.
+        SpotCloseHost? refused = null;
+        foreach (var server in new[] { left, right })
+        {
+            server.Store.BeforeRead = key =>
+            {
+                if (
+                    key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+                    && key.Value.EndsWith("\0" + SpotId, StringComparison.Ordinal)
+                    && Interlocked.CompareExchange(ref refused, server, null) is null
+                )
+                    server.Runtime.DrainAdmission.BeginDrain(ZLinkDrainOwner.Shutdown);
+                return Task.CompletedTask;
+            };
+        }
+
+        var reply = await caller.RequestInstanceAsync(SpotId, "initial", Limit);
+        Assert.Equal("initial", reply.Marker);
+        Assert.NotNull(refused);
+        Assert.Empty(refused.State.InitializedGenerations);
+        var serving = ReferenceEquals(refused, left) ? right : left;
+        Assert.Single(serving.State.InitializedGenerations);
+        Assert.Equal("initial", Assert.Single(serving.State.InstanceHandlerMarkers));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task No_other_run_returns_the_last_confirmed_refusal(bool readFails)
+    {
+        var shared = new ZLinkInMemoryProviderLocationStore();
+        await using var target = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
+        await using var caller = await StartCallerAsync(shared);
+        using var limit = new CancellationTokenSource(Limit);
+        await caller.WaitForPeerAsync(target, limit.Token);
+        var reads = 0;
+        target.Store.BeforeRead = key =>
+        {
+            if (
+                key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+                && key.Value.EndsWith("\0" + SpotId, StringComparison.Ordinal)
+            )
+            {
+                Interlocked.Increment(ref reads);
+                if (readFails)
+                    caller.Store.BeforeRead = next =>
+                        next.Value.EndsWith("\0" + SpotId, StringComparison.Ordinal)
+                            ? Task.FromException(
+                                new ZLinkFrameworkException(
+                                    ZLinkFrameworkErrorKind.Unavailable,
+                                    "authority refresh failed"
+                                )
+                            )
+                            : Task.CompletedTask;
+                target.Runtime.DrainAdmission.BeginDrain(ZLinkDrainOwner.Shutdown);
+            }
+            return Task.CompletedTask;
+        };
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+        {
+            await caller.RequestInstanceAsync(SpotId, "initial", Limit);
+        });
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+        if (readFails)
+            Assert.Equal("authority refresh failed", failure.Message);
+        Assert.Equal(1, Volatile.Read(ref reads));
+        Assert.Empty(target.State.InitializedGenerations);
+        Assert.Empty(target.State.InstanceHandlerMarkers);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_first_request_returns_the_application_failure_once(
+        bool duringInitialization
+    )
+    {
+        var shared = new ZLinkInMemoryProviderLocationStore();
+        await using var owner = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
+        await using var caller = await StartCallerAsync(shared);
+        using var limit = new CancellationTokenSource(Limit);
+        await caller.WaitForPeerAsync(owner, limit.Token);
+
+        var attempts = 0;
+        void Refuse()
+        {
+            Interlocked.Increment(ref attempts);
+            throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, "room closed");
+        }
+
+        if (duringInitialization)
+            owner.State.OnInstanceInitializing = _ => Refuse();
+        else
+            owner.State.OnInstanceHandler = _ =>
+            {
+                Refuse();
+                return Task.CompletedTask;
+            };
+
+        var requests = duringInitialization ? 1 : 2;
+        for (var request = 1; request <= requests; request++)
+        {
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            {
+                await caller.RequestInstanceAsync(SpotId, "initial", Limit);
+            });
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+            Assert.Equal("room closed", failure.Message);
+            Assert.Equal(request, Volatile.Read(ref attempts));
+        }
+    }
 
     [Theory]
     [InlineData(false)]

@@ -10,6 +10,9 @@ const {
   ZLinkActorRuntimeState
 } = require('../../packages/framework/dist/runtime/actors/actor-runtime-state');
 const {
+  DefaultZLinkActorContext
+} = require('../../packages/framework/dist/runtime/actors/actor-context');
+const {
   captureCanonicalActorJoinRecoverySavedWork,
   projectCanonicalActorJoinRecovery
 } = require('../../packages/framework/dist/runtime/foundation/actor-join-recovery-codec');
@@ -36,6 +39,12 @@ function touchedStore(calls, name) {
   );
 }
 
+function createTestActorContext(actorId, meshName) {
+  const state = new ZLinkActorRuntimeState(actorId);
+  state.rememberMeshName(meshName);
+  return new DefaultZLinkActorContext(state, undefined, undefined, undefined, () => meshName);
+}
+
 test('deferred Join Accepted completion is process-local and runs its callback once', async () => {
   const storeCalls = [];
   const runtime = new ZLinkActorTransferRuntime({
@@ -51,7 +60,7 @@ test('deferred Join Accepted completion is process-local and runs its callback o
   const operationId = { high: 0x11n, low: 0x22n };
   const completions = [];
   const actor = {
-    context: { actorId: 'player-1', meshName: 'play' },
+    context: createTestActorContext('player-1', 'play'),
     async onJoinCompleted(completion) {
       completions.push(completion);
     }
@@ -92,7 +101,7 @@ test('deferred Join Failed completion prevents a later Accepted callback', async
   };
   const results = [];
   const actor = {
-    context: { actorId: 'player-2', meshName: 'play' },
+    context: createTestActorContext('player-2', 'play'),
     async onJoinCompleted(result) {
       results.push(result);
     }
@@ -163,7 +172,7 @@ const joinReplies = {
 async function deliveredReply(runtime, completion) {
   const results = [];
   const actor = {
-    context: { actorId: targetRef.actorId, meshName: targetRef.meshName },
+    context: createTestActorContext(targetRef.actorId, targetRef.meshName),
     async onJoinCompleted(result) {
       results.push(result);
     }

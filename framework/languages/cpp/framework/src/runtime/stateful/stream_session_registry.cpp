@@ -422,7 +422,7 @@ task_t<void> stream_session_registry_t::finish_close_current (
   std::shared_ptr<void> outbound_ticket,
   bool wait_for_active_ingress)
 {
-    if (outbound_ready && !outbound_ready->await_ready ()) {
+    if (outbound_ready) {
         co_await *outbound_ready;
         outbound_ready.reset ();
         step = co_await request_close_step (request, owner, session_rid, request_pending,

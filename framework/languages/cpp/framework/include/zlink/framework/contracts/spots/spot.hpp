@@ -1008,11 +1008,12 @@ class spot_context_t
                         return;
                     auto result =
                       detail::run_worker_body<result_type> (shared_work->work, cancellation);
-                    scheduler->finish_work ();
-                    if (cancellation.stop_requested ()) {
-                        return;
+                    // Publish the worker result before notifying worker drain so host
+                    // cancellation triggered on drain cannot overtake completion.
+                    if (!cancellation.stop_requested ()) {
+                        completion->complete (std::move (result));
                     }
-                    completion->complete (std::move (result));
+                    scheduler->finish_work ();
                 });
               if (!scheduled) {
                   completion->complete (result_t<result_type>::failure (
@@ -1071,34 +1072,35 @@ class spot_context_t
                                     cancellation] (const result_t<result_type> &value) mutable {
                               if (completed->exchange (true))
                                   return;
-                              scheduler->finish_work ();
-                              // Host cancellation must not overtake publication of the worker result.
+                              // Publish the worker result before notifying worker drain so host
+                              // cancellation triggered on drain cannot overtake completion.
                               if (!cancellation.stop_requested ())
                                   completion->complete (value);
+                              scheduler->finish_work ();
                               retained.reset ();
                           });
                     }
                     catch (const framework_exception_t &) {
                         if (!completed->exchange (true)) {
-                            scheduler->finish_work ();
                             completion->complete (detail::result_access_t::failure<result_type> (
                               std::current_exception ()));
+                            scheduler->finish_work ();
                         }
                     }
                     catch (const std::exception &error) {
                         if (!completed->exchange (true)) {
-                            scheduler->finish_work ();
                             completion->complete (detail::result_access_t::failure<result_type> (
                               detail::with_cause (framework_exception_t (
                                 framework_error_kind_t::internal_failure, error.what ()))));
+                            scheduler->finish_work ();
                         }
                     }
                     catch (...) {
                         if (!completed->exchange (true)) {
-                            scheduler->finish_work ();
                             completion->complete (detail::result_access_t::failure<result_type> (
                               detail::with_cause (framework_exception_t (
                                 framework_error_kind_t::internal_failure, "I/O worker failed"))));
+                            scheduler->finish_work ();
                         }
                     }
                 });
@@ -1742,7 +1744,8 @@ class spot_handler_registry_t
       std::shared_ptr<runtime::serial_application_record_t> application_record = {},
       std::function<void ()> on_application_export = {},
       std::string_view actor_execution_id = {},
-      std::shared_ptr<detail::stream_reply_submission_t> reply_submission = {}) const;
+      std::shared_ptr<detail::stream_reply_submission_t> reply_submission = {},
+      std::function<void (const result_t<zlink::message_t> &)> settle_before_turn_end = {}) const;
 
     void register_actor_admission_erased (std::type_index actor_type,
                                           detail::spot_actor_admission_callbacks_t callbacks);

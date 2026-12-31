@@ -795,8 +795,10 @@ task_t<void> public_host_runtime_t::seal_relocation_targets ()
           assembly, static_cast<protocol::pb::FrameworkErrorCode> (
                       messaging::request_failure_mapper_t{}.target_failure_code (
                         framework_error_kind_t::shutting_down)));
-    auto activations = co_await _lifecycle_configuration_lane.run_task (
-      [this] { return std::exchange (_instance_spot_activation_admissions, {}); });
+    auto activations = co_await _lifecycle_configuration_lane.run_task ([this] {
+        // Each terminal erases its own entry. A first request must still see a pending creator.
+        return _instance_spot_activation_admissions;
+    });
     for (const auto &[spot_id, operation] : activations)
         operation->admission.complete (result_t<instance_activation_admission_t>::failure (
           framework_error_kind_t::shutting_down, "Instance Spot activation target stopped"));

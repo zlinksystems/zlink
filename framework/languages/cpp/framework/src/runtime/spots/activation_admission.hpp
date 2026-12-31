@@ -109,14 +109,24 @@ class activation_admission_t : public std::enable_shared_from_this<activation_ad
         _admitted.erase (key);
     }
 
+    // This type records where rejection occurred. A factory can throw the same
+    // public error kind after admission and must never trigger another activation.
+    struct full_t final : framework_exception_t
+    {
+        full_t () :
+            framework_exception_t (
+              make_framework_origin_exception (framework_error_kind_t::unavailable,
+                                               "Object activation concurrency limit was reached"))
+        {
+        }
+    };
+
     // Admits the operation for `key` for the lifetime of the returned handle, or throws
     // `unavailable` when the limit has no room.
     std::shared_ptr<void> enter_scoped (std::string key)
     {
         if (!try_enter (key))
-            throw make_framework_origin_exception (
-              framework_error_kind_t::unavailable,
-              "Object activation concurrency limit was reached");
+            throw full_t{};
         auto self = shared_from_this ();
         return std::shared_ptr<void> (
           nullptr, [self, key = std::move (key)] (void *) { self->leave (key); });

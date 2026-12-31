@@ -317,10 +317,47 @@ public sealed class JoinCommitGenerationTests(ITestOutputHelper output)
                 Assert.IsType<ZLinkAuthorityReadResult.Missing>(spotAuthority);
             trace.BeforeTargetAdmissionReply = null;
         };
+        var actorState = source.Runtime.GetOrCreateActorState(actorId);
+        var locations = source.Services.GetRequiredService<ZLinkLocationRuntime>();
         _ = await source
             .Services.GetRequiredService<IZLinkActorClient>()
             .RequestToActor(actorId, new BeginBehaviorJoin(spot.Spot.SpotId))
             .Async<BehaviorAck>();
+        if (!crossNode && mode == 5)
+        {
+            // Location runtime §5.1: same-node Join observes Store Actor authority
+            // reincarnation, discards the stale Actor (OwnershipLost), and omits the
+            // unstarted OnJoinCompletedAsync callback without committing target membership.
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (!source.Runtime.TryGetActorState(actorId, out _) && actorState.Actor is null)
+                    break;
+                await Task.Delay(10);
+            }
+            await locations
+                .DrainDiscardedLocalExecutionsAsync(CancellationToken.None)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(source.Runtime.TryGetActorState(actorId, out _));
+            Assert.Null(actorState.Actor);
+            Assert.Empty(trace.JoinCompletions);
+            Assert.Equal(0, trace.TargetLifecycleAttemptCount);
+            var retained = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                await new ZLinkProviderLocationRepository(store).ReadAuthorityAsync(
+                    ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+                )
+            );
+            Assert.Equal(source.LocalNodeRid, retained.Snapshot.Allocation.Descriptor.Rid);
+            Assert.True(
+                ZLinkActorAuthorityPayloadCodec.TryDecodeRelocating(
+                    retained.Snapshot.Payload.Span,
+                    out var retainedPayload
+                )
+            );
+            Assert.NotEqual(activation.SpotId, retainedPayload.CurrentSpotId);
+            return;
+        }
         try
         {
             await trace.WaitAsync("publicJoinCompleted");

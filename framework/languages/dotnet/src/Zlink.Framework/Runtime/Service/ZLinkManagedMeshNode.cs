@@ -10140,12 +10140,36 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         }
         catch (Exception error)
         {
-            var failure = ZLinkRequestFailureMapper.TargetFailureReply(error);
-            terminal = new InstanceSpotActivationTerminal(
-                failure.Result,
-                failure.FailureCode,
-                Array.Empty<ReadOnlyMemory<byte>>()
-            );
+            var application = error as ZLinkInstanceSpotActivationTarget.MaterializationFailure;
+            var cause = application?.InnerException ?? error;
+            var failure = ZLinkRequestFailureMapper.TargetFailureReply(cause);
+            if (application is null)
+                terminal = new InstanceSpotActivationTerminal(
+                    failure.Result,
+                    failure.FailureCode,
+                    Array.Empty<ReadOnlyMemory<byte>>()
+                );
+            else
+            {
+                var header = ZLinkEnvelopeCodec.DecodeHeader(payload[0].Span, validateFlow: false);
+                var reply = ZLinkSpotReplyEnvelope.EncodeErrorParts(
+                    header.ChannelName,
+                    header,
+                    cause
+                );
+                try
+                {
+                    terminal = new InstanceSpotActivationTerminal(
+                        RequestResult.Ok,
+                        Pb.FrameworkErrorCode.Unspecified,
+                        reply.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray()
+                    );
+                }
+                finally
+                {
+                    ZLinkMessageParts.DisposeAll(reply);
+                }
+            }
             if (
                 operation.IsRequest && _logicalMulticastDispatchErrors is { Enabled: true } reporter
             )
@@ -10154,11 +10178,11 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     new ZLinkDispatchFailure(
                         ZLinkDispatchErrorSurface.InstanceSpot,
                         ZLinkDispatchMessageKind.Request,
-                        ZLinkDispatchErrorReporter.ReasonFrom(error, failure.FailureCode),
+                        ZLinkDispatchErrorReporter.ReasonFrom(cause, failure.FailureCode),
                         ZLinkDispatchErrorAction.ReplyError,
                         null,
                         SpotId: operation.Target.TargetSpotId,
-                        Exception: error,
+                        Exception: cause,
                         MeshName: operation.Target.MeshName,
                         TargetRid: operation.Target.TargetNodeRid.ToString()
                     )

@@ -508,7 +508,7 @@ stateful::raw_stateful_dispatch_t::bound_session_reply_handler_t make_bound_sess
              mesh::service_mailbox_record_t mailbox_record,
              std::optional<protocol::application_payload_t> reply) -> bool {
         if (!frozen.source_session_routing_id || frozen.source_binding_generation == 0
-            || frozen.source_session_sequence == 0 || target.session_owner_rid.empty ())
+            || frozen.source_session_sequence == 0 || !target.session_owner_rid)
             return false;
         const auto session_rid = zlink::routing_id_t::from (*frozen.source_session_routing_id);
         auto retained_transport =
@@ -528,8 +528,8 @@ stateful::raw_stateful_dispatch_t::bound_session_reply_handler_t make_bound_sess
         // accepted or rejected (e.g., host shutting down), so ownership of the
         // wire reply is always consumed here.
         (void) enqueue (
-          actor.key, target.session_owner_rid, session_rid, frozen.source_binding_generation,
-          target.binding_token,
+          actor.key, target.session_owner_rid->to_bytes (), session_rid,
+          frozen.source_binding_generation, target.binding_token,
           [transport, wire_reply,
            shared_reply] (std::vector<std::uint8_t> session_owner_rid) -> task_t<result_t<void>> {
               const auto result = co_await transport->send_bound_session_reply_result (
@@ -1819,14 +1819,15 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
     };
     const auto terminal = [transport = _transport, reply_target = std::move (reply_target)] (
                             const std::optional<protocol::application_payload_t> &reply) {
-        const auto failure = reply ? messaging::instance_spot_reply_failure (*reply)
-                                   : messaging::request_failure_mapper_t{}.target_failure_reply (
-                                       framework_error_kind_t::internal_failure);
-        return transport->reply_instance_spot_activation (
-          *reply_target,
-          failure ? failure->terminal_result : protocol::pb::REQUEST_TERMINAL_RESULT_OK,
-          failure ? failure->failure_code : protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
-          failure ? std::nullopt : reply);
+        // Handler error envelopes are application replies, including on the Ready path.
+        if (reply)
+            return transport->reply_instance_spot_activation (
+              *reply_target, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+              protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, reply);
+        const auto failure = messaging::request_failure_mapper_t{}.target_failure_reply (
+          framework_error_kind_t::internal_failure);
+        return transport->reply_instance_spot_activation (*reply_target, failure->terminal_result,
+                                                          failure->failure_code, std::nullopt);
     };
     std::optional<error_t> publication;
     if (!native_target_rejected) {

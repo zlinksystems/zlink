@@ -16,6 +16,7 @@
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
+#include "runtime/spots/activation_admission.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
@@ -66,6 +67,32 @@ discard_reservation (std::shared_ptr<activation_terminal_t> activation_terminal,
 
 namespace
 {
+instance_spot_activation_result_t
+activation_application_failure (const protocol::instance_activation_message_t &command,
+                                const std::exception_ptr &failure)
+{
+    // One-way failures retain the original local diagnostic and have no reply envelope.
+    if (!command.activation.request && failure)
+        std::rethrow_exception (failure);
+    if (command.activation.request && failure) {
+        const auto request = messaging::decode_instance_spot_application (
+          command.application_payload, messaging::message_kind_t::request);
+        if (request) {
+            const auto error = detail::framework_error (failure);
+            return {protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                    protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+                    messaging::instance_spot_error_reply (request.value ().header, error.get ()),
+                    {},
+                    failure};
+        }
+    }
+    return {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+            protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED,
+            std::nullopt,
+            {},
+            failure};
+}
+
 // Empty when stop ended the wait; the preparation then goes on without an observer.
 task_t<std::optional<bool>> prepare_instance_activation (
   std::shared_ptr<const instance_spot_activation_materializer_t> materializer,
@@ -180,10 +207,12 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     };
     const auto attempt = _begin_creation ? _begin_creation () : object_creation_t{};
     const auto instance_owner = instance_owner_resolver ? instance_owner_resolver () : std::nullopt;
-    if (instance_owner_resolver && !instance_owner)
+    const bool cold_request = request.request && request.target.authority_owner_generation == 0;
+    const bool owner_closed = instance_owner_resolver && !instance_owner;
+    if (owner_closed && !cold_request)
         throw framework_exception_t (framework_error_kind_t::shutting_down,
                                      "Instance Spot activation is closed on this host");
-    if (!store || !instance_materializer || !instance_owner) {
+    if (!store || !instance_materializer || !instance_owner_resolver) {
         reply_terminal (
           {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
            static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
@@ -353,12 +382,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                   activation_terminal);
             if (!prepared) {
                 co_await activation_terminal->finish (false);
-                if (preparation_error)
-                    std::rethrow_exception (preparation_error);
-                reply_terminal ({protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
-                                 static_cast<std::uint32_t> (
-                                   protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
-                                 std::nullopt});
+                reply_terminal (activation_application_failure (*owned_command, preparation_error));
                 co_return;
             }
             if (predecessor)
@@ -589,6 +613,13 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             }
         }
     }
+    // A Store failure cannot prove that a stopping host left this request unreserved.
+    const auto check_shutdown_read = [&] (const auto &result) {
+        if (!result && cold_request && result.error_kind () == framework_error_kind_t::unavailable
+            && _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire))
+            throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                         "Cannot confirm a missing reservation during shutdown");
+    };
     const auto read_deadline = request_deadline.value_or (std::chrono::steady_clock::now ()
                                                           + _options.default_request_timeout);
     auto reading = run_blocking_step<authority_read_result_t> (
@@ -598,24 +629,36 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
           co_await observe_until (std::move (reading), read_deadline, attempt.stop ());
         current = result.value ();
     } else {
-        current = co_await std::move (reading);
+        const auto result = co_await runtime::await_result (std::move (reading));
+        check_shutdown_read (result);
+        current = result.value ();
     }
     if (settled ())
         co_return;
     // Only the lifecycle lane reads started/closing. The seal is visible across lanes.
     const auto require_creation_open = [&] (bool stopped) {
-        if (!stopped && !_options.mesh.shutdown_admission_seal->load (std::memory_order_acquire))
+        const bool stopping =
+          stopped || _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire);
+        if (!stopping) {
+            if (owner_closed)
+                throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                             "Instance Spot owner admission was closed at arrival");
             return;
+        }
         if (const auto *snapshot = std::get_if<authority_snapshot_t> (&current)) {
             if (snapshot->allocation.object_kind != placement_object_kind_t::instance_spot
                 || snapshot->allocation.stable_type != request.target.stable_type)
                 throw framework_exception_t (framework_error_kind_t::type_mismatch,
                                              "Instance Spot type does not match");
-            if (snapshot->owner.owner_id != instance_owner->owner_id
+            if (!instance_owner || snapshot->owner.owner_id != instance_owner->owner_id
                 || snapshot->owner.lease_generation != instance_owner->lease_generation)
-                throw framework_exception_t (framework_error_kind_t::unavailable,
-                                             "Instance Spot activation conflicted");
+                throw messaging::request_failure_mapper_t{}.reply_header_exception (
+                  protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+                  protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING, "Instance Spot activation");
         }
+        if (cold_request && std::holds_alternative<authority_missing_t> (current))
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "Instance Spot creation admission is closed");
         throw framework_exception_t (framework_error_kind_t::shutting_down,
                                      "Instance Spot activation target stopped");
     };
@@ -640,12 +683,18 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                 object_reserve_request_t release;
                 release.key = {placement_object_kind_t::instance_spot, request.target.spot_id};
                 release.intent.stable_type = request.target.stable_type;
-                const auto released = co_await store->release_ended_reservation (
-                  authority_key, snapshot->store_version, {}, std::move (release));
-                if (released)
+                const auto released =
+                  co_await runtime::await_result (store->release_ended_reservation (
+                    authority_key, snapshot->store_version, {}, std::move (release)));
+                check_shutdown_read (released);
+                if (released.value ())
                     current = authority_missing_t{};
-                else
-                    current = co_await store->read_authority (authority_key);
+                else {
+                    const auto refreshed =
+                      co_await runtime::await_result (store->read_authority (authority_key));
+                    check_shutdown_read (refreshed);
+                    current = refreshed.value ();
+                }
                 current_ready = decode_current_authority (current);
                 require_creation_open (false);
             }
@@ -658,6 +707,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         arm_activation_deadline ();
     if (settled ())
         co_return;
+    // Recheck the selected run against the current descriptors before reserving.
+    // Only the caller can choose another run after a confirmed refusal.
     if (std::holds_alternative<authority_missing_t> (current)
         && instance_materializer->select_target) {
         const auto selected = co_await instance_materializer->select_target (request);
@@ -744,6 +795,15 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
       *reserve_result && std::holds_alternative<object_reserved_t> (reserve_result->value ());
     if (can_land && !holds_reservation && instance_materializer->cleanup_reservation)
         co_await instance_materializer->cleanup_reservation (own_reservation);
+    // A capacity refusal on resubmission cannot settle an earlier unanswered write.
+    if (can_land && *reserve_result
+        && std::holds_alternative<object_placement_capacity_exhausted_t> (
+          reserve_result->value ())) {
+        reject_activation (instance_spot_activation_result_t{
+          protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+          protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED, std::nullopt});
+        co_return;
+    }
     const auto &reserved = reserve_result->value ();
     const auto *reservation = std::get_if<object_reserved_t> (&reserved);
     if (!reservation) {
@@ -754,10 +814,12 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
               std::nullopt});
             co_return;
         }
-        if (std::holds_alternative<object_placement_capacity_exhausted_t> (reserved)) {
+        if (request.request
+            && (std::holds_alternative<object_reserve_conflict_t> (reserved)
+                || std::holds_alternative<object_already_exists_t> (reserved))) {
             reject_activation (instance_spot_activation_result_t{
-              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_BUSY), 0,
-              std::nullopt});
+              protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+              protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING, std::nullopt});
             co_return;
         }
         reject_activation ();
@@ -774,6 +836,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         co_return;
     }
     bool prepared = false;
+    bool admission_refused = false;
     std::exception_ptr preparation_error;
     // The Store may hold the Ready record already, so the stored request that it names stays until
     // its retention ends.
@@ -790,20 +853,28 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         if (!outcome)
             activation_terminal = std::make_shared<activation_terminal_t> ();
     }
+    catch (const detail::activation_admission_t::full_t &) {
+        admission_refused = true;
+    }
     catch (...) {
         preparation_error = std::current_exception ();
     }
-    if (attempt.discarded ())
-        co_await fail_discarded_creation ();
+    if (attempt.discarded ()) {
+        // The factory may have entered. A lost lease here cannot prove refusal.
+        const auto ended = co_await await_result (fail_discarded_creation ());
+        reply_terminal (activation_application_failure (*owned_command, ended.exception ()));
+        co_return;
+    }
     if (!prepared) {
         const auto discarded = co_await await_result (discard ());
-        if (preparation_error)
-            std::rethrow_exception (preparation_error);
         discarded.value ();
-        reply_terminal (
-          {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
-           static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
-           std::nullopt});
+        // Only the admission gate can prove that no factory began. The reservation
+        // has been released above before the source can exclude this run.
+        if (admission_refused) {
+            reject_activation ();
+            co_return;
+        }
+        reply_terminal (activation_application_failure (*owned_command, preparation_error));
         co_return;
     }
     const auto &creating = reservation->creating;

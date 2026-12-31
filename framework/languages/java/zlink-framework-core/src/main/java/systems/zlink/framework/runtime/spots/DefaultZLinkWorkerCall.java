@@ -94,7 +94,10 @@ final class DefaultZLinkWorkerCall<T> implements ZLinkWorkerCall<T> {
                                                 ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                                                 "Worker pool stopped."));
                             }
-                        } else result.cancel(false);
+                        } else if (settled.compareAndSet(false, true)) {
+                            cancelTimeout(timeoutFuture);
+                            result.cancel(false);
+                        }
                         cancellation.cancel();
                     }
                 };
@@ -110,40 +113,44 @@ final class DefaultZLinkWorkerCall<T> implements ZLinkWorkerCall<T> {
         try {
             pool.execute(
                     () -> {
+                        boolean won = false;
+                        T value = null;
+                        CancellationException cancelled = null;
+                        Exception failure = null;
                         try {
                             if (!worker.start(settled)) return;
-                            T value;
                             try {
                                 value = work.run(cancellation);
                             } catch (CancellationException ex) {
-                                if (settled.compareAndSet(false, true)) {
-                                    cancelTimeout(timeoutFuture);
-                                    result.cancel(false);
-                                }
-                                return;
+                                cancelled = ex;
                             } catch (Exception ex) {
-                                if (settled.compareAndSet(false, true)) {
-                                    cancelTimeout(timeoutFuture);
-                                    result.completeExceptionally(
-                                            new ZLinkWorkerFailedException(
-                                                    "worker call failed", ex));
-                                }
-                                return;
+                                failure = ex;
                             }
                             // Late completion after a timeout: the settle flag is already
                             // taken, so the result is dropped without user callbacks.
-                            if (settled.compareAndSet(false, true)) {
+                            won = settled.compareAndSet(false, true);
+                            if (won) {
                                 cancelTimeout(timeoutFuture);
-                                result.complete(value);
                             }
                         } finally {
-                            worker.finish();
                             unregister.run();
+                            worker.finish();
+                        }
+                        if (!won) {
+                            return;
+                        }
+                        if (cancelled != null) {
+                            result.cancel(false);
+                        } else if (failure != null) {
+                            result.completeExceptionally(
+                                    new ZLinkWorkerFailedException("worker call failed", failure));
+                        } else {
+                            result.complete(value);
                         }
                     });
         } catch (RuntimeException | Error failure) {
-            worker.finish();
             unregister.run();
+            worker.finish();
             if (!result.isDone()) throw failure;
         }
     }

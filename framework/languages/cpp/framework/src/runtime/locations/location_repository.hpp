@@ -760,6 +760,11 @@ class location_repository_t
     friend struct location_reclaim_test_access_t;
 
   public:
+    virtual bool wait_for_renewals_until (std::chrono::steady_clock::time_point) noexcept
+    {
+        return true;
+    }
+
     struct access_t
     {
         std::function<bool ()> admit;

@@ -46,6 +46,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResu
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReadResult;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
@@ -58,7 +59,9 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationReg
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress.InstanceReply;
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
+import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
@@ -4111,8 +4114,42 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                     .whenComplete(
                                             (activation, activationFailure) -> {
                                                 if (activationFailure != null) {
-                                                    received.close();
-                                                    failure.accept(activationFailure);
+                                                    try {
+                                                        var cause =
+                                                                ZLinkJavaRawMeshNode.unwrap(
+                                                                        activationFailure);
+                                                        if (header.request()
+                                                                && cause
+                                                                        instanceof
+                                                                        ZLinkObjectCreationDeadline
+                                                                                        .ApplicationFailure
+                                                                                app) {
+                                                            var original = app.getCause();
+                                                            var kind =
+                                                                    original
+                                                                                    instanceof
+                                                                                    ZLinkFrameworkException
+                                                                                            framework
+                                                                            ? framework.kind()
+                                                                            : ZLinkFrameworkErrorKind
+                                                                                    .INTERNAL_FAILURE;
+                                                            reply.accept(
+                                                                    ZLinkFrameworkErrorReply.create(
+                                                                            ZLinkChannelEnvelope
+                                                                                    .tryDecodeHeader(
+                                                                                            parts,
+                                                                                            false),
+                                                                            kind,
+                                                                            ZLinkFrameworkErrorReply
+                                                                                    .remoteErrorMessage(
+                                                                                            original),
+                                                                            Map.of()));
+                                                        } else {
+                                                            failure.accept(activationFailure);
+                                                        }
+                                                    } finally {
+                                                        received.close();
+                                                    }
                                                 }
                                             }));
             return true;

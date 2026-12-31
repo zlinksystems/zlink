@@ -459,6 +459,9 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         }
     }
 
+    // Once preparation begins, the factory's failure is terminal for all waiting requests.
+    internal sealed class MaterializationFailure(Exception cause) : Exception(cause.Message, cause);
+
     private sealed class Turn(Func<Func<Activation?, ValueTask<Activation?>>, Task> run)
         : IInstanceSpotTurn
     {
@@ -528,6 +531,15 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             .ConfigureAwait(false);
     }
 
+    private void EnsureActivationOpen()
+    {
+        if (!catalog.Runtime.IsOwnerAdmissionOpen)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                "Instance Spot owner admission is closed."
+            );
+    }
+
     private async ValueTask<Activation?> StartAsync(Arrival arrival)
     {
         var operation = arrival.Operation;
@@ -535,6 +547,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         ZLinkAuthorityReadResult read;
         try
         {
+            EnsureActivationOpen();
             read = await authorityStore
                 .ReadAuthorityAsync(key, arrival.Ended)
                 .ConfigureAwait(false);
@@ -625,6 +638,14 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 )
                     throw ReserveFailure(operation, new ZLinkObjectReserveResult.Conflict(read));
             }
+            if (snapshot is null && operation.IsRequest)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    "Instance Spot creation admission is closed on this host."
+                )
+                {
+                    FrameworkFailureCode = (int)Pb.FrameworkErrorCode.RouteNotConnected,
+                };
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ShuttingDown,
                 "Instance Spot activation is closed on this host."
@@ -732,6 +753,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         var operation = first.Operation;
         var creationTerm = catalog.Runtime.CurrentLocationExecutionTerm;
         var createdAttempt = catalog.Runtime.CurrentLocationAttemptNumber;
+        EnsureActivationOpen();
         var reserve = await reservations
             .ReserveAsync(
                 new ZLinkObjectReservationRequest(
@@ -804,11 +826,13 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                     $"Instance Spot '{operation.Target.TargetSpotId}' execution right changed before Ready write."
                 );
         }
-        catch
+        catch (Exception error)
         {
             if (prepared is not null)
                 await catalog.DiscardReservedAsync(prepared).ConfigureAwait(false);
             await reservations.ReleaseAsync(reservation).ConfigureAwait(false);
+            if (operation.IsRequest && prepared is null && error is not OperationCanceledException)
+                throw new MaterializationFailure(error);
             throw;
         }
 
@@ -1083,10 +1107,22 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 ZLinkFrameworkErrorKind.Unavailable,
                 "The Instance Spot target has no remaining capacity.",
                 ZLinkRetryAdvice.RetryAfterBackoff
-            ),
+            )
+            {
+                FrameworkFailureCode = (int)Pb.FrameworkErrorCode.RouteNotConnected,
+            },
+            ZLinkObjectReserveResult.Conflict or ZLinkObjectReserveResult.AlreadyExists =>
+                new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"Instance Spot '{operation.Target.TargetSpotId}' activation conflicted.",
+                    ZLinkRetryAdvice.RetryAfterBackoff
+                )
+                {
+                    FrameworkFailureCode = (int)Pb.FrameworkErrorCode.SpotMoving,
+                },
             _ => new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
-                $"Instance Spot '{operation.Target.TargetSpotId}' activation conflicted.",
+                $"Instance Spot '{operation.Target.TargetSpotId}' activation failed.",
                 ZLinkRetryAdvice.RetryAfterBackoff
             ),
         };

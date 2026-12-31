@@ -316,8 +316,8 @@ internal sealed class ZLinkSpotRuntimeManager(
                     // Location runtime §7: routeNotConnected means no reservation was created on
                     // this target host run generation; exclude it and choose another candidate.
                     if (
-                        IsTargetHostRunUnavailable(error)
-                        || (!isLocal && error is ZlinkSubmitException)
+                        ZLinkPlacementFailure.Classify(error) == PlacementRefusal.ExcludeRun
+                        || (!isLocal && ZLinkPlacementFailure.BeforeSubmission(error))
                     )
                     {
                         excluded.ExcludeNode(target);
@@ -326,7 +326,7 @@ internal sealed class ZLinkSpotRuntimeManager(
                     }
                     // Location runtime §7: spotMoving means another authority record or reservation
                     // exists; re-read without excluding this candidate.
-                    if (IsSpotMoving(error))
+                    if (ZLinkPlacementFailure.Classify(error) == PlacementRefusal.RefreshAuthority)
                     {
                         await Task.Delay(LocationConvergencePollInterval, deadlineToken.Token)
                             .ConfigureAwait(false);
@@ -531,20 +531,6 @@ internal sealed class ZLinkSpotRuntimeManager(
             reply
         );
     }
-
-    private static bool IsTargetHostRunUnavailable(Exception error) =>
-        error
-            is ZLinkFrameworkException
-            {
-                FrameworkFailureCode: (int)Pb.FrameworkErrorCode.RouteNotConnected,
-            };
-
-    private static bool IsSpotMoving(Exception error) =>
-        error
-            is ZLinkFrameworkException
-            {
-                FrameworkFailureCode: (int)Pb.FrameworkErrorCode.SpotMoving,
-            };
 
     private static ZLinkFrameworkException CreateUserSpotCreationDeadlineException(
         string spotId,
