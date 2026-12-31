@@ -3,6 +3,7 @@
 #include "host_lifecycle_tests.hpp"
 #include <zlink/framework/contracts/dispatch/request_task.hpp>
 #include <cstdlib>
+#include <iostream>
 #include <string_view>
 
 int main (int argc, char **argv)
@@ -59,64 +60,71 @@ int main (int argc, char **argv)
                  : EXIT_FAILURE;
     }
 
-    if (!verify_degraded_host_republishes_descriptor_after_owner_claim ())
+    const auto run_stage = [] (const char *name, bool ok) {
+        if (!ok)
+            std::cerr << "host_lifecycle stage failed: " << name << '\n';
+        return ok;
+    };
+    if (!run_stage ("degraded_host_republishes_descriptor_after_owner_claim",
+                    verify_degraded_host_republishes_descriptor_after_owner_claim ()))
         return EXIT_FAILURE;
-
-    if (!verify_degraded_host_blocks_and_resumes_relocation ())
+    if (!run_stage ("degraded_host_blocks_and_resumes_relocation",
+                    verify_degraded_host_blocks_and_resumes_relocation ()))
         return EXIT_FAILURE;
-
-    if (!verify_deferred_framework_apply_preserves_hosted_service_order ())
+    if (!run_stage ("deferred_framework_apply_preserves_hosted_service_order",
+                    verify_deferred_framework_apply_preserves_hosted_service_order ()))
         return EXIT_FAILURE;
-
-    if (!verify_object_store_configuration_preflight ())
+    if (!run_stage ("object_store_configuration_preflight",
+                    verify_object_store_configuration_preflight ()))
         return EXIT_FAILURE;
-
-    if (!verify_relocation_target_eligibility_applies_full_narrowing ())
+    if (!run_stage ("relocation_target_eligibility_applies_full_narrowing",
+                    verify_relocation_target_eligibility_applies_full_narrowing ()))
         return EXIT_FAILURE;
-
-    if (!verify_remote_actor_create_target_owns_completion ())
+    if (!run_stage ("remote_actor_create_target_owns_completion",
+                    verify_remote_actor_create_target_owns_completion ()))
         return EXIT_FAILURE;
-
-    if (!verify_first_request_after_remote_actor_create (5))
+    if (!run_stage ("first_request_after_remote_actor_create",
+                    verify_first_request_after_remote_actor_create (5)))
         return EXIT_FAILURE;
-
-    if (!verify_mesh_discovery_stop_wakes_polling_waits ())
+    if (!run_stage ("mesh_discovery_stop_wakes_polling_waits",
+                    verify_mesh_discovery_stop_wakes_polling_waits ()))
         return EXIT_FAILURE;
-
-    if (!verify_host_without_mesh_validates_target_version ())
+    if (!run_stage ("host_without_mesh_validates_target_version",
+                    verify_host_without_mesh_validates_target_version ()))
         return EXIT_FAILURE;
-
-    if (!verify_host_relocation_needs_target_only_for_units ())
+    if (!run_stage ("host_relocation_needs_target_only_for_units",
+                    verify_host_relocation_needs_target_only_for_units ()))
         return EXIT_FAILURE;
-
-    if (!verify_relocation_retry_after_target_unavailable ())
+    if (!run_stage ("relocation_retry_after_target_unavailable",
+                    verify_relocation_retry_after_target_unavailable ()))
         return EXIT_FAILURE;
-
-    if (!verify_relocation_retry_after_target_unavailable (true))
+    if (!run_stage ("relocation_retry_after_target_unavailable_per_actor",
+                    verify_relocation_retry_after_target_unavailable (true)))
         return EXIT_FAILURE;
-
-    if (!verify_relocating_status_closes_admission ())
+    if (!run_stage ("relocating_status_closes_admission",
+                    verify_relocating_status_closes_admission ()))
         return EXIT_FAILURE;
-
-    if (!verify_relocation_join_ignores_deadline ())
+    if (!run_stage ("relocation_join_ignores_deadline", verify_relocation_join_ignores_deadline ()))
         return EXIT_FAILURE;
-
-    if (!verify_relocation_reject_reports_requested_target ())
+    if (!run_stage ("relocation_reject_reports_requested_target",
+                    verify_relocation_reject_reports_requested_target ()))
         return EXIT_FAILURE;
-
-    if (!verify_relocation_closed_admission_is_store_unavailable ())
+    if (!run_stage ("relocation_closed_admission_is_store_unavailable",
+                    verify_relocation_closed_admission_is_store_unavailable ()))
         return EXIT_FAILURE;
-
-    if (!verify_application_signaled_relocation (true))
+    if (!run_stage ("application_signaled_relocation",
+                    verify_application_signaled_relocation (true)))
         return EXIT_FAILURE;
-
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    if (!verify_application_signaled_relocation (true, true)
-        || !verify_application_signaled_relocation (true, true, true))
+    if (!run_stage ("application_signaled_relocation_section14",
+                    verify_application_signaled_relocation (true, true))
+        || !run_stage ("application_signaled_relocation_section14_cleanup",
+                       verify_application_signaled_relocation (true, true, true)))
         return EXIT_FAILURE;
 #endif
-    if (verify_relocation_topology () != EXIT_SUCCESS)
+    if (!run_stage ("relocation_topology", verify_relocation_topology () == EXIT_SUCCESS))
         return EXIT_FAILURE;
-
-    return verify_shutdown_termination ();
+    if (!run_stage ("shutdown_termination", verify_shutdown_termination () == EXIT_SUCCESS))
+        return EXIT_FAILURE;
+    return EXIT_SUCCESS;
 }

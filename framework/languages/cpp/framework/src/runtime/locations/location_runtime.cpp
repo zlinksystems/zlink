@@ -1340,6 +1340,8 @@ bool location_runtime_t::cleanup_owner (
     auto started = lifecycle_t::started;
     _lifecycle.compare_exchange_strong (started, lifecycle_t::needs_drain);
     stop_heartbeat ();
+    if (!_store->wait_for_renewals_until (deadline_at))
+        return false;
     return cleanup_owner_records (deadline_at);
 }
 

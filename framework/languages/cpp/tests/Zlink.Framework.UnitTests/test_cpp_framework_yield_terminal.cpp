@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <thread>
 #include <deque>
 #include <mutex>
 #include <optional>
@@ -173,5 +174,68 @@ INSTANTIATE_TEST_SUITE_P (
   WorkerAdmission,
   yield_terminal_test_t,
   testing::Values (success, reject_resume, reject_resume_and_direct_worker, cancelled, closed));
+
+task_t<int> await_worker_deadline (task_t<int> inner,
+                                   std::shared_ptr<detail::worker_control_t> control,
+                                   detail::task_scheduler_t resume_scheduler,
+                                   std::shared_ptr<detail::serial_turn_t> &after_turn,
+                                   std::thread::id &resumed_thread,
+                                   std::atomic_bool &resumed)
+{
+    const auto value = co_await detail::with_task_resume_scheduler (
+      detail::apply_worker_deadline (std::move (inner), std::move (control), std::nullopt),
+      std::move (resume_scheduler));
+    after_turn = detail::capture_current_serial_turn ();
+    resumed_thread = std::this_thread::get_id ();
+    resumed.store (true, std::memory_order_release);
+    co_return value;
+}
+
+TEST (WorkerAdmission, CompletedWorkerResultSurvivesHostCancellationBeforeResume)
+{
+    manual_executor_t executor;
+    serial_execution_queue_t queue (executor, {}, {}, serial_lane_policy_t::spot_wide ());
+    std::optional<task_completion_source_t<int>> inner;
+    std::stop_source host_stop;
+    std::optional<task_t<int>> awaiting;
+    std::shared_ptr<detail::serial_turn_t> after_turn;
+    std::thread::id resumed_thread{};
+    std::atomic_bool resumed{false};
+    queue.post_async ("closing-turn", [&] (auto complete) {
+        inner.emplace ();
+        auto turn = detail::capture_current_serial_turn ();
+        auto scheduler = turn->resume_scheduler ();
+        auto control =
+          std::make_shared<detail::worker_control_t> (host_stop.get_token (), std::nullopt);
+        awaiting.emplace (await_worker_deadline (
+          detail::with_task_resume_scheduler (inner->task (), scheduler), std::move (control),
+          scheduler, after_turn, resumed_thread, resumed));
+        complete ([] {});
+    });
+    executor.run_ready ();
+    ASSERT_TRUE (inner.has_value ());
+    ASSERT_TRUE (awaiting.has_value ());
+    ASSERT_FALSE (resumed.load (std::memory_order_acquire));
+
+    std::thread::id worker_thread{};
+    std::jthread completer ([&] {
+        worker_thread = std::this_thread::get_id ();
+        inner->complete (result_t<int>::success (42));
+        host_stop.request_stop ();
+    });
+    completer.join ();
+    EXPECT_FALSE (resumed.load (std::memory_order_acquire));
+
+    executor.run_ready ();
+    queue.drain ();
+
+    ASSERT_TRUE (resumed.load (std::memory_order_acquire));
+    EXPECT_NE (worker_thread, resumed_thread);
+    ASSERT_TRUE (after_turn);
+    EXPECT_TRUE (after_turn->belongs_to (&queue));
+    const auto result = awaiting->result ();
+    ASSERT_TRUE (result.has_value ());
+    EXPECT_EQ (42, result.value ());
+}
 
 } // namespace
