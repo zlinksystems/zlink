@@ -653,16 +653,16 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
         var boundedTerminal =
                 deadline == null
                         ? ZLinkExecutionSubmission.orTimeout(
-                                notificationTerminal.copy(),
-                                timeout.toMillis(),
-                                TimeUnit.MILLISECONDS)
+                                notificationTerminal, timeout.toMillis(), TimeUnit.MILLISECONDS)
                         : CompletableFuture.anyOf(notificationTerminal, deadline);
         (forcedStop == null
                         ? boundedTerminal
                         : CompletableFuture.anyOf(boundedTerminal, forcedStop))
                 .handle(
                         (ignored, failure) ->
-                                notificationTerminal.isCompletedExceptionally() ? failure : null)
+                                deadline == null || notificationTerminal.isCompletedExceptionally()
+                                        ? failure
+                                        : null)
                 // Leave the transport reply stack before releasing the Session slot.
                 .thenComposeAsync(
                         notifyError -> {
