@@ -10052,7 +10052,11 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             else
             {
                 var header = ZLinkEnvelopeCodec.DecodeHeader(payload[0].Span, validateFlow: false);
-                var reply = ZLinkSpotReplyEnvelope.EncodeErrorParts(header.ChannelName, header, cause);
+                var reply = ZLinkSpotReplyEnvelope.EncodeErrorParts(
+                    header.ChannelName,
+                    header,
+                    cause
+                );
                 try
                 {
                     terminal = new InstanceSpotActivationTerminal(

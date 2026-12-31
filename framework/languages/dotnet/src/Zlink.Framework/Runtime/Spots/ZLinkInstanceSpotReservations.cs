@@ -50,7 +50,11 @@ internal sealed class ZLinkInstanceSpotReservations(
                         submission.AnswerLost = false;
                     if (
                         !submission.AnswerLost
-                        || result is not (ZLinkObjectReserveResult.Conflict or ZLinkObjectReserveResult.PlacementCapacityExhausted)
+                        || result
+                            is not (
+                                ZLinkObjectReserveResult.Conflict
+                                or ZLinkObjectReserveResult.PlacementCapacityExhausted
+                            )
                     )
                         return result;
                 }

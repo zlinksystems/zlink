@@ -108,7 +108,11 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     const key = authorityKey(target.targetSpotId);
     const current = await this.options.store.readAuthority(key);
     if (instanceIntent)
-      this.requireActivationOpen(target, current.kind === 'snapshot' ? current : undefined, firstRequest);
+      this.requireActivationOpen(
+        target,
+        current.kind === 'snapshot' ? current : undefined,
+        firstRequest
+      );
     if (current.kind !== 'snapshot') return { kind: 'missing' };
     const ready = readInstanceAuthorityPayload(current);
     const resolved = readyRead(current, target, ready);
@@ -149,7 +153,11 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       );
       if (released === true) return { kind: 'missing' };
       const refreshed = await this.options.store.readAuthority(key);
-      this.requireActivationOpen(target, refreshed.kind === 'snapshot' ? refreshed : undefined, firstRequest);
+      this.requireActivationOpen(
+        target,
+        refreshed.kind === 'snapshot' ? refreshed : undefined,
+        firstRequest
+      );
       return refreshed.kind === 'snapshot'
         ? readyRead(refreshed, target, readInstanceAuthorityPayload(refreshed), true)
         : { kind: 'missing' };

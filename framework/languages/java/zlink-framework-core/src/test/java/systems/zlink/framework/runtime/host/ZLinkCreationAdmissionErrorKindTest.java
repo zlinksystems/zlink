@@ -413,8 +413,7 @@ final class ZLinkCreationAdmissionErrorKindTest {
                                 .decodeCreationOperationTerminal(
                                         actorResponse.terminalEnvelope(), MESH, SOURCE);
                 assertEquals(actorFactoryBefore, actorFactoryCalls(SOURCE));
-                assertEquals(
-                        RequestResult.INTERNAL_ERROR.value(), actorTerminal.terminalResult());
+                assertEquals(RequestResult.INTERNAL_ERROR.value(), actorTerminal.terminalResult());
                 assertEquals(
                         ServiceWireV1.FrameworkErrorCode
                                 .FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,

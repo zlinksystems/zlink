@@ -7,7 +7,11 @@ import type { PendingOperation } from './operation-registry';
 import type { RequestRuntime } from './request-runtime';
 import { inspectRuntime } from '../internal-observation';
 import { awaitWithAbort, isAbortError } from '../abort';
-import { decodeChannelHeader, decodeChannelHeaderRecord, encodeChannelErrorReplyParts } from '../channels/channel-envelope';
+import {
+  decodeChannelHeader,
+  decodeChannelHeaderRecord,
+  encodeChannelErrorReplyParts
+} from '../channels/channel-envelope';
 import { ZLinkBufferMessage } from '../backend/runtime-message';
 import { decodeStreamHeader } from '../streams/protocol';
 import { createInboundFlow } from '../diagnostics/flow-context';
@@ -3908,7 +3912,9 @@ export class ServiceStatefulRuntime {
     if (record.operationKind === 'request') {
       if (record.deadlineUnixMs <= BigInt(Date.now())) return;
       if (error instanceof InstanceMaterializationFailure && payloadFrame !== undefined) {
-        const header = decodeChannelHeader(decodeMultipartParts(payloadFrame, ZLinkBufferMessage.fromOwned));
+        const header = decodeChannelHeader(
+          decodeMultipartParts(payloadFrame, ZLinkBufferMessage.fromOwned)
+        );
         const cause = error.failure;
         const parts = encodeChannelErrorReplyParts(
           header,
@@ -3920,7 +3926,7 @@ export class ServiceStatefulRuntime {
             packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
             contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
             payload: encodeMultipartPayload(
-              parts.map((part) => typeof part === 'object' && 'data' in part ? part.data() : part)
+              parts.map((part) => (typeof part === 'object' && 'data' in part ? part.data() : part))
             )
           })
         );

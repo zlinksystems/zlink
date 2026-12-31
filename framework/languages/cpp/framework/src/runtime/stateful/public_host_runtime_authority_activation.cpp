@@ -773,7 +773,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         co_await instance_materializer->cleanup_reservation (own_reservation);
     // A capacity refusal on resubmission cannot settle an earlier unanswered write.
     if (can_land && *reserve_result
-        && std::holds_alternative<object_placement_capacity_exhausted_t> (reserve_result->value ())) {
+        && std::holds_alternative<object_placement_capacity_exhausted_t> (
+          reserve_result->value ())) {
         reject_activation (instance_spot_activation_result_t{
           protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
           protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED, std::nullopt});
