@@ -49,8 +49,7 @@ public class ZoneWorldLeaveTests
 
         var returning = new PlayerActor(current.ActorId, null!);
         returning.Restore(75, 75, spot.ZoneId, false, 0, 0);
-        var rejoin = typeof(ZoneSpot).GetMethod("Rejoin", BindingFlags.Instance | BindingFlags.NonPublic);
-        rejoin!.Invoke(spot, [returning]);
+        spot.Rejoin(returning);
         await spot.OnLeaveActorAsync(current, default);
         Assert.Equal(1, census.TotalPlayers);
 
