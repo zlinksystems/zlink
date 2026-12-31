@@ -3171,6 +3171,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 operationOwner
                                                                         .releaseRelocationReplyAfterRefusal(
                                                                                 operation);
+                                                                if (readyRoute != null) resolver.invalidate(spotId);
                                                                 var omitted = next;
                                                                 CompletionStage<Void> refresh =
                                                                         placementRefusal(failure)

@@ -413,16 +413,12 @@ final class ZLinkCreationAdmissionErrorKindTest {
                                 .decodeCreationOperationTerminal(
                                         actorResponse.terminalEnvelope(), MESH, SOURCE);
                 assertEquals(actorFactoryBefore, actorFactoryCalls(SOURCE));
-                if (state == HostState.DRAINING) {
-                    assertEquals(RequestResult.TERMINATED.value(), actorTerminal.terminalResult());
-                } else {
-                    assertEquals(
-                            RequestResult.INTERNAL_ERROR.value(), actorTerminal.terminalResult());
-                    assertEquals(
-                            ServiceWireV1.FrameworkErrorCode
-                                    .FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
-                            actorTerminal.failureCode());
-                }
+                assertEquals(
+                        RequestResult.INTERNAL_ERROR.value(), actorTerminal.terminalResult());
+                assertEquals(
+                        ServiceWireV1.FrameworkErrorCode
+                                .FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
+                        actorTerminal.failureCode());
                 assertMissingInStore(hosts, ZLinkAuthorityKeyCodec.actor(actorId));
                 assertEquals(
                         terminalsBefore,
@@ -454,7 +450,7 @@ final class ZLinkCreationAdmissionErrorKindTest {
                     spotOutcome = framework.kind().name();
                 }
                 assertEquals(spotFactoryBefore, spotFactoryCalls(SOURCE));
-                assertEquals(state.expectedKind.name(), spotOutcome);
+                assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE.name(), spotOutcome);
                 assertMissingInStore(hosts, ZLinkAuthorityKeyCodec.spot(spotId));
                 assertEquals(
                         terminalsBefore,

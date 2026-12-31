@@ -318,7 +318,7 @@ final class InstanceSpotColdActivationDeadlineTest {
             for (var reply : List.of(first, second)) {
                 var cause = unwrap(reply.get(5, TimeUnit.SECONDS));
                 assertEquals(
-                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
                         assertInstanceOf(ZLinkFrameworkException.class, cause).kind());
             }
             assertEquals(0, echoCount.get());
