@@ -4169,6 +4169,9 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         actorId,
         actorType: 'Player',
         actor: sourceActor,
+        // The simulated handoff rewrites the route and spot directly. Its source keeps
+        // execution authority at the Preserve fence only for this same actor instance.
+        canDeliverJoinCompletion: (actor: unknown) => actor === sourceActor,
         meshName: 'mesh-a',
         spotId: options.canonicalRecovery === true ? 'entry-spot-estimate' : 'source-room',
         spotMembershipEpoch: 8n,
