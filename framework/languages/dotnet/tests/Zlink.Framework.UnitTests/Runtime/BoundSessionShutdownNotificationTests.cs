@@ -311,20 +311,38 @@ public sealed class BoundSessionShutdownNotificationTests
     {
         var probe = new Probe();
         var locations = new ZLinkInMemoryProviderLocationStore();
+        var gatewayClock = new ControllableTimeProvider();
         using var owner = BuildOwnerHost(probe, locations);
         await owner.StartAsync();
-        using var gateway = await StartGatewayAsync(owner, locations, blockSessionDisconnect: true);
+        using var gateway = await StartGatewayAsync(
+            owner,
+            locations,
+            blockSessionDisconnect: true,
+            timeProvider: gatewayClock
+        );
         try
         {
             var actorId = "actor-" + Guid.NewGuid().ToString("N");
             await using var client = await ConnectAndBindAsync(gateway, actorId);
             var gatewayFramework = gateway.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+            var gatewayRuntime = gateway.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+            var gatewayOptions = gateway.Services.GetRequiredService<GatewayOptions>();
 
+            var shutdownTimeout = TimeSpan.FromMilliseconds(200);
+            var deadlineArmed = gatewayClock.WaitForNextTimerAsync(shutdownTimeout);
+            var shutdown = gatewayFramework.ShutdownAsync(shutdownTimeout).AsTask();
+            await deadlineArmed.WaitAsync(ObserveTimeout);
+            await gatewayOptions.DisconnectEntered.Task.WaitAsync(ObserveTimeout);
+
+            // Host relocation §14: expire the deadline only while no Store call is in flight,
+            // so the test deterministically observes DeadlineExceeded and checks mesh close linger.
             var elapsed = Stopwatch.StartNew();
-            var result = await gatewayFramework
-                .ShutdownAsync(TimeSpan.FromMilliseconds(200))
-                .AsTask()
-                .WaitAsync(ObserveTimeout);
+            await StopDeadlineExpiry.ExpireWhenStoreIsIdleAsync(
+                gatewayRuntime.Registration.Locations,
+                () =>
+                    gatewayClock.AdvanceMonotonicAndFireTimerAsync(shutdownTimeout, shutdownTimeout)
+            );
+            var result = await shutdown.WaitAsync(ObserveTimeout);
             elapsed.Stop();
 
             Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, result.Outcome);
@@ -497,7 +515,8 @@ public sealed class BoundSessionShutdownNotificationTests
         ZLinkInMemoryProviderLocationStore locations,
         bool blockSessionDisconnect = false,
         bool autoConnect = false,
-        bool gateRelay = false
+        bool gateRelay = false,
+        TimeProvider? timeProvider = null
     )
     {
         var ownerEndpoint = owner
@@ -508,6 +527,8 @@ public sealed class BoundSessionShutdownNotificationTests
         builder.Services.AddSingleton(new GatewayOptions(blockSessionDisconnect, gateRelay));
         builder.Services.AddZLinkFramework(options =>
         {
+            if (timeProvider is not null)
+                options.UseTestTimeProvider(timeProvider);
             options.DisableImplicitHandlerAutoRegistration();
             options.AddLocationStore(locations);
             if (gateRelay && autoConnect)
@@ -575,6 +596,8 @@ public sealed class BoundSessionShutdownNotificationTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseRelay { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource DisconnectEntered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     public sealed record Ack;
@@ -635,7 +658,10 @@ public sealed class BoundSessionShutdownNotificationTests
         public async ValueTask OnDisconnectedAsync(CancellationToken ct)
         {
             if (options.BlockSessionDisconnect)
+            {
+                options.DisconnectEntered.TrySetResult();
                 await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
         }
 
         public ValueTask OnErrorAsync(ZLinkStreamError error, CancellationToken ct) =>

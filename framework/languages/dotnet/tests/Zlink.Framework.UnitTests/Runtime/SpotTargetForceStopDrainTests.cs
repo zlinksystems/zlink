@@ -37,12 +37,14 @@ namespace Zlink.Framework.UnitTests.Runtime
             trace.ConfigureTarget = context =>
                 context.Handlers.AddPacket<ForceStopReplayHandler<BehaviorTargetSpot>>();
             var store = new CountingLocationStore();
+            var clock = new ControllableTimeProvider();
             var spotId = $"shutdown-force-stop-spot-{Guid.NewGuid():N}";
             await using var host = await RelocationBehaviorHost.StartAsync(
                 "shutdown-target",
                 trace,
                 store,
                 registerTargetSpot: true,
+                timeProvider: clock,
                 configureServices: services => services.AddSingleton(handler)
             );
             Task<ZLinkFrameworkTerminationResult>? shutdown = null;
@@ -68,18 +70,36 @@ namespace Zlink.Framework.UnitTests.Runtime
                     store.Arm
                 );
 
+                var shutdownTimeout = TimeSpan.FromSeconds(1);
+                var deadlineArmed = clock.WaitForNextTimerAsync(shutdownTimeout);
                 shutdown = host
                     .Services.GetRequiredService<IZLinkFrameworkRuntime>()
-                    .ShutdownAsync(TimeSpan.FromSeconds(1))
+                    .ShutdownAsync(shutdownTimeout)
                     .AsTask();
+                await deadlineArmed.WaitAsync(ObservationLimit);
+                await StopDeadlineExpiry.ExpireWhenStoreIsIdleAsync(
+                    host.Runtime.Registration.Locations,
+                    () => clock.AdvanceMonotonicAndFireTimerAsync(shutdownTimeout, shutdownTimeout)
+                );
+                var renewInterval = host
+                    .Services.GetRequiredService<ZLinkLocationOptions>()
+                    .OwnerLeaseRenewInterval;
                 if (hold == SpotStopHold.UncooperativeReplay)
                 {
                     await handler.Canceled.Task.WaitAsync(ObservationLimit);
                     Assert.False(shutdown.IsCompleted);
                     Assert.False(handler.Exited.Task.IsCompleted);
                     Assert.Contains(activation, node.Spots);
-                    handler.Release.TrySetResult();
+                    // Host relocation §14: owner-lease renewal continues while waiting for
+                    // uncooperative application code, and is the only Store write permitted
+                    // after the shutdown deadline.
+                    var renewalObserved = store.WaitForNextOwnerLeaseRenewalAsync();
+                    clock.Advance(renewInterval);
+                    await renewalObserved.WaitAsync(ObservationLimit);
                 }
+                var renewalsBeforeCleanup = store.RenewalCallsAfterArmed;
+                if (hold == SpotStopHold.UncooperativeReplay)
+                    handler.Release.TrySetResult();
                 var stopped = await shutdown.WaitAsync(ObservationLimit);
                 Assert.True(host.Runtime.ForceStopToken.IsCancellationRequested);
                 Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, stopped.Outcome);
@@ -95,6 +115,16 @@ namespace Zlink.Framework.UnitTests.Runtime
                             ZLinkSpotId.FromBoundary(spotId, RelocationBehaviorHost.SpotType)
                         )
                 );
+                Assert.True(
+                    store.NonRenewalCallsAfterArmed == 0,
+                    string.Join(" | ", store.NonRenewalRecordsAfterArmed)
+                );
+                // Host relocation §14: renewal stops once forced-stop cleanup starts, so no
+                // renewal runs during cleanup and the renewal timer is disposed.
+                Assert.Equal(renewalsBeforeCleanup, store.RenewalCallsAfterArmed);
+                Assert.False(clock.HasTimerDueIn(renewInterval));
+                store.Arm();
+                clock.Advance(renewInterval);
                 Assert.True(
                     store.CallsAfterArmed == 0,
                     string.Join(" | ", store.RecordsAfterArmed)
@@ -177,10 +207,13 @@ namespace Zlink.Framework.UnitTests.Runtime
                     drain.WaitAsync(ObservationLimit)
                 );
                 output.WriteLine(
-                    $"storeCallsAfterArm={store.CallsAfterArmed}: "
-                        + string.Join(" | ", store.RecordsAfterArmed)
+                    $"storeCallsAfterArm={store.NonRenewalCallsAfterArmed}: "
+                        + string.Join(" | ", store.NonRenewalRecordsAfterArmed)
                 );
-                Assert.Equal(0, store.CallsAfterArmed);
+                Assert.True(
+                    store.NonRenewalCallsAfterArmed == 0,
+                    string.Join(" | ", store.NonRenewalRecordsAfterArmed)
+                );
                 Assert.False(handler.Release.Task.IsCompleted);
                 // The cancelled host-shutdown close leaves the Spot tracked and
                 // its location claimed, so forced-stop cleanup can close it.
@@ -523,26 +556,67 @@ namespace Zlink.Framework.UnitTests.Runtime
     {
         private readonly ZLinkInMemoryProviderLocationStore _inner = new();
         private readonly System.Collections.Concurrent.ConcurrentQueue<string> _records = new();
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _nonRenewalRecords =
+            new();
         private int _callsAfterArmed;
+        private int _nonRenewalCallsAfterArmed;
+        private int _renewalCallsAfterArmed;
         private volatile bool _armed;
+        private TaskCompletionSource? _nextRenewal;
 
         internal int CallsAfterArmed => Volatile.Read(ref _callsAfterArmed);
 
         internal string[] RecordsAfterArmed => _records.ToArray();
 
+        internal int NonRenewalCallsAfterArmed => Volatile.Read(ref _nonRenewalCallsAfterArmed);
+
+        internal int RenewalCallsAfterArmed => Volatile.Read(ref _renewalCallsAfterArmed);
+
+        internal string[] NonRenewalRecordsAfterArmed => _nonRenewalRecords.ToArray();
+
         internal void Arm()
         {
             Volatile.Write(ref _callsAfterArmed, 0);
+            Volatile.Write(ref _nonRenewalCallsAfterArmed, 0);
+            Volatile.Write(ref _renewalCallsAfterArmed, 0);
             _records.Clear();
+            _nonRenewalRecords.Clear();
             _armed = true;
         }
 
-        private void Count(string description)
+        internal Task WaitForNextOwnerLeaseRenewalAsync()
+        {
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref _nextRenewal, tcs);
+            return tcs.Task;
+        }
+
+        // This in-memory fixture does not write isolation confirmation records alongside lease
+        // renewals, so an owner-lease renewal writes only the single owner-lease Put with
+        // Retention and a matching Version condition.
+        private static bool IsOwnerLeaseRenewal(ZLinkStoreWriteRequest request) =>
+            request.Mutations.Count == 1
+            && request.Mutations[0] is ZLinkStoreMutation.Put { Retention: not null } put
+            && put.Key.Value.StartsWith("owner-lease\0", StringComparison.Ordinal)
+            && request.Conditions.Any(condition =>
+                condition is ZLinkStoreCondition.Version version && version.Key == put.Key
+            );
+
+        private void Count(string description, bool isOwnerLeaseRenewal)
         {
             if (!_armed)
                 return;
             Interlocked.Increment(ref _callsAfterArmed);
             _records.Enqueue(description);
+            if (isOwnerLeaseRenewal)
+            {
+                Interlocked.Increment(ref _renewalCallsAfterArmed);
+            }
+            else
+            {
+                Interlocked.Increment(ref _nonRenewalCallsAfterArmed);
+                _nonRenewalRecords.Enqueue(description);
+            }
         }
 
         public ValueTask<ZLinkStoreReadResult> ReadAsync(
@@ -550,11 +624,12 @@ namespace Zlink.Framework.UnitTests.Runtime
             CancellationToken cancellationToken = default
         ) => _inner.ReadAsync(key, cancellationToken);
 
-        public ValueTask<ZLinkStoreWriteResult> WriteAsync(
+        public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
             ZLinkStoreWriteRequest request,
             CancellationToken cancellationToken = default
         )
         {
+            var isRenewal = IsOwnerLeaseRenewal(request);
             Count(
                 "write:"
                     + string.Join(
@@ -562,15 +637,19 @@ namespace Zlink.Framework.UnitTests.Runtime
                         request.Mutations.Select(mutation =>
                             mutation switch
                             {
-                                ZLinkStoreMutation.Put put => put.Key.Value,
-                                ZLinkStoreMutation.Delete delete => delete.Key.Value,
-                                ZLinkStoreMutation.Add add => add.Key.Value,
+                                ZLinkStoreMutation.Put put => $"put:{put.Key.Value}",
+                                ZLinkStoreMutation.Delete delete => $"delete:{delete.Key.Value}",
+                                ZLinkStoreMutation.Add add => $"add:{add.Key.Value}",
                                 _ => "?",
                             }
                         )
-                    )
+                    ),
+                isRenewal
             );
-            return _inner.WriteAsync(request, cancellationToken);
+            var result = await _inner.WriteAsync(request, cancellationToken).ConfigureAwait(false);
+            if (isRenewal && result is ZLinkStoreWriteResult.Applied)
+                Interlocked.Exchange(ref _nextRenewal, null)?.TrySetResult();
+            return result;
         }
 
         public ValueTask<ZLinkStoreScanResult> ScanAsync(
