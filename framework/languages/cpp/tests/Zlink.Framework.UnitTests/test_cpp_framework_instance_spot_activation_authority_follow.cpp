@@ -91,7 +91,9 @@ class gated_instance_spot_t final : public zlink::framework::instance_spot_t
                            std::atomic_int &initializations,
                            std::atomic_int &received_events,
                            std::atomic_int &failed_requests) :
-        _context (std::move (context)), _received_events (received_events), _failed_requests (failed_requests)
+        _context (std::move (context)),
+        _received_events (received_events),
+        _failed_requests (failed_requests)
     {
         ++initializations;
         gate->enter ();
@@ -117,8 +119,7 @@ class gated_instance_spot_t final : public zlink::framework::instance_spot_t
             throw zlink::framework::detail::with_failure_code (
               zlink::framework::framework_exception_t (
                 zlink::framework::framework_error_kind_t::unavailable, "nested request failed"),
-              static_cast<std::uint32_t> (
-                wire_pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
+              static_cast<std::uint32_t> (wire_pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
         }
         return {request.value + 1};
     }
@@ -583,9 +584,10 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcros
           .set_default_request_timeout (500ms)
           .add_instance_spot_factory<gated_instance_spot_t> (
             "gated-player",
-            [gate, &initializations, &received_events, &failed_requests] (fw::instance_spot_context_t context) {
-                return std::make_shared<gated_instance_spot_t> (std::move (context), gate,
-                                                                initializations, received_events, failed_requests);
+            [gate, &initializations, &received_events,
+             &failed_requests] (fw::instance_spot_context_t context) {
+                return std::make_shared<gated_instance_spot_t> (
+                  std::move (context), gate, initializations, received_events, failed_requests);
             },
             [] (auto &factory) { factory.disable_relocation (); });
         return app;
@@ -787,6 +789,79 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcros
     EXPECT_EQ (1, failed_requests.load ());
 }
 
+class missing_after_invalidate_resolver_t final
+    : public zlink::framework::runtime::spot_address_resolver_t
+{
+  public:
+    zlink::framework::task_t<std::optional<zlink::framework::runtime::spot_address_t>>
+    resolve_spot_address (std::string, std::string) override
+    {
+        if (!cached)
+            ++authority_reads;
+        return zlink::framework::task_t<std::optional<zlink::framework::runtime::spot_address_t>> (
+          zlink::framework::result_t<
+            std::optional<zlink::framework::runtime::spot_address_t>>::success (cached));
+    }
+
+    void invalidate_spot_address (std::string_view) override { cached.reset (); }
+
+    void invalidate_all_routes_after_store_recovery () override { cached.reset (); }
+
+    std::optional<zlink::framework::runtime::spot_address_t> cached;
+    std::atomic<int> authority_reads{0};
+};
+
+TEST (ZLinkFrameworkInstanceSpotActivation, FirstRequestExcludesOnlyTheRefusingRun)
+{
+    namespace fw = zlink::framework;
+    namespace rt = zlink::framework::runtime;
+    const rt::messaging::request_failure_mapper_t mapper;
+    const auto refusal = *mapper.target_failure_reply (
+      fw::framework_error_kind_t::unavailable,
+      static_cast<std::uint32_t> (rt::protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED));
+    const auto refused = std::make_exception_ptr (mapper.reply_header_exception (
+      refusal.terminal_result, refusal.failure_code, "Instance Spot request"));
+    fw::serializer_registry_t serializers;
+    auto builder = fw::test::runtime_failure_builder ();
+    auto runtime = fw::detail::channel_runtime_t::from (builder.message_bus ());
+    runtime.bind_serializers (serializers);
+    auto resolver = std::make_shared<missing_after_invalidate_resolver_t> ();
+    runtime.bind_spot_address_resolver (resolver);
+    const auto rid = zlink::routing_id_t::from ("target");
+    int attempts = 0;
+    runtime.bind_instance_spot_activator (
+      [] (const auto &, const auto &, const auto &, const auto &, auto, auto, const auto &,
+          std::chrono::system_clock::time_point) -> fw::task_t<fw::result_t<void>> {
+          ADD_FAILURE () << "a request cannot become a send";
+          co_return fw::result_t<void>::failure (fw::framework_error_kind_t::internal_failure,
+                                                 "send");
+      },
+      [&] (const auto &, const auto &, const auto &, std::string, auto, auto &request,
+           auto) -> fw::request_task_t<zlink::message_t> {
+          if (attempts++ == 0) {
+              request.selected_run.emplace (rid, 1);
+              auto admitted = std::make_shared<fw::task_completion_source_t<void>> ();
+              admitted->complete (fw::result_t<void>::success ());
+              return fw::request_task_t<zlink::message_t> (
+                fw::task_t<zlink::message_t> (
+                  fw::detail::result_access_t::failure<zlink::message_t> (refused)),
+                admitted);
+          }
+          EXPECT_TRUE (request.excluded_runs.contains ({rid.to_hex (), 1}));
+          EXPECT_FALSE (request.excluded_runs.contains ({rid.to_hex (), 2}));
+          return fw::request_task_t<zlink::message_t> (
+            fw::result_t<zlink::message_t>::success (fw::detail::encoded_payload_to_raw (
+              serializers.get<reply_t> ().serialize (reply_t{9}))));
+      });
+    const auto reply = builder.route_client (serializers)
+                         .request_to_spot ("player-alice", request_t{1})
+                         .instance_spot ("player-quest")
+                         .async<reply_t> ()
+                         .result ();
+    EXPECT_TRUE (reply);
+    EXPECT_EQ (2, attempts);
+}
+
 // Spot address messaging §5: a request completes terminal-once. A fence refusal
 // that failed admission is already the caller's terminal, so the operation's later
 // physical terminal ends the operation instead of continuing as cold activation.
@@ -795,27 +870,6 @@ TEST (ZLinkFrameworkInstanceSpotActivation, FenceRefusalAfterPublicTerminalDoesN
     namespace messaging = zlink::framework::runtime::messaging;
     using zlink::framework::framework_error_kind_t;
     using zlink::framework::runtime::spot_address_t;
-
-    class missing_after_invalidate_resolver_t final
-        : public zlink::framework::runtime::spot_address_resolver_t
-    {
-      public:
-        zlink::framework::task_t<std::optional<spot_address_t>>
-        resolve_spot_address (std::string, std::string) override
-        {
-            if (!cached)
-                ++authority_reads;
-            return zlink::framework::task_t<std::optional<spot_address_t>> (
-              zlink::framework::result_t<std::optional<spot_address_t>>::success (cached));
-        }
-
-        void invalidate_spot_address (std::string_view) override { cached.reset (); }
-
-        void invalidate_all_routes_after_store_recovery () override { cached.reset (); }
-
-        std::optional<spot_address_t> cached;
-        std::atomic<int> authority_reads{0};
-    };
 
     const messaging::request_failure_mapper_t mapper;
     const auto refusal = *mapper.target_failure_reply (

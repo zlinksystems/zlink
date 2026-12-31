@@ -322,7 +322,7 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
 
         struct create_wire_outcome_t
         {
-            bool admitted = false;
+            bool not_submitted = false;
             foundation::operation_terminal_t terminal =
               foundation::operation_terminal_t::transport_failed;
             result_t<protocol::user_spot_create_reply_t> reply =
@@ -337,7 +337,7 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
                         result_t<protocol::user_spot_create_reply_t> outcome,
                         std::optional<protocol::application_payload_t> application_reply) {
               completion->complete (result_t<create_wire_outcome_t>::success (
-                {true, terminal, std::move (outcome), std::move (application_reply)}));
+                {false, terminal, std::move (outcome), std::move (application_reply)}));
           };
         try {
             auto accepted = native->create_user_spot_remote (target.rid, std::move (command),
@@ -346,8 +346,9 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
               accepted, [completion] (const result_t<bool> &result) mutable {
                   if (result && result.value ())
                       return;
+                  // Only an explicit false confirms the request was never submitted.
                   completion->complete (result_t<create_wire_outcome_t>::success (
-                    {false, foundation::operation_terminal_t::transport_failed,
+                    {result && !result.value (), foundation::operation_terminal_t::transport_failed,
                      result_t<protocol::user_spot_create_reply_t>::failure (
                        result ? framework_error_kind_t::rejected : detail::failure_kind (result),
                        result && !result.value ()
@@ -383,7 +384,7 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
               waited, "User Spot creation wait interrupted");
         } else {
             const auto &outcome = waited.value ();
-            if (!outcome.admitted) {
+            if (outcome.not_submitted) {
                 // Request was never submitted to transport: safe to exclude and retry.
                 excluded_targets.emplace (target.rid.to_hex (), target.lifecycle_generation);
                 continue;
