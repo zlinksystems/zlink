@@ -12,7 +12,7 @@ const {
   ZLinkFrameworkInternalErrorKind
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
 const { startIsolatedRedis } = require('./helpers/test-redis');
-const { startChild, stopChild } = require('./helpers/native-process-harness')(
+const { startChild, stopChildren } = require('./helpers/native-process-harness')(
   fixture
 );
 
@@ -41,7 +41,7 @@ for (const scenario of [
       let flowDirectory = externalFlowDirectory;
       t.after(async () => {
         try {
-          await Promise.all(children.map(stopChild));
+          await stopChildren(children);
         } finally {
           await redis.stop();
           if (externalFlowDirectory === undefined && flowDirectory !== undefined)

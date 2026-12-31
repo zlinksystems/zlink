@@ -1,16 +1,17 @@
 const assert = require('node:assert/strict');
-const { fork } = require('node:child_process');
 const path = require('node:path');
 const test = require('node:test');
 
 const fixture = path.join(__dirname, 'fixtures', 'bound-session-relocation-process.js');
+
+const { forkFixture, stopChildren } = require('./helpers/native-process-harness')(fixture);
 
 test(
   'two processes deliver the post-Join push before exact command 44 route publication',
   { timeout: 30_000 },
   async (t) => {
     const children = [];
-    t.after(async () => await Promise.all(children.map(stopChild)));
+    t.after(async () => await stopChildren(children));
     const session = startChild(children, 'session');
     const sessionReady = await session.ready;
     const target = startChild(children, 'target', sessionReady.port);
@@ -49,19 +50,10 @@ test(
 );
 
 function startChild(children, role, port) {
-  const child = fork(fixture, [], {
-    cwd: path.resolve(__dirname, '../..'),
-    env: {
-      ...process.env,
-      ZLINK_TEST_ROLE: role,
-      ...(port === undefined ? {} : { ZLINK_TEST_PORT: String(port) })
-    },
-    stdio: ['ignore', 'pipe', 'pipe', 'ipc']
+  const child = forkFixture(children, {
+    ZLINK_TEST_ROLE: role,
+    ...(port === undefined ? {} : { ZLINK_TEST_PORT: String(port) })
   });
-  children.push(child);
-  let stderr = '';
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', chunk => { stderr += chunk; });
   const pending = new Map();
   let nextId = 1;
   // Readiness ends with the child's ready, fatal or exit event; node:test bounds the whole wait.
@@ -71,7 +63,7 @@ function startChild(children, role, port) {
       else if (message?.type === 'fatal') reject(new Error(message.message));
     });
     child.once('exit', (code, signal) =>
-      reject(new Error(`${role} exited before readiness: code=${code} signal=${signal}\n${stderr}`)));
+      reject(new Error(`${role} exited before readiness: code=${code} signal=${signal}\n${child.logTail()}`)));
   });
   child.on('message', message => {
     if ((message?.type !== 'result' && message?.type !== 'error') || !pending.has(message.id)) return;
@@ -82,7 +74,7 @@ function startChild(children, role, port) {
     else operation.resolve(message.value);
   });
   child.once('exit', (code, signal) => {
-    const error = new Error(`${role} exited: code=${code} signal=${signal}\n${stderr}`);
+    const error = new Error(`${role} exited: code=${code} signal=${signal}\n${child.logTail()}`);
     for (const operation of pending.values()) {
       clearTimeout(operation.timer);
       operation.reject(error);
@@ -97,19 +89,11 @@ function startChild(children, role, port) {
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           pending.delete(id);
-          reject(new Error(`${role} command '${action}' timed out.\n${stderr}`));
+          reject(new Error(`${role} command '${action}' timed out.\n${child.logTail()}`));
         }, 10_000);
         pending.set(id, { resolve, reject, timer });
         child.send({ id, action });
       });
     }
   };
-}
-
-async function stopChild(entry) {
-  const child = entry.child ?? entry;
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  const exited = new Promise(resolve => child.once('exit', resolve));
-  if (child.connected) child.send({ type: 'stop' });
-  await exited;
 }

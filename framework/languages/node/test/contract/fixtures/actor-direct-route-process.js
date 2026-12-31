@@ -201,9 +201,7 @@ async function start() {
     await new Promise((r) => setTimeout(r, 20));
   }
   if (!descriptor) throw new Error('node not published Serving');
-  process.on('message', onMessage);
-  process.once('disconnect', () => void stop());
-  send({ type: 'ready', role, pid: process.pid, endpoint: descriptor.endpoint });
+  return { role, pid: process.pid, endpoint: descriptor.endpoint };
 }
 async function execute(action) {
   const id = process.env.ZLINK_TEST_SPOT;
@@ -324,7 +322,6 @@ async function execute(action) {
   }
 }
 async function onMessage(message) {
-  if (message.type === 'stop') return await stop();
   if (typeof message.id !== 'number') return;
   try {
     send({ type: 'result', id: message.id, value: await execute(message.action) });
@@ -343,15 +340,11 @@ async function onMessage(message) {
     });
   }
 }
-let stopping = false;
-async function stop() {
-  if (stopping) return;
-  stopping = true;
-  await app?.close();
-  await flow.close();
-  process.exit(0);
+async function closeFixture() {
+  try {
+    await app?.close();
+  } finally {
+    await flow.close();
+  }
 }
-start().catch((e) => {
-  if (!process.connected) process.exit(1);
-  process.send({ type: 'fatal', message: inspect(e) }, () => process.exit(1));
-});
+void require('../helpers/run-native-fixture')(start, onMessage, closeFixture);
