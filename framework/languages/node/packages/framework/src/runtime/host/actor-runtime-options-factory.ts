@@ -311,11 +311,18 @@ export class ZLinkActorRuntimeOptionsFactory {
               meshName === undefined
                 ? this.options.primaryMeshNodeOrUndefined()
                 : this.options.meshNode(meshName);
+            if (
+              node === undefined ||
+              (typeof node.sendActorBoundSession !== 'function' &&
+                typeof node.closeActorBoundSession !== 'function')
+            ) {
+              return undefined;
+            }
             const completions =
               meshName === undefined
                 ? this.options.primaryMeshCompletions()
                 : this.options.meshCompletions(meshName);
-            return node === undefined ? undefined : meshActorSessionNodeAdapter(node, completions);
+            return meshActorSessionNodeAdapter(node, completions);
           },
           localActorProvider: () =>
             this.options.actorManager()?.getState(actorId)?.actor !== undefined,

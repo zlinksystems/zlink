@@ -755,6 +755,8 @@ final class ZLinkBoundSessionSendCallContractTest {
         var routePresent = new AtomicBoolean(true);
         var closeStarted = new CompletableFuture<Void>();
         var closeTerminal = new CompletableFuture<Void>();
+        var destroyStarted = new CompletableFuture<Void>();
+        var destroyTerminal = new CompletableFuture<Void>();
         var node =
                 spotNode(
                         sends,
@@ -763,7 +765,9 @@ final class ZLinkBoundSessionSendCallContractTest {
                         routePresent,
                         new AtomicInteger(),
                         closeStarted,
-                        closeTerminal);
+                        closeTerminal,
+                        destroyStarted,
+                        destroyTerminal);
         var actors =
                 new ZLinkActorRuntime(
                         node,
@@ -795,6 +799,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                             : actors.deactivateActorOnOwnershipLoss(actorId);
             try {
                 closeStarted.get(5, TimeUnit.SECONDS);
+                destroyStarted.get(5, TimeUnit.SECONDS);
                 assertFalse(teardown.toCompletableFuture().isDone());
                 routePresent.set(false);
                 var expected =
@@ -805,7 +810,15 @@ final class ZLinkBoundSessionSendCallContractTest {
                         () -> assertPushFailure(expected, session, -1),
                         () -> assertPushFailure(expected, session, 7),
                         () -> assertDisconnectFailure(expected, session));
+                destroyTerminal.complete(null);
+                teardown.toCompletableFuture().get(5, TimeUnit.SECONDS);
+                assertFalse(closeTerminal.isDone());
+                assertAll(
+                        () -> assertPushFailure(expected, session, -1),
+                        () -> assertPushFailure(expected, session, 7),
+                        () -> assertDisconnectFailure(expected, session));
             } finally {
+                destroyTerminal.complete(null);
                 closeTerminal.complete(null);
                 teardown.toCompletableFuture().get(5, TimeUnit.SECONDS);
             }
@@ -1493,6 +1506,28 @@ final class ZLinkBoundSessionSendCallContractTest {
             CompletableFuture<Void> closeStarted,
             CompletionStage<Void> closeTerminal,
             CompletableFuture<Void> destroyStarted) {
+        return spotNode(
+                synchronousSends,
+                asynchronousSends,
+                bindingTerminal,
+                hasBoundSessionRoute,
+                closeRequests,
+                closeStarted,
+                closeTerminal,
+                destroyStarted,
+                CompletableFuture.completedFuture(null));
+    }
+
+    private static ZLinkInternalSpotNode spotNode(
+            AtomicInteger synchronousSends,
+            AtomicInteger asynchronousSends,
+            CompletionStage<Void> bindingTerminal,
+            AtomicBoolean hasBoundSessionRoute,
+            AtomicInteger closeRequests,
+            CompletableFuture<Void> closeStarted,
+            CompletionStage<Void> closeTerminal,
+            CompletableFuture<Void> destroyStarted,
+            CompletionStage<Void> destroyTerminal) {
         var nextGeneration = new AtomicLong(7);
         return (ZLinkInternalSpotNode)
                 Proxy.newProxyInstance(
@@ -1546,7 +1581,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                                             CompletableFuture.completedFuture(null);
                                     case "destroyActor" -> {
                                         destroyStarted.complete(null);
-                                        yield CompletableFuture.completedFuture(null);
+                                        yield destroyTerminal;
                                     }
                                     case "sendActorBoundSessionUnboundAsync" -> {
                                         if (!hasBoundSessionRoute.get()) {

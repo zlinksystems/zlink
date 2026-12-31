@@ -3737,7 +3737,10 @@ export class ZLinkFrameworkRuntimeHost
       meshNode: (meshName) => this.spotNodeRuntime?.meshNode(meshName),
       boundSessionRoute: (sessionNodeRid, previousRoute) =>
         this.meshRouters.remoteBoundSessionTargetForSource(sessionNodeRid, previousRoute),
-      meshCompletions: (meshName) => this.spotNodeRuntime?.meshCompletionTable(meshName),
+      meshCompletions: (meshName) =>
+        typeof this.spotNodeRuntime?.meshCompletionTable === 'function'
+          ? this.spotNodeRuntime.meshCompletionTable(meshName)
+          : undefined,
       notifyEntrySpotActorCreated: (meshName, nodeRid, actor, createRequest, signal) =>
         this.spotNodeRuntime?.notifyEntrySpotActorCreated(
           meshName,

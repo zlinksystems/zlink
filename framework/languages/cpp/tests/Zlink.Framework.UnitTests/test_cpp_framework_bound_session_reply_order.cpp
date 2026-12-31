@@ -67,6 +67,18 @@ struct join_room_t
     static constexpr const char *packet_name = "JoinRoom";
     std::string spot_id;
 };
+
+struct bind_actor_request_t
+{
+    static constexpr const char *packet_name = "BindActor";
+    std::string actor_id;
+};
+
+struct bind_actor_reply_t
+{
+    static constexpr const char *packet_name = "BindActorReply";
+    std::string actor_id;
+};
 } // namespace zlink::framework::test::bound_session_reply_order
 
 template <>
@@ -115,6 +127,24 @@ struct zlink::json::dto_traits<zlink::framework::test::bound_session_reply_order
 {
     static constexpr auto fields = std::tuple{zlink::json::field (
       "spot_id", &zlink::framework::test::bound_session_reply_order::join_room_t::spot_id)};
+};
+
+template <>
+struct zlink::json::dto_traits<
+  zlink::framework::test::bound_session_reply_order::bind_actor_request_t>
+{
+    static constexpr auto fields = std::tuple{zlink::json::field (
+      "actor_id",
+      &zlink::framework::test::bound_session_reply_order::bind_actor_request_t::actor_id)};
+};
+
+template <>
+struct zlink::json::dto_traits<
+  zlink::framework::test::bound_session_reply_order::bind_actor_reply_t>
+{
+    static constexpr auto fields = std::tuple{zlink::json::field (
+      "actor_id",
+      &zlink::framework::test::bound_session_reply_order::bind_actor_reply_t::actor_id)};
 };
 
 namespace zlink::framework::test::bound_session_reply_order
@@ -231,6 +261,36 @@ class relay_session_t final : public fw::packet_stream_session_t
                                 const fw::session_message_context_t &dispatch,
                                 const fw::message_t &payload) override
     {
+        if (dispatch.packet_name == bind_actor_request_t::packet_name) {
+            const auto req = payload.decode<bind_actor_request_t> ();
+            const auto ensured =
+              co_await _actors.get_or_create (fw::actor_id_t (req.actor_id), actor_type)
+                .in_mesh (mesh_name)
+                .async ();
+            const auto ref = std::visit (
+              [] (const auto &result) -> fw::actor_ref_t {
+                  if constexpr (requires { result.actor; })
+                      return result.actor;
+                  else
+                      throw std::runtime_error ("Actor creation rejected");
+              },
+              ensured);
+            co_await stream.actors ().bind_or_get (ref).async ();
+            co_await stream.reply_packet (fw::message_t::from (bind_actor_reply_t{req.actor_id}))
+              .async ();
+            co_return;
+        }
+        if (dispatch.actor) {
+            if (dispatch.can_reply) {
+                const auto reply = co_await dispatch.actor
+                                     ->relay_request (std::string (dispatch.packet_name), payload)
+                                     .async ();
+                co_await stream.reply_packet (reply).async ();
+            } else {
+                co_await dispatch.actor->relay (std::string (dispatch.packet_name), payload);
+            }
+            co_return;
+        }
         auto bound = stream.actors ().bound ();
         if (bound.empty ()) {
             const auto ensured =
@@ -2338,6 +2398,152 @@ TEST (BoundSessionDestroyUnboundTest, SessionTakeoverReleasesPreviousStream)
     }
     EXPECT_TRUE (weak_old_stream.expired ());
     stream_2.close ();
+}
+
+TEST (BoundSessionDestroyUnboundTest,
+      TwoNodeActorDestroyEmitsUnboundAfterPushAndReplyKeepingConnectionAndOtherActor)
+{
+    two_node_fixture_t fixture;
+    ASSERT_NO_FATAL_FAILURE (fixture.start ());
+
+    auto actor_services = fixture.actor_host.app.advanced ().services ().build_provider ();
+    auto &actor_manager = actor_services.get_required<fw::actor_manager_t> ();
+    const auto ensure_actor = [&] (const std::string &id) -> fw::actor_ref_t {
+        const auto created = actor_manager.get_or_create (fw::actor_id_t (id), actor_type)
+                               .in_mesh (mesh_name)
+                               .async ()
+                               .result ();
+        if (!created)
+            throw std::runtime_error ("get_or_create failed");
+        return std::visit (
+          [] (const auto &outcome) -> fw::actor_ref_t {
+              if constexpr (requires { outcome.actor; })
+                  return outcome.actor;
+              else
+                  throw std::runtime_error ("Actor creation rejected");
+          },
+          created.value ());
+    };
+    const auto actor1_ref = ensure_actor ("actor-1");
+    (void) ensure_actor ("actor-2");
+
+    zlink::stream_connector::connector_options_t client_options;
+    client_options.endpoint = fixture.stream_endpoint ();
+    client_options.dispatch_mode = zlink::stream_connector::dispatch_mode_t::immediate;
+    client_options.reconnect.enabled = false;
+    auto connector = zlink::stream_connector::connector_factory_t::create (client_options);
+
+    std::mutex events_mutex;
+    std::condition_variable events_cv;
+    std::vector<std::string> events;
+    int unbound_actor1_count = 0;
+    bool disconnected = false;
+
+    auto sub_push = connector.on<push_notice_t> ([&] (const auto &message) {
+        std::lock_guard lock (events_mutex);
+        events.push_back ("push:" + message.actor_id.value_or (""));
+        events_cv.notify_all ();
+    });
+    auto sub_unbound = connector.on_actor_unbound (
+      [&] (const std::shared_ptr<zlink::stream_connector::actor_t> &actor) {
+          std::lock_guard lock (events_mutex);
+          events.push_back ("unbound:" + actor->actor_id ());
+          if (actor->actor_id () == "actor-1")
+              ++unbound_actor1_count;
+          events_cv.notify_all ();
+      });
+    auto sub_disc = connector.on_disconnected ([&] (auto) {
+        std::lock_guard lock (events_mutex);
+        disconnected = true;
+        events_cv.notify_all ();
+    });
+
+    ASSERT_TRUE (connector.connect ());
+
+    const auto bind_on_session = [&] (const std::string &id) {
+        auto done =
+          std::make_shared<std::promise<zlink::stream_connector::result_t<bind_actor_reply_t>>> ();
+        auto future = done->get_future ();
+        connector.request (bind_actor_request_t{id})
+          .timeout (wait_budget)
+          .submit<bind_actor_reply_t> (
+            [done] (auto response) mutable { done->set_value (std::move (response)); });
+        const auto reply = future.get ();
+        ASSERT_TRUE (static_cast<bool> (reply));
+        EXPECT_EQ (reply.value ().actor_id, id);
+    };
+    ASSERT_NO_FATAL_FAILURE (bind_on_session ("actor-1"));
+    ASSERT_NO_FATAL_FAILURE (bind_on_session ("actor-2"));
+
+    ASSERT_TRUE (zlink::framework::test::host_lifecycle::wait_until (
+      [&] { return connector.actor ("actor-1") && connector.actor ("actor-2"); }, wait_budget));
+    auto actor1 = connector.actor ("actor-1");
+    auto actor2 = connector.actor ("actor-2");
+    ASSERT_NE (actor1, nullptr);
+    ASSERT_NE (actor2, nullptr);
+
+    {
+        auto reply_done =
+          std::make_shared<std::promise<zlink::stream_connector::result_t<step_reply_t>>> ();
+        auto reply_future = reply_done->get_future ();
+        actor1->request (step_request_t{1, "push_then_reply"})
+          .timeout (wait_budget)
+          .submit<step_reply_t> ([&, reply_done] (auto response) mutable {
+              if (response) {
+                  std::lock_guard lock (events_mutex);
+                  events.push_back ("reply:actor-1");
+                  events_cv.notify_all ();
+              }
+              reply_done->set_value (std::move (response));
+          });
+        const auto reply = reply_future.get ();
+        ASSERT_TRUE (static_cast<bool> (reply));
+        EXPECT_EQ (reply.value ().seq, 1);
+    }
+
+    const auto destroyed = actor_manager.destroy (actor1_ref).result_for (wait_budget);
+    ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
+
+    {
+        std::unique_lock lock (events_mutex);
+        ASSERT_TRUE (events_cv.wait_for (
+          lock, wait_budget, [&] { return unbound_actor1_count >= 1 || disconnected; }));
+        EXPECT_FALSE (disconnected);
+        EXPECT_EQ (unbound_actor1_count, 1);
+        const std::vector<std::string> expected{"push:actor-1", "reply:actor-1", "unbound:actor-1"};
+        EXPECT_EQ (events, expected);
+    }
+
+    // Connection and actor-2 binding remain active after actor-1 is destroyed.
+    {
+        auto reply_done =
+          std::make_shared<std::promise<zlink::stream_connector::result_t<step_reply_t>>> ();
+        auto reply_future = reply_done->get_future ();
+        actor2->request (step_request_t{2, "push_then_reply"})
+          .timeout (wait_budget)
+          .submit<step_reply_t> ([&, reply_done] (auto response) mutable {
+              if (response) {
+                  std::lock_guard lock (events_mutex);
+                  events.push_back ("reply:actor-2");
+                  events_cv.notify_all ();
+              }
+              reply_done->set_value (std::move (response));
+          });
+        const auto reply = reply_future.get ();
+        ASSERT_TRUE (static_cast<bool> (reply));
+        EXPECT_EQ (reply.value ().seq, 2);
+    }
+
+    {
+        std::lock_guard lock (events_mutex);
+        EXPECT_FALSE (disconnected);
+        EXPECT_EQ (unbound_actor1_count, 1);
+        const std::vector<std::string> expected{"push:actor-1", "reply:actor-1", "unbound:actor-1",
+                                                "push:actor-2", "reply:actor-2"};
+        EXPECT_EQ (events, expected);
+    }
+
+    connector.close ();
 }
 
 } // namespace

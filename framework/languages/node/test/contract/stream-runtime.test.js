@@ -2315,7 +2315,7 @@ test('runtime host bound session uses routed Session target before native Sessio
   assert.equal(decodeFrame(Buffer.from(routeCalls[0].message.frame, 'base64')).header.name, 'Notify');
 });
 
-test('runtime host local Actor uses its remote Session owner before native delivery', async () => {
+test('runtime host local Actor uses native command 36 for its remote Session owner', async () => {
   const actorRef = { nodeRid: 'node-local', actorId: 'actor-native-bound', generation: 7n };
   const nativeSends = [];
   const routeCalls = [];
@@ -2353,12 +2353,11 @@ test('runtime host local Actor uses its remote Session owner before native deliv
     .packetName('Notify')
     .submit();
 
-  assert.equal(nativeSends.length, 0);
-  assert.equal(routeCalls.length, 1);
-  assert.equal(routeCalls[0][0], 'room.route');
-  assert.equal(String(routeCalls[0][1]), 'session-node');
-  assert.equal(routeCalls[0][2], '__zlink.actor.bound_session.send');
-  assert.equal(decodeFrame(Buffer.from(routeCalls[0][3].frame, 'base64')).header.name, 'Notify');
+  assert.equal(nativeSends.length, 1);
+  assert.equal(nativeSends[0].actor.actorId, actorRef.actorId);
+  assert.equal(nativeSends[0].bindingGeneration, 11n);
+  assert.equal(decodeFrame(nativeSends[0].parts[0].data()).header.name, 'Notify');
+  assert.equal(routeCalls.length, 0);
 });
 
 // Session–Actor binding §8.1: the Session owner validates current binding identity;
@@ -2403,12 +2402,11 @@ test('runtime host local relocated Actor pushes to its Session owner without wai
     .packetName('Notify')
     .submit();
 
-  assert.equal(nativeSends.length, 0);
-  assert.equal(routeCalls.length, 1);
-  assert.equal(routeCalls[0][0], 'room.route');
-  assert.equal(String(routeCalls[0][1]), 'session-node');
-  assert.equal(routeCalls[0][2], '__zlink.actor.bound_session.send');
-  assert.equal(decodeFrame(Buffer.from(routeCalls[0][3].frame, 'base64')).header.name, 'Notify');
+  assert.equal(nativeSends.length, 1);
+  assert.equal(nativeSends[0].actor.actorId, actorRef.actorId);
+  assert.equal(nativeSends[0].bindingGeneration, 11n);
+  assert.equal(decodeFrame(nativeSends[0].parts[0].data()).header.name, 'Notify');
+  assert.equal(routeCalls.length, 0);
 });
 
 test('runtime host bound session disconnect awaits the native close terminal for its current binding', async () => {

@@ -284,13 +284,7 @@ for (const topology of ['two-node', 'same-process']) {
       ]);
 
       assert.equal(disconnected, false);
-      if (topology === 'same-process') {
-        assert.deepEqual(events, ['push:actor-1', 'reply:actor-1', 'unbound:actor-1']);
-      } else {
-        assert.equal(events.length, 3);
-        assert.equal(events[2], 'unbound:actor-1');
-        assert.deepEqual(events.slice(0, 2).sort(), ['push:actor-1', 'reply:actor-1']);
-      }
+      assert.deepEqual(events, ['push:actor-1', 'reply:actor-1', 'unbound:actor-1']);
 
       // Connection and actor-2 binding remain healthy.
       const ping = await clientActor2.request({}).packetName('Ping').timeout(timeout).submit();
@@ -676,3 +670,206 @@ test('BoundSessionOrder clears sealed lane state after command 57 drains across 
   assert.equal(order.ended.size, 0);
   assert.equal(order.confirmations.size, 0);
 });
+
+test(
+  'two-node multiple pushes and replies preserve Session-Actor binding §5 order before and after relocation',
+  { timeout: 60_000 },
+  async (t) => {
+    const framework = require('../../packages/framework/dist/internal');
+    const mesh = `rg-${randomUUID().slice(0, 8)}`;
+    const locations = new ZLinkInMemoryProviderLocationStore();
+    const closing = [];
+    t.after(async () => {
+      for (const close of closing.reverse()) await close();
+    });
+
+    class Player {
+      constructor(context) {
+        this.context = context;
+      }
+    }
+    class PlayerFactory {
+      create(context) {
+        return new Player(context);
+      }
+    }
+    class Entry {
+      onCreateActor() {
+        return { accepted: true };
+      }
+      onJoinedActor() {}
+      onLeaveActor() {}
+    }
+    class MultiPushAndReplyHandler {
+      async handle(_spot, actor, _context, payload) {
+        for (const seq of payload.pushes) {
+          await actor.context.boundSession
+            .send({ actorId: actor.context.actorId, seq })
+            .packetName('Notice')
+            .submit();
+        }
+        return { actorId: actor.context.actorId, replySeq: payload.replySeq };
+      }
+    }
+    let sessionApp;
+    class SessionFactory {
+      create(context) {
+        return {
+          context,
+          async onDispatch(dispatch, payload) {
+            if (dispatch.packetName === 'Bind') {
+              const ref = await sessionApp.get(nest.ZLINK_ACTOR_MANAGER).find('actor-reloc');
+              await context.actors.bind(ref);
+              await context.client.reply({ bound: 'actor-reloc' }).submit();
+              return;
+            }
+            await dispatch.actor.relay(payload);
+          }
+        };
+      }
+    }
+
+    nest.zlinkEntrySpotActorRequestHandler({
+      actor: () => Player,
+      entrySpot: () => Entry,
+      packetName: 'MultiPushAndReply'
+    })(MultiPushAndReplyHandler);
+    for (const type of [PlayerFactory, Entry, MultiPushAndReplyHandler, SessionFactory]) {
+      Injectable()(type);
+    }
+
+    async function startHost({ withActors, withStream }) {
+      const builder = nest.zlinkFramework().addLocationStore(locations);
+      builder.configureLocations().pollingIntervalMs(20);
+      const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0');
+      const objects = route.objects().server();
+      if (withActors) {
+        objects
+          .addEntrySpot(Entry, 'player')
+          .addActorFactory('player', PlayerFactory, (f) => f.recreateOnRelocation());
+      }
+      if (withStream) {
+        builder
+          .addStreamNode('clients')
+          .bind('ws://127.0.0.1:0')
+          .enableActorDispatch()
+          .registerSession(SessionFactory);
+      }
+      const providers = [];
+      if (withActors) providers.push(PlayerFactory, Entry, MultiPushAndReplyHandler);
+      if (withStream) providers.push(SessionFactory);
+      class App {}
+      Module({
+        imports: [nest.ZLinkModule.forRoot(builder.build())],
+        providers
+      })(App);
+      const app = await NestFactory.createApplicationContext(App, {
+        logger: false,
+        abortOnError: false
+      });
+      closing.push(() => app.close());
+      await until(() => app.get(nest.ZLINK_FRAMEWORK_RUNTIME).status.isReady, 'host not ready');
+      return app;
+    }
+
+    const actorAppA = await startHost({ withActors: true, withStream: false });
+    sessionApp = await startHost({ withActors: false, withStream: true });
+    await until(
+      () =>
+        [actorAppA, sessionApp].every(
+          (app) => app.get(nest.ZLINK_ROUTE_MESH_RUNTIME).snapshot(mesh).readyPeerCount > 0
+        ),
+      'initial hosts did not admit each other'
+    );
+
+    const created = await actorAppA
+      .get(nest.ZLINK_ACTOR_MANAGER)
+      .getOrCreate('actor-reloc', 'player')
+      .inMesh(mesh)
+      .submit();
+    assert.equal(created.status, 'created');
+
+    const client = connector.zlinkStreamConnectorFactory.create({
+      endpoint: sessionApp.get(nest.ZLINK_FRAMEWORK_RUNTIME).getListenerStatus('stream', 'clients')
+        .endpoint,
+      reconnect: { enabled: false },
+      dispatchMode: connector.ZlinkStreamDispatchMode.Immediate
+    });
+    closing.push(() => client.close());
+    const events = [];
+    const unbound = deferred();
+    client.onActorUnbound((info) => {
+      events.push(`unbound:${info.actorId}`);
+      if (info.actorId === 'actor-reloc') unbound.resolve(info);
+    });
+    await client.connect();
+    assert.deepEqual(await client.request({}).packetName('Bind').submit(), {
+      bound: 'actor-reloc'
+    });
+
+    const clientActor = client.actor('actor-reloc');
+    clientActor.on(Notice, ({ payload }) => {
+      events.push(`push:${payload.seq}`);
+    });
+
+    // Multiple pushes mixed with replies before relocation.
+    const r1 = await clientActor
+      .request({ pushes: [1, 2, 3], replySeq: 1 })
+      .packetName('MultiPushAndReply')
+      .timeout(timeout)
+      .submit();
+    events.push(`reply:${r1.replySeq}`);
+    const r2 = await clientActor
+      .request({ pushes: [4, 5], replySeq: 2 })
+      .packetName('MultiPushAndReply')
+      .timeout(timeout)
+      .submit();
+    events.push(`reply:${r2.replySeq}`);
+
+    // Start target Actor host and relocate actor-reloc from actorAppA to actorAppB.
+    const actorAppB = await startHost({ withActors: true, withStream: false });
+    await until(
+      () =>
+        [actorAppA, actorAppB, sessionApp].every(
+          (app) => app.get(nest.ZLINK_ROUTE_MESH_RUNTIME).snapshot(mesh).readyPeerCount >= 2
+        ),
+      'relocation hosts did not admit each other'
+    );
+    const relocResult = await actorAppA.get(nest.ZLINK_FRAMEWORK_RUNTIME).relocate({
+      mode: framework.ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 10_000
+    });
+    assert.equal(relocResult.outcome, framework.ZLinkFrameworkRelocationOutcome.Relocated);
+
+    // Multiple pushes and reply after relocation must keep the same order.
+    const r3 = await clientActor
+      .request({ pushes: [6, 7], replySeq: 3 })
+      .packetName('MultiPushAndReply')
+      .timeout(timeout)
+      .submit();
+    events.push(`reply:${r3.replySeq}`);
+
+    const actorRef = await actorAppB.get(nest.ZLINK_ACTOR_MANAGER).find('actor-reloc');
+    assert.equal(await actorAppB.get(nest.ZLINK_ACTOR_MANAGER).destroy(actorRef), true);
+    await Promise.race([
+      unbound.promise,
+      wait(5000).then(() => {
+        throw new Error(`timed out waiting for unbound; events=${JSON.stringify(events)}`);
+      })
+    ]);
+
+    assert.deepEqual(events, [
+      'push:1',
+      'push:2',
+      'push:3',
+      'reply:1',
+      'push:4',
+      'push:5',
+      'reply:2',
+      'push:6',
+      'push:7',
+      'reply:3',
+      'unbound:actor-reloc'
+    ]);
+  }
+);

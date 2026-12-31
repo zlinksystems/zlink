@@ -61,6 +61,12 @@ async function fixture({ reject = false, routePresent = false } = {}) {
       ).ref,
     destroyActor: (actor) => registry.destroyActor(actor),
     discardRelocatedActor: (actor) => registry.destroyActor(actor),
+    sendActorBoundSession(actor, generation) {
+      assert.equal(actor.actorId, actorId);
+      assert.equal(generation, 2n);
+      attempts.push('native send');
+      return 0;
+    },
     closeActorBoundSession(actor, generation) {
       assert.equal(actor.actorId, actorId);
       assert.equal(generation, 2n);
@@ -126,6 +132,7 @@ async function fixture({ reject = false, routePresent = false } = {}) {
         return await service.disconnectBoundSession(...args);
       },
       createJsonFrameMessage: frames.createJsonFrameMessage.bind(frames),
+      sendNativeBoundSession: service.sendNativeBoundSession.bind(service),
       disconnectNativeBoundSession: service.disconnectNativeBoundSession.bind(service),
       unbindActor: (id) => routes.unbindActor(id)
     },
@@ -398,7 +405,7 @@ for (const [operation, invoke] of Object.entries(operations)) {
       ? []
       : operation === 'disconnect'
         ? ['native close']
-        : ['local submit', 'routed submit'];
+        : ['native send'];
     assert.deepEqual(attempts, submissions);
 
     await discard();

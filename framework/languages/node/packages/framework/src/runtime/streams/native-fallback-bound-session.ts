@@ -34,7 +34,7 @@ export interface ZLinkNativeFallbackBoundSessionOptions {
     readonly actorRef: ActorRef | undefined;
     readonly remoteTarget: ZLinkRemoteBoundSessionTarget | undefined;
   };
-  readonly nativeActorNodeProvider: () => ZLinkBackendActorSessionNode | undefined;
+  readonly nativeActorNodeProvider?: () => ZLinkBackendActorSessionNode | undefined;
   readonly localActorProvider?: () => boolean;
   readonly remoteActorPacketTargetProvider: () => ZLinkRemoteActorPacketTarget | undefined;
   readonly requestTimeoutMs?: number;
@@ -53,7 +53,7 @@ export class ZLinkNativeFallbackBoundSession implements ZLinkBoundSession {
 
   async disconnect(signal?: AbortSignal): Promise<void> {
     const { actorRef } = this.options.targetProvider();
-    const node = this.options.nativeActorNodeProvider();
+    const node = this.options.nativeActorNodeProvider?.();
     if (
       actorRef !== undefined &&
       node !== undefined &&
@@ -167,6 +167,22 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         true
       );
     }
+    // Session-Actor binding §5: when a current native binding exists, reliable
+    // pushes go through command 36 (boundSessionSend) on the binding's ordered
+    // lane (same lane as 56/54/57), even when the Session is on another node.
+    const node = this.options.nativeActorNodeProvider?.();
+    const bindingGeneration = currentBindingGeneration(actorRef);
+    if (actorRef !== undefined && node !== undefined && bindingGeneration !== undefined) {
+      const result = await this.options.runtime.sendNativeBoundSession(
+        node,
+        actorRef,
+        this.message,
+        packetName,
+        this.selectedMetadata
+      );
+      this.traceSubmitted(result, packetName);
+      return result;
+    }
     if (!sameNodeBinding && (localActor || remoteTarget === undefined)) {
       const localResult = await this.options.runtime.submitLocalBoundSession(
         this.options.actorId,
@@ -179,6 +195,8 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         return localResult;
       }
     }
+    // Non-native Spot-routed binding fallback (Session-Actor binding §5): used
+    // only when no native service-mesh binding exists on this node.
     if (remoteTarget !== undefined && !sameNodeBinding) {
       const ownershipGeneration = (
         actorRef as (ActorRef & { ownershipGeneration?: bigint }) | undefined
@@ -236,19 +254,6 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
               ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET,
               payload
             );
-      this.traceSubmitted(result, packetName);
-      return result;
-    }
-    const node = this.options.nativeActorNodeProvider();
-    const bindingGeneration = currentBindingGeneration(actorRef);
-    if (actorRef !== undefined && node !== undefined && bindingGeneration !== undefined) {
-      const result = await this.options.runtime.sendNativeBoundSession(
-        node,
-        actorRef,
-        this.message,
-        packetName,
-        this.selectedMetadata
-      );
       this.traceSubmitted(result, packetName);
       return result;
     }
