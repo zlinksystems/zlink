@@ -163,15 +163,6 @@ public sealed class EtcdConnectionTests
             return entry;
         }
 
-        internal bool HasTimerDueIn(TimeSpan delay)
-        {
-            lock (gate)
-            {
-                var target = timestamp + delay.Ticks;
-                return timers.Any(timer => timer.IsDueAt(target));
-            }
-        }
-
         internal async Task WaitForTimerDueInAsync(TimeSpan delay, CancellationToken token)
         {
             while (true)

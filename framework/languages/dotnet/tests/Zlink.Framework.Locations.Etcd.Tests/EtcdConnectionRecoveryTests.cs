@@ -187,7 +187,7 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                 // Per-attempt 1s upper bounds across 60 retries are verified deterministically
                 // on a controllable clock in EtcdConnectionTests.
                 attempts.AssertSchedule(
-                    minimumFailures: 40,
+                    minimumFailures: 50,
                     available,
                     accepted,
                     assertPerAttemptUpperBound: false

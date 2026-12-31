@@ -206,8 +206,35 @@ public sealed class StreamPermitLivenessTests
                 // the probe session timer (2500ms) wakes the shared reader and captures startedAt
                 // at deadline - 1ms, advancing 1ms to the deadline before liveness confirmation.
                 await AdvanceAndExpectPingsAsync(releaseAt + timeout - Interval);
-                time.AdvanceMonotonicAfterNextTimestampRead(tick);
-                time.Advance(Interval - tick);
+                var armed = 1;
+                var advanced = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                time.TimestampRead = () =>
+                {
+                    if (
+                        Volatile.Read(ref armed) == 0
+                        || !time.HasTimerDueIn(tick)
+                        || !Environment.StackTrace.Contains(
+                            "ReceivePacketsAsync",
+                            StringComparison.Ordinal
+                        )
+                        || Interlocked.Exchange(ref armed, 0) == 0
+                    )
+                        return;
+                    time.TimestampRead = null;
+                    time.AdvanceMonotonicAfterNextTimestampRead(tick);
+                    advanced.TrySetResult();
+                };
+                try
+                {
+                    time.Advance(Interval - tick);
+                    await advanced.Task.WaitAsync(token);
+                }
+                finally
+                {
+                    time.TimestampRead = null;
+                }
                 var ping = await peer.ReadAsync();
                 Assert.Equal(ZlinkStreamControlProtocol.HeartbeatPingName, ping.Name);
                 var deadlineAt = time.GetElapsedTime(start);
