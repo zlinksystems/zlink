@@ -130,7 +130,8 @@ public sealed partial class StreamSessionForcedCleanupTests
         fixture.EmitDisconnected(peer);
         await hold.Entered.Task.WaitAsync(PacketOrderWait);
         await fixture.AdmitAsync(peer, "during-disconnect");
-        Assert.Equal(0UL, fixture.ApplicationJobQueue.GetStatus().PermitsInUse);
+        // The sentinel can still hold its receive reservation when AdmitAsync returns.
+        await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 0);
 
         await hold.ReleaseCallbackAsync();
         var barrier = RoutingId.From("packet-order-disconnected-packet-barrier");
