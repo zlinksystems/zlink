@@ -133,8 +133,8 @@ n.zlinkEntrySpotActorSendHandler({
 n.zlinkSpotActorSendHandler({ actor: () => Player, spot: () => Room, packetName: 'Notice' })(
   NoticeHandler
 );
-let app, spots, actors, actorClient, routeMesh, current;
-async function start() {
+let app, store, spots, actors, actorClient, routeMesh, current;
+async function start(signal) {
   const b = n.zlinkFramework();
   b.configureDispatch().messageFlow('detailed');
   // These scenarios exercise membership and route caching with a live owner.
@@ -145,12 +145,11 @@ async function start() {
     .ownerLeaseRenewIntervalMs(100)
     .ownerLeaseFencingMarginMs(1_100)
     .ownerLeaseRenewTimeoutMs(500);
-  b.addLocationStore(
-    new ZLinkRedisLocationStore({
-      url: testRedisUrl,
-      keyPrefix: process.env.ZLINK_TEST_REDIS_PREFIX
-    })
-  );
+  store = new ZLinkRedisLocationStore({
+    url: testRedisUrl,
+    keyPrefix: process.env.ZLINK_TEST_REDIS_PREFIX
+  });
+  b.addLocationStore(store);
   const mesh = b
     .addRouteMesh(meshName)
     .listen(process.env.ZLINK_TEST_ENDPOINT)
@@ -194,6 +193,7 @@ async function start() {
   const deadline = Date.now() + 10000;
   let descriptor;
   while (Date.now() < deadline) {
+    if (signal.aborted) return;
     descriptor = (await query.listMeshNodeDescriptors(meshName)).items.find(
       (x) => String(x.rid) === routingId && x.state === 1
     );
@@ -201,9 +201,7 @@ async function start() {
     await new Promise((r) => setTimeout(r, 20));
   }
   if (!descriptor) throw new Error('node not published Serving');
-  process.on('message', onMessage);
-  process.once('disconnect', () => void stop());
-  send({ type: 'ready', role, pid: process.pid, endpoint: descriptor.endpoint });
+  return { role, pid: process.pid, endpoint: descriptor.endpoint };
 }
 async function execute(action) {
   const id = process.env.ZLINK_TEST_SPOT;
@@ -324,7 +322,6 @@ async function execute(action) {
   }
 }
 async function onMessage(message) {
-  if (message.type === 'stop') return await stop();
   if (typeof message.id !== 'number') return;
   try {
     send({ type: 'result', id: message.id, value: await execute(message.action) });
@@ -343,15 +340,15 @@ async function onMessage(message) {
     });
   }
 }
-let stopping = false;
-async function stop() {
-  if (stopping) return;
-  stopping = true;
-  await app?.close();
-  await flow.close();
-  process.exit(0);
+async function closeFixture() {
+  try {
+    await app?.close();
+  } finally {
+    try {
+      await store?.dispose();
+    } finally {
+      await flow.close();
+    }
+  }
 }
-start().catch((e) => {
-  if (!process.connected) process.exit(1);
-  process.send({ type: 'fatal', message: inspect(e) }, () => process.exit(1));
-});
+void require('../helpers/run-native-fixture')(start, onMessage, closeFixture);

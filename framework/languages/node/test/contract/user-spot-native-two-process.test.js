@@ -4,7 +4,7 @@ const test = require('node:test');
 
 const fixture = path.join(__dirname, 'fixtures', 'user-spot-native-process.js');
 const { connectTestRedis } = require('./helpers/test-redis');
-const { startChild, stopChild, deletePrefix } = require('./helpers/native-process-harness')(
+const { startChild, stopChildren, deletePrefix } = require('./helpers/native-process-harness')(
   fixture
 );
 
@@ -20,9 +20,12 @@ test(
     const redis = await connectTestRedis(t);
     if (redis === undefined) return;
     t.after(async () => {
-      await Promise.all(children.map(stopChild));
-      await deletePrefix(redis, keyPrefix);
-      if (redis.isOpen) await redis.quit();
+      try {
+        await stopChildren(children);
+      } finally {
+        await deletePrefix(redis, keyPrefix);
+        if (redis.isOpen) await redis.quit();
+      }
     });
 
     const target = startChild(children, {
@@ -71,3 +74,20 @@ test(
     assert.equal(await source.command('findAfterClose'), null);
   }
 );
+
+test('a failed native fixture exits without a stop request', { timeout: 15_000 }, async (t) => {
+  const children = [];
+  t.after(() => stopChildren(children));
+  const { child, ready } = startChild(children, {
+    signal: t.signal,
+    role: 'unsupported',
+    meshName: 'startup',
+    endpoint: 'tcp://127.0.0.1:*',
+    routingId: 'owner',
+    targetRoutingId: 'owner',
+    keyPrefix: `zlink:test:startup:${process.pid}:`
+  });
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  await assert.rejects(ready, /Unsupported ZLINK_TEST_ROLE/);
+  assert.equal(await exited, 1);
+});

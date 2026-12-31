@@ -3,12 +3,9 @@ const path = require('node:path');
 
 module.exports = function nativeProcessHarness(fixture) {
   function startChild(children, options) {
-    const child = fork(fixture, [], {
-      signal: options.signal,
-      killSignal: 'SIGKILL',
-      cwd: path.resolve(__dirname, '../../..'),
-      env: {
-        ...process.env,
+    const child = forkFixture(
+      children,
+      {
         ZLINK_TEST_ROLE: options.role,
         ...(options.spotId === undefined ? {} : { ZLINK_TEST_SPOT: options.spotId }),
         ...(options.nextRoutingId === undefined
@@ -17,6 +14,7 @@ module.exports = function nativeProcessHarness(fixture) {
         ...(options.flowDirectory === undefined
           ? {}
           : { ZLINK_NODE_BOOTSTRAP_FLOW_DIR: options.flowDirectory }),
+        ...(options.port === undefined ? {} : { ZLINK_TEST_PORT: String(options.port) }),
         ZLINK_TEST_MESH: options.meshName,
         ZLINK_TEST_ENDPOINT: options.endpoint,
         ZLINK_TEST_ROUTING_ID: options.routingId,
@@ -30,14 +28,8 @@ module.exports = function nativeProcessHarness(fixture) {
           : { ZLINK_TEST_TARGET_ENDPOINT: options.targetEndpoint }),
         ...(options.pauseFirstClose === true ? { ZLINK_TEST_PAUSE_FIRST_CLOSE: '1' } : {})
       },
-      stdio: ['ignore', 'pipe', 'pipe', 'ipc']
-    });
-    children.push(child);
-    let stderr = '';
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk;
-    });
+      options.signal
+    );
     let nextId = 1;
     const pending = new Map();
     const queuedEvents = new Map();
@@ -53,7 +45,9 @@ module.exports = function nativeProcessHarness(fixture) {
       child.on('error', reject);
       child.once('close', (code, signal) => {
         reject(
-          new Error(`${options.role} exited before ready: code=${code} signal=${signal}\n${stderr}`)
+          new Error(
+            `${options.role} exited before ready: code=${code} signal=${signal}\n${child.logTail()}`
+          )
         );
       });
     });
@@ -87,7 +81,9 @@ module.exports = function nativeProcessHarness(fixture) {
       }
     });
     child.once('exit', (code, signal) => {
-      const failure = new Error(`${options.role} exited: code=${code} signal=${signal}\n${stderr}`);
+      const failure = new Error(
+        `${options.role} exited: code=${code} signal=${signal}\n${child.logTail()}`
+      );
       for (const operation of pending.values()) operation.reject(failure);
       pending.clear();
     });
@@ -138,14 +134,6 @@ module.exports = function nativeProcessHarness(fixture) {
     };
   }
 
-  async function stopChild(entry) {
-    const child = entry.child ?? entry;
-    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-    const exited = new Promise((resolve) => child.once('exit', resolve));
-    if (child.connected) child.send({ type: 'stop' }, () => {});
-    await exited;
-  }
-
   async function deletePrefix(redis, prefix) {
     const keys = [];
     for await (const key of redis.scanIterator({
@@ -157,5 +145,63 @@ module.exports = function nativeProcessHarness(fixture) {
     if (keys.length > 0) await redis.del(keys);
   }
 
-  return { startChild, stopChild, deletePrefix };
+  // Nest shutdown can use the 30s host control deadline. Allow another 5s for disposal and exit.
+  const shutdownTimeoutMs = 35_000;
+
+  function forkFixture(children, env, signal) {
+    const child = fork(fixture, [], {
+      signal,
+      killSignal: 'SIGKILL',
+      cwd: path.resolve(__dirname, '../../..'),
+      env: { ...process.env, ...env },
+      stdio: ['ignore', 'ignore', 'pipe', 'ipc']
+    });
+    children.push(child);
+    child.on('message', (message) => {
+      if (message?.type === 'fatal') child.startupError = message.message;
+    });
+    let stderr = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => {
+      stderr = (stderr + chunk).slice(-4096);
+    });
+    child.logTail = () => stderr;
+    return child;
+  }
+
+  async function stopChildren(children) {
+    const results = await Promise.allSettled(children.map(stopChild));
+    const failures = results.filter((result) => result.status === 'rejected');
+    if (failures.length)
+      throw new Error(failures.map((result) => result.reason.message).join('\n'));
+  }
+
+  async function stopChild(child) {
+    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise((resolve) => child.once('exit', () => resolve(false)));
+    if (child.connected) child.send({ type: 'stop' }, () => {});
+    else child.kill('SIGTERM');
+    let timer;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(true), shutdownTimeoutMs);
+    });
+    try {
+      if (await Promise.race([exited, timeout])) {
+        child.kill('SIGKILL');
+        // Reap before removing shared state, but bound this wait even if the OS cannot kill it.
+        await Promise.race([
+          exited,
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, 1000);
+          })
+        ]);
+        const detail = `Fixture PID ${child.pid} did not exit within ${shutdownTimeoutMs}ms.\n${child.logTail()}`;
+        throw new Error([child.startupError, detail].filter(Boolean).join('\n'));
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return { startChild, stopChildren, deletePrefix };
 };
