@@ -8,6 +8,7 @@
 
 #include "runtime/execution/task_result.hpp"
 #include "runtime/dispatch/owned_task.hpp"
+#include "runtime/host/host_relocation_test_probe.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/location_runtime.hpp"
@@ -415,6 +416,10 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
         ~local_creation_t ()
         {
             admission.reset ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            if (ready && before_initial_entry_handoff)
+                before_initial_entry_handoff (actor);
+#endif
             node->settle_application_actor_creation (actor, ready);
         }
     } local{node, created, std::move (admission)};
