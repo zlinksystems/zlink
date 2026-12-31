@@ -166,6 +166,7 @@ test('first request skips each refusing run until placement is exhausted', async
     requestToMissingInstanceSpot(target) {
       attempts.push([target.targetNodeRid, target.targetNodeGeneration]);
       return {
+        parts: [],
         terminalResult: RequestResult.InternalError,
         failureCode: ServiceWireFrameworkErrorCode.routeNotConnected
       };

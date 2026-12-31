@@ -328,6 +328,55 @@ bool observe_waiting (host_t &host, std::size_t count)
            });
 }
 
+TEST (InstanceSpotFirstMessageApp, FirstRequestsSkipFullRunsAndStopWhenAllRefuse)
+{
+    scenario_t scenario;
+    host_t source, target;
+    configure (source, scenario, source_rid);
+    configure (target, scenario, target_rid);
+    ASSERT_TRUE (source.start (mesh_name));
+    ASSERT_TRUE (target.start (mesh_name));
+    client_t client (source);
+    client_t other (target);
+    for (auto *services : {&client.services, &other.services})
+        ASSERT_TRUE (observe ([&] {
+            return services->get_required<fw::route_mesh_runtime_t> ()
+                     .snapshot (mesh_name)
+                     ->ready_peer_count
+                   == 1;
+        }));
+
+    const auto fill = [] (host_t &host) {
+        auto admission =
+          fw::detail::mesh_node_runtime_t::registrations (host.app.advanced ().zlink ())
+            .front ()
+            ->spot_state->activation_admission;
+        std::vector<std::shared_ptr<void>> held;
+        for (int i = 0; i < admission->limit (); ++i)
+            held.push_back (admission->enter_scoped ("occupied-" + std::to_string (i)));
+        return held;
+    };
+    const auto full = fill (source);
+    auto temporary = fill (target);
+    auto pending = client.ask (1);
+    ASSERT_TRUE (observe ([&] { return pending.await_ready (); }));
+    ASSERT_FALSE (pending.result ());
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, pending.result ().error_kind ());
+    EXPECT_TRUE (scenario.events ().empty ());
+    EXPECT_TRUE (scenario.store->room_is_missing ());
+
+    temporary.clear ();
+    // Opposite hash buckets exercise both the serving and the refusing first choice.
+    std::string second = room_id;
+    while (std::hash<std::string>{}(second) % 2 == std::hash<std::string>{}(room_id) % 2)
+        second += "x";
+    ASSERT_TRUE (client.ask (2).result ());
+    ASSERT_TRUE (client.ask (3, second).result ());
+    EXPECT_EQ (
+      (std::vector<std::string>{"2@" + std::string (target_rid), "3@" + std::string (target_rid)}),
+      scenario.events ());
+}
+
 TEST (InstanceSpotFirstMessageApp, TheFirstMessageIsHandledInOrderAndNeverStored)
 {
     scenario_t scenario;
