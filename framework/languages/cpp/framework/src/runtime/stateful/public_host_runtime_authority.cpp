@@ -1229,7 +1229,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
     const auto reply_terminal = [admission,
                                  deliver_terminal] (instance_spot_activation_result_t result) {
         auto completed = admission->task ();
-        if (result.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
+        // A factory can fail before queue admission. Its application error is a
+        // successful wire reply, but it still settles the pending admission.
+        if (!completed.await_ready ()
             && admission->complete (result_t<instance_activation_admission_t>::success (result)))
             return;
         const auto terminal = detail::task_result_access_t::read (completed);

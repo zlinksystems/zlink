@@ -79,21 +79,4 @@ inline result_t<instance_spot_application_t> decode_instance_spot_application (
       framework_error_kind_t::protocol_error, "Invalid Instance Spot application envelope");
 }
 
-// The Spot handler's error envelope has a typed wire terminal on command 39.
-inline std::optional<request_wire_failure_t>
-instance_spot_reply_failure (const protocol::application_payload_t &reply)
-{
-    if (reply.packet_name () != protocol::framework_multipart_packet_name_text ())
-        return std::nullopt;
-    const auto decoded =
-      envelope_codec_t{}.decode_header (protocol::decode_application_header (reply), false);
-    if (!decoded || decoded.value ().kind != message_kind_t::error)
-        return std::nullopt;
-    const auto &header = decoded.value ();
-    const request_failure_mapper_t mapper;
-    return mapper.target_failure_reply (mapper.error_header_exception (
-      header.error_code.value_or ("request_failed"), header.error_message.value_or (""),
-      "Instance Spot activation request"));
-}
-
 } // namespace zlink::framework::runtime::messaging

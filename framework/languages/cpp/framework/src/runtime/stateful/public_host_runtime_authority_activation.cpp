@@ -16,6 +16,7 @@
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
+#include "runtime/spots/activation_admission.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
@@ -811,6 +812,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         co_return;
     }
     bool prepared = false;
+    bool admission_refused = false;
     std::exception_ptr preparation_error;
     // The Store may hold the Ready record already, so the stored request that it names stays until
     // its retention ends.
@@ -827,6 +829,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         if (!outcome)
             activation_terminal = std::make_shared<activation_terminal_t> ();
     }
+    catch (const detail::activation_admission_t::full_t &) {
+        admission_refused = true;
+    }
     catch (...) {
         preparation_error = std::current_exception ();
     }
@@ -835,6 +840,12 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     if (!prepared) {
         const auto discarded = co_await await_result (discard ());
         discarded.value ();
+        // Only the admission gate can prove that no factory began. The reservation
+        // has been released above before the source can exclude this run.
+        if (admission_refused) {
+            reject_activation ();
+            co_return;
+        }
         reply_terminal (activation_application_failure (*owned_command, preparation_error));
         co_return;
     }

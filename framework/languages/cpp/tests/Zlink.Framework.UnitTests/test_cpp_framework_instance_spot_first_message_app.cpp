@@ -249,6 +249,9 @@ class room_t final : public fw::instance_spot_t
     question_t question (const question_t &message)
     {
         _scenario.record (here (message.item));
+        if (message.item == 42)
+            throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                             "relocated room refused");
         return message;
     }
 
@@ -437,7 +440,7 @@ TEST (InstanceSpotFirstMessageApp, ASpotRelocatesAfterItsFirstHandlerEnds)
                      ->ready_peer_count
                    == 1;
         }));
-    ASSERT_TRUE (client.send (2));
+    auto queued = client.ask (42);
     ASSERT_TRUE (observe_waiting (source, 1));
     EXPECT_FALSE (spots_of (source).relocation_ready_async ().result ().value ());
 
@@ -458,6 +461,11 @@ TEST (InstanceSpotFirstMessageApp, ASpotRelocatesAfterItsFirstHandlerEnds)
     EXPECT_EQ (fw::relocation_outcome_t::relocated, moved.value ().outcome)
       << "reason=" << static_cast<int> (moved.value ().reason);
 
+    ASSERT_TRUE (observe ([&] { return queued.await_ready (); }));
+    ASSERT_FALSE (queued.result ());
+    ASSERT_TRUE (queued.result ().error ());
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, queued.result ().error_kind ());
+    EXPECT_STREQ ("relocated room refused", queued.result ().error ()->what ());
     auto last = other.ask (3);
     ASSERT_TRUE (observe ([&] { return last.await_ready (); }));
     ASSERT_TRUE (last.result ());
@@ -466,7 +474,7 @@ TEST (InstanceSpotFirstMessageApp, ASpotRelocatesAfterItsFirstHandlerEnds)
     EXPECT_EQ (first, events[0]);
     EXPECT_EQ (first + " ended", events[1]);
     // The second message runs once, on whichever node held it when the Spot moved.
-    EXPECT_EQ ("2@", events[2].substr (0, 2));
+    EXPECT_EQ ("42@", events[2].substr (0, 3));
     EXPECT_EQ (std::string ("3@") + target_rid, events[3]);
 }
 

@@ -1713,14 +1713,15 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
     };
     const auto terminal = [transport = _transport, reply_target = std::move (reply_target)] (
                             const std::optional<protocol::application_payload_t> &reply) {
-        const auto failure = reply ? messaging::instance_spot_reply_failure (*reply)
-                                   : messaging::request_failure_mapper_t{}.target_failure_reply (
-                                       framework_error_kind_t::internal_failure);
+        // Handler error envelopes are application replies, including on the Ready path.
+        if (reply)
+            return transport->reply_instance_spot_activation (
+              *reply_target, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+              protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, reply);
+        const auto failure = messaging::request_failure_mapper_t{}.target_failure_reply (
+          framework_error_kind_t::internal_failure);
         return transport->reply_instance_spot_activation (
-          *reply_target,
-          failure ? failure->terminal_result : protocol::pb::REQUEST_TERMINAL_RESULT_OK,
-          failure ? failure->failure_code : protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
-          failure ? std::nullopt : reply);
+          *reply_target, failure->terminal_result, failure->failure_code, std::nullopt);
     };
     std::optional<error_t> publication;
     if (!native_target_rejected) {

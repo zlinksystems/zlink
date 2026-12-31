@@ -196,6 +196,7 @@ task_t<void> request_instance_activation_t::run (
 
     for (;;) {
         (void) request.remaining ();
+        request.selected_run.reset ();
         try {
             auto pending =
               activate (target, intent, address, packet_name, encode_payload, request, metadata);

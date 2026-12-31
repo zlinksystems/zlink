@@ -743,9 +743,8 @@ TEST (InstanceSpotFirstMessageStoreAnswer, AnUnknownReservationIsWatchedUntilItI
     const auto ready = world.stored_record ();
     EXPECT_TRUE (world.renew (lost, next));
     EXPECT_EQ (ready, world.stored_record ());
-    EXPECT_EQ (std::nullopt, host->ask ());
     EXPECT_EQ (1, host->factories);
-    EXPECT_EQ (2, host->handled);
+    EXPECT_EQ (1, host->handled);
 }
 
 TEST (InstanceSpotFirstMessageStoreAnswer, AClosedOwnerRefusesTheFirstRequestBeforeReserve)

@@ -40,6 +40,15 @@ final class InstanceSpotRelocationReplyRowIntegrationTest
 
     @Test
     void requestHeldDuringRestoreRepliesFromTheRelocatedInstance() throws Exception {
+        heldReply("node");
+    }
+
+    @Test
+    void aHeldRequestPreservesTheRelocatedHandlerError() throws Exception {
+        heldReply("refuse");
+    }
+
+    private void heldReply(String query) throws Exception {
         Room.additionalHandlers = List.of(CapturedRequestHandler.class);
         Room.releaseRestore = new CompletableFuture<>();
         try (var source = start(SOURCE);
@@ -75,7 +84,7 @@ final class InstanceSpotRelocationReplyRowIntegrationTest
                     assertEquals(SOURCE, authority().allocation().descriptor().rid());
                     reply =
                             client.outbound()
-                                    .requestToSpot(SPOT_ID, new CapturedRequest("node"))
+                                    .requestToSpot(SPOT_ID, new CapturedRequest(query))
                                     .instanceSpot(SPOT_TYPE)
                                     .inMesh(MESH)
                                     .timeout(DEADLINE)
@@ -104,7 +113,17 @@ final class InstanceSpotRelocationReplyRowIntegrationTest
                                 .value()
                                 .items();
                 assertEquals(1, rows.size(), "the held request must contribute one commit row");
-                assertEquals("target", await(reply));
+                if (query.equals("refuse")) {
+                    var failure =
+                            assertThrows(
+                                    ExecutionException.class,
+                                    () -> reply.toCompletableFuture().get(5, TimeUnit.SECONDS));
+                    var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+                    assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
+                    assertEquals("relocated room refused", error.getMessage());
+                } else {
+                    assertEquals("target", await(reply));
+                }
             }
         }
     }
@@ -207,6 +226,9 @@ final class InstanceSpotRelocationReplyRowIntegrationTest
             implements ZLinkSpotRequestHandler<Room, CapturedRequest, String> {
         @Override
         public CompletionStage<String> handle(Room spot, CapturedRequest request) {
+            if (request.query().equals("refuse"))
+                throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE, "relocated room refused");
             return CompletableFuture.completedFuture(
                     new String(spot.context().nodeRid().toBytes(), StandardCharsets.UTF_8));
         }
