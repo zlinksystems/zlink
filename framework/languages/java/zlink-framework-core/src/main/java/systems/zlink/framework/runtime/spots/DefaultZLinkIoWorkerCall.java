@@ -83,7 +83,10 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
                                                 ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                                                 "Worker pool stopped."));
                             }
-                        } else result.cancel(false);
+                        } else if (settled.compareAndSet(false, true)) {
+                            if (timeoutFuture != null) timeoutFuture.cancel(false);
+                            result.cancel(false);
+                        }
                         cancellation.cancel();
                     }
                 };
@@ -99,8 +102,8 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
                 });
         Runnable unregister = pool.registerShutdownListener(worker);
         if (!worker.start(settled)) {
-            worker.finish();
             unregister.run();
+            worker.finish();
             return ZLinkSerialExecutionQueue.manageCurrent(result);
         }
         try {
@@ -108,13 +111,14 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
                     Objects.requireNonNull(work.run(cancellation), "I/O worker result");
             stage.whenComplete(
                     (value, error) -> {
-                        worker.finish();
+                        boolean won = settled.compareAndSet(false, true);
                         unregister.run();
-                        if (!settled.compareAndSet(false, true)) {
-                            return;
-                        }
-                        if (timeoutFuture != null) {
+                        if (won && timeoutFuture != null) {
                             timeoutFuture.cancel(false);
+                        }
+                        worker.finish();
+                        if (!won) {
+                            return;
                         }
                         if (error instanceof CancellationException
                                 && cancellation.isCancellationRequested()) {
@@ -128,25 +132,27 @@ final class DefaultZLinkIoWorkerCall<T> implements ZLinkWorkerCall<T> {
                         }
                     });
         } catch (CancellationException error) {
-            worker.finish();
+            boolean won = settled.compareAndSet(false, true);
             unregister.run();
-            if (settled.compareAndSet(false, true)) {
-                if (timeoutFuture != null) {
-                    timeoutFuture.cancel(false);
-                }
+            if (won && timeoutFuture != null) {
+                timeoutFuture.cancel(false);
+            }
+            worker.finish();
+            if (won) {
                 result.cancel(false);
             }
         } catch (Error fatal) {
-            worker.finish();
             unregister.run();
+            worker.finish();
             throw fatal;
         } catch (Exception error) {
-            worker.finish();
+            boolean won = settled.compareAndSet(false, true);
             unregister.run();
-            if (settled.compareAndSet(false, true)) {
-                if (timeoutFuture != null) {
-                    timeoutFuture.cancel(false);
-                }
+            if (won && timeoutFuture != null) {
+                timeoutFuture.cancel(false);
+            }
+            worker.finish();
+            if (won) {
                 result.completeExceptionally(
                         new ZLinkWorkerFailedException("I/O worker call failed", error));
             }

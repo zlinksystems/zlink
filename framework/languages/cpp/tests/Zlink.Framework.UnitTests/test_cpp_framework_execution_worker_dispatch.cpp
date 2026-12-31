@@ -561,6 +561,38 @@ int verify_workers_and_spot_gate ()
         return 25;
     }
 
+    {
+        auto drain_scheduler = std::make_shared<controlled_worker_scheduler_t> ();
+        auto drain_context = context_with_scheduler (drain_scheduler);
+        auto cpu_task = drain_context.run_cpu_worker ([] (std::stop_token) { return 55; }).async ();
+        auto drained = drain_scheduler->drain ();
+        zlink::framework::detail::observe_task_terminal (
+          drained, [drain_scheduler] (const auto &) { drain_scheduler->request_stop (); });
+        drain_scheduler->run_worker_job ();
+        const auto cpu_result = cpu_task.result ();
+        if (!cpu_result || cpu_result.value () != 55) {
+            return 29;
+        }
+    }
+
+    {
+        auto drain_scheduler = std::make_shared<controlled_worker_scheduler_t> ();
+        auto drain_context = context_with_scheduler (drain_scheduler);
+        auto io_source = std::make_shared<zlink::framework::task_completion_source_t<int>> ();
+        auto io_task =
+          drain_context.run_io_worker ([io_source] (std::stop_token) { return io_source->task (); })
+            .async ();
+        auto drained = drain_scheduler->drain ();
+        zlink::framework::detail::observe_task_terminal (
+          drained, [drain_scheduler] (const auto &) { drain_scheduler->request_stop (); });
+        drain_scheduler->run_worker_job ();
+        io_source->complete (zlink::framework::result_t<int>::success (66));
+        const auto io_result = io_task.result ();
+        if (!io_result || io_result.value () != 66) {
+            return 30;
+        }
+    }
+
     auto io_timeout_source = std::make_shared<zlink::framework::task_completion_source_t<int>> ();
     auto io_timeout_call =
       io_context.run_io_worker ([io_timeout_source] { return io_timeout_source->task (); });

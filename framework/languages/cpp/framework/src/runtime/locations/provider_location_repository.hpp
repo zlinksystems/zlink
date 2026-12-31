@@ -96,6 +96,12 @@ class provider_location_repository_t final : public location_repository_t
         task_t<store_scan_result_t> scan (store_scan_request_t request,
                                           location_store_cancellation_t cancellation);
 
+        bool
+        wait_for_renewals_until (std::chrono::steady_clock::time_point deadline_at) const noexcept
+        {
+            return _provider.wait_for_renewals_until (deadline_at);
+        }
+
       private:
         task_t<store_write_result_t> submit (store_write_request_t request,
                                              const char *operation,
@@ -110,6 +116,12 @@ class provider_location_repository_t final : public location_repository_t
     relocation_completion::repository_t *relocation_replies () noexcept override
     {
         return &_relocation_replies;
+    }
+
+    bool
+    wait_for_renewals_until (std::chrono::steady_clock::time_point deadline_at) noexcept override
+    {
+        return _renewal_store.wait_for_renewals_until (deadline_at);
     }
 
     explicit provider_location_repository_t (

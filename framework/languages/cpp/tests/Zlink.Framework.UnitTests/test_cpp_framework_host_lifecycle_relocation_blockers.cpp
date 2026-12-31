@@ -226,6 +226,9 @@ struct lone_host_relocation_t
     zlink::framework::relocation_result_t result;
     zlink::framework::framework_runtime_state_t state_after =
       zlink::framework::framework_runtime_state_t::preparing;
+    zlink::framework::termination_result_t shutdown_result;
+    std::chrono::milliseconds shutdown_elapsed{0};
+    int exit_code = -1;
     bool stopped = false;
 };
 
@@ -298,8 +301,13 @@ lone_host_relocation_t relocate_lone_host (std::string routing_id,
             .value ();
         observed.state_after = app.runtime_state ();
     }
+    const auto shutdown_started = std::chrono::steady_clock::now ();
     const auto stopped = app.shutdown (std::chrono::seconds (2)).result ().value ();
+    observed.shutdown_elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+      std::chrono::steady_clock::now () - shutdown_started);
     run_thread.join ();
+    observed.shutdown_result = stopped;
+    observed.exit_code = exit_code;
     observed.stopped =
       stopped.outcome == zlink::framework::termination_outcome_t::stopped && exit_code == 0;
     return observed;
@@ -323,7 +331,11 @@ bool verify_host_relocation_needs_target_only_for_units ()
                   << empty.ready << " outcome=" << static_cast<int> (empty.result.outcome)
                   << " reason=" << static_cast<int> (empty.result.reason)
                   << " state=" << static_cast<int> (empty.state_after)
-                  << " stopped=" << empty.stopped << '\n';
+                  << " stopped=" << empty.stopped
+                  << " shutdown-outcome=" << static_cast<int> (empty.shutdown_result.outcome)
+                  << " shutdown-reason=" << static_cast<int> (empty.shutdown_result.reason)
+                  << " shutdown-ms=" << empty.shutdown_elapsed.count ()
+                  << " exit=" << empty.exit_code << '\n';
     }
 
     const auto owner = relocate_lone_host ("lone-unit-host", true, std::chrono::milliseconds (1));
@@ -338,7 +350,11 @@ bool verify_host_relocation_needs_target_only_for_units ()
                   << " outcome=" << static_cast<int> (owner.result.outcome)
                   << " reason=" << static_cast<int> (owner.result.reason)
                   << " state=" << static_cast<int> (owner.state_after)
-                  << " stopped=" << owner.stopped << '\n';
+                  << " stopped=" << owner.stopped
+                  << " shutdown-outcome=" << static_cast<int> (owner.shutdown_result.outcome)
+                  << " shutdown-reason=" << static_cast<int> (owner.shutdown_result.reason)
+                  << " shutdown-ms=" << owner.shutdown_elapsed.count ()
+                  << " exit=" << owner.exit_code << '\n';
     }
     const auto per_actor =
       relocate_lone_host ("lone-per-actor-shell", true, std::chrono::milliseconds (500), true);
@@ -362,7 +378,11 @@ bool verify_host_relocation_needs_target_only_for_units ()
               << " outcome=" << static_cast<int> (per_actor.result.outcome)
               << " reason=" << static_cast<int> (per_actor.result.reason)
               << " state=" << static_cast<int> (per_actor.state_after)
-              << " stopped=" << per_actor.stopped << '\n';
+              << " stopped=" << per_actor.stopped
+              << " shutdown-outcome=" << static_cast<int> (per_actor.shutdown_result.outcome)
+              << " shutdown-reason=" << static_cast<int> (per_actor.shutdown_result.reason)
+              << " shutdown-ms=" << per_actor.shutdown_elapsed.count ()
+              << " exit=" << per_actor.exit_code << '\n';
     return empty_relocated && owner_blocked && per_actor_blocked;
 }
 
@@ -528,8 +548,14 @@ bool verify_relocation_retry_after_target_unavailable (bool per_actor_shell)
         .read_authority_core (zlink::framework::runtime::spot_authority_key ("retry-unit"))
         .result ();
     target_services.close ();
+    const auto target_shutdown_started = std::chrono::steady_clock::now ();
     const auto target_stopped = target.shutdown (std::chrono::seconds (2)).result ().value ();
+    const auto target_shutdown_ms = std::chrono::duration_cast<std::chrono::milliseconds> (
+      std::chrono::steady_clock::now () - target_shutdown_started);
+    const auto source_shutdown_started = std::chrono::steady_clock::now ();
     const auto source_stopped = source.shutdown (std::chrono::seconds (2)).result ().value ();
+    const auto source_shutdown_ms = std::chrono::duration_cast<std::chrono::milliseconds> (
+      std::chrono::steady_clock::now () - source_shutdown_started);
     target_thread.join ();
     source_thread.join ();
 
@@ -553,9 +579,22 @@ bool verify_relocation_retry_after_target_unavailable (bool per_actor_shell)
         std::cerr << "User Spot authority must move to the target\n";
         return false;
     }
-    return target_stopped.outcome == zlink::framework::termination_outcome_t::stopped
-           && source_stopped.outcome == zlink::framework::termination_outcome_t::stopped
-           && target_exit_code == 0 && source_exit_code == 0;
+    const bool shutdown_ok =
+      target_stopped.outcome == zlink::framework::termination_outcome_t::stopped
+      && source_stopped.outcome == zlink::framework::termination_outcome_t::stopped
+      && target_exit_code == 0 && source_exit_code == 0;
+    if (!shutdown_ok) {
+        std::cerr << "relocation retry shutdown failed: per-actor=" << per_actor_shell
+                  << " target-outcome=" << static_cast<int> (target_stopped.outcome)
+                  << " target-reason=" << static_cast<int> (target_stopped.reason)
+                  << " target-ms=" << target_shutdown_ms.count ()
+                  << " target-exit=" << target_exit_code
+                  << " source-outcome=" << static_cast<int> (source_stopped.outcome)
+                  << " source-reason=" << static_cast<int> (source_stopped.reason)
+                  << " source-ms=" << source_shutdown_ms.count ()
+                  << " source-exit=" << source_exit_code << '\n';
+    }
+    return shutdown_ok;
 }
 
 bool verify_relocation_target_eligibility_applies_full_narrowing ()

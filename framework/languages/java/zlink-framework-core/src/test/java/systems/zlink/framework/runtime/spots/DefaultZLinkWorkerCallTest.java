@@ -29,6 +29,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -544,6 +545,101 @@ class DefaultZLinkWorkerCallTest {
             release.complete(1);
         }
         assertTrue(closing.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void completedIoWorkerSurvivesPoolCloseAtFinishAndDoesNotBlockFinish() throws Exception {
+        pool = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30));
+        var owner = new ZLinkWorkerShutdown.Owner("spot-io-finish");
+        var release = new CompletableFuture<Integer>();
+        var result =
+                new DefaultZLinkIoWorkerCall<>(pool, cancellation -> release, owner)
+                        .submit()
+                        .toCompletableFuture();
+        var finishObserved = new CountDownLatch(1);
+        var continuationCanReturn = new CountDownLatch(1);
+        var drained = new AtomicBoolean();
+        owner.beforeClosing(
+                () -> {
+                    drained.set(true);
+                    pool.close();
+                    finishObserved.countDown();
+                    return CompletableFuture.completedFuture(null);
+                });
+        var continuationDone =
+                result.thenRun(
+                        () -> {
+                            try {
+                                assertTrue(finishObserved.await(5, TimeUnit.SECONDS));
+                                assertTrue(continuationCanReturn.await(5, TimeUnit.SECONDS));
+                            } catch (InterruptedException ex) {
+                                Thread.currentThread().interrupt();
+                                throw new AssertionError(ex);
+                            }
+                        });
+        var completer = CompletableFuture.runAsync(() -> release.complete(42));
+        assertTrue(finishObserved.await(5, TimeUnit.SECONDS));
+        assertTrue(drained.get());
+        continuationCanReturn.countDown();
+        completer.get(5, TimeUnit.SECONDS);
+        continuationDone.get(5, TimeUnit.SECONDS);
+        assertEquals(42, result.get(5, TimeUnit.SECONDS));
+        pool = null;
+    }
+
+    @Test
+    void completedCpuWorkerSurvivesPoolCloseAtFinishAndDoesNotBlockFinish() throws Exception {
+        pool = new ZLinkWorkerPool(0, 1, Duration.ofSeconds(30));
+        var owner = new ZLinkWorkerShutdown.Owner("spot-cpu-finish");
+        var started = new CountDownLatch(1);
+        var allowReturn = new CountDownLatch(1);
+        var finishObserved = new CountDownLatch(1);
+        var poolShutdownNotified = new CountDownLatch(1);
+        var continuationCanReturn = new CountDownLatch(1);
+        var poolCloseFuture = new AtomicReference<CompletableFuture<Void>>();
+        pool.registerShutdownListener(poolShutdownNotified::countDown);
+        var result =
+                new DefaultZLinkWorkerCall<>(
+                                pool,
+                                cancellation -> {
+                                    started.countDown();
+                                    allowReturn.await(5, TimeUnit.SECONDS);
+                                    return 77;
+                                },
+                                owner)
+                        .submit()
+                        .toCompletableFuture();
+        owner.beforeClosing(
+                () -> {
+                    poolCloseFuture.set(CompletableFuture.runAsync(pool::close));
+                    try {
+                        assertTrue(poolShutdownNotified.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(ex);
+                    }
+                    finishObserved.countDown();
+                    return CompletableFuture.completedFuture(null);
+                });
+        var continuationDone =
+                result.thenRun(
+                        () -> {
+                            try {
+                                assertTrue(finishObserved.await(5, TimeUnit.SECONDS));
+                                assertTrue(continuationCanReturn.await(5, TimeUnit.SECONDS));
+                            } catch (InterruptedException ex) {
+                                Thread.currentThread().interrupt();
+                                throw new AssertionError(ex);
+                            }
+                        });
+        assertTrue(started.await(5, TimeUnit.SECONDS));
+        allowReturn.countDown();
+        assertTrue(finishObserved.await(5, TimeUnit.SECONDS));
+        continuationCanReturn.countDown();
+        continuationDone.get(5, TimeUnit.SECONDS);
+        poolCloseFuture.get().get(5, TimeUnit.SECONDS);
+        assertEquals(77, result.get(5, TimeUnit.SECONDS));
+        pool = null;
     }
 
     @Test
