@@ -560,13 +560,18 @@ void configure_app_actor_gateway (
                                              std::move (source), timeout);
       });
     actor_gateway_runtime.offload_session_relay ();
-    actor_gateway_runtime.on_disconnect (
+    actor_gateway_runtime.on_timed_disconnect (
       [weak_mesh_nodes, request_timeout, draining = _state->draining] (
-        const actor_ref_t &actor,
-        const std::optional<runtime::stateful::stream_binding_t> &binding) -> task_t<void> {
+        const actor_ref_t &actor, const std::optional<runtime::stateful::stream_binding_t> &binding,
+        std::chrono::steady_clock::time_point deadline) -> task_t<void> {
           if (!binding)
               co_return;
-          const auto timeout = request_timeout;
+          auto timeout = std::chrono::duration_cast<std::chrono::milliseconds> (request_timeout);
+          if (deadline != std::chrono::steady_clock::time_point::max ()) {
+              const auto left = std::chrono::ceil<std::chrono::milliseconds> (
+                deadline - std::chrono::steady_clock::now ());
+              timeout = std::max (left, std::chrono::milliseconds (1));
+          }
           const bool is_draining = draining && draining->load (std::memory_order_acquire);
           const auto mesh = std::find_if (
             weak_mesh_nodes.begin (), weak_mesh_nodes.end (), [&] (const auto &candidate) {

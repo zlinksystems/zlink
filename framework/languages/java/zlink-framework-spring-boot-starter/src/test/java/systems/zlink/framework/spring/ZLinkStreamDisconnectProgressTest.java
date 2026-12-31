@@ -78,15 +78,14 @@ final class ZLinkStreamDisconnectProgressTest {
                 send(heldClient, HOLD_PACKET, null, "{}");
                 observations.handlerEntered.get(
                         OBSERVATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                heldClient.close();
+                awaitPhysicalCloseMetric(application.getBean(SimpleMeterRegistry.class), 1);
                 otherClient.close();
                 observations.otherActorDisconnected.get(
                         OBSERVATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
                 assertFalse(observations.actorDisconnected.isDone());
                 assertFalse(observations.releaseHandler.isDone());
 
-                heldClient.close();
-                awaitPhysicalCloseMetric(application.getBean(SimpleMeterRegistry.class), 2);
-                assertFalse(observations.actorDisconnected.isDone());
                 assertFalse(observations.sessionDisconnected.isDone());
             } finally {
                 observations.releaseHandler.complete(null);
@@ -95,6 +94,27 @@ final class ZLinkStreamDisconnectProgressTest {
                     OBSERVATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
             observations.sessionDisconnected.get(
                     OBSERVATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            assertEquals(1, observations.actorDisconnectCount.get());
+        }
+    }
+
+    @Test
+    void bindingDeadlineReleasesNotificationWhileTheSessionHandlerIsHeld() throws Exception {
+        try (var application = startApplication();
+                var client = bindActor(application, ACTOR_ID)) {
+            try {
+                send(client, HOLD_PACKET, null, "{}");
+                observations.handlerEntered.get(OBSERVATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                client.close();
+                awaitPhysicalCloseMetric(application.getBean(SimpleMeterRegistry.class), 1);
+                assertFalse(observations.actorDisconnected.isDone());
+                observations.actorDisconnected.get(OBSERVATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                assertFalse(observations.releaseHandler.isDone());
+                assertFalse(observations.sessionDisconnected.isDone());
+            } finally {
+                observations.releaseHandler.complete(null);
+            }
+            observations.sessionDisconnected.get(OBSERVATION_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
             assertEquals(1, observations.actorDisconnectCount.get());
         }
     }
@@ -191,6 +211,7 @@ final class ZLinkStreamDisconnectProgressTest {
         @Bean
         ZLinkFrameworkConfigurer topology() {
             return options -> {
+                options.setDefaultRequestTimeout(Duration.ofSeconds(2));
                 options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 options.addLocationStore(new ZLinkInMemoryLocationStore());
                 var node = options.addRouteMesh("game");

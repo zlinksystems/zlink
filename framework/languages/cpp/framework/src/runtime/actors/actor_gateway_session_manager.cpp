@@ -793,6 +793,36 @@ void detail::session_actor_manager_access_t::bind_disconnect (
     });
 }
 
+bool detail::session_actor_manager_access_t::close_egress (
+  session_actor_manager_t &manager,
+  bound_session_stop_reason_t reason,
+  std::chrono::steady_clock::time_point deadline)
+{
+    const auto context = manager._binding_context;
+    if (!context)
+        return false;
+    const auto state = manager._state;
+    actor_gateway_state_t::bound_session_send_queues_t cancelled;
+    const bool bound = state->sync ([&] {
+        context->disconnect_deadline = deadline;
+        context->transport_closed = true;
+        for (const auto &[id, token] : context->actor_tokens) {
+            const auto actor = state->actors_by_id.find (id);
+            if (actor != state->actors_by_id.end () && actor->second.binding_token == token
+                && actor->second.binding_session_id == context->session_id)
+                state->take_bound_session_sends_on_lane (id, cancelled);
+        }
+        return !context->actor_tokens.empty ();
+    });
+    actor_gateway_state_t::finish_bound_session_sends (cancelled, reason);
+    return bound;
+}
+
+void detail::session_actor_manager_access_t::expire_relays (session_actor_manager_t &manager)
+{
+    manager._state->sync ([&] { manager._binding_context->relay_deadline_elapsed = true; });
+}
+
 void detail::session_actor_manager_access_t::disconnect (
   session_actor_manager_t &manager, bound_session_stop_reason_t reason) noexcept
 {
@@ -853,7 +883,8 @@ task_t<void> detail::session_actor_manager_access_t::disconnect_async (
             const bool notify = admit_actor_disconnect (found->second);
             state->take_bound_session_sends_on_lane (actor_id, cancelled);
             issued.push_back ({found->second.actor_slot, actor_id, token, found->second.ref,
-                               state->disconnect_dispatcher, found->second.disconnected, notify});
+                               state->disconnect_at (binding_context->disconnect_deadline),
+                               found->second.disconnected, notify});
         }
     });
     actor_gateway_state_t::finish_bound_session_sends (cancelled, reason);

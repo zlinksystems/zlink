@@ -176,7 +176,8 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
 
     public async ValueTask CleanupAsync(
         ZLinkSessionContext context,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TimeSpan? remaining = null
     )
     {
         var snapshot = runtime.SnapshotSessionActors(context);
@@ -227,7 +228,10 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
                 await actor
                     .NotifyDisconnectedAsync(cancellationToken)
                     .AsTask()
-                    .WaitAsync(runtime.Registration.DefaultRequestTimeout, cancellationToken)
+                    .WaitAsync(
+                        remaining ?? runtime.Registration.DefaultRequestTimeout,
+                        cancellationToken
+                    )
                     .ConfigureAwait(false);
             }
             catch (ZLinkFrameworkException failure)

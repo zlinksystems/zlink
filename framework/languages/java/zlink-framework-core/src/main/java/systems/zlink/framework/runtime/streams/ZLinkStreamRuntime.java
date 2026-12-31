@@ -118,7 +118,6 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     private static final int RETIRED_SESSION_ADMISSION_LIMIT = 4096;
     private static final long EXECUTOR_TERMINATION_WAIT_SECONDS = 5;
     private static final long REPORT_PERIOD_SECONDS = 1;
-    private static final Duration PHYSICAL_DISCONNECT_TIMEOUT = Duration.ofSeconds(5);
     private static final Logger LOGGER = Logger.getLogger(ZLinkStreamRuntime.class.getName());
     private static final ZLinkStreamHeader SESSION_CLOSING_HEADER =
             ZLinkStreamHeader.control(ZLinkSessionClosingControl.NAME);
@@ -3820,7 +3819,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             state.context().closeReplyRetries();
                             return state.context()
                                     .notifyBoundActorsDisconnected(
-                                            accepted, PHYSICAL_DISCONNECT_TIMEOUT, forcedStop);
+                                            accepted, registration.defaultRequestTimeout(), forcedStop);
                         },
                         ZLinkExecutionSubmission.infrastructureExecutor())
                 .handle((ignored, error) -> (Void) null)

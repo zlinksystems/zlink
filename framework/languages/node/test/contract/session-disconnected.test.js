@@ -517,7 +517,7 @@ test('Session disconnect observes the lifecycle deadline', async (t) => {
     },
     undefined,
     {
-      actorBindTimeoutMs: 10,
+      disconnectTimeoutMs: 10,
       notifyDisconnected: async () => { events.push('notify'); }
     },
     { run: async (_key, work) => { await lane.promise; return work(); } }

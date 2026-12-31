@@ -145,6 +145,7 @@ export interface ZLinkStreamBindingRuntimeOptions {
   readonly streamCompression?: ZLinkStreamCompressionOptions;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly actorBindTimeoutMs?: number;
+  readonly disconnectTimeoutMs?: number;
   readonly sessionRelocationSealTimeoutMs?: number;
   readonly nativeActorMeshNameProvider?: () => string | undefined;
   readonly actorRefResolver?: (actor: ZLinkActor) => ActorRef;

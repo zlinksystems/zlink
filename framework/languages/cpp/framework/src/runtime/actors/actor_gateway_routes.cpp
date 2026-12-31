@@ -1663,11 +1663,32 @@ void actor_gateway_runtime_t::offload_session_relay (bool enabled)
     _state->sync ([this, enabled] { _state->offload_session_relay = enabled; });
 }
 
+actor_gateway_state_t::disconnect_dispatcher_t
+actor_gateway_state_t::disconnect_at (std::chrono::steady_clock::time_point deadline) const
+{
+    if (!timed_disconnect_dispatcher)
+        return disconnect_dispatcher;
+    return [send = timed_disconnect_dispatcher, deadline] (const auto &actor, const auto &binding) {
+        return send (actor, binding, deadline);
+    };
+}
+
 void actor_gateway_runtime_t::on_disconnect (
   actor_gateway_state_t::disconnect_dispatcher_t dispatcher)
 {
     _state->sync ([this, dispatcher = std::move (dispatcher)] () mutable {
+        _state->timed_disconnect_dispatcher = {};
         _state->disconnect_dispatcher = std::move (dispatcher);
+    });
+}
+
+void actor_gateway_runtime_t::on_timed_disconnect (
+  actor_gateway_state_t::timed_disconnect_dispatcher_t dispatcher)
+{
+    _state->sync ([this, dispatcher = std::move (dispatcher)] () mutable {
+        _state->timed_disconnect_dispatcher = std::move (dispatcher);
+        _state->disconnect_dispatcher =
+          _state->disconnect_at (std::chrono::steady_clock::time_point::max ());
     });
 }
 

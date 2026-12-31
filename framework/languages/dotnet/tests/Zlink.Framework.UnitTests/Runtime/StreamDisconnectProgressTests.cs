@@ -12,7 +12,7 @@ namespace Zlink.Framework.UnitTests.StreamDisconnectProgress;
 public sealed class StreamDisconnectProgressTests
 {
     [Fact]
-    public async Task Physical_disconnect_notifies_actor_while_session_handler_awaits()
+    public async Task Physical_disconnect_respects_the_accepted_packet_deadline()
     {
         var state = new ProgressState();
         var builder = Host.CreateApplicationBuilder();
@@ -35,6 +35,7 @@ public sealed class StreamDisconnectProgressTests
         );
         builder.Services.AddZLinkFramework(options =>
         {
+            options.DefaultRequestTimeout = TimeSpan.FromSeconds(2);
             options.DisableImplicitHandlerAutoRegistration();
             options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
             options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
@@ -69,7 +70,6 @@ public sealed class StreamDisconnectProgressTests
                 Heartbeat = new() { Enabled = false },
             }
         );
-        var actorBeforeRelease = false;
         try
         {
             await client.Connect.Async();
@@ -83,11 +83,8 @@ public sealed class StreamDisconnectProgressTests
             await state.PhysicalDisconnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(state.HandlerExited.Task.IsCompleted);
             Assert.False(state.SessionDisconnected.Task.IsCompleted);
-            var winner = await Task.WhenAny(
-                state.ActorDisconnected.Task,
-                Task.Delay(TimeSpan.FromSeconds(1))
-            );
-            actorBeforeRelease = ReferenceEquals(winner, state.ActorDisconnected.Task);
+            Assert.False(state.ActorDisconnected.Task.IsCompleted);
+            await state.ActorDisconnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(state.HandlerExited.Task.IsCompleted);
             Assert.False(state.SessionDisconnected.Task.IsCompleted);
         }
@@ -112,10 +109,6 @@ public sealed class StreamDisconnectProgressTests
         Assert.Equal(1, Volatile.Read(ref state.StreamMonitorOpenCount));
         Assert.Equal(1, Volatile.Read(ref state.PhysicalDisconnectCount));
         Assert.Equal(1, Volatile.Read(ref state.SessionDisconnectCount));
-        Assert.True(
-            actorBeforeRelease,
-            "Automatic Actor disconnect must progress while the Session handler awaits."
-        );
     }
 }
 

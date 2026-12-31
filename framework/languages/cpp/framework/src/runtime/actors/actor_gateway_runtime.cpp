@@ -174,6 +174,12 @@ result_t<void> enqueue_bound_session_send (
         if (stream_binding_token || expected_sink || expected_route) {
             const auto current = state->actors_by_id.find (actor_id);
             const auto current_sink = state->bound_session_sinks.find (actor_id);
+            if (current != state->actors_by_id.end ()) {
+                if (auto owner = current->second.binding_context.lock ();
+                    owner && owner->transport_closed)
+                    return detail::boundary_failure<void> (detail::boundary_error_t::disconnected,
+                                                           "bound Session transport is closed");
+            }
             if (current == state->actors_by_id.end () || !current->second.bound
                 || current->second.disconnected
                 || (expected_route
@@ -1754,7 +1760,14 @@ task_t<void> session_actor_t::relay_internal (
     detail::stream_header_t relay_header;
     std::optional<detail::bound_session_relay_source_t> relay_source;
     std::optional<result_t<void>> rejected;
+    bool expired = false;
     _state->sync ([&] {
+        if (_binding_context && _binding_context->relay_deadline_elapsed) {
+            expired = true;
+            rejected = result_t<void>::failure (framework_error_kind_t::unavailable,
+                                                "Session relay deadline elapsed");
+            return;
+        }
         if (::zlink::framework::detail::actor_ref_access_t::empty (_ref)) {
             rejected = result_t<void>::failure (framework_error_kind_t::not_found,
                                                 "session actor is not bound");
@@ -1815,6 +1828,20 @@ task_t<void> session_actor_t::relay_internal (
                 relay_header.with_flow (std::string (*flow_id), *header.flow_origin ());
         }
     });
+    if (expired) {
+        detail::message_flow_tracer_t (_state->dispatch)
+          .trace (message_flow_outcome_t::dropped, [&] {
+              auto event = message_flow_event_t{message_flow_outcome_t::dropped,
+                                                dispatch_error_surface_t::stream_session,
+                                                dispatch_message_kind_t::send};
+              event.actor_id = std::string (_ref.actor_id ().value ());
+              event.detail_stage = "session_relay";
+              event.detail_result = "deadline_elapsed";
+              event.reason = message_flow_reason_t::stale_target;
+              event.error_action = dispatch_error_action_t::drop;
+              return event;
+          });
+    }
     if (rejected)
         return task_t<void> (std::move (*rejected));
 

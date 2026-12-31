@@ -240,6 +240,11 @@ class session_actor_binding_context_t
                                                                       std::uint64_t)>
       disconnect_snapshot;
     std::function<task_t<void> (runtime::stateful::stream_binding_t)> disconnect_cleanup;
+    // Physical close seals client egress before the accepted Session turns settle.
+    std::chrono::steady_clock::time_point disconnect_deadline =
+      std::chrono::steady_clock::time_point::max ();
+    bool transport_closed = false;
+    bool relay_deadline_elapsed = false;
     std::uint32_t next_actor_slot = 1;
 };
 
@@ -273,6 +278,10 @@ class session_actor_manager_access_t
       const zlink::message_t &payload,
       const std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)>
         &submit);
+    static bool close_egress (session_actor_manager_t &manager,
+                              bound_session_stop_reason_t reason,
+                              std::chrono::steady_clock::time_point deadline);
+    static void expire_relays (session_actor_manager_t &manager);
     static void disconnect (
       session_actor_manager_t &manager,
       bound_session_stop_reason_t reason = bound_session_stop_reason_t::binding_lost) noexcept;
@@ -334,6 +343,10 @@ class actor_gateway_state_t
       std::chrono::milliseconds)>;
     using disconnect_dispatcher_t = std::function<task_t<void> (
       const actor_ref_t &, const std::optional<runtime::stateful::stream_binding_t> &)>;
+    using timed_disconnect_dispatcher_t =
+      std::function<task_t<void> (const actor_ref_t &,
+                                  const std::optional<runtime::stateful::stream_binding_t> &,
+                                  std::chrono::steady_clock::time_point)>;
     using bound_session_registrar_t = std::function<result_t<void> (const actor_ref_t &)>;
     using bound_session_sender_t =
       std::function<task_t<result_t<void>> (const actor_ref_t &,
@@ -447,6 +460,10 @@ class actor_gateway_state_t
     relay_dispatcher_t relay_dispatcher;
     bool offload_session_relay = false;
     disconnect_dispatcher_t disconnect_dispatcher;
+    timed_disconnect_dispatcher_t timed_disconnect_dispatcher;
+
+    disconnect_dispatcher_t disconnect_at (std::chrono::steady_clock::time_point deadline) const;
+
     bound_session_registrar_t bound_session_registrar;
     bound_session_sender_t bound_session_sender;
     bound_session_closer_t bound_session_closer;
@@ -693,6 +710,7 @@ class actor_gateway_runtime_t
     bind_bound_session_cleanup_query (actor_gateway_state_t::bound_session_cleanup_query_t query);
     void on_join_barrier (actor_gateway_state_t::join_barrier_reserver_t reserver);
     void on_disconnect (actor_gateway_state_t::disconnect_dispatcher_t dispatcher);
+    void on_timed_disconnect (actor_gateway_state_t::timed_disconnect_dispatcher_t dispatcher);
     void on_bound_session (actor_gateway_state_t::bound_session_registrar_t registrar);
     void on_bound_session_close (actor_gateway_state_t::bound_session_closer_t close);
     void on_bound_session_unbound (actor_gateway_state_t::bound_session_unbinder_t unbind);

@@ -1359,11 +1359,9 @@ export class ZLinkStreamSessionRuntime {
     this.stopLivenessChecks();
     await this.stream.closeForReason(reason, diagnostic);
     if (this.stream.isShutdownForced()) return;
-    const bindingsCleanup = this.context.cleanupBindings();
-    void Promise.all([
-      bindingsCleanup,
-      this.serial.executeFinal(async () => this.complete(undefined, bindingsCleanup))
-    ]).catch((error) => this.options.onError?.(error));
+    void this.finishAcceptedPackets((cleanup) => this.complete(undefined, cleanup)).catch((error) =>
+      this.options.onError?.(error)
+    );
   }
 
   private markDisconnected(): void {
@@ -1506,6 +1504,23 @@ export class ZLinkStreamSessionRuntime {
     }
   }
 
+  private finishAcceptedPackets(
+    terminal: (bindingsCleanup: Promise<void>) => Promise<void>
+  ): Promise<void> {
+    // Final admission seals the FIFO. Its start excludes the terminal callbacks
+    // from the set of turns that can still choose a bound Actor.
+    let drained!: () => void;
+    this.context.acceptedPackets = new Promise<void>((resolve) => {
+      drained = resolve;
+    });
+    const bindingsCleanup = this.context.cleanupBindings();
+    const finalTurn = this.serial.executeFinal(async () => {
+      drained();
+      await terminal(bindingsCleanup);
+    });
+    return Promise.all([bindingsCleanup, finalTurn]).then(() => undefined);
+  }
+
   private queueDisconnect(error: unknown, disconnectReason?: ZLinkDisconnectReason): Promise<void> {
     if (this.stream.isShutdownForced()) return Promise.resolve();
     if (this.disconnected) return this.disconnectCompletion ?? Promise.resolve();
@@ -1514,20 +1529,14 @@ export class ZLinkStreamSessionRuntime {
     this.readerLiveness.deactivate(this, this.livenessClock.now());
     this.stopLivenessChecks();
     this.stream.markTransportClosed();
-    const bindingsCleanup = this.context.cleanupBindings();
-    const completion = Promise.all([
-      bindingsCleanup,
-      this.serial.executeFinal(async () => {
-        this.disconnectQueued = false;
-        if (this.disconnected) return;
-        this.markDisconnected();
-        await this.complete(error, bindingsCleanup, disconnectReason);
-      })
-    ])
-      .then(() => undefined)
-      .catch((failure) => {
-        this.options.onError?.(failure);
-      });
+    const completion = this.finishAcceptedPackets(async (bindingsCleanup) => {
+      this.disconnectQueued = false;
+      if (this.disconnected) return;
+      this.markDisconnected();
+      await this.complete(error, bindingsCleanup, disconnectReason);
+    }).catch((failure) => {
+      this.options.onError?.(failure);
+    });
     this.disconnectCompletion = completion;
     return completion;
   }

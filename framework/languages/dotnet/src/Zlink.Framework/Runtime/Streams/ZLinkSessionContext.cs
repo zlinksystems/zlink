@@ -147,9 +147,40 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
             .ConfigureAwait(false);
     }
 
-    internal async ValueTask CleanupAsync(CancellationToken cancellationToken)
+    internal volatile bool RelayDeadlineExpired;
+
+    internal async ValueTask CleanupAsync(
+        CancellationToken cancellationToken,
+        Task? acceptedPackets = null
+    )
     {
-        await ActorCoordinator.CleanupAsync(this, cancellationToken).ConfigureAwait(false);
+        var remaining = Runtime.Registration.DefaultRequestTimeout;
+        if (acceptedPackets is { IsCompleted: false })
+        {
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            var deadline = Runtime.ShutdownDeadlineToken ?? Runtime.ForceStopToken;
+            try
+            {
+                await acceptedPackets.WaitAsync(remaining, deadline).ConfigureAwait(false);
+                remaining -= System.Diagnostics.Stopwatch.GetElapsedTime(started);
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+            {
+                remaining = TimeSpan.Zero;
+            }
+            catch (TimeoutException)
+            {
+                remaining = TimeSpan.Zero;
+            }
+            if (remaining <= TimeSpan.Zero)
+            {
+                RelayDeadlineExpired = true;
+                remaining = TimeSpan.Zero;
+            }
+        }
+        await ActorCoordinator
+            .CleanupAsync(this, cancellationToken, remaining)
+            .ConfigureAwait(false);
         if (_stream.RoutingId is { } sessionRid)
             Runtime.CleanupActorSessionsForSession(sessionRid);
     }

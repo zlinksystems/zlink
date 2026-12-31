@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,8 @@ import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.actors.ZLinkSessionBindingIdentity;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.handlers.ZLinkPacket;
 import systems.zlink.framework.handlers.ZLinkSpotActorSend;
 import systems.zlink.framework.messaging.ZLinkMessage;
@@ -44,6 +47,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -217,8 +221,15 @@ final class SessionShutdownNotifyIntegrationTest {
                 return DONE;
             }
             var actor = context.actors().bound().getFirst();
-            observed.relayEntered.complete(null);
-            return observed.releaseRelay
+            if (!observed.holdRelay) {
+                return actor.relay(dispatch, payload);
+            }
+            return actor.relay(dispatch, payload)
+                    .thenCompose(ignored -> actor.relay(dispatch, payload))
+                    .thenCompose(ignored -> {
+                        observed.relayEntered.complete(null);
+                        return observed.releaseRelay;
+                    })
                     .thenCompose(ignored -> actor.relay(dispatch, payload))
                     .whenComplete(
                             (ignored, failure) -> {
@@ -281,7 +292,21 @@ final class SessionShutdownNotifyIntegrationTest {
     }
 
     @Test
+    void acceptedRelaysReachTheActorBeforeOneDisconnect() throws Exception {
+        verifyRelayOrder(false, false);
+    }
+
+    @Test
     void acceptedRelayArrivesBeforeDisconnectNotificationOnHostShutdown() throws Exception {
+        verifyRelayOrder(true, false);
+    }
+
+    @Test
+    void disconnectDeadlineRejectsTheLateRelayWhileTheHandlerIsHeld() throws Exception {
+        verifyRelayOrder(false, true);
+    }
+
+    private void verifyRelayOrder(boolean shutdownHost, boolean expire) throws Exception {
         String id = uniqueId("order");
         var actorObs = new ActorObservations(false);
         var sessionObs = new SessionObservations(true);
@@ -290,7 +315,7 @@ final class SessionShutdownNotifyIntegrationTest {
 
         var locations = new ZLinkInMemoryLocationStore();
         try (var actorHost = startActorHost(locations, id);
-                var sessionHost = startSessionHost(locations, id + "-s")) {
+                var sessionHost = startSessionHost(locations, id + "-s", expire)) {
             ActorRef actorRef = createActor(actorHost, id);
             awaitPeersReady(sessionHost, actorHost, 1);
             var connector = createConnector(sessionHost);
@@ -306,19 +331,37 @@ final class SessionShutdownNotifyIntegrationTest {
                                 .submit());
                 await(sessionObs.relayEntered);
 
-                CompletableFuture<ZLinkFrameworkTerminationResult> shutdown =
-                        sessionHost.shutdown(WAIT).toCompletableFuture();
+                CompletableFuture<ZLinkFrameworkTerminationResult> shutdown = null;
+                if (shutdownHost) {
+                    shutdown = sessionHost.shutdown(WAIT).toCompletableFuture();
+                } else {
+                    await(session.close());
+                }
                 assertFalse(actorObs.firstDisconnect.isDone());
 
+                if (expire) {
+                    await(actorObs.firstDisconnect);
+                    assertFalse(sessionObs.releaseRelay.isDone());
+                }
                 sessionObs.releaseRelay.complete(null);
+                if (expire) {
+                    var failure = assertThrows(ExecutionException.class, () -> await(sessionObs.relaySubmitted));
+                    var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+                    assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
+                    assertEquals(List.of("relay:first", "relay:first", "disconnect"), actorObs.events);
+                    assertEquals(1, actorObs.disconnectCount.get());
+                    return;
+                }
                 await(sessionObs.relaySubmitted);
-                ZLinkFrameworkTerminationResult result = await(shutdown);
-                assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, result.outcome());
-                assertEquals(ZLinkFrameworkTerminationReason.NONE, result.reason());
+                if (shutdown != null) {
+                    ZLinkFrameworkTerminationResult result = await(shutdown);
+                    assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, result.outcome());
+                    assertEquals(ZLinkFrameworkTerminationReason.NONE, result.reason());
+                }
 
                 await(actorObs.relayReceived);
                 await(actorObs.firstDisconnect);
-                assertEquals(List.of("relay:first", "disconnect"), actorObs.events);
+                assertEquals(List.of("relay:first", "relay:first", "relay:first", "disconnect"), actorObs.events);
                 assertEquals(1, actorObs.disconnectCount.get());
             } finally {
                 sessionObs.releaseRelay.complete(null);
@@ -526,7 +569,15 @@ final class SessionShutdownNotifyIntegrationTest {
 
     private static ZLinkFrameworkRuntime startSessionHost(
             ZLinkInMemoryLocationStore locations, String suffix) {
+        return startSessionHost(locations, suffix, false);
+    }
+
+    private static ZLinkFrameworkRuntime startSessionHost(
+            ZLinkInMemoryLocationStore locations, String suffix, boolean shortDeadline) {
         var options = new DefaultZLinkFrameworkOptions();
+        if (shortDeadline) {
+            options.setDefaultRequestTimeout(Duration.ofSeconds(2));
+        }
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var mesh = options.addRouteMesh("game");

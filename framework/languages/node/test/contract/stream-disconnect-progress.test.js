@@ -15,7 +15,7 @@ const connector = require('../../packages/stream-connector/dist');
 const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
 
 const STAGE_MS = 5000;
-const PROGRESS_MS = 1000;
+const DISCONNECT_BUDGET_MS = 8_000;
 const deferred = () => {
   let resolve;
   const promise = new Promise((done) => { resolve = done; });
@@ -35,8 +35,8 @@ async function bounded(promise, name, timeoutMs = STAGE_MS) {
   }
 }
 
-test('physical disconnect cleans bound Actor while Session handler awaits',
-  { timeout: 20000 }, async (t) => {
+test('automatic disconnect observes the accepted packet deadline',
+  { timeout: 20_000 }, async (t) => {
     const entered = deferred();
     const release = deferred();
     const handlerDone = deferred();
@@ -147,6 +147,7 @@ test('physical disconnect cleans bound Actor while Session handler awaits',
     try {
       const builder = nestjs.zlinkFramework()
         .addLocationStore(new ZLinkInMemoryProviderLocationStore());
+      builder.options({ requestTimeoutMs: 2_000 });
       builder.configureDispatch().messageFlow('normal');
       builder.addRouteMesh('disconnect-progress').listen('tcp://127.0.0.1:0')
         .objects().server().addEntrySpot(Entry, 'player')
@@ -184,13 +185,10 @@ test('physical disconnect cleans bound Actor while Session handler awaits',
       assert.equal(physicalSeen, true);
       assert.equal(handlerHeld, true);
       assert.equal(sessionCallbacks, 0, 'Session terminal callback waits its handler');
-      let timer;
-      try {
-        beforeRelease = await Promise.race([
-          actorDisconnected.promise.then(() => true),
-          new Promise((resolve) => { timer = setTimeout(() => resolve(false), PROGRESS_MS); })
-        ]);
-      } finally { clearTimeout(timer); }
+      assert.equal(actorCallbacks, 0, 'the accepted handler can still relay');
+      await bounded(actorDisconnected.promise, 'Actor disconnect at the lifecycle deadline',
+        DISCONNECT_BUDGET_MS);
+      beforeRelease = true;
       assert.equal(handlerHeld, true, 'test owns the unresolved application wait');
       assert.equal(sessionCallbacks, 0);
       release.resolve();
@@ -199,8 +197,6 @@ test('physical disconnect cleans bound Actor while Session handler awaits',
       await bounded(disconnected.promise, 'serialized Session disconnected callback');
       assert.equal(actorCallbacks, 1, 'exactly one real public Spot notification');
       assert.equal(sessionCallbacks, 1);
-      assert.equal(beforeRelease, true,
-        'Automatic Actor disconnect must progress before held Session handler is released');
     } catch (error) {
       primaryError = error;
     } finally {

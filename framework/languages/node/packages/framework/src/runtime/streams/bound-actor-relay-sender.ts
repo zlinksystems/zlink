@@ -1,4 +1,9 @@
+import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 import { awaitWithAbort } from '../abort';
+import {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException
+} from '../../contracts/Errors/ZLinkFrameworkException';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import type { ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import type { ZLinkMessage, ZLinkMessageSerializer, ZLinkSessionActor } from '../../contracts';
@@ -39,7 +44,7 @@ export const DEFAULT_RELAY_ACTOR_BIND_TIMEOUT_MS = 2000;
 export interface ZLinkBoundActorRelaySenderOptions {
   readonly diagnosticLease?: ZLinkDiagnosticLease;
   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
-  readonly actorBindTimeoutMs?: number;
+  readonly disconnectTimeoutMs?: number;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly relay?: (
     actor: ZLinkSessionActor,
@@ -73,6 +78,13 @@ export class ZLinkBoundActorRelaySender {
     payload: ZLinkMessage,
     dispatchHeader?: ZLinkStreamFrameHeader
   ): Promise<ZLinkSubmitResult> {
+    if (this.expiredRelays.has(actor)) {
+      if (dispatchHeader !== undefined) this.traceHeldDrop(dispatchHeader, 'stale_target');
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.Unavailable,
+        'The session relay deadline elapsed.'
+      );
+    }
     const header =
       dispatchHeader === undefined
         ? await this.currentHeader(actor)
@@ -282,6 +294,7 @@ export class ZLinkBoundActorRelaySender {
     }
   }
 
+  private readonly expiredRelays = new WeakSet<DefaultZLinkSessionActor>();
   private readonly disconnects = new WeakMap<DefaultZLinkSessionActor, Promise<void>>();
 
   notifyDisconnected(actor: DefaultZLinkSessionActor, signal?: AbortSignal): Promise<void> {
@@ -306,7 +319,7 @@ export class ZLinkBoundActorRelaySender {
     signal?: AbortSignal
   ): Promise<void> {
     const { actorId, bindingToken } = actor;
-    const timeoutMs = this.options.actorBindTimeoutMs ?? DEFAULT_RELAY_ACTOR_BIND_TIMEOUT_MS;
+    const timeoutMs = this.options.disconnectTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     const deadline = new AbortController();
     const timer = scheduleDeadline(() => deadline.abort(), timeoutMs);
     const stop =
@@ -330,6 +343,15 @@ export class ZLinkBoundActorRelaySender {
     };
     let failure: { error: unknown } | undefined;
     try {
+      // Wait outside the Actor lifecycle lane: the accepted callback may still enter it.
+      if (physical?.acceptedPackets !== undefined) {
+        try {
+          await awaitWithAbort(physical.acceptedPackets, stop);
+        } catch (error) {
+          if (!stop.aborted) throw error;
+          this.expiredRelays.add(actor);
+        }
+      }
       // Wait for preceding submissions within the same deadline as the callback.
       // Only the winner of this wait can submit the notification.
       if (trace)
