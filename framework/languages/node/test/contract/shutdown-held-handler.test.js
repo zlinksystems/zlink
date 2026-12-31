@@ -67,8 +67,10 @@ test('Host relocation section 14 handler order', async (t) => {
           assert.equal(facts.endedAtReturn, facts.entered, text);
           assert.equal(facts.sameAddress, 'started', text);
           assert.equal(facts.ended, facts.entered, text);
-          if (late === 'reply' && !kind.startsWith('fanout') && !kind.endsWith('Local'))
-            assert.ok(facts.requests.some(request => request?.reply?.value === 'held'), text);
+          if (late === 'reply' && !kind.startsWith('fanout') && !kind.endsWith('Local')) {
+            assert.equal(facts.shutdownCompletedBeforeReply, false, text);
+            assert.ok(facts.requests.some((request) => request?.reply?.value === 'held'), text);
+          }
           if (late === 'throw')
             for (const request of facts.requests) assert.equal(request?.reply, undefined, text);
           assert.deepEqual(facts.unhandled, [], text);
