@@ -4,6 +4,8 @@ package systems.zlink.framework.runtime.internal.locations;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 
 import java.util.Objects;
 
@@ -23,6 +25,13 @@ public record ZLinkPlacementTarget(String meshName, RoutingId rid, long lifecycl
         Objects.requireNonNull(descriptor, "descriptor");
         return new ZLinkPlacementTarget(
                 descriptor.meshName(), descriptor.rid(), descriptor.lifecycleGeneration());
+    }
+
+    /** Discovery completed, but no run survived this call's exclusions. */
+    public static final class CandidatesExhausted extends ZLinkFrameworkException {
+        public CandidatesExhausted() {
+            super(ZLinkFrameworkErrorKind.UNAVAILABLE, "No remaining Instance Spot candidate");
+        }
     }
 
     public enum Refusal {

@@ -576,16 +576,21 @@ final class InstanceSpotColdActivationTest {
 
     @Test
     void remoteTargetCreatesAndRepliesWhileSourceNeverReserves() throws Exception {
-        checkRemoteRequest(false);
+        checkRemoteRequest(false, false);
     }
 
     @Test
     void remoteInstanceRequestKeepsOneSourceEntryThroughReply() throws Exception {
-        checkRemoteRequest(true);
+        checkRemoteRequest(true, false);
+    }
+
+    @Test
+    void authorityReadFailureAfterRefusalEndsTheRequest() throws Exception {
+        checkRemoteRequest(false, true);
     }
 
     @SuppressWarnings("unchecked")
-    private void checkRemoteRequest(boolean checkSourceEntries) throws Exception {
+    private void checkRemoteRequest(boolean checkSourceEntries, boolean refuse) throws Exception {
         initialized = new AtomicInteger();
         echoHandled = new CompletableFuture<>();
         echoRelease = new CompletableFuture<>();
@@ -614,12 +619,39 @@ final class InstanceSpotColdActivationTest {
 
         sourceOptions.addRouteMesh("cold-test").listen("tcp://127.0.0.1:0").objects().client();
         var sourceRepository = new ZLinkProviderLocationRepository(store);
+        var id = "remote-" + UUID.randomUUID();
+        var key = ZLinkAuthorityKeyCodec.spot(id);
+        var refused = new AtomicInteger();
+        var targetRepository =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) -> {
+                                    if (method.getName().equals("reserve")) {
+                                        refused.incrementAndGet();
+                                        return CompletableFuture.completedFuture(
+                                                new ZLinkPlacementCapacityExhausted());
+                                    }
+                                    try {
+                                        return method.invoke(sourceRepository, args);
+                                    } catch (InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
         var observer =
                 (ZLinkLocationRepository)
                         java.lang.reflect.Proxy.newProxyInstance(
                                 ZLinkLocationRepository.class.getClassLoader(),
                                 new Class<?>[] {ZLinkLocationRepository.class},
                                 (proxy, method, arguments) -> {
+                                    if (method.getName().equals("read")
+                                            && key.equals(arguments[0])
+                                            && refused.get() > 0)
+                                        return CompletableFuture.failedFuture(
+                                                new ZLinkFrameworkException(
+                                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                        "authority refresh failed"));
                                     if (method.getName().equals("reserve"))
                                         throw new AssertionError(
                                                 "source must not reserve a Missing Instance");
@@ -629,7 +661,16 @@ final class InstanceSpotColdActivationTest {
                                         throw failure.getCause();
                                     }
                                 });
-        try (var target = ZLinkFrameworkRuntimeTestAccess.start(targetOptions);
+        try (var target =
+                        refuse
+                                ? ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                                        targetOptions,
+                                        new ZLinkJavaBackendAdapterFactory(),
+                                        ZLinkHandlerActivator.reflection(),
+                                        null,
+                                        new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                                .hostLocationStore(targetRepository))
+                                : ZLinkFrameworkRuntimeTestAccess.start(targetOptions);
                 var source =
                         ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
                                 sourceOptions,
@@ -666,11 +707,22 @@ final class InstanceSpotColdActivationTest {
             try {
                 var reply =
                         source.route()
-                                .requestToSpot("remote-" + UUID.randomUUID(), new Echo("remote"))
+                                .requestToSpot(id, new Echo("remote"))
                                 .instanceSpot("cold")
                                 .timeout(Duration.ofSeconds(5))
                                 .submit(Echo.class)
                                 .toCompletableFuture();
+                if (refuse) {
+                    var failure =
+                            assertThrows(
+                                    ExecutionException.class, () -> reply.get(5, TimeUnit.SECONDS));
+                    var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+                    assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
+                    assertEquals("authority refresh failed", error.getMessage());
+                    assertEquals(1, refused.get());
+                    assertEquals(0, initialized.get());
+                    return;
+                }
                 echoHandled.get(4, TimeUnit.SECONDS);
                 var sourceOperations =
                         ZLinkFrameworkRuntimeTestAccess.channels(source).spotRequestOperations();

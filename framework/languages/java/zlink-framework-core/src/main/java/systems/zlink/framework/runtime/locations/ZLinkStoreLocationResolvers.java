@@ -752,6 +752,8 @@ public final class ZLinkStoreLocationResolvers
                                             excluded,
                                             false));
         }
+        if (!excluded.isEmpty())
+            return CompletableFuture.failedFuture(new ZLinkPlacementTarget.CandidatesExhausted());
         // The ID of an ended record exists, so it is not NOT_FOUND (§4.1).
         return CompletableFuture.failedFuture(
                 new ZLinkFrameworkException(

@@ -53,8 +53,10 @@ public sealed class InstanceSpotArrivalOrderTests
         Assert.Equal("initial", Assert.Single(serving.State.InstanceHandlerMarkers));
     }
 
-    [Fact]
-    public async Task No_other_run_returns_the_last_confirmed_refusal()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task No_other_run_returns_the_last_confirmed_refusal(bool readFails)
     {
         var shared = new ZLinkInMemoryProviderLocationStore();
         await using var target = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
@@ -70,6 +72,16 @@ public sealed class InstanceSpotArrivalOrderTests
             )
             {
                 Interlocked.Increment(ref reads);
+                if (readFails)
+                    caller.Store.BeforeRead = next =>
+                        next.Value.EndsWith("\0" + SpotId, StringComparison.Ordinal)
+                            ? Task.FromException(
+                                new ZLinkFrameworkException(
+                                    ZLinkFrameworkErrorKind.Unavailable,
+                                    "authority refresh failed"
+                                )
+                            )
+                            : Task.CompletedTask;
                 target.Runtime.DrainAdmission.BeginDrain(ZLinkDrainOwner.Shutdown);
             }
             return Task.CompletedTask;
@@ -79,6 +91,8 @@ public sealed class InstanceSpotArrivalOrderTests
             await caller.RequestInstanceAsync(SpotId, "initial", Limit);
         });
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+        if (readFails)
+            Assert.Equal("authority refresh failed", failure.Message);
         Assert.Equal(1, Volatile.Read(ref reads));
         Assert.Empty(target.State.InitializedGenerations);
         Assert.Empty(target.State.InstanceHandlerMarkers);

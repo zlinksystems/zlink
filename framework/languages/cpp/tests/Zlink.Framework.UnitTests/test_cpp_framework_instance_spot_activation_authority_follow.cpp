@@ -800,6 +800,9 @@ class missing_after_invalidate_resolver_t final
     zlink::framework::task_t<std::optional<zlink::framework::runtime::spot_address_t>>
     resolve_spot_address (std::string, std::string) override
     {
+        if (fail_read)
+            throw zlink::framework::framework_exception_t (
+              zlink::framework::framework_error_kind_t::unavailable, "authority refresh failed");
         if (!cached)
             ++authority_reads;
         return zlink::framework::task_t<std::optional<zlink::framework::runtime::spot_address_t>> (
@@ -813,9 +816,10 @@ class missing_after_invalidate_resolver_t final
 
     std::optional<zlink::framework::runtime::spot_address_t> cached;
     std::atomic<int> authority_reads{0};
+    bool fail_read = false;
 };
 
-TEST (ZLinkFrameworkInstanceSpotActivation, FirstRequestExcludesOnlyTheRefusingRun)
+void request_after_refusal (bool fail_read)
 {
     namespace fw = zlink::framework;
     namespace rt = zlink::framework::runtime;
@@ -843,6 +847,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, FirstRequestExcludesOnlyTheRefusingR
       [&] (const auto &, const auto &, const auto &, std::string, auto, auto &request,
            auto) -> fw::request_task_t<zlink::message_t> {
           if (attempts++ == 0) {
+              resolver->fail_read = fail_read;
               request.selected_run.emplace (rid, 1);
               auto admitted = std::make_shared<fw::task_completion_source_t<void>> ();
               admitted->complete (fw::result_t<void>::success ());
@@ -862,8 +867,25 @@ TEST (ZLinkFrameworkInstanceSpotActivation, FirstRequestExcludesOnlyTheRefusingR
                          .instance_spot ("player-quest")
                          .async<reply_t> ()
                          .result ();
-    EXPECT_TRUE (reply);
-    EXPECT_EQ (2, attempts);
+    if (fail_read) {
+        ASSERT_FALSE (reply);
+        ASSERT_TRUE (reply.error ());
+        EXPECT_STREQ ("authority refresh failed", reply.error ()->what ());
+        EXPECT_EQ (1, attempts);
+    } else {
+        EXPECT_TRUE (reply);
+        EXPECT_EQ (2, attempts);
+    }
+}
+
+TEST (ZLinkFrameworkInstanceSpotActivation, FirstRequestExcludesOnlyTheRefusingRun)
+{
+    request_after_refusal (false);
+}
+
+TEST (ZLinkFrameworkInstanceSpotActivation, AuthorityReadFailureAfterRefusalEndsTheRequest)
+{
+    request_after_refusal (true);
 }
 
 // Spot address messaging §5: a request completes terminal-once. A fence refusal

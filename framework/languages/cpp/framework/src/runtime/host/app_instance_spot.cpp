@@ -309,6 +309,8 @@ void configure_app_instance_spot (
                 if (capability.object_kind == placement_object_kind_t::instance_spot
                     && (!intent.stable_type || capability.stable_type == *intent.stable_type))
                     stable_types.insert (capability.stable_type);
+        if (stable_types.empty () && request && request->last_refusal)
+            std::rethrow_exception (request->last_refusal);
         if (stable_types.empty ())
             co_return result_t<selected_instance_target_t>::failure (
               has_ended_record ? framework_error_kind_t::unavailable
@@ -353,6 +355,8 @@ void configure_app_instance_spot (
             if (capable && !spots_full && !type_full)
                 candidates.push_back (&candidate);
         }
+        if (candidates.empty () && request && request->last_refusal)
+            std::rethrow_exception (request->last_refusal);
         if (candidates.empty ())
             co_return result_t<selected_instance_target_t>::failure (
               framework_error_kind_t::unavailable, "No eligible Instance Spot target has capacity");
@@ -453,13 +457,9 @@ void configure_app_instance_spot (
             const auto flow = runtime::flow_context_t::current ();
             auto selected =
               co_await select_instance_target (spot_id, intent, cached_route, &request);
-            if (!selected) {
-                if (request.last_refusal
-                    && selected.error ()->kind () == framework_error_kind_t::unavailable)
-                    std::rethrow_exception (request.last_refusal);
+            if (!selected)
                 co_return detail::propagate_failure<zlink::message_t> (
                   selected, "Instance Spot target selection failed");
-            }
             if (request.moving_run
                 && request.moving_run->first == selected.value ().target.rid.to_hex ()
                 && request.moving_run->second == selected.value ().target.lifecycle_generation

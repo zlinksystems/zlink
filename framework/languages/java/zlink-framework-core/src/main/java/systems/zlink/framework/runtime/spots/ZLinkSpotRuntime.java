@@ -3138,13 +3138,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                         .infrastructureExecutor())))
                         .exceptionallyComposeAsync(
                                 failure -> {
-                                    if (resolved.isCompletedExceptionally()
-                                            && lastRefusal != null
+                                    if (lastRefusal != null
                                             && unwrapCompletion(failure)
-                                                    instanceof ZLinkFrameworkException lookup
-                                            && (lookup.kind() == ZLinkFrameworkErrorKind.NOT_FOUND
-                                                    || lookup.kind()
-                                                            == ZLinkFrameworkErrorKind.UNAVAILABLE))
+                                                    instanceof
+                                                    ZLinkPlacementTarget.CandidatesExhausted)
                                         return CompletableFuture.failedFuture(lastRefusal);
                                     if (!resolved.isDone() || resolved.isCompletedExceptionally())
                                         return CompletableFuture.failedFuture(failure);

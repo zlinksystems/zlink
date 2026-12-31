@@ -151,6 +151,14 @@ test('repository surfaces unreadable authority as DataLost with its decode cause
 });
 
 test('first request skips each refusing run until placement is exhausted', async () => {
+  await checkPlacementAfterRefusal(false);
+});
+
+test('the authority read failure after a refusal reaches the caller', async () => {
+  await checkPlacementAfterRefusal(true);
+});
+
+async function checkPlacementAfterRefusal(failRead) {
   const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
   const {
     ServiceWireFrameworkErrorCode
@@ -163,6 +171,7 @@ test('first request skips each refusing run until placement is exhausted', async
   const {
     decodeChannelHeader
   } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+  const readFailure = new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, 'authority refresh failed');
   const attempts = [];
   const correlations = [];
   const node = {
@@ -185,7 +194,12 @@ test('first request skips each refusing run until placement is exhausted', async
     }
   };
   const transport = new ZLinkHostSpotAddressTransport({
-    resolver: () => ({ resolve: async () => undefined }),
+    resolver: () => ({
+      resolve: async () => {
+        if (failRead && attempts.length > 0) throw readFailure;
+        return undefined;
+      }
+    }),
     routed: {},
     meshNames: () => ['mesh'],
     meshNode: () => node,
@@ -199,9 +213,9 @@ test('first request skips each refusing run until placement is exhausted', async
   class Packet {}
   await assert.rejects(
     outbound.requestToSpot('new-room', new Packet()).instanceSpot('room').inMesh('mesh').submit(),
-    { kind: ZLinkFrameworkErrorKind.Unavailable }
+    failRead ? (error) => error === readFailure : { kind: ZLinkFrameworkErrorKind.Unavailable }
   );
-  assert.deepEqual(attempts, runs);
+  assert.deepEqual(attempts, failRead ? runs.slice(0, 1) : runs);
   assert.ok(correlations[0]);
   assert.equal(new Set(correlations).size, 1);
-});
+}

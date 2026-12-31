@@ -375,10 +375,14 @@ internal sealed partial class ZLinkFrameworkRuntime
             address.PendingCreationTarget is null
             && !types.Contains(stableType, StringComparer.Ordinal)
         )
+        {
+            if (placement?.LastRefusal is { } last)
+                throw last;
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.NotFound,
                 $"Mesh '{address.MeshName}' does not serve Instance Spot type '{stableType}'."
             );
+        }
         address = address with { InstanceSpotType = stableType };
         var eligible = serving
             .Where(candidate =>
