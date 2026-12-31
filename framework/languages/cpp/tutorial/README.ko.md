@@ -136,9 +136,9 @@ try {
     foreach ($process in @($server, $client)) {
       if ($process.HasExited) { throw "Process $($process.Id) exited with code $($process.ExitCode). See server.log and client.log." }
     }
-    curl.exe -sf http://127.0.0.1:5180/ops/ready | Out-Null
+    curl.exe --max-time 2 -sf http://127.0.0.1:5180/ops/ready | Out-Null
     if ($LASTEXITCODE -eq 0) {
-      curl.exe -sf http://127.0.0.1:5181/ops/ready | Out-Null
+      curl.exe --max-time 2 -sf http://127.0.0.1:5181/ops/ready | Out-Null
       if ($LASTEXITCODE -eq 0) {
         $ready = $true
         break
@@ -149,7 +149,9 @@ try {
   if (-not $ready) { throw 'Tutorial Server and Client did not become ready' }
 } catch {
   foreach ($process in @($client, $server)) {
-    if ($process -and -not $process.HasExited) { $process.Kill($true) }
+    try {
+      if ($process -and -not $process.HasExited) { $process.Kill($true) }
+    } catch { Write-Warning $_ }
   }
   docker rm -f zlink-tutorial-redis 2>$null | Out-Null
   throw
