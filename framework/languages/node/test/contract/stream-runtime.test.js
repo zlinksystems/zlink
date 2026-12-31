@@ -5099,7 +5099,17 @@ test('relocation target binding republish delivers the post-Join bound-session p
       assert.equal(meshName, 'callback.mesh');
       return {
         status: () => ({ routingId: 'target', lifecycleGeneration: 4n }),
-        peers: () => [{ routingId: 'session-owner', lifecycleGeneration: 4n }]
+        peers: () => [{ routingId: 'session-owner', lifecycleGeneration: 4n }],
+        async sendActorBoundSession(actor, expectedBindingGeneration, parts) {
+          assert.equal(actor.actorId, actorId);
+          assert.equal(expectedBindingGeneration, 6n);
+          remoteSubmissions += 1;
+          socket.send('session', { bytes: Buffer.from(parts[0].data()) });
+          return SubmitResult.Ok;
+        },
+        closeActorBoundSession: () => {
+          throw new Error('unexpected closeActorBoundSession');
+        }
       };
     }
   });

@@ -400,6 +400,7 @@ test('cross-node Spot fallback rejects unreliable push without sending a reliabl
       }
     },
     actorId: 'actor',
+    nativeActorNodeProvider: () => undefined,
     remoteActorPacketTargetProvider: () => undefined,
     localActorProvider: () => false,
     flowCreationEnabled: () => false

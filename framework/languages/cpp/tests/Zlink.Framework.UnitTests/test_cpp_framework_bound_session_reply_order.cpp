@@ -382,6 +382,21 @@ class entry_spot_impl_t final : public fw::entry_spot_t<member_actor_t>
               .async ();
             co_return step_reply_t{req.seq, "in-turn-reply"};
         }
+        if (req.mode == "push_wait_then_reply") {
+            co_await actor.context ()
+              .bound_session ()
+              .send (push_notice_t{req.seq, "in-turn-push"})
+              .async ();
+            {
+                std::unique_lock lock (_obs->mutex);
+                _obs->turn1_entered = true;
+                _obs->changed.notify_all ();
+                if (!_obs->changed.wait_for (lock, wait_budget,
+                                             [&] { return _obs->release_turn1; }))
+                    _obs->turn1_timed_out = true;
+            }
+            co_return step_reply_t{req.seq, "in-turn-reply"};
+        }
         if (req.mode == "disconnect_no_await_then_reply") {
             auto close_task =
               std::make_shared<fw::task_t<void>> (actor.context ().bound_session ().disconnect ());
@@ -464,6 +479,21 @@ class room_spot_impl_t final : public fw::spot_t<member_actor_t>
               .bound_session ()
               .send (push_notice_t{req.seq, "in-turn-push"})
               .async ();
+            co_return step_reply_t{req.seq, "in-turn-reply"};
+        }
+        if (req.mode == "push_wait_then_reply") {
+            co_await actor.context ()
+              .bound_session ()
+              .send (push_notice_t{req.seq, "in-turn-push"})
+              .async ();
+            {
+                std::unique_lock lock (_obs->mutex);
+                _obs->turn1_entered = true;
+                _obs->changed.notify_all ();
+                if (!_obs->changed.wait_for (lock, wait_budget,
+                                             [&] { return _obs->release_turn1; }))
+                    _obs->turn1_timed_out = true;
+            }
             co_return step_reply_t{req.seq, "in-turn-reply"};
         }
         {
@@ -2427,35 +2457,45 @@ TEST (BoundSessionDestroyUnboundTest,
     const auto actor1_ref = ensure_actor ("actor-1");
     (void) ensure_actor ("actor-2");
 
+    struct two_node_events_t
+    {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::vector<std::string> events;
+        int unbound_actor1_count = 0;
+        bool disconnected = false;
+    };
+    auto state = std::make_shared<two_node_events_t> ();
+
     zlink::stream_connector::connector_options_t client_options;
     client_options.endpoint = fixture.stream_endpoint ();
     client_options.dispatch_mode = zlink::stream_connector::dispatch_mode_t::immediate;
     client_options.reconnect.enabled = false;
     auto connector = zlink::stream_connector::connector_factory_t::create (client_options);
+    struct connector_close_guard_t
+    {
+        zlink::stream_connector::connector_t &conn;
+        ~connector_close_guard_t () { conn.close (); }
+    };
+    const connector_close_guard_t close_guard{connector};
 
-    std::mutex events_mutex;
-    std::condition_variable events_cv;
-    std::vector<std::string> events;
-    int unbound_actor1_count = 0;
-    bool disconnected = false;
-
-    auto sub_push = connector.on<push_notice_t> ([&] (const auto &message) {
-        std::lock_guard lock (events_mutex);
-        events.push_back ("push:" + message.actor_id.value_or (""));
-        events_cv.notify_all ();
+    auto sub_push = connector.on<push_notice_t> ([state] (const auto &message) {
+        std::lock_guard lock (state->mutex);
+        state->events.push_back ("push:" + message.actor_id.value_or (""));
+        state->cv.notify_all ();
     });
     auto sub_unbound = connector.on_actor_unbound (
-      [&] (const std::shared_ptr<zlink::stream_connector::actor_t> &actor) {
-          std::lock_guard lock (events_mutex);
-          events.push_back ("unbound:" + actor->actor_id ());
+      [state] (const std::shared_ptr<zlink::stream_connector::actor_t> &actor) {
+          std::lock_guard lock (state->mutex);
+          state->events.push_back ("unbound:" + actor->actor_id ());
           if (actor->actor_id () == "actor-1")
-              ++unbound_actor1_count;
-          events_cv.notify_all ();
+              ++state->unbound_actor1_count;
+          state->cv.notify_all ();
       });
-    auto sub_disc = connector.on_disconnected ([&] (auto) {
-        std::lock_guard lock (events_mutex);
-        disconnected = true;
-        events_cv.notify_all ();
+    auto sub_disc = connector.on_disconnected ([state] (auto) {
+        std::lock_guard lock (state->mutex);
+        state->disconnected = true;
+        state->cv.notify_all ();
     });
 
     ASSERT_TRUE (connector.connect ());
@@ -2483,35 +2523,58 @@ TEST (BoundSessionDestroyUnboundTest,
     ASSERT_NE (actor2, nullptr);
 
     {
+        {
+            std::lock_guard lock (fixture.obs->mutex);
+            fixture.obs->turn1_entered = false;
+            fixture.obs->release_turn1 = false;
+            fixture.obs->turn1_timed_out = false;
+        }
         auto reply_done =
           std::make_shared<std::promise<zlink::stream_connector::result_t<step_reply_t>>> ();
         auto reply_future = reply_done->get_future ();
-        actor1->request (step_request_t{1, "push_then_reply"})
+        actor1->request (step_request_t{1, "push_wait_then_reply"})
           .timeout (wait_budget)
-          .submit<step_reply_t> ([&, reply_done] (auto response) mutable {
+          .submit<step_reply_t> ([state, reply_done] (auto response) mutable {
               if (response) {
-                  std::lock_guard lock (events_mutex);
-                  events.push_back ("reply:actor-1");
-                  events_cv.notify_all ();
+                  std::lock_guard lock (state->mutex);
+                  state->events.push_back ("reply:actor-1");
+                  state->cv.notify_all ();
               }
               reply_done->set_value (std::move (response));
           });
+
+        {
+            std::unique_lock lock (fixture.obs->mutex);
+            ASSERT_TRUE (fixture.obs->changed.wait_for (
+              lock, wait_budget, [&] { return fixture.obs->turn1_entered; }));
+        }
+
+        // Start destroy while actor-1's reply is still pending so push, reply,
+        // and unbound(57) race on the same binding lane.
+        auto destroy_task = actor_manager.destroy (actor1_ref);
+
+        {
+            std::lock_guard lock (fixture.obs->mutex);
+            fixture.obs->release_turn1 = true;
+        }
+        fixture.obs->changed.notify_all ();
+
         const auto reply = reply_future.get ();
         ASSERT_TRUE (static_cast<bool> (reply));
         EXPECT_EQ (reply.value ().seq, 1);
+        const auto destroyed = destroy_task.result_for (wait_budget);
+        ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
     }
 
-    const auto destroyed = actor_manager.destroy (actor1_ref).result_for (wait_budget);
-    ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
-
     {
-        std::unique_lock lock (events_mutex);
-        ASSERT_TRUE (events_cv.wait_for (
-          lock, wait_budget, [&] { return unbound_actor1_count >= 1 || disconnected; }));
-        EXPECT_FALSE (disconnected);
-        EXPECT_EQ (unbound_actor1_count, 1);
+        std::unique_lock lock (state->mutex);
+        ASSERT_TRUE (state->cv.wait_for (lock, wait_budget, [&] {
+            return state->unbound_actor1_count >= 1 || state->disconnected;
+        }));
+        EXPECT_FALSE (state->disconnected);
+        EXPECT_EQ (state->unbound_actor1_count, 1);
         const std::vector<std::string> expected{"push:actor-1", "reply:actor-1", "unbound:actor-1"};
-        EXPECT_EQ (events, expected);
+        EXPECT_EQ (state->events, expected);
     }
 
     // Connection and actor-2 binding remain active after actor-1 is destroyed.
@@ -2521,11 +2584,11 @@ TEST (BoundSessionDestroyUnboundTest,
         auto reply_future = reply_done->get_future ();
         actor2->request (step_request_t{2, "push_then_reply"})
           .timeout (wait_budget)
-          .submit<step_reply_t> ([&, reply_done] (auto response) mutable {
+          .submit<step_reply_t> ([state, reply_done] (auto response) mutable {
               if (response) {
-                  std::lock_guard lock (events_mutex);
-                  events.push_back ("reply:actor-2");
-                  events_cv.notify_all ();
+                  std::lock_guard lock (state->mutex);
+                  state->events.push_back ("reply:actor-2");
+                  state->cv.notify_all ();
               }
               reply_done->set_value (std::move (response));
           });
@@ -2535,15 +2598,13 @@ TEST (BoundSessionDestroyUnboundTest,
     }
 
     {
-        std::lock_guard lock (events_mutex);
-        EXPECT_FALSE (disconnected);
-        EXPECT_EQ (unbound_actor1_count, 1);
+        std::lock_guard lock (state->mutex);
+        EXPECT_FALSE (state->disconnected);
+        EXPECT_EQ (state->unbound_actor1_count, 1);
         const std::vector<std::string> expected{"push:actor-1", "reply:actor-1", "unbound:actor-1",
                                                 "push:actor-2", "reply:actor-2"};
-        EXPECT_EQ (events, expected);
+        EXPECT_EQ (state->events, expected);
     }
-
-    connector.close ();
 }
 
 } // namespace

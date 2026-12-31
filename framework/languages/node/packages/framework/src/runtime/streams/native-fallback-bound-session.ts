@@ -34,7 +34,7 @@ export interface ZLinkNativeFallbackBoundSessionOptions {
     readonly actorRef: ActorRef | undefined;
     readonly remoteTarget: ZLinkRemoteBoundSessionTarget | undefined;
   };
-  readonly nativeActorNodeProvider?: () => ZLinkBackendActorSessionNode | undefined;
+  readonly nativeActorNodeProvider: () => ZLinkBackendActorSessionNode | undefined;
   readonly localActorProvider?: () => boolean;
   readonly remoteActorPacketTargetProvider: () => ZLinkRemoteActorPacketTarget | undefined;
   readonly requestTimeoutMs?: number;
@@ -53,7 +53,7 @@ export class ZLinkNativeFallbackBoundSession implements ZLinkBoundSession {
 
   async disconnect(signal?: AbortSignal): Promise<void> {
     const { actorRef } = this.options.targetProvider();
-    const node = this.options.nativeActorNodeProvider?.();
+    const node = this.options.nativeActorNodeProvider();
     if (
       actorRef !== undefined &&
       node !== undefined &&
@@ -170,7 +170,7 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
     // Session-Actor binding §5: when a current native binding exists, reliable
     // pushes go through command 36 (boundSessionSend) on the binding's ordered
     // lane (same lane as 56/54/57), even when the Session is on another node.
-    const node = this.options.nativeActorNodeProvider?.();
+    const node = this.options.nativeActorNodeProvider();
     const bindingGeneration = currentBindingGeneration(actorRef);
     if (actorRef !== undefined && node !== undefined && bindingGeneration !== undefined) {
       const result = await this.options.runtime.sendNativeBoundSession(
@@ -195,8 +195,8 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         return localResult;
       }
     }
-    // Non-native Spot-routed binding fallback (Session-Actor binding §5): used
-    // only when no native service-mesh binding exists on this node.
+    // Legacy Spot-routed send fallback retained for hosts/tests without a
+    // mesh-backed binding; all mesh-backed bindings use command 36 above.
     if (remoteTarget !== undefined && !sameNodeBinding) {
       const ownershipGeneration = (
         actorRef as (ActorRef & { ownershipGeneration?: bigint }) | undefined

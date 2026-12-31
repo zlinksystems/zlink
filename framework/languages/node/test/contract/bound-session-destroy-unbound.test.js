@@ -91,117 +91,155 @@ function createWireNode(t, rid, raw = {}) {
   return node;
 }
 
+function createBoundSessionActorFixture(
+  t,
+  { meshPrefix, relocation = false, bindPackets, createHandlers }
+) {
+  const mesh = `${meshPrefix}-${randomUUID().slice(0, 8)}`;
+  const locations = new ZLinkInMemoryProviderLocationStore();
+  const closing = [];
+  let sessionApp;
+  t.after(async () => {
+    for (const close of closing.reverse()) await close();
+  });
+
+  class Player {
+    constructor(context) {
+      this.context = context;
+    }
+  }
+  class PlayerFactory {
+    create(context) {
+      return new Player(context);
+    }
+  }
+  class Entry {
+    onCreateActor() {
+      return { accepted: true };
+    }
+    onJoinedActor() {}
+    onLeaveActor() {}
+  }
+  class SessionFactory {
+    create(context) {
+      return {
+        context,
+        async onDispatch(dispatch, payload) {
+          const actorId = bindPackets[dispatch.packetName];
+          if (actorId !== undefined) {
+            const ref = await sessionApp.get(nest.ZLINK_ACTOR_MANAGER).find(actorId);
+            await context.actors.bind(ref);
+            await context.client.reply({ bound: actorId }).submit();
+            return;
+          }
+          await dispatch.actor.relay(payload);
+        }
+      };
+    }
+  }
+
+  const handlerSpecs = createHandlers({ Player, Entry });
+  const handlerTypes = [];
+  for (const { packetName, handlerClass } of handlerSpecs) {
+    nest.zlinkEntrySpotActorRequestHandler({
+      actor: () => Player,
+      entrySpot: () => Entry,
+      packetName
+    })(handlerClass);
+    handlerTypes.push(handlerClass);
+  }
+  for (const type of [PlayerFactory, Entry, ...handlerTypes, SessionFactory]) {
+    Injectable()(type);
+  }
+
+  async function startHost({ withActors, withStream }) {
+    const builder = nest.zlinkFramework().addLocationStore(locations);
+    builder.configureLocations().pollingIntervalMs(20);
+    const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0');
+    const objects = route.objects().server();
+    if (withActors) {
+      objects
+        .addEntrySpot(Entry, 'player')
+        .addActorFactory('player', PlayerFactory, (f) =>
+          relocation ? f.recreateOnRelocation() : f.disableRelocation()
+        );
+    }
+    if (withStream) {
+      builder
+        .addStreamNode('clients')
+        .bind('ws://127.0.0.1:0')
+        .enableActorDispatch()
+        .registerSession(SessionFactory);
+    }
+    const providers = [];
+    if (withActors) providers.push(PlayerFactory, Entry, ...handlerTypes);
+    if (withStream) providers.push(SessionFactory);
+    class App {}
+    Module({
+      imports: [nest.ZLinkModule.forRoot(builder.build())],
+      providers
+    })(App);
+    const app = await NestFactory.createApplicationContext(App, {
+      logger: false,
+      abortOnError: false
+    });
+    closing.push(() => app.close());
+    await until(() => app.get(nest.ZLINK_FRAMEWORK_RUNTIME).status.isReady, 'host not ready');
+    if (withStream) sessionApp = app;
+    return app;
+  }
+
+  function createClient() {
+    const client = connector.zlinkStreamConnectorFactory.create({
+      endpoint: sessionApp.get(nest.ZLINK_FRAMEWORK_RUNTIME).getListenerStatus('stream', 'clients')
+        .endpoint,
+      reconnect: { enabled: false },
+      dispatchMode: connector.ZlinkStreamDispatchMode.Immediate
+    });
+    closing.push(() => client.close());
+    return client;
+  }
+
+  return { mesh, startHost, createClient };
+}
+
 for (const topology of ['two-node', 'same-process']) {
   test(
     `actor destroy emits $zlink.actor.unbound after push and reply while keeping connection and other binding (${topology})`,
     { timeout: 60_000 },
     async (t) => {
-      const mesh = `du-${topology === 'two-node' ? '2n' : '1n'}-${randomUUID().slice(0, 8)}`;
-      const locations = new ZLinkInMemoryProviderLocationStore();
-      const closing = [];
-      let sessionApp;
-      let actorApp;
-      t.after(async () => {
-        for (const close of closing.reverse()) await close();
+      const pushSent = deferred();
+      const releaseReply = deferred();
+      const { mesh, startHost, createClient } = createBoundSessionActorFixture(t, {
+        meshPrefix: `du-${topology === 'two-node' ? '2n' : '1n'}`,
+        relocation: false,
+        bindPackets: { Bind1: 'actor-1', Bind2: 'actor-2' },
+        createHandlers: () => {
+          class PushAndReplyHandler {
+            async handle(_spot, actor) {
+              await actor.context.boundSession
+                .send({ actorId: actor.context.actorId, kind: 'push' })
+                .packetName('Notice')
+                .submit();
+              pushSent.resolve();
+              await releaseReply.promise;
+              return { actorId: actor.context.actorId, kind: 'reply' };
+            }
+          }
+          class PingHandler {
+            async handle(_spot, actor) {
+              return { actorId: actor.context.actorId, ok: true };
+            }
+          }
+          return [
+            { packetName: 'PushAndReply', handlerClass: PushAndReplyHandler },
+            { packetName: 'Ping', handlerClass: PingHandler }
+          ];
+        }
       });
 
-      class Player {
-        constructor(context) {
-          this.context = context;
-        }
-      }
-      class PlayerFactory {
-        create(context) {
-          return new Player(context);
-        }
-      }
-      class Entry {
-        onCreateActor() {
-          return { accepted: true };
-        }
-        onJoinedActor() {}
-        onLeaveActor() {}
-      }
-      class PushAndReplyHandler {
-        async handle(_spot, actor) {
-          await actor.context.boundSession
-            .send({ actorId: actor.context.actorId, kind: 'push' })
-            .packetName('Notice')
-            .submit();
-          return { actorId: actor.context.actorId, kind: 'reply' };
-        }
-      }
-      class PingHandler {
-        async handle(_spot, actor) {
-          return { actorId: actor.context.actorId, ok: true };
-        }
-      }
-      class SessionFactory {
-        create(context) {
-          return {
-            context,
-            async onDispatch(dispatch, payload) {
-              if (dispatch.packetName === 'Bind1' || dispatch.packetName === 'Bind2') {
-                const actorId = dispatch.packetName === 'Bind1' ? 'actor-1' : 'actor-2';
-                const ref = await sessionApp.get(nest.ZLINK_ACTOR_MANAGER).find(actorId);
-                await context.actors.bind(ref);
-                await context.client.reply({ bound: actorId }).submit();
-                return;
-              }
-              await dispatch.actor.relay(payload);
-            }
-          };
-        }
-      }
-
-      nest.zlinkEntrySpotActorRequestHandler({
-        actor: () => Player,
-        entrySpot: () => Entry,
-        packetName: 'PushAndReply'
-      })(PushAndReplyHandler);
-      nest.zlinkEntrySpotActorRequestHandler({
-        actor: () => Player,
-        entrySpot: () => Entry,
-        packetName: 'Ping'
-      })(PingHandler);
-      for (const type of [PlayerFactory, Entry, PushAndReplyHandler, PingHandler, SessionFactory]) {
-        Injectable()(type);
-      }
-
-      async function startHost({ withActors, withStream }) {
-        const builder = nest.zlinkFramework().addLocationStore(locations);
-        builder.configureLocations().pollingIntervalMs(20);
-        const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0');
-        const objects = route.objects().server();
-        if (withActors) {
-          objects
-            .addEntrySpot(Entry, 'player')
-            .addActorFactory('player', PlayerFactory, (f) => f.disableRelocation());
-        }
-        if (withStream) {
-          builder
-            .addStreamNode('clients')
-            .bind('ws://127.0.0.1:0')
-            .enableActorDispatch()
-            .registerSession(SessionFactory);
-        }
-        const providers = [];
-        if (withActors) providers.push(PlayerFactory, Entry, PushAndReplyHandler, PingHandler);
-        if (withStream) providers.push(SessionFactory);
-        class App {}
-        Module({
-          imports: [nest.ZLinkModule.forRoot(builder.build())],
-          providers
-        })(App);
-        const app = await NestFactory.createApplicationContext(App, {
-          logger: false,
-          abortOnError: false
-        });
-        closing.push(() => app.close());
-        await until(() => app.get(nest.ZLINK_FRAMEWORK_RUNTIME).status.isReady, 'host not ready');
-        return app;
-      }
-
+      let actorApp;
+      let sessionApp;
       if (topology === 'two-node') {
         actorApp = await startHost({ withActors: true, withStream: false });
         sessionApp = await startHost({ withActors: false, withStream: true });
@@ -223,13 +261,7 @@ for (const topology of ['two-node', 'same-process']) {
       assert.equal(created1.status, 'created');
       assert.equal(created2.status, 'created');
 
-      const client = connector.zlinkStreamConnectorFactory.create({
-        endpoint: sessionApp.get(nest.ZLINK_FRAMEWORK_RUNTIME).getListenerStatus('stream', 'clients')
-          .endpoint,
-        reconnect: { enabled: false },
-        dispatchMode: connector.ZlinkStreamDispatchMode.Immediate
-      });
-      closing.push(() => client.close());
+      const client = createClient();
       let disconnected = false;
       const events = [];
       const unboundActor1 = deferred();
@@ -253,27 +285,35 @@ for (const topology of ['two-node', 'same-process']) {
 
       const clientActor1 = client.actor('actor-1');
       const clientActor2 = client.actor('actor-2');
-      const pushActor1 = deferred();
       clientActor1.on(Notice, ({ payload }) => {
         events.push(`push:${payload.actorId}`);
-        if (payload.actorId === 'actor-1') pushActor1.resolve(payload);
       });
 
-      const reply = await clientActor1
+      const actor1Ref = await actorManager.find('actor-1');
+      const replyPromise = clientActor1
         .request({})
         .packetName('PushAndReply')
         .timeout(timeout)
-        .submit();
-      events.push(`reply:${reply.actorId}`);
+        .submit()
+        .then((reply) => {
+          events.push(`reply:${reply.actorId}`);
+          return reply;
+        });
+
       await Promise.race([
-        pushActor1.promise,
+        pushSent.promise,
         wait(5000).then(() => {
-          throw new Error(`timed out waiting for push for actor-1; events=${JSON.stringify(events)}`);
+          throw new Error(`timed out waiting for handler push submission; events=${JSON.stringify(events)}`);
         })
       ]);
 
-      const actor1Ref = await actorManager.find('actor-1');
-      const destroyed = await actorManager.destroy(actor1Ref);
+      // Start destroy while actor-1's reply is still pending so push, reply,
+      // and unbound(57) race on the same binding lane.
+      const destroyPromise = actorManager.destroy(actor1Ref);
+      releaseReply.resolve();
+
+      const [reply, destroyed] = await Promise.all([replyPromise, destroyPromise]);
+      assert.equal(reply.actorId, 'actor-1');
       assert.equal(destroyed, true);
 
       await Promise.race([
@@ -676,104 +716,28 @@ test(
   { timeout: 60_000 },
   async (t) => {
     const framework = require('../../packages/framework/dist/internal');
-    const mesh = `rg-${randomUUID().slice(0, 8)}`;
-    const locations = new ZLinkInMemoryProviderLocationStore();
-    const closing = [];
-    t.after(async () => {
-      for (const close of closing.reverse()) await close();
+    const { mesh, startHost, createClient } = createBoundSessionActorFixture(t, {
+      meshPrefix: 'rg',
+      relocation: true,
+      bindPackets: { Bind: 'actor-reloc' },
+      createHandlers: () => {
+        class MultiPushAndReplyHandler {
+          async handle(_spot, actor, _context, payload) {
+            for (const seq of payload.pushes) {
+              await actor.context.boundSession
+                .send({ actorId: actor.context.actorId, seq })
+                .packetName('Notice')
+                .submit();
+            }
+            return { actorId: actor.context.actorId, replySeq: payload.replySeq };
+          }
+        }
+        return [{ packetName: 'MultiPushAndReply', handlerClass: MultiPushAndReplyHandler }];
+      }
     });
 
-    class Player {
-      constructor(context) {
-        this.context = context;
-      }
-    }
-    class PlayerFactory {
-      create(context) {
-        return new Player(context);
-      }
-    }
-    class Entry {
-      onCreateActor() {
-        return { accepted: true };
-      }
-      onJoinedActor() {}
-      onLeaveActor() {}
-    }
-    class MultiPushAndReplyHandler {
-      async handle(_spot, actor, _context, payload) {
-        for (const seq of payload.pushes) {
-          await actor.context.boundSession
-            .send({ actorId: actor.context.actorId, seq })
-            .packetName('Notice')
-            .submit();
-        }
-        return { actorId: actor.context.actorId, replySeq: payload.replySeq };
-      }
-    }
-    let sessionApp;
-    class SessionFactory {
-      create(context) {
-        return {
-          context,
-          async onDispatch(dispatch, payload) {
-            if (dispatch.packetName === 'Bind') {
-              const ref = await sessionApp.get(nest.ZLINK_ACTOR_MANAGER).find('actor-reloc');
-              await context.actors.bind(ref);
-              await context.client.reply({ bound: 'actor-reloc' }).submit();
-              return;
-            }
-            await dispatch.actor.relay(payload);
-          }
-        };
-      }
-    }
-
-    nest.zlinkEntrySpotActorRequestHandler({
-      actor: () => Player,
-      entrySpot: () => Entry,
-      packetName: 'MultiPushAndReply'
-    })(MultiPushAndReplyHandler);
-    for (const type of [PlayerFactory, Entry, MultiPushAndReplyHandler, SessionFactory]) {
-      Injectable()(type);
-    }
-
-    async function startHost({ withActors, withStream }) {
-      const builder = nest.zlinkFramework().addLocationStore(locations);
-      builder.configureLocations().pollingIntervalMs(20);
-      const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0');
-      const objects = route.objects().server();
-      if (withActors) {
-        objects
-          .addEntrySpot(Entry, 'player')
-          .addActorFactory('player', PlayerFactory, (f) => f.recreateOnRelocation());
-      }
-      if (withStream) {
-        builder
-          .addStreamNode('clients')
-          .bind('ws://127.0.0.1:0')
-          .enableActorDispatch()
-          .registerSession(SessionFactory);
-      }
-      const providers = [];
-      if (withActors) providers.push(PlayerFactory, Entry, MultiPushAndReplyHandler);
-      if (withStream) providers.push(SessionFactory);
-      class App {}
-      Module({
-        imports: [nest.ZLinkModule.forRoot(builder.build())],
-        providers
-      })(App);
-      const app = await NestFactory.createApplicationContext(App, {
-        logger: false,
-        abortOnError: false
-      });
-      closing.push(() => app.close());
-      await until(() => app.get(nest.ZLINK_FRAMEWORK_RUNTIME).status.isReady, 'host not ready');
-      return app;
-    }
-
     const actorAppA = await startHost({ withActors: true, withStream: false });
-    sessionApp = await startHost({ withActors: false, withStream: true });
+    const sessionApp = await startHost({ withActors: false, withStream: true });
     await until(
       () =>
         [actorAppA, sessionApp].every(
@@ -789,13 +753,7 @@ test(
       .submit();
     assert.equal(created.status, 'created');
 
-    const client = connector.zlinkStreamConnectorFactory.create({
-      endpoint: sessionApp.get(nest.ZLINK_FRAMEWORK_RUNTIME).getListenerStatus('stream', 'clients')
-        .endpoint,
-      reconnect: { enabled: false },
-      dispatchMode: connector.ZlinkStreamDispatchMode.Immediate
-    });
-    closing.push(() => client.close());
+    const client = createClient();
     const events = [];
     const unbound = deferred();
     client.onActorUnbound((info) => {
