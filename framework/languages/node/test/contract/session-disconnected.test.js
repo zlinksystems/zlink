@@ -69,9 +69,9 @@ const fixtures = JSON.parse(
   )
 );
 
-for (const transport of ['mesh', 'no-bind']) {
-  for (const scenario of ['current', 'stale', 'malformed', 'followed', 'callback-error']) {
-    test(`native disconnect terminal wire body (${transport}): ${scenario}`, async () => {
+for (const transport of ['mesh', 'no-bind', 'expired-source']) {
+  for (const scenario of ['current', 'stale', 'wrong-owner-generation', 'malformed', 'followed', 'callback-error']) {
+    test(`native disconnect terminal wire body (${transport}): ${scenario}`, async (t) => {
       const framework = require('../../packages/framework/dist/internal');
       const {
         SubmitResult
@@ -87,7 +87,7 @@ for (const transport of ['mesh', 'no-bind']) {
         spotId: 'entry',
         sessionNodeRid: 'node-a',
         sessionRid: 'session',
-        sessionOwnerNodeGeneration: 2n,
+        sessionOwnerNodeGeneration: scenario === 'wrong-owner-generation' ? 3n : 2n,
         sessionOwnerId: 'owner',
         sessionOwnerLeaseGeneration: 1n,
         bindingGeneration: scenario === 'stale' ? 8n : 7n
@@ -163,6 +163,11 @@ for (const transport of ['mesh', 'no-bind']) {
           await drain.drain({ recvActorPart: () => received.shift() ?? null });
           drain.dispose();
         } else {
+          if (transport === 'expired-source') {
+            const admitted = await admitWithoutDescriptor(t, parts);
+            for (const part of parts) part.close();
+            parts.splice(0, parts.length, ...admitted);
+          }
           await manager.dispatchMeshActor(
             'remote',
             'actors',
@@ -185,7 +190,7 @@ for (const transport of ['mesh', 'no-bind']) {
         assert.equal(forwarded, scenario === 'followed' ? 1 : 0);
         assert.equal(new DefaultZLinkActorContext(state).currentSessionBinding === undefined, callbacks === 1);
         assert.equal(replies.length, 1);
-        const [header, body] = transport === 'mesh'
+        const [header, body] = transport !== 'no-bind'
           ? (() => {
             assert.equal(replies[0].length, 1);
             const frame = protocol.decodeStreamFrame(replies[0][0]);
@@ -727,3 +732,144 @@ test('malformed disconnect records a ProtocolError Warning at Errors level', asy
 // Provider bootstrap is test setup; message handling itself never waits for it.
 test.beforeEach(async () => telemetry.observed());
 test.after(() => telemetry.close());
+
+for (const temporary of [false, true]) {
+  for (const variant of temporary ? ['disconnect', 'ordinary'] : ['ordinary', 'actor', 'send']) {
+    test(`expired-source admission: ${variant}, temporary=${temporary}`, async (t) => {
+      const messages = [
+        new ZLinkBufferMessage(
+          protocol.encodeStreamHeader({
+            kind:
+              variant === 'send'
+                ? protocol.ZLinkStreamMessageKind.Send
+                : protocol.ZLinkStreamMessageKind.Request,
+            codec: protocol.ZLinkStreamCodec.Raw,
+            flags: variant === 'send' ? 0 : protocol.ZLinkStreamHeaderFlags.HasRequestSeq,
+            requestSeq: variant === 'send' ? undefined : 7n,
+            name: variant === 'ordinary' ? 'Probe' : 'zlink.framework.actor.session_disconnected',
+            metadata: new Map()
+          })
+        ),
+        new ZLinkBufferMessage(Buffer.from(fixtures.canonical[0].hex, 'hex'))
+      ];
+      try {
+        await admitWithoutDescriptor(t, messages, variant, temporary);
+      } finally {
+        for (const message of messages) message.close();
+      }
+    });
+  }
+}
+
+async function admitWithoutDescriptor(t, messages, variant = 'disconnect', temporary = false) {
+  const {
+    ServiceStatefulRuntime
+  } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
+  const {
+    encodeActorHeader
+  } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+  const {
+    decodeRouteMeshIngress
+  } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+  const {
+    encodeMultipartPayload,
+    decodeMultipartParts
+  } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+  let queued;
+  let prepareSource;
+  let reads = 0;
+  const replies = [];
+  const runtime = new ServiceStatefulRuntime(
+    {
+      setServiceIngress() {},
+      peerLifecycleGeneration: () => 5n,
+      topology: { peer: () => ({ descriptor: { lifecycleGeneration: 5n } }) },
+      mailbox: {
+        tryEnqueue(record) {
+          queued = record;
+          return true;
+        }
+      },
+      replyService(_record, frames) {
+        replies.push(frames);
+      }
+    },
+    'local',
+    7n
+  );
+  t.after(() => runtime.close());
+  const actor = runtime.createActor('actor').ref;
+  if (temporary) {
+    runtime.setRelocationRequestAdmission(() => ({
+      kind: 'actor',
+      route(_origin, _source, _parts, _reply, _reject, prepare) {
+        prepareSource = prepare;
+        return true;
+      }
+    }));
+  }
+  runtime.setRequestSourceAcceptance(() => {
+    reads++;
+    return undefined;
+  });
+  const parts = [
+    encodeActorHeader(
+      'actorRequest',
+      {
+        actor,
+        targetNodeGeneration: 7n,
+        authorityOwnerGeneration: 1n,
+        ownerLeaseGeneration: 1n
+      },
+      1n,
+      variant === 'actor' ? { actorId: 'other', generation: 1n } : undefined,
+      undefined,
+      undefined,
+      0,
+      {
+        packetName: 'ZLinkFrameworkMultipart',
+        contentType: 'application/x-zlink-multipart'
+      }
+    ),
+    encodeMultipartPayload(messages.map((message) => message.data()))
+  ];
+  const domain = await runtime.ingress({
+    ...decodeRouteMeshIngress(parts, true),
+    sourceRoutingId: 'forwarder',
+    sourceNodeGeneration: 5n,
+    requestSequence: 1n,
+    applicationJobOwner: { takeInitial: () => ({ close() {} }) },
+    parts
+  });
+  const signal = new AbortController().signal;
+  if (temporary) {
+    assert.equal(domain, 'infrastructure');
+    if (variant === 'disconnect') await prepareSource(signal);
+    else await assert.rejects(prepareSource(signal), { kind: ZLinkFrameworkErrorKind.Unavailable });
+    assert.equal(reads, variant === 'disconnect' ? 0 : 1);
+    return;
+  }
+  assert.equal(domain, 'application');
+  t.after(() => queued.applicationJob.close());
+  const accepted = await queued.sourcePreparationOwner?.prepareDispatch(queued, signal);
+  if (variant !== 'disconnect') {
+    assert.equal(reads, 1);
+    assert.equal(accepted, false);
+    assert.equal(replies.length, 1);
+    const {
+      decodeStatefulReply
+    } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+    const reply = decodeStatefulReply(replies[0], 1n, 'actorRequest');
+    const {
+      ServiceWireFrameworkErrorCode
+    } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+    assert.equal(reply.failureCode, ServiceWireFrameworkErrorCode.routeNotConnected);
+    return;
+  }
+  assert.equal(reads, 0);
+  assert.notEqual(accepted, false);
+  return decodeMultipartParts(
+    queued.parts[1],
+    (bytes) => new ZLinkBufferMessage(Buffer.from(bytes))
+  );
+}
