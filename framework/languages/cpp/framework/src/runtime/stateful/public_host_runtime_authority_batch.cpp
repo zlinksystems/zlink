@@ -1189,9 +1189,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     continue;
                 }
                 if (!owner_token) {
-                    reply_wire_failure (
-                      failure_mapper.target_failure_reply (framework_error_kind_t::shutting_down)
-                        .value ());
+                    reply_failure (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                                   protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED);
                     continue;
                 }
                 std::shared_ptr<unconfirmed_reservation_tracker_t> tracker;

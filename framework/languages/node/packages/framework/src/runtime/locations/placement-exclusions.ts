@@ -1,3 +1,4 @@
+import { ZLinkFrameworkInternalErrorKind } from '../framework-errors-internal';
 import type { RoutingId } from '../../contracts/Common';
 import type { ZLinkMeshNodeDescriptor } from '../../contracts/Locations/Rows';
 import type { ZLinkLocationOwnerToken } from './internal-location-contracts';
@@ -45,6 +46,10 @@ export class ZLinkPlacementExclusions {
     );
   }
 
+  excludesRun(rid: RoutingId, generation: bigint): boolean {
+    return this.nodes.size !== 0 && this.nodes.has(nodeKey(rid, generation));
+  }
+
   contains(candidate: ZLinkMeshNodeDescriptor): boolean {
     if (this.nodes.size === 0 && this.records.size === 0) return false;
     const node = nodeKey(candidate.rid, candidate.lifecycleGeneration);
@@ -66,4 +71,20 @@ function nodeKey(rid: RoutingId, generation: bigint): string {
 
 function recordKey(node: string, revision: bigint, owner: ZLinkLocationOwnerToken): string {
   return `${node}:${revision}:${owner.leaseGeneration}:${owner.ownerId}`;
+}
+
+/** Location runtime §7. A lost reply cannot certify that placement was refused. */
+export function placementRefusal(
+  code: ZLinkFrameworkInternalErrorKind | undefined
+): 'exclude' | 'refresh' | 'terminal' {
+  switch (code) {
+    case ZLinkFrameworkInternalErrorKind.RouteNotConnected:
+      return 'exclude';
+    case ZLinkFrameworkInternalErrorKind.ActorLocationStale:
+    case ZLinkFrameworkInternalErrorKind.SpotMoving:
+    case ZLinkFrameworkInternalErrorKind.SpotGenerationStale:
+      return 'refresh';
+    default:
+      return 'terminal';
+  }
 }

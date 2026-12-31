@@ -1,3 +1,4 @@
+import { waitForAuthorityChange } from '../locations/authority-observation';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation } from '../foundation/operation-registry';
 import { waitRequestReply } from '../messaging/request-deadline';
@@ -72,6 +73,7 @@ export interface ZLinkHostSpotAddressTransportOptions {
   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
 }
 
+import { placementRefusal, ZLinkPlacementExclusions } from '../locations/placement-exclusions';
 import { hasObjectClientCapability, selectObjectMesh } from './object-mesh-selection';
 
 export { hasObjectClientCapability };
@@ -81,6 +83,14 @@ type MissingTarget = {
   readonly node: ZLinkBackendMeshNode;
   readonly target: ServiceInstanceColdActivationTarget;
 };
+
+/** A confirmed placement refusal carries the run chosen by this request. */
+class PlacementRefused {
+  constructor(
+    readonly target: ServiceInstanceColdActivationTarget,
+    readonly failure: ZLinkFrameworkException
+  ) {}
+}
 
 type MissingTargetSelection =
   | ({ readonly kind: 'selected' } & MissingTarget)
@@ -304,6 +314,8 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     const timeoutMs = call.timeoutMs ?? this.options.defaultRequestTimeoutMs;
     return this.requests.request(timeoutMs, call.signal, async (requestOperation) => {
       const deadline = createSpotAddressDeadline(requestOperation, call.signal);
+      let refused: ZLinkPlacementExclusions | undefined;
+      let lastRefusal: ZLinkFrameworkException | undefined;
       try {
         for (;;) {
           deadline.requireRemaining();
@@ -331,12 +343,24 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
                 request,
                 call,
                 deadline,
-                resolution
+                resolution,
+                refused,
+                lastRefusal
               );
             }
             this.validateExisting(existing, call);
             return await this.requestToExistingSpot(spotId, request, call, existing, deadline);
           } catch (error) {
+            if (error instanceof PlacementRefused) {
+              refused ??= new ZLinkPlacementExclusions();
+              refused.excludeNode({
+                nodeRid: error.target.targetNodeRid as RoutingId,
+                nodeGeneration: error.target.targetNodeGeneration
+              });
+              lastRefusal = error.failure;
+              this.options.resolver()?.invalidate?.(spotId);
+              continue;
+            }
             if (
               (existing !== undefined || isPreAdmissionStaleRoute(error)) &&
               isSpotRouteRefreshError(error)
@@ -344,7 +368,17 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
               this.options.resolver()?.invalidate?.(spotId);
             }
             // §9 keeps admission-before-stale-route handling in this logical request.
-            if (call.instanceSpot && isPreAdmissionStaleRoute(error)) continue;
+            if (call.instanceSpot && isPreAdmissionStaleRoute(error)) {
+              if (existing === undefined) {
+                await waitRequestReply(
+                  waitForAuthorityChange(deadline.signal),
+                  'Instance Spot authority observation',
+                  deadline.operation,
+                  () => deadline.close()
+                );
+              }
+              continue;
+            }
             if (existing !== undefined && requestOperation.payloadEncodeFailed !== true) {
               this.reportInstanceRequestError(
                 spotId,
@@ -439,14 +473,17 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     request: unknown,
     call: ZLinkSpotAddressCallOptions<TReply>,
     deadline: ZLinkSpotAddressDeadline,
-    current?: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute
+    current: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute | undefined,
+    refused: ZLinkPlacementExclusions | undefined,
+    lastRefusal: ZLinkFrameworkException | undefined
   ): Promise<TReply> {
     const selected = await waitRequestReply(
-      this.selectMissingTarget(spotId, call, current, deadline.signal),
+      this.selectMissingTarget(spotId, call, current, deadline.signal, refused),
       'Instance Spot placement',
       deadline.operation,
       () => deadline.close()
     );
+    if (selected.kind !== 'selected' && lastRefusal !== undefined) throw lastRefusal;
     if (selected.kind === 'capacity') {
       const error = missingInstancePlacementCapacity(spotId, call.instanceSpotType);
       this.reportInstanceRequestError(
@@ -533,6 +570,17 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
             completion.failureCode,
             completion.cause
           );
+          if (
+            completion.cause === undefined &&
+            placementRefusal(
+              internalFrameworkErrorKindFromWireReply(
+                completion.terminalResult,
+                completion.failureCode
+              )
+            ) === 'exclude'
+          ) {
+            throw new PlacementRefused(selected.target, error);
+          }
           throw error;
         }
         const reply = decodeChannelReply<TReply>(
@@ -555,7 +603,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
         closeMeshCompletion(completion);
       }
     } catch (error) {
-      if (!isPreAdmissionStaleRoute(error)) {
+      if (!(error instanceof PlacementRefused) && !isPreAdmissionStaleRoute(error)) {
         this.reportInstanceRequestError(
           spotId,
           request,
@@ -663,7 +711,8 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     spotId: RoutingId,
     call: ZLinkSpotAddressCallOptions,
     current: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute | undefined,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    refused?: ZLinkPlacementExclusions
   ): Promise<MissingTargetSelection> {
     const meshNames = [selectObjectMesh(call.initialMeshName, this.options.meshNames())];
     const requestSources = this.options.requestSources?.();
@@ -676,7 +725,8 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
         call.instanceSpotType,
         node,
         signal,
-        current !== undefined && 'kind' in current ? current.allocation : undefined
+        current !== undefined && 'kind' in current ? current.allocation : undefined,
+        refused
       );
       if (placement.kind !== 'selected') {
         return placement.kind === 'unsupported' && current !== undefined
@@ -726,7 +776,12 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     let unsupported = false;
     for (const meshName of meshNames) {
       const node = this.options.meshNode(meshName);
-      const placement = node?.selectObjectPlacement(stableType);
+      const placement = node?.selectObjectPlacement(
+        stableType,
+        refused === undefined
+          ? undefined
+          : (rid, generation) => refused.excludesRun(rid as RoutingId, generation)
+      );
       if (node === undefined || placement === undefined) {
         unavailable = true;
         continue;
@@ -879,9 +934,7 @@ function isSpotRouteRefreshError(error: unknown): error is ZLinkFrameworkExcepti
 function isPreAdmissionStaleRoute(error: unknown): boolean {
   return (
     error instanceof ZLinkFrameworkException &&
-    (internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.SpotMoving ||
-      internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.ActorLocationStale ||
-      internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.SpotGenerationStale)
+    placementRefusal(internalFrameworkErrorKind(error)) === 'refresh'
   );
 }
 

@@ -43,7 +43,7 @@ import {
   wireReplyFailureException
 } from '../framework-errors-internal';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
-import { ZLinkPlacementExclusions } from '../locations/placement-exclusions';
+import { placementRefusal, ZLinkPlacementExclusions } from '../locations/placement-exclusions';
 import type { ZLinkUserSpotClosingAuthority } from '../locations/spot-location-claims';
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
 import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
@@ -258,7 +258,7 @@ export class ZLinkUserSpotCreationCoordinator {
           signal.throwIfAborted();
           reselect = false;
         }
-        const spot = await this.awaitReady(request, signal, excluded);
+        const spot = await this.awaitReady(request, signal);
         if (spot !== undefined) {
           return { result: { spot, state: ZLinkSpotCreateState.Existing }, spot };
         }
@@ -1198,15 +1198,13 @@ export class ZLinkUserSpotCreationCoordinator {
 
   private async awaitReady(
     request: ZLinkUserSpotCreationRequest,
-    signal: AbortSignal,
-    excluded: ZLinkPlacementExclusions
+    signal: AbortSignal
   ): Promise<SpotRef | undefined> {
     const key = encodeAuthorityKey('user_spot', String(request.spotId));
     for (;;) {
       signal.throwIfAborted();
       const current = await this.options.store.readAuthority(key, signal);
       if (current.kind === 'missing') return undefined;
-      excluded.clear();
       if (request.generatedIdentity === true) throw spotIdConflict(request.spotId);
       if (
         current.allocation.objectKind !== 'user_spot' ||
@@ -1392,14 +1390,14 @@ export class ZLinkUserSpotCreationCoordinator {
       result.terminalResult,
       result.failureCode
     );
-    if (failureKind === ZLinkFrameworkInternalErrorKind.RouteNotConnected) {
+    if (placementRefusal(failureKind) === 'exclude') {
       throw remoteUserSpotFailure(
         result.terminalResult,
         result.failureCode,
         'Remote User Spot target cannot host this Spot.'
       );
     }
-    if (failureKind === ZLinkFrameworkInternalErrorKind.SpotMoving) {
+    if (placementRefusal(failureKind) === 'refresh') {
       throw remoteUserSpotFailure(
         result.terminalResult,
         result.failureCode,
@@ -1457,14 +1455,14 @@ function isSignalAborted(signal: AbortSignal | undefined): boolean {
 function isRouteNotConnected(error: unknown): boolean {
   return (
     error instanceof ZLinkFrameworkException &&
-    internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.RouteNotConnected
+    placementRefusal(internalFrameworkErrorKind(error)) === 'exclude'
   );
 }
 
 function isSpotMoving(error: unknown): boolean {
   return (
     error instanceof ZLinkFrameworkException &&
-    internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.SpotMoving
+    placementRefusal(internalFrameworkErrorKind(error)) === 'refresh'
   );
 }
 

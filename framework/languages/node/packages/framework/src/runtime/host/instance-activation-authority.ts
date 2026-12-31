@@ -86,6 +86,12 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
         throw this.reservationRefused(target, { kind: 'conflict', current });
       }
     }
+    if (current === undefined) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+        'Instance Spot creation admission is closed.'
+      );
+    }
     throw new ZLinkFrameworkException(
       ZLinkFrameworkErrorKind.ShuttingDown,
       'Runtime stopped during Instance activation.'
@@ -234,8 +240,14 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     }
     if (refused.kind === 'placementCapacityExhausted') {
       return createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted,
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected,
         `Instance Spot placement capacity is exhausted for '${String(target.targetSpotId)}'.`
+      );
+    }
+    if (refused.kind === 'conflict' || refused.kind === 'alreadyExists') {
+      return createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.SpotMoving,
+        'Instance Spot authority changed before activation.'
       );
     }
     return activationReservationFailed(refused.kind);

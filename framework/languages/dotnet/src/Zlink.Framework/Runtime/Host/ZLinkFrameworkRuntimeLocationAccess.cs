@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
@@ -324,7 +325,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         Pb.MetadataFrame? metadata,
         CancellationToken cancellationToken,
         ulong? activationDeadlineUnixMs = null,
-        ZLinkRequestAdmission? requestAdmission = null
+        ZLinkRequestAdmission? requestAdmission = null,
+        ZLinkInstancePlacement? placement = null
     )
     {
         ThrowIfSpotResolutionShuttingDown();
@@ -379,7 +381,10 @@ internal sealed partial class ZLinkFrameworkRuntime
             );
         address = address with { InstanceSpotType = stableType };
         var eligible = serving
-            .Where(candidate => IsEligibleInstanceCandidate(candidate, stableType))
+            .Where(candidate =>
+                placement?.Excludes(candidate) != true
+                && IsEligibleInstanceCandidate(candidate, stableType)
+            )
             .OrderBy(static candidate => candidate.Rid, ZLinkRoutingIdOrder.Instance)
             .ToArray();
         var selected =
@@ -389,16 +394,25 @@ internal sealed partial class ZLinkFrameworkRuntime
                 static candidate => candidate.PlacementWeight,
                 ref _nextInstanceActivationSelection
             )
-            ?? throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                $"No Ready Instance Spot target is available for '{address.InstanceSpotType}'.",
-                ZLinkRetryAdvice.RetryAfterBackoff
+            ?? throw (
+                placement?.LastRefusal
+                ?? new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"No Ready Instance Spot target is available for '{address.InstanceSpotType}'.",
+                    ZLinkRetryAdvice.RetryAfterBackoff
+                )
             );
         var deadlineUnixMs =
-            activationDeadlineUnixMs
+            placement?.DeadlineUnixMs
+            ?? activationDeadlineUnixMs
             ?? checked(
                 (ulong)Registration.TimeProvider.GetUtcNow().Add(timeout).ToUnixTimeMilliseconds()
             );
+        if (placement is not null)
+        {
+            placement.DeadlineUnixMs = deadlineUnixMs;
+            placement.OperationId ??= source.Node.AllocateOperationId();
+        }
         var target = new InstanceSpotActivationTarget(
             address.MeshName,
             selected.Rid,
@@ -406,7 +420,10 @@ internal sealed partial class ZLinkFrameworkRuntime
             address.SpotId,
             address.InstanceSpotType,
             selected.DescriptorRevision.ToString(System.Globalization.CultureInfo.InvariantCulture)
-        );
+        )
+        {
+            SourceOperation = placement?.OperationId,
+        };
         var sourceStatus = source.Node.MeshStatus();
         var sourceSpotId = ZLinkSpotAmbientContext.CurrentOrDefault?.SpotId ?? string.Empty;
         var state =
@@ -419,7 +436,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         {
             if (state.FindSpotNodeByRoutingId(address.MeshName, selected.Rid) is { } localTarget)
             {
-                var operationId = source.Node.AllocateOperationId();
+                var operationId = target.SourceOperation ?? source.Node.AllocateOperationId();
                 var local = await localTarget
                     .ActivateInstanceSpotLocalAsync(
                         target,
@@ -456,6 +473,15 @@ internal sealed partial class ZLinkFrameworkRuntime
                     requestAdmission: requestAdmission
                 )
                 .ConfigureAwait(false);
+        }
+        catch (ZLinkFrameworkException failure)
+            when (placement is not null
+                && address.PendingCreationTarget is null
+                && ZLinkPlacementFailure.Classify(failure) == PlacementRefusal.ExcludeRun
+            )
+        {
+            placement.Refuse(selected, failure);
+            throw;
         }
         catch (Exception failure)
         {

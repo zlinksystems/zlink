@@ -1,3 +1,4 @@
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 
 namespace Zlink.Framework.Runtime.Spots;
@@ -199,7 +200,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
     ZLinkFrameworkRuntime runtime,
     InstanceSpotIntentAddress target,
     TRequest request
-) : IZLinkRequestCall, IZLinkSpotRequestCall
+) : ZLinkInstancePlacement, IZLinkRequestCall, IZLinkSpotRequestCall
 {
     private ZLinkCallMetadata? _metadata;
     private readonly ZLinkApplicationExecutionScope? _executionScope =
@@ -336,6 +337,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
         while (true)
         {
             Remaining(deadline);
+            var previousRefusal = LastRefusal;
             var handle = await ResolveHandleAsync(cancellationToken, deadline)
                 .ConfigureAwait(false);
             try
@@ -387,7 +389,8 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                         activationTimeout,
                         metadata,
                         cancellationToken,
-                        requestAdmission: requestAdmission
+                        requestAdmission: requestAdmission,
+                        placement: this
                     )
                     .ConfigureAwait(false);
                 return ZLinkClientCallCodec.DecodeEnvelopeReplyAndDispose<TReply>(
@@ -399,11 +402,24 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                 );
             }
             catch (ZLinkFrameworkException error)
+                when (!ReferenceEquals(previousRefusal, LastRefusal)
+                    && ReferenceEquals(error, LastRefusal)
+                )
+            {
+                // A confirmed refusal excluded this run before we re-read authority.
+            }
+            catch (ZLinkFrameworkException error)
                 when (_instanceIntent
                     && ZLinkSpotHandleRequestExecution.IsInstanceAuthorityRefusal(error)
                 )
             {
-                // §9 re-resolves authority within the original logical request deadline.
+                if (handle is null)
+                    await Task.Delay(
+                            ZLinkSpotRuntimeManager.LocationConvergencePollInterval,
+                            runtime.Registration.TimeProvider,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
             }
         }
     }

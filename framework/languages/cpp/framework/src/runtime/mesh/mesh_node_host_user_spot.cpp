@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/locations/placement_refusal.hpp"
 #include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
@@ -382,8 +383,7 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
               waited, "User Spot creation wait interrupted");
         } else {
             const auto &outcome = waited.value ();
-            if (!outcome.admitted
-                || outcome.terminal == foundation::operation_terminal_t::route_unavailable) {
+            if (!outcome.admitted) {
                 // Request was never submitted to transport: safe to exclude and retry.
                 excluded_targets.emplace (target.rid.to_hex (), target.lifecycle_generation);
                 continue;
@@ -408,17 +408,15 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
                 const auto &reply = outcome.reply.value ();
                 if (outcome.terminal == foundation::operation_terminal_t::completed
                     && reply.header.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
-                    if (reply.header.failure_code
-                        == static_cast<std::uint32_t> (
-                          protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)) {
+                    if (placement_refusal (reply.header.failure_code)
+                        == placement_refusal_t::exclude_run) {
                         // Target confirmed no reservation in Store: exclude host run.
                         excluded_targets.emplace (target.rid.to_hex (),
                                                   target.lifecycle_generation);
                         continue;
                     }
-                    if (reply.header.failure_code
-                        == static_cast<std::uint32_t> (
-                          protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING)) {
+                    if (placement_refusal (reply.header.failure_code)
+                        == placement_refusal_t::refresh_authority) {
                         if (exclusive)
                             co_return result_t<spot_create_result_t>::failure (
                               framework_error_kind_t::already_exists,

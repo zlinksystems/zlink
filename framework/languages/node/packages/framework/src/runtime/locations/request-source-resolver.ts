@@ -616,7 +616,8 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     requestedType: string | undefined,
     node: ZLinkBackendMeshNode,
     signal?: AbortSignal,
-    ended?: ZLinkPlacementAllocation
+    ended?: ZLinkPlacementAllocation,
+    excluded?: ZLinkPlacementExclusions
   ): Promise<InstancePlacement> {
     let refreshAvailable = true;
     for (;;) {
@@ -652,7 +653,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
           serving,
           'instance_spot',
           stableType,
-          undefined,
+          excluded,
           ended
         );
         if (candidates.length !== 0) {

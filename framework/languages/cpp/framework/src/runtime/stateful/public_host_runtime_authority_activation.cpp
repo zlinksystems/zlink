@@ -66,6 +66,29 @@ discard_reservation (std::shared_ptr<activation_terminal_t> activation_terminal,
 
 namespace
 {
+instance_spot_activation_result_t
+activation_application_failure (const protocol::instance_activation_message_t &command,
+                                const std::exception_ptr &failure)
+{
+    if (command.activation.request && failure) {
+        const auto request = messaging::decode_instance_spot_application (
+          command.application_payload, messaging::message_kind_t::request);
+        if (request) {
+            const auto error = detail::framework_error (failure);
+            return {protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                    protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+                    messaging::instance_spot_error_reply (request.value ().header, error.get ()),
+                    {},
+                    failure};
+        }
+    }
+    return {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+            protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED,
+            std::nullopt,
+            {},
+            failure};
+}
+
 // Empty when stop ended the wait; the preparation then goes on without an observer.
 task_t<std::optional<bool>> prepare_instance_activation (
   std::shared_ptr<const instance_spot_activation_materializer_t> materializer,
@@ -353,12 +376,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                   activation_terminal);
             if (!prepared) {
                 co_await activation_terminal->finish (false);
-                if (preparation_error)
-                    std::rethrow_exception (preparation_error);
-                reply_terminal ({protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
-                                 static_cast<std::uint32_t> (
-                                   protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
-                                 std::nullopt});
+                reply_terminal (activation_application_failure (*owned_command, preparation_error));
                 co_return;
             }
             if (predecessor)
@@ -616,6 +634,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                 throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "Instance Spot activation conflicted");
         }
+        if (request.request && std::holds_alternative<authority_missing_t> (current))
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "Instance Spot creation admission is closed");
         throw framework_exception_t (framework_error_kind_t::shutting_down,
                                      "Instance Spot activation target stopped");
     };
@@ -658,8 +679,10 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         arm_activation_deadline ();
     if (settled ())
         co_return;
+    // A Missing request already carries the source's placement decision. Selecting
+    // again here would restore a run the caller has already excluded.
     if (std::holds_alternative<authority_missing_t> (current)
-        && instance_materializer->select_target) {
+        && request.target.authority_owner_generation != 0 && instance_materializer->select_target) {
         const auto selected = co_await instance_materializer->select_target (request);
         if (!selected) {
             const auto failure =
@@ -754,10 +777,11 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
               std::nullopt});
             co_return;
         }
-        if (std::holds_alternative<object_placement_capacity_exhausted_t> (reserved)) {
+        if (std::holds_alternative<object_reserve_conflict_t> (reserved)
+            || std::holds_alternative<object_already_exists_t> (reserved)) {
             reject_activation (instance_spot_activation_result_t{
-              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_BUSY), 0,
-              std::nullopt});
+              protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+              protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING, std::nullopt});
             co_return;
         }
         reject_activation ();
@@ -797,13 +821,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         co_await fail_discarded_creation ();
     if (!prepared) {
         const auto discarded = co_await await_result (discard ());
-        if (preparation_error)
-            std::rethrow_exception (preparation_error);
         discarded.value ();
-        reply_terminal (
-          {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
-           static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
-           std::nullopt});
+        reply_terminal (activation_application_failure (*owned_command, preparation_error));
         co_return;
     }
     const auto &creating = reservation->creating;

@@ -183,7 +183,10 @@ export interface ZLinkBackendMeshNode {
     readonly spotTypes: readonly string[];
     readonly maintenanceWave?: string;
   }): void;
-  selectObjectPlacement(stableType: string): ZLinkBackendObjectPlacement;
+  selectObjectPlacement(
+    stableType: string,
+    excluded?: (rid: string, generation: bigint) => boolean
+  ): ZLinkBackendObjectPlacement;
   instanceSpotPlacementTypes?(): readonly string[];
   sendToMissingInstanceSpot(
     target: ServiceInstanceColdActivationTarget,
