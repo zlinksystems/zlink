@@ -433,13 +433,14 @@ struct first_message_world_t
     // The reservation of a node that did not reach Ready.
     void reserve (const std::string &rid,
                   const fw::location_owner_token_t &owner,
-                  std::shared_ptr<fw::object_reservation_attempt_t> attempt = {})
+                  std::shared_ptr<fw::object_reservation_attempt_t> attempt = {},
+                  std::uint64_t lifecycle = 1)
     {
         fw::object_reserve_request_t request;
         request.attempt = std::move (attempt);
         request.key = {fw::placement_object_kind_t::instance_spot, spot};
         request.intent.stable_type = room;
-        request.target = {mesh, fw::node_rid_t::from_string (rid), 1, owner};
+        request.target = {mesh, fw::node_rid_t::from_string (rid), lifecycle, owner};
         request.capacity_bundle = {
           0, 1,
           fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::instance_spot, room, 1}};
@@ -451,7 +452,7 @@ struct first_message_world_t
         payload.owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation);
         payload.mesh_name = mesh;
         payload.node_rid = request.target.node_rid;
-        payload.node_generation = 1;
+        payload.node_generation = lifecycle;
         request.creating_payload = rt::encode_instance_spot_authority_payload (payload);
         ASSERT_TRUE (std::holds_alternative<fw::object_reserved_t> (
           store->reserve (request).result ().value ()));
@@ -733,7 +734,33 @@ TEST (InstanceSpotFirstMessageStoreAnswer, AnUnknownReservationIsWatchedUntilItI
     // The release of an ended owner is another rule (§6.1).
     auto next = host->owner;
     ++next.lease_generation;
+    const auto ready = world.stored_record ();
     EXPECT_TRUE (world.renew (lost, next));
+    EXPECT_EQ (ready, world.stored_record ());
+    EXPECT_EQ (std::nullopt, host->ask ());
+    EXPECT_EQ (1, host->factories);
+    EXPECT_EQ (2, host->handled);
+}
+
+TEST (InstanceSpotFirstMessageStoreAnswer, AnOldWatchLeavesTheNextOwnersReservationAlone)
+{
+    first_message_world_t world{true};
+    const auto host = world.start ("host");
+    world.lose (&interrupted_location_store_t::reserves, 1, false, true);
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, host->ask ());
+    world.opaque->offline = false;
+    ASSERT_EQ (1u, host->discarded.size ());
+    const auto lost = host->discarded.front ();
+    EXPECT_FALSE (world.renew (lost, host->owner));
+
+    world.withdraw ("host", host->owner);
+    world.end (host->owner);
+    const auto next = world.start ("host", 2);
+    ASSERT_NE (host->owner.lease_generation, next->owner.lease_generation);
+    world.reserve ("host", next->owner, {}, 2);
+    const auto creating = world.stored_record ();
+    EXPECT_TRUE (world.renew (lost, next->owner));
+    EXPECT_EQ (creating, world.stored_record ());
 }
 
 TEST (InstanceSpotFirstMessageStoreAnswer, AStoredReadyRecordWhoseAnswerIsLostRunsTheMessageOnce)

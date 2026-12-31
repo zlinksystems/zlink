@@ -387,7 +387,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     const { status, descriptor } = runtime.topology.selectObjectPlacementWithStatus(
       stableType,
       (candidate) =>
-        !excluded?.(candidate.nodeRoutingId, candidate.lifecycleGeneration) &&
+        excluded?.(candidate.nodeRoutingId, candidate.lifecycleGeneration) !== true &&
         (candidate.nodeRoutingId === localNodeRid ||
           runtime.isPeerRouteReady(candidate.nodeRoutingId))
     );

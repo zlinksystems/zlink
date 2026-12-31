@@ -149,3 +149,44 @@ test('repository surfaces unreadable authority as DataLost with its decode cause
   );
   assert.deepEqual((await provider.read(key)).value.version, inserted.putVersions[0].version);
 });
+
+test('first request skips each refusing run until placement is exhausted', async () => {
+  const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+  const { ServiceWireFrameworkErrorCode } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+  const runs = [['a', 1n], ['b', 1n], ['a', 2n]];
+  const attempts = [];
+  const node = {
+    selectObjectPlacement(type, excluded) {
+      assert.equal(type, 'room');
+      const candidate = runs.find(([rid, generation]) => !excluded?.(rid, generation));
+      if (!candidate) return { kind: 'unavailable' };
+      const [targetNodeRid, targetNodeGeneration] = candidate;
+      return { kind: 'selected', target: { targetNodeRid, targetNodeGeneration } };
+    },
+    requestToMissingInstanceSpot(target) {
+      attempts.push([target.targetNodeRid, target.targetNodeGeneration]);
+      return {
+        terminalResult: RequestResult.InternalError,
+        failureCode: ServiceWireFrameworkErrorCode.routeNotConnected
+      };
+    }
+  };
+  const transport = new ZLinkHostSpotAddressTransport({
+    resolver: () => ({ resolve: async () => undefined }),
+    routed: {},
+    meshNames: () => ['mesh'],
+    meshNode: () => node,
+    completions: () => ({ submit: async (send) => send() }),
+    defaultRequestTimeoutMs: 5000
+  });
+  const outbound = new DefaultZLinkSpotOutbound({
+    serial: new ZLinkSpotSerialTurnExecutor(),
+    addressTransport: transport
+  });
+  class Packet {}
+  await assert.rejects(
+    outbound.requestToSpot('new-room', new Packet()).instanceSpot('room').inMesh('mesh').submit(),
+    { kind: ZLinkFrameworkErrorKind.Unavailable }
+  );
+  assert.deepEqual(attempts, runs);
+});
