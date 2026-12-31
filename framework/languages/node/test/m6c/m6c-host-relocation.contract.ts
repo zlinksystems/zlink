@@ -5832,8 +5832,7 @@ test('a retired Session relocation cannot disconnect a successor Session route',
     ref: { actorId: 'actor-successor', objectGeneration: 1n, bindingGeneration }
   });
   await registry.bind(firstContext, actor(1n), 'old-token', undefined, 'session-old');
-  const first = (await registry.route('actor-successor'))!;
-  await registry.replace(first, successorContext, actor(2n), 'new-token', undefined, 'session-new');
+  await registry.bind(successorContext, actor(2n), 'new-token', undefined, 'session-new');
   const transport = {
     send: async () => {
       throw new Error('unused');

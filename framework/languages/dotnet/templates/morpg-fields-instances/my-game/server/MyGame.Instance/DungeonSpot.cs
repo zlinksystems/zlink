@@ -79,13 +79,14 @@ public sealed class DungeonSpot(
 
     public ValueTask OnLeaveActorAsync(PlayerActor actor, CancellationToken ct)
     {
-        state.Entered.Remove(actor.Context.ActorId);
+        state.Leave(actor.Context.ActorId);
         return ValueTask.CompletedTask;
     }
 
     public async ValueTask<DungeonLeft> LeaveAsync(PlayerActor actor, CancellationToken ct)
     {
         await Context.LeaveActorAsync(actor, ct);
+        state.Leave(actor.Context.ActorId);
         return new DungeonLeft(Context.SpotId, Context.ObjectGeneration, state.Entered.Count);
     }
 

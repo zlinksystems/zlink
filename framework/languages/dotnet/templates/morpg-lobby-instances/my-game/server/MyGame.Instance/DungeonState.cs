@@ -50,6 +50,8 @@ public sealed class DungeonState
         return true;
     }
 
+    public void Leave(string actorId) => Joined.Remove(actorId);
+
     public string? Advance()
     {
         if (Stage >= GameNames.MaximumInteger || Stage < 0)

@@ -209,44 +209,27 @@ export class ZLinkActorSessionBindingRegistry<
     authorityFence?: ZLinkActorSessionAuthorityFence,
     sessionIdentity?: RoutingId,
     commitActor?: () => void
-  ): Promise<void> {
-    await this.lane.run(() =>
-      this.commitCore(
-        undefined,
-        context,
-        actor,
-        bindingToken,
-        authorityFence,
-        sessionIdentity,
-        commitActor
-      )
+  ): Promise<ZLinkActorSessionRoute<TContext, TActor> | undefined> {
+    return await this.lane.run(() =>
+      this.commitCore(context, actor, bindingToken, authorityFence, sessionIdentity, commitActor)
     );
   }
 
   private commitCore(
-    previous: ZLinkActorSessionRoute<TContext, TActor> | undefined,
     context: TContext,
     actor: TActor,
     bindingToken: string,
     authorityFence?: ZLinkActorSessionAuthorityFence,
     sessionIdentity?: RoutingId,
     commitActor?: () => void
-  ): void {
-    if (this.closingAfterSealTimeoutContexts.has(context)) {
+  ): ZLinkActorSessionRoute<TContext, TActor> | undefined {
+    if (this.closingAfterSealTimeoutContexts.has(context) || context.transportClosed === true) {
       throw new ZLinkFrameworkException(
         ZLinkFrameworkErrorKind.Unavailable,
         `Session is closed while installing an Actor binding for '${actor.actorId}'.`
       );
     }
-    const current = this.routes.get(actor.actorId);
-    if (current !== previous) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.ActorSessionNotBound,
-        `Actor '${actor.actorId}' session binding changed before route commit.`,
-        true
-      );
-    }
-
+    const previous = this.routes.get(actor.actorId);
     const currentSessionIdentity = sessionIdentity ?? sessionIdentityFromContext(context);
     const sameBinding =
       previous !== undefined &&
@@ -255,6 +238,22 @@ export class ZLinkActorSessionBindingRegistry<
         (previous.sessionIdentity !== undefined &&
           currentSessionIdentity !== undefined &&
           routingIdsEqual(previous.sessionIdentity, currentSessionIdentity)));
+    if (previous !== undefined && !sameBinding) {
+      const currentGeneration = (
+        previous.actor.ref as { readonly bindingGeneration?: bigint } | undefined
+      )?.bindingGeneration;
+      const incomingGeneration = (actor.ref as { readonly bindingGeneration?: bigint } | undefined)
+        ?.bindingGeneration;
+      if (
+        currentGeneration !== undefined &&
+        (incomingGeneration === undefined || incomingGeneration <= currentGeneration)
+      ) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          `Actor '${actor.actorId}' session binding generation is stale.`
+        );
+      }
+    }
     const controls = context.actorSlotControls;
     const actorSlot = sameBinding
       ? previous.actorSlot
@@ -330,6 +329,7 @@ export class ZLinkActorSessionBindingRegistry<
       authorityFence: authorityFence ?? bindingState?.authorityFence
     });
     this.trackActiveActorSlot(context, actorSlot);
+    return previous;
   }
 
   private trackActiveActorSlot(context: TContext, actorSlot: number | undefined): void {
@@ -364,26 +364,25 @@ export class ZLinkActorSessionBindingRegistry<
     return actorSlot;
   }
 
-  async replace(
+  async refreshRoute(
     previous: ZLinkActorSessionRoute<TContext, TActor>,
-    context: TContext,
-    actor: TActor,
-    bindingToken: string,
     authorityFence?: ZLinkActorSessionAuthorityFence,
-    sessionIdentity?: RoutingId,
     commitActor?: () => void
-  ): Promise<void> {
-    await this.lane.run(() =>
+  ): Promise<boolean> {
+    return await this.lane.run(() => {
+      if (this.routes.get(previous.actor.actorId) !== previous) {
+        return false;
+      }
       this.commitCore(
-        previous,
-        context,
-        actor,
-        bindingToken,
+        previous.context,
+        previous.actor,
+        previous.bindingToken,
         authorityFence,
-        sessionIdentity,
+        previous.sessionIdentity,
         commitActor
-      )
-    );
+      );
+      return true;
+    });
   }
 
   async replaceAndReleaseSeal(
@@ -420,7 +419,7 @@ export class ZLinkActorSessionBindingRegistry<
     sessionIdentity?: RoutingId,
     commitActor?: () => void
   ): void {
-    if (previous.sealId !== sealId) {
+    if (previous.sealId !== sealId || this.routes.get(actor.actorId) !== previous) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.ActorLocationStale,
         `Actor '${actor.actorId}' route switch did not match its relocation seal.`,
@@ -430,15 +429,7 @@ export class ZLinkActorSessionBindingRegistry<
     // JavaScript cannot interleave another ingress turn between these two
     // synchronous mutations. The replacement preserves the seal, then the
     // exact release publishes the route to held ingress as one owner turn.
-    this.commitCore(
-      previous,
-      context,
-      actor,
-      bindingToken,
-      authorityFence,
-      sessionIdentity,
-      commitActor
-    );
+    this.commitCore(context, actor, bindingToken, authorityFence, sessionIdentity, commitActor);
     if (!this.abortSealCore(actor.actorId, sealId)) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.ActorLocationStale,

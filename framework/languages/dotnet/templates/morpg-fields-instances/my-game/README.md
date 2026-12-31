@@ -57,7 +57,7 @@ Run from the template directory with the .NET 8 SDK and Docker Compose v2 availa
 
 Connect clients to the WebSocket address in the `Server ready` line. When the topology has an HTTP API, the runner also prints its address. Ctrl+C stops the nodes and Redis. A second start is rejected while the server is running.
 
-Send `LeaveDungeonRequest` and wait for `DungeonLeft`. The Dungeon counts the players still inside after the leave and returns that count as `remainingPlayers`. At zero, the Session closes that Spot generation before replying and releases its capacity. A disconnect preserves Dungeon membership for reconnect.
+Send `LeaveDungeonRequest` and wait for `DungeonLeft`. Because membership leave completes on commit without waiting for the leave callback, the Dungeon removes the departing player from its joined set right after leave succeeds (and the leave callback removes the same ID idempotently) before returning `remainingPlayers`. At zero, the Session closes that Spot generation before replying and releases its capacity. A disconnect preserves Dungeon membership for reconnect.
 
 ## Client connection
 
