@@ -595,6 +595,58 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Fact]
+    public void CompletedSendDisconnectsItsCallerBeforeTheNextSend()
+    {
+        using var caller = new CancellationTokenSource();
+        var first = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(caller.Token);
+        var token = first.Token;
+        first.CompleteSend();
+        using var next = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(
+            CancellationToken.None
+        );
+        Assert.Equal(token, next.Token);
+        caller.Cancel();
+        Assert.False(next.Token.IsCancellationRequested);
+    }
+
+    [Fact]
+    public void CanceledSendCannotPassCancellationToTheNextSend()
+    {
+        using var caller = new CancellationTokenSource();
+        var first = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(caller.Token);
+        var token = first.Token;
+        caller.Cancel();
+        first.CompleteSend();
+        using var next = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(
+            CancellationToken.None
+        );
+        Assert.True(token.IsCancellationRequested);
+        Assert.NotEqual(token, next.Token);
+        Assert.False(next.Token.IsCancellationRequested);
+    }
+
+    [Fact]
+    public void DrainSnapshotCannotCancelTheNextSend()
+    {
+        var first = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(
+            CancellationToken.None
+        );
+        var admission = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.SetAdmission(admission.Task);
+        first.BeginDrainCancellation();
+        admission.SetResult();
+        var token = first.Token;
+        first.CompleteSend();
+        using var next = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(
+            CancellationToken.None
+        );
+        Assert.NotEqual(token, next.Token);
+        first.CancelForDrain();
+        Assert.True(admission.Task.IsCompletedSuccessfully);
+        Assert.False(next.Token.IsCancellationRequested);
+    }
+
+    [Fact]
     public void CallerCancellationAfterTheSubmissionFinishedDoesNotThrow()
     {
         var submission = new ZLinkClientServerClientRuntime.SubmissionCancellation(
