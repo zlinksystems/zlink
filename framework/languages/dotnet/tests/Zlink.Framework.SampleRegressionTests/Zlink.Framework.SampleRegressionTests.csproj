@@ -42,13 +42,12 @@
                  Link="ZoneWorld/OpsConsoleRegistry.cs"/>
         <Compile Include="../../samples/ZoneWorld/Server/Ops/Application/Ops/NodeRegistry.cs"
                  Link="ZoneWorld/NodeRegistry.cs"/>
-        <Compile Include="../../samples/ZoneWorld/Server/ZoneNode/Application/Node/NodeMaintenancePolicy.cs"
-                 Link="ZoneWorld/NodeMaintenancePolicy.cs"/>
+        <Compile Include="ZoneWorldLeaveTests.cs"/>
         <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
     </ItemGroup>
 
     <ItemGroup>
         <ProjectReference Include="../../src/Zlink.Framework/Zlink.Framework.csproj"/>
-        <ProjectReference Include="../../samples/ZoneWorld/Shared/ZoneWorld.Shared.csproj"/>
+        <ProjectReference Include="../../samples/ZoneWorld/Server/ZoneNode/ZoneWorld.Server.ZoneNode.csproj"/>
     </ItemGroup>
 </Project>

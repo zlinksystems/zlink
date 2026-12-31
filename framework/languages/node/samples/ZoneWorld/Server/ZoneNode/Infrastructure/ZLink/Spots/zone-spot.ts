@@ -28,6 +28,7 @@ import { BotTickHandler, ZoneTickHandler } from '../Handlers/zone-runtime-handle
 import { NodeRuntimeState } from '../../../Domain/node-runtime-state';
 
 interface ZoneParticipant {
+  readonly actor: PlayerActor;
   readonly actorId: string;
   x: number;
   y: number;
@@ -113,6 +114,7 @@ class ZoneSpot implements ZLinkSpot<PlayerActor> {
     }
     this.pendingJoins.delete(actorId);
     const participant: ZoneParticipant = {
+      actor,
       actorId,
       x: enter.x,
       y: enter.y,
@@ -138,9 +140,11 @@ class ZoneSpot implements ZLinkSpot<PlayerActor> {
   }
 
   async onLeaveActor(actor: PlayerActor): Promise<void> {
+    if (actor?.actorId == null) return;
     const participant = this.actors.get(actor.actorId);
+    if (participant?.actor !== actor) return;
     this.actors.delete(actor.actorId);
-    if (participant !== undefined) this.nodeState.left(participant.actorId, participant.zoneId);
+    this.nodeState.left(participant.actorId, participant.zoneId);
     this.requireState().leave(actor.actorId);
   }
 
@@ -149,6 +153,7 @@ class ZoneSpot implements ZLinkSpot<PlayerActor> {
   rejoin(actor: PlayerActor): JoinWorldRes {
     const state = this.requireState();
     const participant: ZoneParticipant = {
+      actor,
       actorId: actor.actorId,
       x: actor.x,
       y: actor.y,

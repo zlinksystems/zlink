@@ -35,7 +35,8 @@ public sealed class ZoneSpot(
     private readonly HashSet<string> _observedBorderSources = new(StringComparer.Ordinal);
     private IZLinkTimer? _tick;
     private IZLinkTimer? _botTick;
-    private string? _testD1LeavingPlayer;
+    private readonly Dictionary<string, object> _residentTokens = new(StringComparer.Ordinal);
+    private PlayerActor? _testD1LeavingPlayer;
 
     public IZLinkSpotContext Context { get; } = context;
 
@@ -151,8 +152,7 @@ public sealed class ZoneSpot(
             return;
 
         actor.Restore(enter.X, enter.Y, ZoneId, enter.IsBot, actor.DirX, actor.DirY);
-        _state.Enter(enter.PlayerId, enter.X, enter.Y, enter.IsBot);
-        census.Record(ZoneId, _state.PlayerCount);
+        Register(actor);
 
         if (enter.IsBot && enter.InitialEntry)
             logger.LogInformation(
@@ -188,12 +188,13 @@ public sealed class ZoneSpot(
         // ZW-D1 moves this player NW -> NE -> SE. Keep the NE resident visible until
         // its Spot has sent the announcement, without holding the Spot execution gate.
         if (
-            settings.TestD1SourceLeaveFile is { Length: > 0 } markerFile
+            IsResident(actor)
+            && settings.TestD1SourceLeaveFile is { Length: > 0 } markerFile
             && ZoneId == ZoneIds.NorthEast
             && IsD1SouthEastPlayer(actor.ActorId)
         )
         {
-            _testD1LeavingPlayer = actor.ActorId;
+            _testD1LeavingPlayer = actor;
             logger.LogInformation(
                 "ZW-D1 source leave held. zone={ZoneId}, player={PlayerId}",
                 ZoneId,
@@ -205,7 +206,7 @@ public sealed class ZoneSpot(
 
         // The player id is the actor id: the ensure path creates the actor under the
         // player's own id, so the two never diverge.
-        Remove(actor.ActorId);
+        Remove(actor);
         return ValueTask.CompletedTask;
     }
 
@@ -215,7 +216,8 @@ public sealed class ZoneSpot(
         // pushing a tick at a session that no longer exists, every 100ms, for as long as the
         // node runs — and it would leave the player visible to everyone else as a body that
         // never moves.
-        Remove(actor.ActorId);
+        if (!Remove(actor))
+            return ValueTask.CompletedTask;
         logger.LogInformation(
             "zone spot: player left, client gone. zone={ZoneId}, player={PlayerId}",
             ZoneId,
@@ -224,12 +226,22 @@ public sealed class ZoneSpot(
         return ValueTask.CompletedTask;
     }
 
-    internal void Remove(string playerId)
+    private bool IsResident(PlayerActor? actor) =>
+        actor?.ActorId is { } id
+        && _residentTokens.TryGetValue(id, out var resident)
+        && ReferenceEquals(resident, actor.InstanceToken);
+
+    private bool Remove(PlayerActor actor)
     {
-        if (_testD1LeavingPlayer == playerId)
+        if (!IsResident(actor))
+            return false;
+
+        if (ReferenceEquals(_testD1LeavingPlayer, actor))
             _testD1LeavingPlayer = null;
-        _state.Leave(playerId);
+        _residentTokens.Remove(actor.ActorId);
+        _state.Leave(actor.ActorId);
         census.Record(ZoneId, _state.PlayerCount);
+        return true;
     }
 
     internal void ApplyPositionUpdate(UpdatePositionMsg message) =>
@@ -242,11 +254,19 @@ public sealed class ZoneSpot(
     /// </summary>
     internal JoinWorldRes Rejoin(PlayerActor actor)
     {
+        Register(actor);
+        var position = actor.Position;
+        return new JoinWorldRes(actor.ActorId, ZoneId, position.X, position.Y, null);
+    }
+
+    private void Register(PlayerActor actor)
+    {
+        if (_testD1LeavingPlayer?.ActorId == actor.ActorId)
+            _testD1LeavingPlayer = null;
+        _residentTokens[actor.ActorId] = actor.InstanceToken;
         var position = actor.Position;
         _state.Enter(actor.ActorId, position.X, position.Y, actor.IsBot);
         census.Record(ZoneId, _state.PlayerCount);
-
-        return new JoinWorldRes(actor.ActorId, ZoneId, position.X, position.Y, null);
     }
 
     internal void ApplyBorderSnapshot(ZoneBorderEvent snapshot)
