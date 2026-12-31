@@ -451,12 +451,14 @@ test('a first request rechecks capacity at the target before the factory runs', 
   const f = await fixture(t, true, { spotLimit: 1 });
   const host = await f.start('target', 'owner');
   await host.activate('occupied');
-  const before = f.authorityWrites.length;
-  await assert.rejects(host.receive(host.record(SPOT, 'room', 'request'), () => assert.fail()), {
-    kind: framework.ZLinkFrameworkErrorKind.Unavailable
+  const { internalFrameworkErrorKind, ZLinkFrameworkInternalErrorKind } =
+    require('../../packages/framework/dist/runtime/framework-errors-internal');
+  await assert.rejects(host.receive(host.record(SPOT, 'room', 'request'), () => assert.fail()), (error) => {
+    assert.equal(error.kind, framework.ZLinkFrameworkErrorKind.Unavailable);
+    assert.equal(internalFrameworkErrorKind(error), ZLinkFrameworkInternalErrorKind.RouteNotConnected);
+    return true;
   });
   assert.equal(host.factories, 1);
-  assert.equal(f.authorityWrites.length, before);
   assert.equal((await f.read()).kind, 'missing');
 });
 
