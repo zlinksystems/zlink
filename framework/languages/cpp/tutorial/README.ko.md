@@ -114,28 +114,46 @@ fi
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-docker run -d --rm --name zlink-tutorial-redis -p 127.0.0.1:6379:6379 redis:7-alpine | Out-Null; if ($LASTEXITCODE -ne 0) { throw "Redis start failed ($LASTEXITCODE)" }
-while (-not ((docker exec zlink-tutorial-redis redis-cli ping 2>$null) -match 'PONG')) { Start-Sleep -Milliseconds 200 }
-$server = Start-Process -NoNewWindow .\build\Release\tutorial_server.exe -RedirectStandardOutput server.out -RedirectStandardError server.log -PassThru
-$server.Id | Set-Content server.pid
-$client = Start-Process -NoNewWindow .\build\Release\tutorial_client.exe -RedirectStandardOutput client.out -RedirectStandardError client.log -PassThru
-$client.Id | Set-Content client.pid
-$ready = $false
-foreach ($i in 1..60) {
-  foreach ($process in @($server, $client)) {
-    if ($process.HasExited) { throw "$($process.ProcessName) exited with code $($process.ExitCode). See server.log and client.log." }
-  }
-  curl.exe -sf http://127.0.0.1:5180/ops/ready | Out-Null
-  if ($LASTEXITCODE -eq 0) {
-    curl.exe -sf http://127.0.0.1:5181/ops/ready | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-      $ready = $true
+docker run -d --rm --name zlink-tutorial-redis -p 127.0.0.1:6379:6379 redis:7-alpine | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Redis start failed ($LASTEXITCODE)" }
+$server = $client = $null
+try {
+  $redisReady = $false
+  foreach ($i in 1..60) {
+    if ((docker exec zlink-tutorial-redis redis-cli ping 2>$null) -match 'PONG') {
+      $redisReady = $true
       break
     }
+    Start-Sleep -Milliseconds 200
   }
-  Start-Sleep -Seconds 1
+  if (-not $redisReady) { throw 'Redis did not become ready' }
+  $server = Start-Process -NoNewWindow .\build\Release\tutorial_server.exe -RedirectStandardOutput server.out -RedirectStandardError server.log -PassThru
+  $server.Id | Set-Content server.pid
+  $client = Start-Process -NoNewWindow .\build\Release\tutorial_client.exe -RedirectStandardOutput client.out -RedirectStandardError client.log -PassThru
+  $client.Id | Set-Content client.pid
+  $ready = $false
+  foreach ($i in 1..60) {
+    foreach ($process in @($server, $client)) {
+      if ($process.HasExited) { throw "Process $($process.Id) exited with code $($process.ExitCode). See server.log and client.log." }
+    }
+    curl.exe -sf http://127.0.0.1:5180/ops/ready | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+      curl.exe -sf http://127.0.0.1:5181/ops/ready | Out-Null
+      if ($LASTEXITCODE -eq 0) {
+        $ready = $true
+        break
+      }
+    }
+    Start-Sleep -Seconds 1
+  }
+  if (-not $ready) { throw 'Tutorial Server and Client did not become ready' }
+} catch {
+  foreach ($process in @($client, $server)) {
+    if ($process -and -not $process.HasExited) { $process.Kill($true) }
+  }
+  docker rm -f zlink-tutorial-redis 2>$null | Out-Null
+  throw
 }
-if (-not $ready) { throw 'Tutorial Server and Client did not become ready' }
 ```
 
 PowerShell의 `curl`은 `Invoke-WebRequest`의 별칭이므로 `curl.exe`를 쓴다.
