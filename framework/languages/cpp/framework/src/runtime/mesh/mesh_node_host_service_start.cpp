@@ -740,7 +740,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
             descriptor.capacity.actors.limit = node->actor_limit ();
             descriptor.capacity.spots.limit = node->spot_limit ();
             descriptor.activation_concurrency.limit = node->activation_admission ().limit ();
-            descriptor.state = framework_runtime_state_t::serving;
+            descriptor.state = framework_runtime_state_t::preparing;
             descriptor.security_identity = "default";
             descriptor.owner_id = owner ? owner->owner_id : std::string{};
             descriptor.lease_generation = owner ? owner->lease_generation : 0;
@@ -876,6 +876,10 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
         if (_location_runtime) {
             co_await _location_runtime->set_descriptor_renewal (
               [this] { request_descriptor_publication (); });
+            co_await _location_runtime->set_descriptor_activation (
+              [this] (auto intent, auto cancellation, auto deadline) {
+                  return activate_mesh_descriptors (intent, cancellation, deadline);
+              });
             auto renewal_cleanup = _location_runtime->discarded_reservation_cleanup ();
             co_await _location_runtime->set_unconfirmed_reservation_renewal (
               [tracker = _unconfirmed_reservations, cleanup = std::move (renewal_cleanup),

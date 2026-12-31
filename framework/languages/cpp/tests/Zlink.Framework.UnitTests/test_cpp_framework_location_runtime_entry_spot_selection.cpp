@@ -5,6 +5,7 @@
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
+#include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 
 #include <gtest/gtest.h>
@@ -221,6 +222,26 @@ TEST_F (EntrySpotTargetSelection, WaitsForDiscoveryOfExactAdmission)
     EXPECT_EQ (remote.rid, selected->value ().rid);
     EXPECT_EQ (remote.lifecycle_generation, selected->value ().lifecycle_generation);
     EXPECT_EQ (2, store->listings.load ());
+}
+
+TEST_F (EntrySpotTargetSelection, PlacementRetainsUnavailableAtDeadline)
+{
+    auto remote = remote_descriptor ();
+    remote.state = framework_runtime_state_t::preparing;
+    publish (remote);
+    publish (local);
+    update_discovery ();
+    const auto deadline = std::chrono::steady_clock::now () + 100ms;
+    bool refresh = true;
+    auto pending = mesh_node_host_service_detail::placement_candidates (
+      discovery (), local.mesh_name, placement_object_kind_t::actor, "player",
+      host->nodes ().front ()->pin_creation_node (), std::nullopt, deadline,
+      [this] (const auto &candidate) { return candidate.rid == local.rid; }, refresh);
+    const auto result = pending.result_for (5s);
+    ASSERT_TRUE (result);
+    ASSERT_TRUE (*result);
+    EXPECT_TRUE (result->value ().empty ());
+    EXPECT_GE (std::chrono::steady_clock::now (), deadline);
 }
 
 TEST_F (EntrySpotTargetSelection, PendingAdmissionExpiresAtDeadline)

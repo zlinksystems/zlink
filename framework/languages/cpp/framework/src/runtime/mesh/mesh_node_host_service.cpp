@@ -418,6 +418,9 @@ void mesh_node_host_service_t::stop () noexcept
     if (_location_runtime)
         _runtime_failures->capture ([&] {
             infrastructure_result ([&] {
+                return _location_runtime->set_descriptor_activation ({});
+            }).value ();
+            infrastructure_result ([&] {
                 return _location_runtime->set_descriptor_renewal ({});
             }).value ();
             infrastructure_result ([&] {

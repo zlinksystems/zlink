@@ -509,7 +509,8 @@ class placement_projection_store_t final : public fw::location_store_t
         preparing,
         empty,
         zero_weight,
-        expired_lease
+        expired_lease,
+        mixed_admission
     };
 
     fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
@@ -536,6 +537,16 @@ class placement_projection_store_t final : public fw::location_store_t
                     const auto *bytes = reinterpret_cast<const char *> (row.value.bytes.data ());
                     auto record = nlohmann::json::parse (bytes, bytes + row.value.bytes.size ());
                     auto &descriptor = record.at ("descriptor");
+                    if (projection == projection_t::mixed_admission) {
+                        for (auto &capability : descriptor.at ("objectCapabilities")) {
+                            if (capability.at ("stableType") == "placement-actor")
+                                capability["stableType"] = "alternate-actor";
+                        }
+                        const auto encoded = record.dump ();
+                        const auto *first = reinterpret_cast<const std::byte *> (encoded.data ());
+                        row.value.bytes.assign (first, first + encoded.size ());
+                        record["descriptor"]["routingIdHex"] = "aabbccdd";
+                    }
                     descriptor["state"] = "preparing";
                     if (projection == projection_t::zero_weight)
                         descriptor["placementWeight"] = 0;
@@ -545,6 +556,12 @@ class placement_projection_store_t final : public fw::location_store_t
                     }
                     const auto encoded = record.dump ();
                     const auto *first = reinterpret_cast<const std::byte *> (encoded.data ());
+                    if (projection == projection_t::mixed_admission) {
+                        auto additional = row;
+                        additional.value.bytes.assign (first, first + encoded.size ());
+                        page->items.push_back (std::move (additional));
+                        break;
+                    }
                     row.value.bytes.assign (first, first + encoded.size ());
                 }
             }
@@ -702,6 +719,19 @@ bool discovery_transitions (const nlohmann::json &scenarios)
                           << " -> " << transition << ": expected " << outcome << '\n';
             }
         }
+    }
+    store->state = projection::mixed_admission;
+    refresh ();
+    const auto deadline = std::chrono::steady_clock::now () + 200ms;
+    const auto creation = actors.get_or_create (fw::actor_id_t ("discovery-alternate"), "alternate-actor")
+                            .in_mesh ("discovery")
+                            .timeout (200ms)
+                            .async ()
+                            .result ();
+    if (creation || creation.error_kind () != fw::framework_error_kind_t::unavailable
+        || std::chrono::steady_clock::now () < deadline) {
+        std::cerr << "Actor placement deadline result did not match the admission outcome\n";
+        ++failures;
     }
     stop_host (host);
     return failures == 0;
