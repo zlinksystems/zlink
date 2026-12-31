@@ -1118,8 +1118,12 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
                   std::string_view (*envelope.value ().deadline), receipt);
         }
         previous = co_await _lifecycle_configuration_lane.run_task ([&] {
+            // A first request needs a Missing read to prove that this run can be excluded (§7.1).
+            const bool first_request =
+              header.request && header.target.authority_owner_generation == 0;
             if (_closing || !_started
-                || _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire))
+                || (!first_request
+                    && _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire)))
                 throw framework_exception_t (framework_error_kind_t::shutting_down,
                                              "Instance Spot activation target stopped");
             const auto found = _instance_spot_activation_admissions.find (spot_id);
