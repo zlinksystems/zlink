@@ -511,10 +511,10 @@ for (const [local, title] of [
   [true, 'local loopback Spot request admits before the Close authority commit']
 ]) {
   test(title, async (t) => {
-    const { rawMeshFixture, serviceNodeDescriptor } = require('./fixtures/raw-mesh-binding');
+    const { admitRawMeshPeer, rawMeshFixture, serviceNodeDescriptor } = require('./fixtures/raw-mesh-binding');
     const { ApplicationIngressRecordOwner } = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
     const { encodeSpotHeader } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-    const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+    const { serviceRecord } = require('./helpers/framework-record');
     const queue = new internal.ApplicationJobQueue(internal.resolveApplicationJobQueueConfiguration());
     const { runtime: raw } = rawMeshFixture({
       descriptor: serviceNodeDescriptor('node-a', { lifecycleGeneration: 3n }),
@@ -550,17 +550,22 @@ for (const [local, title] of [
         encodeSpotHeader('spotRequest', 'caller', route, 1n, undefined, 0, payload),
         payload.payload
       ];
+      const now = performance.now();
+      const peer = serviceNodeDescriptor('node-b');
+      const received = {
+        sourceRid: peer.nodeRoutingId,
+        sourceRoute: Buffer.from(peer.nodeRoutingId),
+        routeGeneration: 1n,
+        requestSeq: 1n,
+        parts: serviceRecord(parts),
+        close() {}
+      };
+      admitRawMeshPeer(raw, peer, received.routeGeneration, now);
       const applicationJobOwner = ApplicationIngressRecordOwner.create(
-        queue, await queue.acquire(undefined, 'remote'), { close() {} }, parts[0].length
+        queue, await queue.acquire(undefined, 'remote'), received, received.parts[0].length
       );
       try {
-        const result = await owner.ingress({
-          ...decodeRouteMeshIngress(parts, true),
-          sourceRoutingId: 'node-b',
-          requestSequence: 1n,
-          parts,
-          applicationJobOwner
-        });
+        const result = await raw.processReceived(received, now, applicationJobOwner);
         assert.equal(result, 'application');
       } finally {
         applicationJobOwner.close();
