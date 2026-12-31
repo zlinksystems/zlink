@@ -13,7 +13,8 @@ import {
   encodeChannelErrorReplyParts
 } from '../channels/channel-envelope';
 import { ZLinkBufferMessage } from '../backend/runtime-message';
-import { decodeStreamHeader } from '../streams/protocol';
+import { ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET } from '../actors/actor-packet-relay-wire';
+import { ZLinkStreamMessageKind, decodeStreamHeader } from '../streams/protocol';
 import { createInboundFlow } from '../diagnostics/flow-context';
 import {
   dispatchErrorDetails,
@@ -5586,7 +5587,10 @@ export class ServiceStatefulRuntime {
       (stateful.receiveKind === ReceiveKind.SpotSend ||
         stateful.receiveKind === ReceiveKind.SpotRequest ||
         stateful.receiveKind === ReceiveKind.ActorSend ||
-        stateful.receiveKind === ReceiveKind.ActorRequest);
+        (stateful.receiveKind === ReceiveKind.ActorRequest &&
+          (stateful.sourceBindingGeneration !== undefined ||
+            stateful.sourceActor !== undefined ||
+            !isDisconnectNotification(payloadDescriptor, payloadFrame))));
     const sourceReadDeadlineMs =
       needsSourcePreparation &&
       ingress.requestSource === undefined &&
@@ -7179,7 +7183,17 @@ export class ServiceStatefulRuntime {
           },
       reject,
       async (signal) => {
-        await this.acceptRequestSource(retainedSource, localSignal ?? signal);
+        if (
+          !request ||
+          record.boundSession !== undefined ||
+          record.sourceActor !== undefined ||
+          !isDisconnectNotification(
+            statefulIngressBody(retainedSource)
+              .payloadDescriptor as ServiceStatefulMailboxData['payloadDescriptor'],
+            parts
+          )
+        )
+          await this.acceptRequestSource(retainedSource, localSignal ?? signal);
       },
       ingress.onAdmitted,
       localSignal
@@ -7989,6 +8003,32 @@ function parseStrictRfc3339Ms(value: string): number | undefined {
   }
   const ms = Date.UTC(year, month - 1, day, hour, minute, second, frac) - offsetMs;
   return Number.isFinite(ms) ? ms : undefined;
+}
+
+// Session binding §7 authenticates the body against the binding in the Actor turn.
+// A forwarding node may deliver this after the Session owner has already exited.
+function isDisconnectNotification(
+  descriptor: ServiceStatefulMailboxData['payloadDescriptor'],
+  payload: Buffer | readonly Buffer[]
+): boolean {
+  if (
+    descriptor?.packetName !== SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME ||
+    descriptor.contentType !== SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+  )
+    return false;
+  try {
+    const parts = Buffer.isBuffer(payload)
+      ? decodeMultipartParts(payload, (part) => part)
+      : payload;
+    if (parts.length !== 2) return false;
+    const header = decodeStreamHeader(parts[0]!, false);
+    return (
+      header.kind === ZLinkStreamMessageKind.Request &&
+      header.name === ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET
+    );
+  } catch {
+    return false;
+  }
 }
 
 function readSpotRequestDeadlineMonotonicMs(
