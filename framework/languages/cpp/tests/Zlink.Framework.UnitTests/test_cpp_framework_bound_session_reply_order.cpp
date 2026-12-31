@@ -2372,11 +2372,22 @@ TEST (BoundSessionDestroyUnboundTest, RepeatedCreateDestroyLeavesNoBoundSessionQ
         ASSERT_TRUE (unbound_done->task ().result ().has_value ());
     }
 
-    const bool clean = state->sync ([&] {
-        return state->pending_bound_session_sends.empty () && state->actors_by_id.empty ()
-               && state->bound_session_sinks.empty ();
-    });
-    EXPECT_TRUE (clean);
+    const bool actor_and_sink_clean = state->sync (
+      [&] { return state->actors_by_id.empty () && state->bound_session_sinks.empty (); });
+    EXPECT_TRUE (actor_and_sink_clean);
+
+    // on_bound_session_unbound runs on the blocking egress thread and completes
+    // unbound_done before co_return true; the drain completion erases
+    // pending_bound_session_sends immediately after that coroutine settles.
+    bool queues_clean = false;
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+    while (std::chrono::steady_clock::now () < deadline) {
+        queues_clean = state->sync ([&] { return state->pending_bound_session_sends.empty (); });
+        if (queues_clean)
+            break;
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    }
+    EXPECT_TRUE (queues_clean);
 }
 
 TEST (BoundSessionDestroyUnboundTest, SessionTakeoverReleasesPreviousStream)
