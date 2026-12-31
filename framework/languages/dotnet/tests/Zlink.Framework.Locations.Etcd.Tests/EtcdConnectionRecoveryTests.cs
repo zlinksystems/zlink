@@ -171,6 +171,10 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                 {
                     var acceptedAt = proxy.Accepted.Task;
                     output.WriteLine(
+                        $"now={clock.Elapsed.TotalSeconds:F3}s proxyCount={proxy.Count} "
+                            + $"proxyReads={proxy.Reads.Count} readCompleted={reads.Result.Task.IsCompleted}"
+                    );
+                    output.WriteLine(
                         attempts.Diagnostics(
                             available,
                             acceptedAt.IsCompletedSuccessfully ? await acceptedAt : null
@@ -180,7 +184,14 @@ public sealed class EtcdConnectionRecoveryTests(ITestOutputHelper output)
                 }
                 var accepted = await proxy.Accepted.Task;
                 await attempts.WaitForIdleAsync(TimeSpan.FromSeconds(4), available, accepted);
-                attempts.AssertSchedule(minimumFailures: 1, available, accepted);
+                // Per-attempt 1s upper bounds across 60 retries are verified deterministically
+                // on a controllable clock in EtcdConnectionTests.
+                attempts.AssertSchedule(
+                    minimumFailures: 40,
+                    available,
+                    accepted,
+                    assertPerAttemptUpperBound: false
+                );
             }
         );
 

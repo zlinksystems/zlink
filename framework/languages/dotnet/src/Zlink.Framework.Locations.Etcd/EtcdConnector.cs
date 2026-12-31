@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 
@@ -6,6 +5,7 @@ namespace Zlink.Framework.Locations.Etcd;
 
 internal sealed class EtcdConnector(TimeProvider? clock = null) : DelegatingHandler
 {
+    private readonly TimeProvider clock = clock ?? TimeProvider.System;
     internal static readonly TimeSpan Interval = TimeSpan.FromSeconds(1);
     private static readonly HttpRequestOptionsKey<EtcdConnection> Connection = new(
         nameof(EtcdConnection)
@@ -115,15 +115,16 @@ internal sealed class EtcdConnector(TimeProvider? clock = null) : DelegatingHand
         {
             if (retryFrom is long previous)
             {
-                var remaining = Interval - Stopwatch.GetElapsedTime(previous);
+                var remaining = Interval - clock.GetElapsedTime(previous);
                 if (remaining > TimeSpan.Zero)
-                    await Task.Delay(remaining, token).ConfigureAwait(false);
+                    await Task.Delay(remaining, clock, token).ConfigureAwait(false);
             }
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             // A scheduled reconnect belongs to the endpoint, even between requests.
             if (retryFrom is null)
                 attempt.Dialing = timeout;
-            started = Stopwatch.GetTimestamp();
+            started = clock.GetTimestamp();
+            // The 3-second TCP dial deadline guards a real socket and uses the system clock.
             timeout.CancelAfter(TimeSpan.FromSeconds(3));
             var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
             try
@@ -178,7 +179,7 @@ internal sealed class EtcdConnector(TimeProvider? clock = null) : DelegatingHand
             if ((canceled || (closed && unclaimed)) && attempt.Waiters == 0)
                 pending.Remove(address);
             else
-                Start(address, started ?? Stopwatch.GetTimestamp());
+                Start(address, started ?? clock.GetTimestamp());
         }
     }
 
