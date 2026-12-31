@@ -983,8 +983,7 @@ test('Session owner replaces one stored Actor route without exposing a missing-r
   };
 
   await bindings.bind(oldContext, oldActor, 'binding-old');
-  const previous = await bindings.requireRoute(oldActor.actorId);
-  await bindings.replace(previous, newContext, newActor, 'binding-new');
+  await bindings.bind(newContext, newActor, 'binding-new');
 
   assert.deepEqual(events, [
     'new-bind:actor-atomic:binding-new',

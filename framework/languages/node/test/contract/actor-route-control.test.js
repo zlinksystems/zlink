@@ -44,8 +44,7 @@ for (const physical of [false, true]) {
     };
     await registry.bind(context, actor, actor.bindingToken);
     const newRef = { ...oldRef, nodeRid: 'current-owner' };
-    await registry.replace(
-      await registry.route(actor.actorId),
+    await registry.bind(
       context,
       actor,
       actor.bindingToken,

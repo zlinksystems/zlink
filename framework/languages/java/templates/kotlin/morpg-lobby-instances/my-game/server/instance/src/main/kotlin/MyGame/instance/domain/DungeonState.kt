@@ -19,6 +19,7 @@ class DungeonState {
         if (phase != RunPhase.Entering || joined.size != members.size) return false
         phase = RunPhase.Active; return true
     }
+    fun leave(id: String) { joined.remove(id) }
     fun advance(): String? {
         if (stage >= Rules.MAXIMUM_INTEGER || stage < 0) return Rules.INTEGER_OUT_OF_RANGE
         if (phase != RunPhase.Active) return Rules.RUN_NOT_ACTIVE

@@ -18,7 +18,7 @@ for (const sameContext of [false, true]) {
     const fence = { objectGeneration: 1n, bindingGeneration: 1n };
     await registry.bind(oldContext, oldActor, 'old-token', fence);
     await registry.seal('actor', 'old-seal', fence);
-    await registry.replace(await registry.route('actor'), oldContext, oldActor, 'old-token');
+    await registry.bind(oldContext, oldActor, 'old-token');
     assert.equal((await registry.route('actor')).sealId, 'old-seal');
     assert.equal((await registry.route('actor')).authorityFence, fence);
 
@@ -32,7 +32,7 @@ for (const sameContext of [false, true]) {
     await new Promise(setImmediate);
     assert.equal(ingressSettled, false, 'sealed ingress must remain pending before replacement');
     const successor = sameContext ? oldContext : context('new-session');
-    await registry.replace(await registry.route('actor'), successor, actor(2n), 'new-token');
+    await registry.bind(successor, actor(2n), 'new-token');
     const route = await registry.route('actor');
     assert.equal(route.sealId, undefined);
     assert.equal(route.authorityFence, undefined);
@@ -67,8 +67,7 @@ test('a late predecessor seal release cannot release the successor seal', async 
   const oldContext = context('old-session');
   await registry.bind(oldContext, actor(1n), 'old-token');
   await registry.seal('actor', 'old-seal', { objectGeneration: 1n, bindingGeneration: 1n });
-  await registry.replace(
-    await registry.route('actor'),
+  await registry.bind(
     context('new-session'),
     actor(2n),
     'new-token'

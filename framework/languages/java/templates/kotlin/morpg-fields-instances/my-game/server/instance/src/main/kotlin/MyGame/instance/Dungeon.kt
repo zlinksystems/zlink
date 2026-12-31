@@ -62,11 +62,12 @@ class Dungeon(
     }
 
     override suspend fun onLeaveActorSuspending(actor: Player) {
-        state.entered.remove(actor.context.actorId())
+        state.leave(actor.context.actorId())
     }
 
     suspend fun leave(actor: Player): DungeonLeft {
         context.leaveActor(actor).await()
+        state.leave(actor.context.actorId())
         return DungeonLeft(context.spotId(), context.objectGeneration(), state.entered.size)
     }
 

@@ -3509,8 +3509,7 @@ test('route replacement survives retired unbound rejection and reports it', asyn
   };
 
   await registry.bind(oldContext, actor, 'old-token');
-  const previous = await registry.requireRoute(actor.actorId);
-  await registry.replace(previous, newContext, actor, 'new-token');
+  await registry.bind(newContext, actor, 'new-token');
   await new Promise((resolve) => setImmediate(resolve));
 
   assert.deepEqual(oldControls, [
@@ -3588,8 +3587,7 @@ test('route replacement survives synchronous retired unbound failure', async () 
   };
 
   await registry.bind(oldContext, actor, 'old-token');
-  await registry.replace(
-    await registry.requireRoute(actor.actorId),
+  await registry.bind(
     newContext,
     actor,
     'new-token'
@@ -3631,8 +3629,7 @@ test('route replacement completes while retired unbound is pending', async () =>
   };
 
   await registry.bind(oldContext, actor, 'old-token');
-  const replacement = registry.replace(
-    await registry.requireRoute(actor.actorId),
+  const replacement = registry.bind(
     newContext,
     actor,
     'new-token'
@@ -3720,9 +3717,7 @@ test('route replacement shares the pre-bind active-frame drain with command 42',
       })
   );
   await new Promise((resolve) => setImmediate(resolve));
-  const previous = await registry.requireRoute(actorId);
-  await registry.replace(
-    previous,
+  await registry.bind(
     newContext,
     {
       actorId,
@@ -10229,7 +10224,7 @@ async function testActorRouteAggregate(
           : { ownerNodeGeneration: actorRef.ownerNodeGeneration })
       };
       if (releaseSeal === undefined) {
-        await registry.replace(previous, context, replacement, bindingToken, authority);
+        await registry.bind(context, replacement, bindingToken, authority);
       } else {
         await registry.replaceAndReleaseSeal(
           previous,

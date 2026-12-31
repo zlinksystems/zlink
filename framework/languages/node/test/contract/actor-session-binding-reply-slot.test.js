@@ -73,8 +73,7 @@ test('submitReply tracks active actor slots per session across bind, replace, an
   assert.equal(submitted.flags & ZLinkStreamHeaderFlags.HasActorSlot, 0);
 
   // Replacing actor-1 onto sessionB removes route1.actorSlot from sessionA and adds new slot to sessionB.
-  await registry.replace(
-    route1,
+  await registry.bind(
     sessionB,
     createActor('actor-1', 2n),
     'tok-b1',
