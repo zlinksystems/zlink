@@ -664,8 +664,8 @@ internal static class ZLinkTargetReservation
     /// <summary>
     /// Runs <see cref="SettleAsync"/> detached on the host runtime so caller cancellation or
     /// deadline does not stop settlement or leak admission; calls <paramref name="conclude"/>
-    /// exactly once when settlement finishes (or when the host stops). Shutdown stops this
-    /// fire-and-forget settlement immediately because no caller is waiting for its result.
+    /// exactly once. Graceful drain preserves accepted settlement until completion,
+    /// loss of ownership, force stop, or expiry of the drain deadline.
     /// </summary>
     internal static Task<SettleOutcome> SettleDetachedAsync<TResult>(
         ZLinkFrameworkRuntime runtime,
@@ -698,9 +698,8 @@ internal static class ZLinkTargetReservation
 
     /// <summary>
     /// Runs <see cref="SettleAsync"/> detached on the host runtime while a caller awaits its
-    /// result. Starting shutdown alone does not cancel the settlement; once the caller stops
-    /// waiting and shutdown has started, detached retries stop promptly so shutdown can release
-    /// admission. The host stop token always stops settlement.
+    /// result. Graceful drain preserves accepted settlement until completion,
+    /// loss of ownership, force stop, or expiry of the drain deadline.
     /// </summary>
     internal static Task<SettleOutcome> SettleDetachedForCallerAsync<TResult>(
         ZLinkFrameworkRuntime runtime,
@@ -748,45 +747,12 @@ internal static class ZLinkTargetReservation
         bool expectActiveOnApply
     )
     {
-        var shutdownToken = runtime.DrainAdmission.ShutdownToken;
-        var callerEnded = callerAlreadyEnded ? 1 : 0;
-        var doneCount = callerAlreadyEnded ? 1 : 0;
-        var detachedStop = new CancellationTokenSource();
         var outcome = new TaskCompletionSource<SettleOutcome>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         if (!runtime.TryRunDetached("creation-settlement", RunAsync))
             _ = RunStoppedAsync();
-        return callerAlreadyEnded ? outcome.Task : AwaitCallerAsync();
-
-        async Task<SettleOutcome> AwaitCallerAsync()
-        {
-            try
-            {
-                return await outcome.Task.WaitAsync(callerCancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                Volatile.Write(ref callerEnded, 1);
-                TryCancelOnDetachedShutdown();
-                if (Interlocked.Increment(ref doneCount) == 2)
-                    detachedStop.Dispose();
-            }
-        }
-
-        void TryCancelOnDetachedShutdown()
-        {
-            if (Volatile.Read(ref callerEnded) == 0 || !shutdownToken.IsCancellationRequested)
-                return;
-            try
-            {
-                detachedStop.Cancel();
-            }
-            catch
-            {
-                // Shutdown cancellation is best effort and must not mask the caller outcome.
-            }
-        }
+        return callerAlreadyEnded ? outcome.Task : outcome.Task.WaitAsync(callerCancellationToken);
 
         async Task RunStoppedAsync()
         {
@@ -808,12 +774,12 @@ internal static class ZLinkTargetReservation
                 SettleOutcome settled;
                 try
                 {
+                    // Accepted writes outlive the caller and graceful admission closure.
+                    using var deadline = runtime.CreateSourceStopDeadline();
                     using var stop = CancellationTokenSource.CreateLinkedTokenSource(
                         stopping,
-                        detachedStop.Token
+                        deadline.Token
                     );
-                    using var shutdownReg = shutdownToken.Register(TryCancelOnDetachedShutdown);
-                    TryCancelOnDetachedShutdown();
                     settled = await SettleAsync(
                             store,
                             reservation,
@@ -841,11 +807,6 @@ internal static class ZLinkTargetReservation
                 outcome.TrySetException(failure);
                 _ = outcome.Task.Exception;
                 throw;
-            }
-            finally
-            {
-                if (Interlocked.Increment(ref doneCount) == 2)
-                    detachedStop.Dispose();
             }
         }
     }
