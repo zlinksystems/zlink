@@ -653,14 +653,17 @@ all-settled 규칙을 사용한다. Automatic 통지와 public `NotifyDisconnect
 기다린 뒤 Session owner의 local cleanup을 진행하며, deadline 또는 callback failure가
 발생해도 나머지 binding cleanup을 계속한다.
 
-**수락한 relay가 통지보다 먼저.** Session owner는 binding마다, 연결 종료를 관찰하기 전에 수락한
-packet callback 중 그 binding의 Actor로 relay를 고를 수 있는 callback이 relay 제출 또는 terminal에
-이를 때까지 그 binding의 automatic 통지 제출을 미룬다. 따라서 연결을 닫기 직전에 보낸 `Send`도
-수락됐다면 같은 Actor queue에서 disconnect 통지보다 먼저 처리된다. 이 대기는 위 lifecycle deadline을
-넘지 않는다. Deadline이 지나면 남은 callback을 기다리지 않고 통지를 제출하며, 그 뒤에 제출되는
-relay는 `Unavailable`로 끝나고 message-flow에 `outcome=dropped`로 기록한다. 이 대기는 그 binding의
-통지 제출만 미루며 다른 binding·다른 Session의 handler와 infrastructure task는 막지 않는다
-([§10](#10-실행과-수명)).
+**수락한 callback이 통지보다 먼저.** Session owner는 연결 종료를 관찰하기 전에 그 Session이 수락한
+packet callback이 모두 terminal에 이를 때까지 그 Session의 automatic 통지 제출을 미룬다. Callback이
+relay를 이미 제출했어도 terminal까지 기다린다. 따라서 연결을 닫기 직전에 보낸 `Send`도 수락됐다면,
+그 callback이 제출한 relay는 모두 같은 Actor queue에서 disconnect 통지보다 먼저 처리된다. Packet의
+Actor slot으로 기다릴 callback을 나누지 않는다. Slot이 있는 packet의 callback도 같은 Session에 bind된
+다른 Actor로 relay할 수 있기 때문이다.
+
+이 대기는 위 lifecycle deadline을 넘지 않는다. Deadline이 지나면 남은 callback을 기다리지 않고 통지를
+제출하며, 그 뒤에 제출되는 relay는 `Unavailable`로 끝나고 message-flow에 `outcome=dropped`로 기록한다.
+이 대기는 그 Session의 통지 제출만 미루며 다른 Session의 통지와 handler, infrastructure task는 막지
+않는다([§10](#10-실행과-수명)).
 
 Public logical notification도 해당 callback terminal을 deadline까지 기다린 뒤, 성공·실패·deadline 만료와
 관계없이 Session owner의 그 binding을 tombstone으로 제거한다. Callback failure는 diagnostics에 기록하지만 binding을
@@ -939,8 +942,8 @@ turn과 Actor turn을 shared lock이나 callback stack으로 합치지 않는다
 
 Request와 binding operation completion, binding update, relocation barrier와
 disconnect cleanup은 infrastructure task에서 진행한다. Session 또는 Actor application
-callback이 비동기 작업을 기다리는 동안에도 진행해야 한다. 예외는 §7의 수락한 relay 대기 하나이며,
-그 대기도 해당 binding의 disconnect 통지 제출만 lifecycle deadline까지 미룬다.
+callback이 비동기 작업을 기다리는 동안에도 진행해야 한다. 예외는 §7의 수락한 callback 대기 하나이며,
+그 대기도 해당 Session의 disconnect 통지 제출만 lifecycle deadline까지 미룬다.
 
 Actor owner host의 Relocate는 §8의 barrier를 사용한다. Session owner host의 Relocate와
 Shutdown은 신규 session·binding을 거부하고 accepted callback·reply·cleanup을
@@ -1157,6 +1160,9 @@ lane 정책 타입, 검증 지점 하나)은 [§10](#10-실행과-수명)·[§11
 - Actor가 reply를 반환한 뒤 다음 handler 순서에서 close를 요청하면 client는 그 reply를 받은 뒤 연결 종료를
   관찰한다. push 뒤 close도 같다.
 - Client가 재접속하면 이전 binding이 복원되지 않고 새 bind가 필요하다.
+- 수락한 callback이 relay를 두 번 제출하고 끝나기 전에 연결이 끊겨도 Actor는 두 relay를 모두 처리한 뒤
+  disconnect 통지를 한 번 받는다. Callback이 끝나지 않으면 lifecycle deadline에 통지를 받는다.
+- 한 Session의 callback이 끝나지 않아도 다른 Session의 disconnect 통지는 기다리지 않고 제출된다.
 - Session owner와 Actor owner가 다른 언어여도 disconnect 통지는 §7의 본문 형식으로 같은 binding
   identity를 전하며, Actor owner는 같은 binding이면 callback을 실행하고 다른 current binding이 있으면
   통지를 버린다.
