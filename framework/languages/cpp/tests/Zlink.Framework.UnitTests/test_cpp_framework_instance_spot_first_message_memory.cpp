@@ -188,6 +188,7 @@ class first_message_host_t
                                   .lifecycle_generation = lifecycle,
                                   .descriptor_revision = 1,
                                   .advertised_endpoint = "tcp://127.0.0.1:0"},
+                   .shutdown_admission_seal = seal,
                    .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}});
         host::instance_spot_activation_materializer_t materializer;
         materializer.prepare = [this] (const auto &, const auto &,
@@ -331,6 +332,7 @@ class first_message_host_t
     }
 
     fw::location_owner_token_t owner;
+    std::shared_ptr<std::atomic_bool> seal = std::make_shared<std::atomic_bool> (false);
     std::atomic_bool closed{false};
     std::atomic_bool fail_factory{false};
     std::atomic_bool fail_prepare_ready{false};
@@ -747,7 +749,7 @@ TEST (InstanceSpotFirstMessageStoreAnswer, AnUnknownReservationIsWatchedUntilItI
     EXPECT_EQ (1, host->handled);
 }
 
-TEST (InstanceSpotFirstMessageStoreAnswer, AClosedOwnerRefusesTheFirstRequestBeforeReserve)
+TEST (InstanceSpotFirstMessageStoreAnswer, APausedOwnerEndsTheFirstRequestWithoutReselection)
 {
     first_message_world_t world{true};
     const auto host = world.start ("host");
@@ -755,6 +757,24 @@ TEST (InstanceSpotFirstMessageStoreAnswer, AClosedOwnerRefusesTheFirstRequestBef
     auto reply = host->submit ();
     ASSERT_TRUE (
       host->pump_until ([&] { return reply.wait_for (0s) == std::future_status::ready; }));
+    EXPECT_EQ (rt::protocol::pb::REQUEST_TERMINAL_RESULT_TERMINATED,
+               reply.get ().header.terminal_result);
+    EXPECT_EQ (rt::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+               reply.get ().header.failure_code);
+    EXPECT_EQ (0, world.opaque->reserve_writes);
+    EXPECT_EQ (0, host->factories);
+}
+
+TEST (InstanceSpotFirstMessageStoreAnswer, AStoppingHostRefusesTheFirstRequestBeforeReserve)
+{
+    first_message_world_t world{true};
+    const auto host = world.start ("host");
+    host->seal->store (true);
+    auto reply = host->submit ();
+    ASSERT_TRUE (
+      host->pump_until ([&] { return reply.wait_for (0s) == std::future_status::ready; }));
+    EXPECT_EQ (rt::protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+               reply.get ().header.terminal_result);
     EXPECT_EQ (rt::protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED,
                reply.get ().header.failure_code);
     EXPECT_EQ (0, world.opaque->reserve_writes);

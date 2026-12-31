@@ -270,6 +270,9 @@ mesh_node_host_service_t::complete_remote_actor_creation (
             co_return remote_result_t::success (std::nullopt);
         }
         const auto completed_remote = co_await remote->task ();
+        // creation_terminal maps route loss after submission to transport_failed.
+        if (completed_remote.terminal == foundation::operation_terminal_t::route_unavailable)
+            co_return remote_result_t::success (std::nullopt);
         if (completed_remote.terminal != foundation::operation_terminal_t::completed) {
             incomplete_result = result_t<actor_create_result_t>::failure (
               user_spot_terminal::map_user_spot_operation_failure (completed_remote.terminal, {},

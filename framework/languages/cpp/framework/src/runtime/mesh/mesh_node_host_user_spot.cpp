@@ -384,7 +384,8 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
               waited, "User Spot creation wait interrupted");
         } else {
             const auto &outcome = waited.value ();
-            if (outcome.not_submitted) {
+            if (outcome.not_submitted
+                || outcome.terminal == foundation::operation_terminal_t::route_unavailable) {
                 // Request was never submitted to transport: safe to exclude and retry.
                 excluded_targets.emplace (target.rid.to_hex (), target.lifecycle_generation);
                 continue;
