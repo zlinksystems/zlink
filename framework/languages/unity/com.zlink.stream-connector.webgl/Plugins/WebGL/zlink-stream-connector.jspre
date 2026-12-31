@@ -1310,7 +1310,7 @@ var ZlinkStreamConnectorBundle = (() => {
       const properties = Object.keys(value);
       count = properties.length;
       for (const name of properties) {
-        if (reject == null ? void 0 : reject(name)) return Number.NEGATIVE_INFINITY;
+        if ((reject == null ? void 0 : reject(name)) === true) return Number.NEGATIVE_INFINITY;
         count += countParsedKeys(value[name], reject);
       }
     }

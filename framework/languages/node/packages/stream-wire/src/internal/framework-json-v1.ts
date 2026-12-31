@@ -370,7 +370,7 @@ function countParsedKeys(value: unknown, reject?: (name: string) => boolean): nu
     const properties = Object.keys(value);
     count = properties.length;
     for (const name of properties) {
-      if (reject?.(name)) return Number.NEGATIVE_INFINITY;
+      if (reject?.(name) === true) return Number.NEGATIVE_INFINITY;
       count += countParsedKeys((value as Record<string, unknown>)[name], reject);
     }
   }
