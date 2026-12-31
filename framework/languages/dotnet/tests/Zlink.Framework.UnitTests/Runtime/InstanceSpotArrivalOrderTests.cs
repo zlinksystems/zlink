@@ -26,6 +26,8 @@ public sealed class InstanceSpotArrivalOrderTests
         await using var caller = await StartCallerAsync(shared);
         using var limit = new CancellationTokenSource(Limit);
         await caller.WaitForPeerAsync(target, limit.Token);
+        var factories = 0;
+        target.State.OnInstanceConstructed = _ => Interlocked.Increment(ref factories);
         target.Store.ObserveMissingPlacementFor = SpotId;
         caller.Store.ObserveMissingPlacementFor = SpotId;
         var runtime = target.Runtime.Services.GetRequiredService<ZLinkLocationRuntime>();
@@ -35,6 +37,7 @@ public sealed class InstanceSpotArrivalOrderTests
             await caller.RequestInstanceAsync(SpotId, "initial", Limit)
         );
         Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
+        Assert.Equal(0, factories);
         Assert.Empty(target.State.InitializedGenerations);
         Assert.Equal(0, target.Store.MissingPlacementCalls);
         Assert.Equal(0, caller.Store.MissingPlacementCalls);

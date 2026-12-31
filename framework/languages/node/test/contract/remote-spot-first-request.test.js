@@ -207,6 +207,7 @@ for (const phase of ['initialization', 'handler', 'paused']) {
   const apps = [];
   let handled = 0;
   let initialized = 0;
+  let factories = 0;
   let reservations = 0;
   let targetObserver;
   if (phase === 'paused') {
@@ -229,6 +230,7 @@ for (const phase of ['initialization', 'handler', 'paused']) {
   }
 
   class Room {
+    constructor() { factories++; }
     async onInitialize() {
       initialized++;
       if (phase === 'initialization') refuse();
@@ -279,6 +281,7 @@ for (const phase of ['initialization', 'handler', 'paused']) {
     }
     if (phase === 'paused') {
       const runtime = target.get(n.ZLINK_FRAMEWORK_RUNTIME).locationOwner.currentRuntime;
+      const beforeRequest = factories;
       targetObserver.storeReplaced();
       assert.equal(runtime.ownerAdmissionOpen, false);
       await assert.rejects(
@@ -286,6 +289,7 @@ for (const phase of ['initialization', 'handler', 'paused']) {
           .instanceSpot('room').inMesh(mesh).timeout(5000).submit(),
         { kind: framework.ZLinkFrameworkErrorKind.ShuttingDown }
       );
+      assert.equal(factories, beforeRequest);
       assert.equal(reservations, 0);
       assert.equal(initialized, 0);
       assert.equal(handled, 0);

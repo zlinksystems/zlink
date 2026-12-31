@@ -44,6 +44,7 @@ final class InstanceSpotColdActivationTest {
     private static CompletableFuture<Void> release;
     private static CompletableFuture<Void> echoHandled;
     private static CompletableFuture<Void> echoRelease;
+    private static final AtomicInteger constructed = new AtomicInteger();
     private static AtomicInteger initialized;
     private static AtomicInteger handled;
     private static java.util.logging.FileHandler flowLog;
@@ -725,6 +726,7 @@ final class InstanceSpotColdActivationTest {
                         "source and target must complete their existing peer handshake");
                 Thread.sleep(10);
             }
+            int beforeRequest = constructed.get();
             if (scenario == RemoteCase.PAUSED)
                 ZLinkLocationRuntimeTestAccess.replaceStore(
                         ZLinkFrameworkRuntimeTestAccess.locationRuntime(target));
@@ -743,6 +745,7 @@ final class InstanceSpotColdActivationTest {
                                     ExecutionException.class, () -> reply.get(5, TimeUnit.SECONDS));
                     var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
                     assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, error.kind());
+                    assertEquals(beforeRequest, constructed.get());
                     assertEquals(0, refused.get());
                     assertEquals(0, initialized.get());
                     return;
@@ -920,6 +923,7 @@ final class InstanceSpotColdActivationTest {
         private final ZLinkInstanceSpotContext context;
 
         public Instance(ZLinkInstanceSpotContext context) {
+            constructed.incrementAndGet();
             this.context = context;
         }
 
