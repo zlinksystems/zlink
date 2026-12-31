@@ -469,13 +469,51 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             _client_server.reset ();
         }
         stop_fanout (deadline);
-        disconnect_active_targets ();
+        disconnect_active_targets_sync ();
         std::erase_if (_loops, [] (const auto &loop) { return loop.active.empty (); });
         _runtime_failures->capture (
           [&] { detail::channel_runtime_t::from (_bus).close_manual_channel_publishers (); });
     }
 
-    void disconnect_active_targets () noexcept
+    task_t<bool> disconnect_target_for_stop (loop_t &loop, target_t target) const
+    {
+        if (!loop.disconnect_target)
+            co_return true;
+        try {
+            co_await loop.disconnect_target (std::move (target));
+            co_return true;
+        }
+        catch (...) {
+            _runtime_failures->report (std::current_exception ());
+            co_return false;
+        }
+    }
+
+    // Called only from finish_loop() on the coordinator coroutine so stop cleanup
+    // stays asynchronous instead of blocking on a state lane turn.
+    task_t<void> disconnect_active_targets_async ()
+    {
+        // Normal host Shutdown lets socket close drop peer routes instead of
+        // disconnecting peers one by one (05-transport-liveness.ko.md §7).
+        if (is_graceful_host_shutdown ()) {
+            for (auto &loop : _loops)
+                loop.active.clear ();
+            co_return;
+        }
+        for (auto &loop : _loops) {
+            for (auto it = loop.active.begin (); it != loop.active.end ();) {
+                if (co_await disconnect_target_for_stop (loop, it->second))
+                    it = loop.active.erase (it);
+                else
+                    ++it;
+            }
+        }
+    }
+
+    // Called only from finish_stop() on the external caller thread (stop() or
+    // destructor) after the coordinator loop finishes, so synchronous stop() can
+    // complete without waiting on background workers.
+    void disconnect_active_targets_sync () noexcept
     {
         // Normal host Shutdown lets socket close drop peer routes instead of
         // disconnecting peers one by one (05-transport-liveness.ko.md §7).
@@ -677,7 +715,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         // Completion transfers ownership to stop(). Until then only this
         // coroutine may mutate active targets, including after a stop timeout.
         if (_stop_requested.stop_requested ())
-            disconnect_active_targets ();
+            co_await disconnect_active_targets_async ();
         if (failure)
             std::rethrow_exception (failure);
     }
@@ -1056,8 +1094,10 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                     continue;
                 co_await connect (state, target);
                 if (_stop_requested.stop_requested ()) {
-                    if (!is_graceful_host_shutdown ())
-                        _runtime_failures->capture ([&] { loop.disconnect_target_sync (target); });
+                    if (!is_graceful_host_shutdown ()) {
+                        if (!co_await disconnect_target_for_stop (loop, target))
+                            loop.active[key] = target;
+                    }
                     co_return;
                 }
                 loop.active[key] = target;
@@ -1195,8 +1235,10 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             if (!reserved->contains (target.endpoint)) {
                 co_await connect (state, target);
                 if (_stop_requested.stop_requested ()) {
-                    if (!is_graceful_host_shutdown ())
-                        _runtime_failures->capture ([&] { loop.disconnect_target_sync (target); });
+                    if (!is_graceful_host_shutdown ()) {
+                        if (!co_await disconnect_target_for_stop (loop, target))
+                            loop.active[key] = target;
+                    }
                     co_return;
                 }
                 loop.active[key] = target;
