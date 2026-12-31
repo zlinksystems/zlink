@@ -110,7 +110,8 @@ public final class ZLinkTargetReservation {
                 expired,
                 ownsTargetLive,
                 stopRetry,
-                RETRY_DELAY_MILLIS, false);
+                RETRY_DELAY_MILLIS,
+                false);
     }
 
     private static CompletionStage<ZLinkObjectReserveResult> submitReserve(
@@ -121,7 +122,8 @@ public final class ZLinkTargetReservation {
             BooleanSupplier expired,
             BooleanSupplier ownsTargetLive,
             BooleanSupplier stopRetry,
-            long delayMillis, boolean resubmitted) {
+            long delayMillis,
+            boolean resubmitted) {
         if (stopRetry.getAsBoolean()) {
             tracked.finishProcessing();
             return CompletableFuture.failedFuture(
@@ -175,7 +177,8 @@ public final class ZLinkTargetReservation {
                                                 expired,
                                                 ownsTargetLive,
                                                 stopRetry,
-                                                result, resubmitted)
+                                                result,
+                                                resubmitted)
                                         : handleReserveFailure(
                                                 locations,
                                                 tracked,
@@ -199,13 +202,14 @@ public final class ZLinkTargetReservation {
             BooleanSupplier expired,
             BooleanSupplier ownsTargetLive,
             BooleanSupplier stopRetry,
-            ZLinkObjectReserveResult result, boolean resubmitted) {
+            ZLinkObjectReserveResult result,
+            boolean resubmitted) {
         write.answered();
         if (resubmitted && result instanceof ZLinkPlacementCapacityExhausted) {
             tracked.finishProcessing();
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
                             "An earlier reservation may still land"));
         }
         if (result instanceof ZLinkObjectReserved reserved) {
@@ -428,7 +432,8 @@ public final class ZLinkTargetReservation {
                                             expired,
                                             ownsTargetLive,
                                             stopRetry,
-                                            nextDelay, true));
+                                            nextDelay,
+                                            true));
         }
         if (!(read instanceof ZLinkAuthoritySnapshot snapshot)) {
             tracked.finishProcessing();

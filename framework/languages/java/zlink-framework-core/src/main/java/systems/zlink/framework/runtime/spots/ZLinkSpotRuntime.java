@@ -3700,8 +3700,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         // A relocation keeps the admission already held.
         if (!activationAdmission(envelope.targetMeshName()).isShuttingDown()) return;
         if (current != null && !ownerOf(current).equals(currentLocationOwnerToken())) {
-            throw ZLinkFrameworkErrorOrigin.framework(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE, "Instance Spot activation conflicted");
+            throw ZLinkFrameworkErrorOrigin.ownerFenceRefusal("Instance Spot activation conflicted");
         }
         if (current == null && envelope.request()) {
             throw ZLinkFrameworkErrorOrigin.framework(
@@ -3732,11 +3731,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                 envelope.request() ? cancellation : () -> false))
                         .thenApply(
                                 authority -> {
-                                    requireInstanceCreationOpen(
-                                            envelope,
-                                            authority instanceof ZLinkAuthoritySnapshot current
-                                                    ? current
-                                                    : null);
+                                    if (authority instanceof ZLinkAuthorityMissing)
+                                        requireInstanceCreationOpen(envelope, null);
                                     return authority;
                                 })
                         .exceptionallyCompose(
