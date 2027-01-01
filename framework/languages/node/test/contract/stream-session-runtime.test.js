@@ -63,6 +63,40 @@ test('node monitor adapter preserves the opaque native session routing id', () =
   assert.equal(observed.routingId, routingId);
 });
 
+test('session retirement settles when shutdown discards the final turn', { timeout: 5000 }, async () => {
+  const entered = deferred();
+  const release = deferred();
+  const socket = new FakeStreamSocket();
+  const runtime = createStreamRuntime({
+    socket,
+    sessionFactory(context) {
+      return {
+        context,
+        async onDispatch() {
+          await context.close();
+          entered.resolve(context);
+          await release.promise;
+        }
+      };
+    }
+  });
+  runtime.start();
+  runtime.markConnected('discard-final', 'tcp://local', 'tcp://remote');
+  await new Promise((resolve) => setImmediate(resolve));
+  socket.emitPacket('discard-final', fakeHeader({ name: 'Hold' }), fakeMessage('p'));
+  const context = await entered.promise;
+  const shutdown = new AbortController();
+  const disposal = runtime.dispose(shutdown.signal);
+  shutdown.abort();
+  try {
+    assert.ok(context.acceptedPackets);
+    assert.equal(await context.acceptedPackets, false);
+  } finally {
+    release.resolve();
+    await disposal;
+  }
+});
+
 test('session close records closed metric before its completion resolves', async (t) => {
   const counts = [];
   const runtime = createStreamRuntime({

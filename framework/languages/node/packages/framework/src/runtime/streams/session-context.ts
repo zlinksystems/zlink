@@ -151,7 +151,7 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
   constructor(
     private readonly runtime: ZLinkSessionContextRuntime,
     readonly stream: ZLinkSessionContextStream,
-    private readonly closeSession: (signal?: AbortSignal) => Promise<void>,
+    private readonly closeSession: ((signal?: AbortSignal) => Promise<void>) | undefined,
     providerResolver?: ZLinkProviderResolver,
     private readonly diagnosticLease?: ZLinkTelemetryLease,
     connectTokenVerification?: ConnectTokenVerification
@@ -189,9 +189,14 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
     return this.stream.remoteAddr;
   }
 
+  // A handler can close its own transport. The final turn owns physical cleanup
+  // in that case, so the handler can return without waiting for itself.
+  acceptedPackets?: Promise<boolean>;
+
   async close(signal?: AbortSignal): Promise<void> {
+    if (this.closeSession !== undefined) return this.closeSession(signal);
     try {
-      await this.closeSession(signal);
+      await this.stream.close(signal);
     } finally {
       await this.runtime.cleanup(this);
     }

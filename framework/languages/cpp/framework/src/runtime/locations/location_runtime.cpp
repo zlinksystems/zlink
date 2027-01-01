@@ -104,21 +104,22 @@ task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_att
           }();
           if (!accepted)
               return accepted_t::ignored;
-          const bool published =
-            current->token && current->token->lease_generation == token.lease_generation
-              ? current->published
-              : !runtime->_publishes_descriptors;
+          const bool same_lease = current->token && current->token->owner_id == token.owner_id
+                                  && current->token->lease_generation == token.lease_generation;
+          const bool published = same_lease ? current->published : !runtime->_publishes_descriptors;
+          const bool pending = same_lease && current->activation_pending && !runtime->draining ();
           if (published)
               right.descriptor_published (token);
           runtime->update_owner_lease_on_lane ([&] (auto &lease) {
               lease.token = token;
               lease.published = published;
+              lease.activation_pending = pending;
               lease.healthy = true;
               lease.renewed_at = store_now;
               ++lease.observation;
           });
           runtime->_last_error.reset ();
-          return published ? accepted_t::published : accepted_t::unpublished;
+          return published && !pending ? accepted_t::published : accepted_t::unpublished;
       });
     if (accepted == accepted_t::ignored)
         co_return;
@@ -1096,6 +1097,7 @@ void location_runtime_t::replace_store_on_lane (const std::string &owner_id)
         lease.owner_id = std::move (next);
         lease.token.reset ();
         lease.published = false;
+        lease.activation_pending = false;
         lease.healthy = false;
         lease.renewed_at.reset ();
         ++lease.observation;
@@ -1127,7 +1129,10 @@ void location_runtime_t::descriptors_published_on_lane (const location_owner_tok
         || current->token->lease_generation != token.lease_generation)
         return;
     _execution->right.descriptor_published (token);
-    update_owner_lease_on_lane ([] (auto &lease) { lease.published = true; });
+    update_owner_lease_on_lane ([this] (auto &lease) {
+        lease.published = true;
+        lease.activation_pending = _activate_descriptors && !draining ();
+    });
 }
 
 bool location_runtime_t::names_other_host_on_lane (const std::vector<std::string> &owner_ids) const
@@ -1233,15 +1238,35 @@ location_runtime_t::republish_descriptors (location_write_intent_t intent,
         co_return false;
     // The lane owns registration; this copy retains only the current invocation. A publisher that
     // reads a newer token leaves that one to the next publication.
-    const auto [publish, owner] = co_await _lane->run_task (
-      [this] { return std::pair{_descriptor_publisher, current_owner_token_unchecked ()}; });
+    const auto [publish, activate, owner] = co_await _lane->run_task ([this] {
+        return std::tuple{_descriptor_publisher, _activate_descriptors,
+                          current_owner_token_unchecked ()};
+    });
     if (publish) {
         const bool published = co_await publish (intent, cancellation, deadline);
         if (!published)
             co_return false;
     }
-    if (owner)
+    if (owner) {
         co_await _lane->run_task ([this, owner] { descriptors_published_on_lane (*owner); });
+        if (activate && !draining ()) {
+            const auto current = current_owner_token ();
+            if (!current || current->owner_id != owner->owner_id
+                || current->lease_generation != owner->lease_generation)
+                co_return false;
+            if (!co_await activate (intent, cancellation, deadline))
+                co_return draining ();
+            co_return co_await _lane->run_task ([this, owner] {
+                const auto lease = owner_lease ();
+                if (!lease->token || lease->token->owner_id != owner->owner_id
+                    || lease->token->lease_generation != owner->lease_generation)
+                    return false;
+                if (lease->activation_pending)
+                    update_owner_lease_on_lane ([] (auto &next) { next.activation_pending = false; });
+                return true;
+            });
+        }
+    }
     co_return true;
 }
 

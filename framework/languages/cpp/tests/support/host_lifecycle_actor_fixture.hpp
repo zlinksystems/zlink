@@ -86,6 +86,8 @@ class observing_actor_creation_store_t final : public zlink::framework::location
     zlink::framework::task_t<zlink::framework::store_write_result_t>
     write (zlink::framework::store_write_request_t request) override
     {
+        if (before_write)
+            co_await before_write (request);
         bool writes_terminal = false;
         for (const auto &mutation : request.mutations) {
             if (const auto *put = std::get_if<zlink::framework::store_put_t> (&mutation);
@@ -128,6 +130,8 @@ class observing_actor_creation_store_t final : public zlink::framework::location
         return inner->scan (std::move (request));
     }
 
+    std::function<zlink::framework::task_t<void> (const zlink::framework::store_write_request_t &)>
+      before_write;
     std::function<void (const zlink::framework::store_key_t &)> on_read;
     std::shared_ptr<zlink::framework::runtime::in_memory_location_store_t> inner;
     std::atomic_bool republish_descriptor{false};

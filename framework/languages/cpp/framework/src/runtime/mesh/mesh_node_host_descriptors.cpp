@@ -175,6 +175,35 @@ bool mesh_node_host_service_t::write_mesh_descriptor_state (
     }
 }
 
+task_t<bool> mesh_node_host_service_t::activate_mesh_descriptors (
+  location_write_intent_t intent,
+  std::stop_token cancellation,
+  std::chrono::steady_clock::time_point deadline)
+{
+    {
+        std::lock_guard lock (_descriptor_publish_mutex);
+        const auto owner = current_location_owner ();
+        if (!owner || cancellation.stop_requested () || _descriptor_stop.stop_requested ()
+            || _location_runtime->draining ())
+            co_return false;
+        for (const auto &descriptor : _published_mesh_descriptors) {
+            if (descriptor.owner_id != owner->owner_id
+                || descriptor.lease_generation != owner->lease_generation
+                || (descriptor.state == framework_runtime_state_t::preparing
+                    && descriptor.descriptor_revision == std::numeric_limits<std::uint64_t>::max ()))
+                co_return false;
+        }
+        for (auto &descriptor : _published_mesh_descriptors) {
+            if (descriptor.state == framework_runtime_state_t::preparing) {
+                ++descriptor.descriptor_revision;
+                descriptor.state = framework_runtime_state_t::serving;
+                _changed_mesh_descriptors.insert (descriptor.mesh_name);
+            }
+        }
+    }
+    co_return co_await publish_requested_descriptors (intent, cancellation, deadline, true);
+}
+
 task_t<bool> mesh_node_host_service_t::republish_after_store_recovery (
   location_write_intent_t intent,
   std::stop_token cancellation,
@@ -286,10 +315,14 @@ mesh_node_host_service_t::publish_mesh_descriptors (location_write_intent_t inte
                       return _changed_mesh_descriptors.contains (copied.mesh_name)
                              && !unchanged_published_descriptor (copied);
                   });
-                if (!newer || cancellation.stop_requested () || _descriptor_stop.stop_requested ()
-                    || now () >= deadline) {
+                if (!newer) {
                     _descriptor_publication.reset ();
                     co_return written;
+                }
+                if (cancellation.stop_requested () || _descriptor_stop.stop_requested ()
+                    || now () >= deadline) {
+                    _descriptor_publication.reset ();
+                    co_return false;
                 }
             }
         }
@@ -344,6 +377,11 @@ task_t<bool> mesh_node_host_service_t::write_mesh_descriptors (
             continue;
         }
         const bool rejoins = !first_publication && descriptor.owner_id != owner->owner_id;
+        if ((descriptor.owner_id != owner->owner_id
+             || descriptor.lease_generation != owner->lease_generation)
+            && descriptor.state != framework_runtime_state_t::draining
+            && !_location_runtime->draining ())
+            descriptor.state = framework_runtime_state_t::preparing;
         descriptor.owner_id = owner->owner_id;
         descriptor.lease_generation = owner->lease_generation;
         if (!first_publication
@@ -431,6 +469,7 @@ mesh_node_host_service_t::unchanged_published_descriptor (const mesh_node_descri
                     });
     // A concurrent state/weight publication owns its newer descriptor.
     if (cached == _published_mesh_descriptors.end ()
+        || cached->state != copied.state
         || cached->descriptor_revision != copied.descriptor_revision
         || cached->owner_id != copied.owner_id
         || cached->lease_generation != copied.lease_generation)

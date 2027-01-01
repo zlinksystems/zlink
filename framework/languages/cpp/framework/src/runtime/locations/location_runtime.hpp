@@ -104,6 +104,7 @@ class location_runtime_t
         std::optional<location_owner_token_t> token;
         // The Store holds the descriptors that record this token.
         bool published = false;
+        bool activation_pending = false;
         bool healthy = false;
         std::optional<std::chrono::system_clock::time_point> renewed_at;
         // Changes with each renewal and each execution decision; see owner_lease_observation ().
@@ -495,6 +496,13 @@ class location_runtime_t
     task_t<void> set_descriptor_publisher (descriptor_publisher_t publish,
                                            std::stop_token owner_cancellation = {});
 
+    task_t<void> set_descriptor_activation (descriptor_publisher_t activate)
+    {
+        return _lane->run_task ([this, activate = std::move (activate)] () mutable {
+            _activate_descriptors = std::move (activate);
+        });
+    }
+
     task_t<void> set_descriptor_renewal (std::function<void ()> renew)
     {
         return _lane->run_task ([this, renew = std::move (renew)] () mutable {
@@ -739,6 +747,7 @@ class location_runtime_t
             had_token = lease.token.has_value ();
             lease.token.reset ();
             lease.published = false;
+            lease.activation_pending = false;
             ++lease.observation;
         });
         if (had_token)
@@ -1000,6 +1009,7 @@ class location_runtime_t
 
     // Owner subscriptions contain no retained object inventory or Ready evidence.
     descriptor_publisher_t _descriptor_publisher;
+    descriptor_publisher_t _activate_descriptors;
     std::function<void ()> _descriptor_renewal;
     std::function<void ()> _unconfirmed_reservation_renewal;
     std::shared_ptr<owner_lease_ended_registry_t> _owner_lease_ended =

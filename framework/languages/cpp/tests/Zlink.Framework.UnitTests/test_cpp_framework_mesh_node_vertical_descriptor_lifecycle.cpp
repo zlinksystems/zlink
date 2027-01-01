@@ -161,12 +161,25 @@ void verify_descriptor_retire_order_and_pre_seal_rollback ()
     store.configure_release_wait (std::chrono::milliseconds::zero ());
     register_mesh_location_resolvers (services);
     auto provider = services.build_provider ();
-    provider.get_required<zlink::framework::runtime::location_runtime_t> ().start (
-      *first->routing_id);
+    auto &runtime = provider.get_required<zlink::framework::runtime::location_runtime_t> ();
+    runtime.start (*first->routing_id);
     zlink::framework::runtime::mesh_node_host_service_t service (
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (), {first, second},
       serializers);
     service.start (provider).result ().value ();
+
+    assert (read_mesh_state (store, "vertical-order", *first->routing_id)
+            == framework_runtime_state_t::preparing);
+    assert (read_mesh_state (store, "vertical-order", *second->routing_id)
+            == framework_runtime_state_t::preparing);
+    const auto confirmed =
+      runtime
+        .republish_descriptors (zlink::framework::location_write_intent_t::renew, {},
+                                std::chrono::steady_clock::now ()
+                                  + runtime.options ().owner_lease_renew_timeout)
+        .result ()
+        .value ();
+    assert (confirmed);
 
     assert (read_mesh_state (store, "vertical-order", *first->routing_id)
             == framework_runtime_state_t::serving);

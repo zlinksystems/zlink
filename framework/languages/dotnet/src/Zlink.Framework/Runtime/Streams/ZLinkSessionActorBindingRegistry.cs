@@ -176,7 +176,8 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
 
     public async ValueTask CleanupAsync(
         ZLinkSessionContext context,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TimeSpan? remaining = null
     )
     {
         var snapshot = runtime.SnapshotSessionActors(context);
@@ -209,7 +210,27 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
             )
                 notifications.Add(NotifyBestEffortAsync(actor));
         }
-        await Task.WhenAll(notifications).ConfigureAwait(false);
+        // Each operation observes its own result even after the lifecycle wait ends.
+        // The request itself still uses the application's normal request timeout.
+        var submitted = Task.WhenAll(notifications);
+        var budget = remaining ?? runtime.Registration.DefaultRequestTimeout;
+        if (!submitted.IsCompleted && budget > TimeSpan.Zero)
+        {
+            try
+            {
+                await submitted.WaitAsync(budget, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Shutdown stops waiting while each notification observes its own result.
+            }
+            catch (TimeoutException)
+            {
+                // A pending notification is not a failed submission.
+            }
+        }
+        if (submitted.IsCompleted)
+            await submitted.ConfigureAwait(false);
 
         // Tombstones are always removed, including callback failure, timeout,
         // and a concurrent explicit notification of the same binding.
@@ -224,11 +245,7 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
         {
             try
             {
-                await actor
-                    .NotifyDisconnectedAsync(cancellationToken)
-                    .AsTask()
-                    .WaitAsync(runtime.Registration.DefaultRequestTimeout, cancellationToken)
-                    .ConfigureAwait(false);
+                await actor.NotifyDisconnectedAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (ZLinkFrameworkException failure)
                 when (failure.Kind == ZLinkFrameworkErrorKind.ShuttingDown
