@@ -29,7 +29,7 @@ from scenarios import (BY_NAME, CLIENT, EXECUTABLES, MODE_VALUES, OPTIONS, PAYLO
                        TOPOLOGY_VALUES, Cell, check, expand, owner_files, selected, values)
 from store import RunStore, check_available
 
-# Framework Host relocation flow spec §14 and §17 define the default Shutdown deadline as 30 seconds.
+# Framework Host relocation flow spec §2 and §17 define the default Shutdown deadline as 30 seconds.
 # Keep a 5-second margin after the spec deadline for post-deadline cleanup and OS process exit.
 SPEC_DEFAULT_SHUTDOWN_DEADLINE_SECONDS = 30.0
 SHUTDOWN_CLEANUP_MARGIN_SECONDS = 5.0
