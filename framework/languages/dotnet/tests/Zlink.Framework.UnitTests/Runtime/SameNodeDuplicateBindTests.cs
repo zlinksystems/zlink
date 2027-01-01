@@ -1,9 +1,15 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Diagnostics.Tracing;
 using System.Text.Json;
 using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Systems.Zlink.Stream.Connector.Contracts;
+using Systems.Zlink.Stream.Connector.Runtime;
 using Xunit;
+using Xunit.Abstractions;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Configuration;
@@ -13,12 +19,15 @@ using Zlink.Framework.Contracts.Handlers;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Contracts.Streams;
+using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.UnitTests.StreamDisconnectProgress;
 using ZLinkSessionBindingIdentity = Zlink.Framework.Contracts.Actors.ZLinkSessionBindingIdentity;
 
 namespace Zlink.Framework.UnitTests.SameNodeDuplicateBind;
 
-public sealed class SameNodeDuplicateBindTests
+public sealed class SameNodeDuplicateBindTests(ITestOutputHelper output)
 {
     public static IEnumerable<object[]> Cases()
     {
@@ -61,7 +70,15 @@ public sealed class SameNodeDuplicateBindTests
     )
     {
         var state = new BindingState { Rejection = rejection };
+        using var trace = new FirstConnectTrace();
         var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton<IZLinkBackendAdapterFactory>(
+            services => new ObservingBackendFactory(
+                new ZLinkDotNetBackendAdapterFactory(services.GetService<ILoggerFactory>()),
+                () => { },
+                evt => trace.RecordServer(evt.NativeEvent)
+            )
+        );
         builder.Services.AddSingleton(state);
         builder.Services.AddZLinkFramework(options =>
         {
@@ -96,12 +113,19 @@ public sealed class SameNodeDuplicateBindTests
                 .Services.GetRequiredService<IZLinkFrameworkRuntime>()
                 .GetListenerStatus(ZLinkListenerKind.Stream, "clients")
                 .Endpoint;
-            await using var first = ZlinkStreamConnectorFactory.Create(
-                new()
+            var options = new ZlinkStreamConnectorOptions
+            {
+                Endpoint = new(endpoint),
+                DispatchMode = ZlinkStreamDispatchMode.Immediate,
+                Reconnect = new() { Enabled = false },
+            };
+            await using IZlinkStreamConnector first = new ZlinkStreamConnector(
+                options,
+                token =>
                 {
-                    Endpoint = new(endpoint),
-                    DispatchMode = ZlinkStreamDispatchMode.Immediate,
-                    Reconnect = new() { Enabled = false },
+                    // OpenConnectionAsync calls this delegate immediately after CancelAfter.
+                    trace.Record("transport entry (after CancelAfter)");
+                    return ZlinkStreamTransportFactory.ConnectAsync(options, token);
                 }
             );
             var firstBound = new TaskCompletionSource<IZlinkStreamActor>(
@@ -124,7 +148,18 @@ public sealed class SameNodeDuplicateBindTests
                     return ValueTask.CompletedTask;
                 }
             );
-            await first.Connect.Async();
+            trace.Start();
+            try
+            {
+                await first.Connect.Async();
+            }
+            catch (ZlinkStreamException error)
+                when (error.Error.Code == ZlinkStreamErrorCode.ConnectTimeout)
+            {
+                trace.WriteFailure(output, options.ConnectTimeout);
+                throw;
+            }
+            trace.Stop();
             var current = await state.Sessions.Reader.ReadAsync();
             await current.Context.Actors.BindAsync(created.Actor);
             Assert.Equal(0, state.Callbacks);
@@ -192,6 +227,75 @@ public sealed class SameNodeDuplicateBindTests
         finally
         {
             await host.StopAsync();
+        }
+    }
+
+    // BCL events are process-wide. Record only phase names during the first connection.
+    private sealed class FirstConnectTrace : EventListener
+    {
+        private readonly ConcurrentQueue<(long Tick, string Phase)> _events = new();
+        private long _start;
+
+        internal void Start() => Volatile.Write(ref _start, Stopwatch.GetTimestamp());
+
+        internal void Stop() => Volatile.Write(ref _start, 0);
+
+        internal void Record(string phase)
+        {
+            if (Volatile.Read(ref _start) != 0)
+                _events.Enqueue((Stopwatch.GetTimestamp(), phase));
+        }
+
+        internal void RecordServer(ZLinkSocketNativeEventType kind)
+        {
+            if (
+                kind
+                is ZLinkSocketNativeEventType.Accepted
+                    or ZLinkSocketNativeEventType.ConnectionReady
+            )
+                Record($"server {kind}");
+        }
+
+        protected override void OnEventSourceCreated(EventSource source)
+        {
+            if (source.Name is "System.Net.Http" or "System.Net.Sockets")
+                EnableEvents(source, EventLevel.Informational);
+        }
+
+        protected override void OnEventWritten(EventWrittenEventArgs e)
+        {
+            // RequestStart is the first HTTP signal inside ClientWebSocket.ConnectAsync.
+            if (
+                e.EventName
+                is "RequestStart"
+                    or "ConnectStart"
+                    or "ConnectStop"
+                    or "RequestHeadersStop"
+                    or "ResponseHeadersStop"
+                    or "RequestFailed"
+            )
+                Record(e.EventName);
+        }
+
+        internal void WriteFailure(ITestOutputHelper output, TimeSpan timeout)
+        {
+            var failed = Stopwatch.GetTimestamp();
+            var pending = ThreadPool.PendingWorkItemCount;
+            var threads = ThreadPool.ThreadCount;
+            var start = Volatile.Read(ref _start);
+            Stop();
+            output.WriteLine(
+                $"First WebSocket connect: timeout={timeout}, elapsed={Stopwatch.GetElapsedTime(start, failed)}, "
+                    + $"ThreadPool.PendingWorkItemCount={pending}, ThreadPool.ThreadCount={threads}"
+            );
+            output.WriteLine(
+                "+0 ms first.Connect.Async(). Timer creation precedes transport entry. "
+                    + "ClientWebSocket.ConnectAsync precedes HTTP RequestStart. Neither call emits a timestamp."
+            );
+            foreach (var (tick, phase) in _events)
+                output.WriteLine(
+                    $"+{Stopwatch.GetElapsedTime(start, tick).TotalMilliseconds:F1} ms {phase}"
+                );
         }
     }
 }

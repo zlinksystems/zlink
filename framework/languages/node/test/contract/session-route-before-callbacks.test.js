@@ -259,7 +259,7 @@ function actorJoinFixture(options = {}) {
         stateAborted += 1;
       }
     }),
-    primaryMeshNode: () => ({
+    requireMeshNode: () => ({
       status: () => ({ routingId: rid('target-node'), lifecycleGeneration: 6n })
     }),
     async notifyEntrySpotActorLeft() {},
@@ -724,7 +724,7 @@ test('real sendSessionRelocationRoute non-Ok SubmitResult in a User Spot aggrega
     routeTransport: {},
     spotManager: () => undefined,
     actorManager: () => ({ getState: (id) => actors.get(id)?.state }),
-    primaryMeshNode: () => ({
+    requireMeshNode: () => ({
       status: () => ({ routingId: rid('target-node'), lifecycleGeneration: 6n })
     }),
     async notifyEntrySpotActorLeft() {},

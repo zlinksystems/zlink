@@ -10,8 +10,7 @@ internal sealed record ZLinkPerActorShellRelocationPlan(
     RoutingId TargetNodeRid,
     ulong TargetNodeLifecycleGeneration,
     ZLinkLocationOwnerToken TargetOwner,
-    ulong TargetAuthorityOwnerGeneration,
-    DateTimeOffset ClosingDeadline
+    ulong TargetAuthorityOwnerGeneration
 );
 
 internal abstract partial class ZLinkSpotActivation
@@ -91,7 +90,6 @@ internal abstract partial class ZLinkSpotActivation
         _handlerInstances = new ZLinkScopedHandlerInstanceOwner(scope.ServiceProvider);
         NativeSpot = nativeSpot;
         _spotId = ZLinkSpotId.FromBoundary(spotId, nameof(spotId));
-        _workers = new(SpotId);
         NodeRid = nodeRid;
         SpotNodeName = spotNodeName;
         RuntimeChannelName = ZLinkChannelName.FromBoundary(channelName, nameof(channelName));
@@ -109,6 +107,7 @@ internal abstract partial class ZLinkSpotActivation
             () => runtime.Flow.CaptureEnabled,
             executionMode: executionMode
         );
+        _workers = new(SpotId, () => _serial.RecordApplicationWorkCompleted());
         _dispatcher = new ZLinkSpotActivationDispatcher(
             runtime,
             nativeSpot,
@@ -392,13 +391,15 @@ internal sealed class ZLinkUserSpotActivation
     protected override ValueTask InvokeClosingAsync(
         ZLinkSpotCloseReason reason,
         DateTimeOffset deadline,
-        CancellationToken deadlineSignal
+        CancellationToken deadlineSignal,
+        bool hostShutdownActive = false
     ) =>
         ZLinkSpotClosingInvocation.InvokeAsync(
             UserSpot.OnClosingAsync,
             reason,
             deadline,
-            deadlineSignal
+            deadlineSignal,
+            hostShutdownActive
         );
 
     public IZLinkSpotHandlerRegistry Handlers { get; }
@@ -526,13 +527,15 @@ internal sealed class ZLinkInstanceSpotActivation : ZLinkSpotActivation, IZLinkI
     protected override ValueTask InvokeClosingAsync(
         ZLinkSpotCloseReason reason,
         DateTimeOffset deadline,
-        CancellationToken deadlineSignal
+        CancellationToken deadlineSignal,
+        bool hostShutdownActive = false
     ) =>
         ZLinkSpotClosingInvocation.InvokeAsync(
             InstanceSpot.OnClosingAsync,
             reason,
             deadline,
-            deadlineSignal
+            deadlineSignal,
+            hostShutdownActive
         );
 
     internal ValueTask InitializeAsync(CancellationToken cancellationToken) =>

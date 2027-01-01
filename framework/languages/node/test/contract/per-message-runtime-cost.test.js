@@ -85,7 +85,7 @@ test('Actor send and request reuse client options without delivery provider disc
       }
     },
     createActorLocationResolver: () => resolver,
-    meshNode: () => ({
+    resolveMeshNode: () => ({
       status() {
         return { routingId: 'node-a' };
       },
@@ -94,7 +94,16 @@ test('Actor send and request reuse client options without delivery provider disc
         return SubmitResult.Ok;
       }
     }),
-    meshCompletions: () => undefined,
+    requireMeshNode: () => ({
+      status() {
+        return { routingId: 'node-a' };
+      },
+      async sendToActor() {
+        sends += 1;
+        return SubmitResult.Ok;
+      }
+    }),
+    resolveMeshCompletions: () => undefined,
     actorHandoff: { isKnownStale: () => false }
   }).createActorClientOptions();
   options.handoffCapture = (_mesh, _actor, _parts, returnResponse) => {

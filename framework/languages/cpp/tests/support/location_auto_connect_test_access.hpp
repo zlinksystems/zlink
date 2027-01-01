@@ -224,7 +224,8 @@ struct location_auto_connect_test_access_t
     static task_t<bool> publish_without_start (service_t &service, location_runtime_t &runtime)
     {
         bind_runtime (service, runtime);
-        return service.republish_after_store_recovery (location_write_intent_t::renew);
+        co_return (co_await service.republish_after_store_recovery (location_write_intent_t::renew))
+          .has_value ();
     }
 };
 } // namespace zlink::framework::runtime

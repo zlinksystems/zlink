@@ -135,7 +135,7 @@ bool verify_unclaimed_actor_join_shutdown_or_expiry (bool shutdown)
         return passed;
     };
     const auto actor =
-      actor_ref_access_t::make (node_rid_t::from_string ("source"), "player", "parked", 1);
+      actor_ref_access_t::make (node_rid_t::from_string ("source"), "player", "parked", 1, {});
     const auto deadline = std::chrono::steady_clock::now () + 30s;
     const std::string transfer_id = "accepted-join";
     pending_actor_admission_t admission{.actor_key = "player:parked",
@@ -251,7 +251,7 @@ void verify_accepted_handler_push_after_host_seal (bool shutdown)
     auto gateway_state = std::make_shared<detail::actor_gateway_state_t> ();
     detail::actor_gateway_runtime_t gateway (gateway_state);
     const auto actor = detail::actor_ref_access_t::make (
-      node_rid_t::from_string ("accepted-send-node"), "player", "accepted-handler", 1);
+      node_rid_t::from_string ("accepted-send-node"), "player", "accepted-handler", 1, {});
     std::atomic_int sends{0};
     gateway.bind_session_sink (actor,
                                [&sends] (std::string, stream_codec_t, const zlink::message_t &) {

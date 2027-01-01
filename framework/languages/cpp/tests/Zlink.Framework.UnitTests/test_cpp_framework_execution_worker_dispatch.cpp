@@ -824,7 +824,7 @@ int verify_workers_and_spot_gate ()
         const zlink::framework::actor_ref_t barrier_actor =
           zlink::framework::detail::actor_ref_access_t::make (
             zlink::framework::node_rid_t::from_string ("barrier-node"), "player", "barrier-actor",
-            1);
+            1, {});
         bool serializer_join_dispatched = false;
         std::string serializer_join_content_type;
         actor_gateway.on_join_spot (

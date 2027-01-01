@@ -763,8 +763,8 @@ bool verify_public_local_member_defer (bool fail_first,
     auto b = serial->actor_executor ("probe:b")->queue ();
     node->actor_spot_ids.emplace ("probe:a", spot->spot_id);
     node->actor_spot_ids.emplace ("probe:b", spot->spot_id);
-    auto ref_a = detail::actor_ref_access_t::make (spot->node_rid, "probe", "a", 1);
-    auto ref_b = detail::actor_ref_access_t::make (spot->node_rid, "probe", "b", 1);
+    auto ref_a = detail::actor_ref_access_t::make (spot->node_rid, "probe", "a", 1, {});
+    auto ref_b = detail::actor_ref_access_t::make (spot->node_rid, "probe", "b", 1, {});
     detail::actor_gateway_runtime_t gateway;
     gateway.on_membership ([&] (const auto &) { return std::optional (spot->spot_id); });
     std::vector<std::shared_ptr<detail::deferred_barrier_t>> reservations;
@@ -945,7 +945,7 @@ bool verify_real_join_completion_callback_owner (int policy,
     auto actor_queue = serial->actor_executor (key)->queue ();
     auto other_queue = serial->actor_executor ("probe:other-owner")->queue ();
     const auto actor_ref =
-      detail::actor_ref_access_t::make (spot->node_rid, "probe", "completion-owner", 1);
+      detail::actor_ref_access_t::make (spot->node_rid, "probe", "completion-owner", 1, {});
     detail::actor_gateway_runtime_t gateway;
     auto actor =
       std::make_shared<completion_callback_owner_probe_t> (gateway.actor_context (actor_ref));
@@ -1094,7 +1094,7 @@ int verify_actor_join_completion_observations ()
     const zlink::framework::actor_ref_t completion_actor =
       zlink::framework::detail::actor_ref_access_t::make (
         zlink::framework::node_rid_t::from_string ("completion-node"), "player", "completion-actor",
-        7);
+        7, {});
     const std::string completion_key = "player:completion-actor";
     auto completion_instance = std::make_shared<int> (42);
     completion_state->actor_instances.emplace (completion_key, completion_instance);
@@ -1266,7 +1266,7 @@ bool verify_bulk_deferred_actor_joins ()
     fw::serializer_registry_t actor_serializers;
     actor_gateway.bind_serializers (actor_serializers);
     const auto actor = fw::detail::actor_ref_access_t::make (
-      fw::node_rid_t::from_string ("barrier-node"), "player", "barrier-actor", 1);
+      fw::node_rid_t::from_string ("barrier-node"), "player", "barrier-actor", 1, {});
     auto actor_context = actor_gateway.actor_context (actor);
     constexpr std::size_t bulk_join_count = 65;
     const std::string bulk_request (129u * 1024u, 'x');

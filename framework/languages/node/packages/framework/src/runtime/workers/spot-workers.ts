@@ -4,14 +4,27 @@ export class SpotWorkers {
   private waiting?: Promise<void>;
   private resolve?: () => void;
 
-  constructor(readonly id: unknown) {}
+  constructor(
+    readonly id: unknown,
+    private readonly onFinish?: () => void
+  ) {}
+
+  get hasRunning(): boolean {
+    return this.running > 0;
+  }
 
   start(): void {
     this.running++;
   }
 
   finish(): void {
-    if (--this.running === 0) this.resolve?.();
+    this.onFinish?.();
+    if (--this.running === 0) {
+      const resolve = this.resolve;
+      this.resolve = undefined;
+      this.waiting = undefined;
+      resolve?.();
+    }
   }
 
   drain(): Promise<void> {

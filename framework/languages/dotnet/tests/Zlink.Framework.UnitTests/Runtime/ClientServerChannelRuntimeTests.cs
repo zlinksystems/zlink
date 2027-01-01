@@ -595,6 +595,58 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Fact]
+    public void CompletedSendDisconnectsItsCallerBeforeTheNextSend()
+    {
+        using var caller = new CancellationTokenSource();
+        var first = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(caller.Token);
+        var token = first.Token;
+        first.CompleteSend();
+        using var next = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(
+            CancellationToken.None
+        );
+        Assert.Equal(token, next.Token);
+        caller.Cancel();
+        Assert.False(next.Token.IsCancellationRequested);
+    }
+
+    [Fact]
+    public void CanceledSendCannotPassCancellationToTheNextSend()
+    {
+        using var caller = new CancellationTokenSource();
+        var first = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(caller.Token);
+        var token = first.Token;
+        caller.Cancel();
+        first.CompleteSend();
+        using var next = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(
+            CancellationToken.None
+        );
+        Assert.True(token.IsCancellationRequested);
+        Assert.NotEqual(token, next.Token);
+        Assert.False(next.Token.IsCancellationRequested);
+    }
+
+    [Fact]
+    public void DrainSnapshotCannotCancelTheNextSend()
+    {
+        var first = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(
+            CancellationToken.None
+        );
+        var admission = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.SetAdmission(admission.Task);
+        first.BeginDrainCancellation();
+        admission.SetResult();
+        var token = first.Token;
+        first.CompleteSend();
+        using var next = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(
+            CancellationToken.None
+        );
+        Assert.NotEqual(token, next.Token);
+        first.CancelForDrain();
+        Assert.True(admission.Task.IsCompletedSuccessfully);
+        Assert.False(next.Token.IsCancellationRequested);
+    }
+
+    [Fact]
     public void CallerCancellationAfterTheSubmissionFinishedDoesNotThrow()
     {
         var submission = new ZLinkClientServerClientRuntime.SubmissionCancellation(
@@ -4190,8 +4242,12 @@ public sealed partial class ClientServerChannelRuntimeTests(
             using var context = Systems.Zlink.Zlink.CreateContext();
             using var dealer = context.CreateDealerSocket();
             dealer.SetRoutingId(RoutingId.From("malformed-client"));
+            using var monitor = dealer.MonitorOpen(SocketEvent.ConnectionReady);
             dealer.Connect(endpoint);
-            await Task.Delay(100);
+            using var poller = Systems.Zlink.Zlink.CreatePoller();
+            poller.Add(monitor, PollEventFlags.PollIn, 1);
+            Assert.True(poller.Wait(new PollEvent[1], TimeSpan.FromSeconds(5)) > 0);
+            Assert.Equal(MonitorEventType.ConnectionReady, monitor.Recv(RecvFlags.DontWait)?.Event);
             var malformed = Message.From(new byte[] { 0x5a, 0x4d, 0x01, 0xff, 0x00 });
             await dealer.Send().Message(malformed).Async(CancellationToken.None).Admitted;
             await Task.Delay(250);

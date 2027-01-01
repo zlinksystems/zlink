@@ -10,7 +10,7 @@ import {
   type ZLinkBackendMeshNode,
   type ZLinkMeshCompletionTable
 } from '../backend';
-import type { ZLinkFrameworkRegistration } from '../configuration';
+import { type ZLinkFrameworkRegistration } from '../configuration';
 import type { DefaultZLinkActorManager } from '../actors';
 import type { DefaultZLinkSpotManager } from '../spots';
 import type { ZLinkSpotRouteResolver } from '../spots/spot-routing-internal';
@@ -59,15 +59,15 @@ export interface ZLinkActorRuntimeOptionsFactoryOptions {
     ZLinkNativeFallbackBoundSessionPort;
   readonly spotManager: () => DefaultZLinkSpotManager | undefined;
   readonly actorManager: () => DefaultZLinkActorManager | undefined;
-  readonly primaryMeshNode: () => ZLinkBackendMeshNode;
-  readonly primaryMeshNodeOrUndefined: () => ZLinkBackendMeshNode | undefined;
-  readonly primaryMeshCompletions: () => ZLinkMeshCompletionTable | undefined;
-  readonly meshNode: (meshName: string) => ZLinkBackendMeshNode | undefined;
+  readonly resolveMeshNode: (meshName: string | undefined) => ZLinkBackendMeshNode | undefined;
+  readonly requireMeshNode: (meshName: string | undefined) => ZLinkBackendMeshNode;
   readonly boundSessionRoute: (
     sessionNodeRid: RoutingId,
     previousRoute?: ZLinkRemoteBoundSessionTarget
   ) => ZLinkRemoteBoundSessionTarget | undefined;
-  readonly meshCompletions: (meshName: string) => ZLinkMeshCompletionTable | undefined;
+  readonly resolveMeshCompletions: (
+    meshName: string | undefined
+  ) => ZLinkMeshCompletionTable | undefined;
   readonly notifyEntrySpotActorCreated: (
     meshName: string,
     nodeRid: RoutingId,
@@ -144,15 +144,13 @@ export class ZLinkActorRuntimeOptionsFactory {
         readonly projection: ZLinkRemoteBoundSessionTarget;
       }
     >();
-    const sessionBindingNode = (meshName?: string) =>
-      meshName === undefined
-        ? this.options.primaryMeshNodeOrUndefined()
-        : this.options.meshNode(meshName);
+    const sessionBindingNode = (meshName: string | undefined) =>
+      this.options.resolveMeshNode(meshName);
     const projectBoundSession = (
       actor: ZLinkBackendActorRef,
       meshName: string | undefined
     ): ZLinkRemoteBoundSessionTarget | null | undefined | typeof unresolvedSessionRoute => {
-      const node = sessionBindingNode(meshName);
+      const node = this.options.resolveMeshNode(meshName);
       // An absent port identifies a backend without the native Session registry.
       if (node?.actorSessionBinding === undefined) return undefined;
       const binding = node.actorSessionBinding(actor);
@@ -193,8 +191,9 @@ export class ZLinkActorRuntimeOptionsFactory {
         admission: this.options.admission,
         messageFlow: () => this.options.messageFlow?.(),
         dispatchErrors: this.options.dispatchErrors,
-        node: this.options.primaryMeshNode,
-        completionTableProvider: this.options.primaryMeshCompletions,
+        node: (meshName: string | undefined) => this.options.requireMeshNode(meshName),
+        completionTableProvider: (meshName: string | undefined) =>
+          this.options.resolveMeshCompletions(meshName),
         spotRouteResolver,
         selectEntrySpot: spotRouteResolver === undefined ? undefined : this.options.selectEntrySpot,
         locationLifecycle: this.options.locationLifecycle(),
@@ -247,13 +246,15 @@ export class ZLinkActorRuntimeOptionsFactory {
       shutdownSignal: this.options.shutdownSignal(),
       metrics: this.options.metrics,
       admission: this.options.admission,
-      nativeActorNodeProvider: this.options.primaryMeshNodeOrUndefined,
+      nativeActorNodeProvider: (meshName: string | undefined) =>
+        this.options.resolveMeshNode(meshName),
       sessionBindingNode,
       projectBoundSession: (actor, meshName) => {
         const projection = projectBoundSession(actor, meshName);
         return projection === unresolvedSessionRoute ? null : projection;
       },
-      nativeActorCompletionTableProvider: this.options.primaryMeshCompletions,
+      nativeActorCompletionTableProvider: (meshName: string | undefined) =>
+        this.options.resolveMeshCompletions(meshName),
       locationLifecycle: this.options.locationLifecycle(),
       boundSessionFactory: (actorId, owner) =>
         new ZLinkNativeFallbackBoundSession({
@@ -307,14 +308,8 @@ export class ZLinkActorRuntimeOptionsFactory {
               (state?.actorType === undefined
                 ? undefined
                 : this.options.actorMeshName(state.actorType));
-            const node =
-              meshName === undefined
-                ? this.options.primaryMeshNodeOrUndefined()
-                : this.options.meshNode(meshName);
-            const completions =
-              meshName === undefined
-                ? this.options.primaryMeshCompletions()
-                : this.options.meshCompletions(meshName);
+            const node = this.options.resolveMeshNode(meshName);
+            const completions = this.options.resolveMeshCompletions(meshName);
             return node === undefined ? undefined : meshActorSessionNodeAdapter(node, completions);
           },
           localActorProvider: () =>
@@ -326,8 +321,8 @@ export class ZLinkActorRuntimeOptionsFactory {
           reportError: this.options.reportBoundSessionSendError,
           flowCreationEnabled: this.options.flowCreationEnabled
         }),
-      actorCreatedNodeRidProvider: () => {
-        const node = this.options.primaryMeshNodeOrUndefined();
+      actorCreatedNodeRidProvider: (meshName: string | undefined) => {
+        const node = this.options.resolveMeshNode(meshName);
         return node === undefined ? undefined : String(node.status().routingId);
       },
       actorRefResolver: {
@@ -364,8 +359,8 @@ export class ZLinkActorRuntimeOptionsFactory {
     return {
       admission: this.options.admission,
       requests: this.options.requests,
-      nodeProvider: this.options.meshNode,
-      completionTableProvider: this.options.meshCompletions,
+      nodeProvider: this.options.resolveMeshNode,
+      completionTableProvider: this.options.resolveMeshCompletions,
       locationResolver: () => locationResolver,
       transportDeliveryGate: this.options.transportDeliveryGate,
       messageSerializers: this.options.registration.messageSerializers,

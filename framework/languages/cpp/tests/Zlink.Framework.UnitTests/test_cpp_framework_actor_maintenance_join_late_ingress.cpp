@@ -478,7 +478,7 @@ TEST (ActorMaintenanceJoin, TargetRelayRetainsPacketsAcrossRestore)
     const auto key = std::string (actor_type) + ":" + actor_id;
     const auto actor =
       detail::actor_ref_access_t::make (fw::node_rid_t::from_string (second_rid), actor_type,
-                                        actor_id, source_actor->actor.object_generation ());
+                                        actor_id, source_actor->actor.object_generation (), {});
     const auto has_published_actor = [&] {
         return target_state->lane.run_sync ([&] {
             const auto found = target_state->actor_instances.find (key);

@@ -128,6 +128,12 @@ public final class ZLinkLocationRuntimeTestAccess {
                 .snapshot(key);
     }
 
+    public static void postTurn(ZLinkLocationRuntime runtime) {
+        if (!runtime.stateLane.tryPost(() -> CompletableFuture.completedFuture(null))) {
+            throw new IllegalStateException("Location lane is closed");
+        }
+    }
+
     public static void runOnStateLane(ZLinkLocationRuntime runtime, Runnable work) {
         runtime.stateLane.awaitResult(
                 () -> {

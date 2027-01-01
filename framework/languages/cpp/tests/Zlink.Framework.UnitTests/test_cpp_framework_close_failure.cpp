@@ -893,7 +893,7 @@ int main (int argc, char **argv)
                 throw std::logic_error (
                   "session creation is unexpected before the injected worker failure");
             }}},
-          std::chrono::seconds{30}, mesh);
+          std::chrono::seconds{30}, {mesh});
         if (owner == "stream-worker")
             host.bind_monitoring (monitoring);
         auto provider = services.build_provider ();

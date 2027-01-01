@@ -176,7 +176,7 @@ public sealed class RuntimeConcurrencyBoundaryTests
                     ),
                 error => throw error
             );
-            lease = runner.RegisterSource("context-source", source.Completion);
+            lease = runner.RegisterSource("context-source", source);
             execution = source.Completion;
             source.Signal();
         }

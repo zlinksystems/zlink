@@ -66,3 +66,29 @@ test('the parser skips unknown fields and merges repeated occurrences of a singu
   assert.equal(value.livenessProbe.probeId, 2n);
   assert.equal(encodeServiceWireMessage('ServiceRecord', value).toString('hex'), '2a020802');
 });
+
+test('a later ServiceRecord command replaces the earlier command on the wire', () => {
+  const probe = Buffer.from('2a020801', 'hex');
+  const reply = Buffer.from('a201080801100122024200', 'hex');
+  for (const [previous, last] of [
+    [probe, reply],
+    [reply, probe]
+  ]) {
+    const actual = parseServiceWireMessage('ServiceRecord', Buffer.concat([previous, last]));
+    assert.deepEqual(actual, parseServiceWireMessage('ServiceRecord', last));
+    assert.deepEqual(encodeServiceWireMessage('ServiceRecord', actual), last);
+  }
+});
+
+test('reply projection preserves absent fields and an explicitly present zero failure code', () => {
+  const absent = Buffer.from('a201080801100122024200', 'hex');
+  const present = Buffer.from('a2010a08011001180022024200', 'hex');
+  for (const bytes of [absent, present]) {
+    const value = parseServiceWireMessage('ServiceRecord', bytes);
+    assert.equal(Object.hasOwn(value.reply, 'failureCode'), bytes === present);
+    assert.equal(value.reply.failureCode, bytes === present ? 0 : undefined);
+    assert.equal(value.reply.correlation, 1n);
+    assert.equal(value.reply.tail.selectedCase, 'otherwiseCase');
+    assert.deepEqual(encodeServiceWireMessage('ServiceRecord', value), bytes);
+  }
+});

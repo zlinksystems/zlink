@@ -55,7 +55,9 @@ Each failure code of a Framework failure a remote node sends (a `FrameworkErrorC
 result (`typedFrameworkFailure`) or alone, as in a relocation failure (command 53), the receiver classifies it
 with the table below, regardless of the command or path it arrived on. To send an `ErrorKind` on the
 wire, use the failure code in that kind's row that names the cause; if there is none, use the
-representative code. In a reply that carries a terminal result, `ShuttingDown` is sent as `terminated` and
+representative code. For a Spot request with Instance intent, a failure the application returned is sent as a
+channel-envelope error reply with no failure code ([Location runtime §7.1](../05-location-relocation/01-location-runtime.en.md#instance-first-request-refusal)).
+In a reply that carries a terminal result, `ShuttingDown` is sent as `terminated` and
 the representative of `InvalidOperation` as `invalidState`, both with no failure code, and the combination
 follows the generated validator's `terminal-failure-integrity` rule. `NotConfigured` has no wire form and is sent as `requestFailed`.
 In a failure that carries only a code with no terminal result, such as a relocation failure (command 53),
@@ -111,8 +113,9 @@ produced, it completes exactly once with one `ErrorKind` (§2). [§2.1](#21-wire
 decides the kind of a failure a remote node sent. The cases this node decides itself are the following.
 
 - `NotFound` if the target or handler doesn't exist.
-- `Unavailable` if the route, connection, or current owner is unavailable. It also means
-  the selected receiver could not admit this operation after losing first-message `Reserve`.
+- `Unavailable` if the route, connection, or current owner is unavailable. A receiver that loses the first-message
+  `Reserve` also answers `Unavailable`, and the source of a request finds the current owner again under
+  [Spot address messaging §4.2](../03-spot-actor/06-spot-address-messaging.en.md#42-when-several-nodes-receive-the-first-message-at-once).
   When a request waits for connection readiness, and its result, follow [Submit and completion §5](../01-execution/01-submit-and-completion.en.md#5-backpressure-and-error-classification).
 - `DeadlineExceeded` if the reply isn't received within the deadline.
 - `ProtocolError` if the wire, payload, or reply type can't be processed.

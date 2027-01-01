@@ -138,9 +138,11 @@ class EntrySpotTargetSelection : public ::testing::TestWithParam<int>
 
     task_t<mesh_node_descriptor_t> select_async (monotonic_time deadline, std::string id = "actor")
     {
-        return host->select_actor_entry_spot (
+        return mesh_node_host_service_t::select_actor_entry_spot (
+          host->find_mesh_node (local.mesh_name),
+          detail::service_scope_access_t::get_required_shared<live_location_reader_t> (provider),
           detail::actor_ref_access_t::make (node_rid_t::from_string ("local"), "player",
-                                            std::move (id), 1),
+                                            std::move (id), 1, local.mesh_name),
           deadline);
     }
 

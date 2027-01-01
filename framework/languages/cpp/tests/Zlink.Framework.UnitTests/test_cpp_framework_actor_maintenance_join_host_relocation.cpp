@@ -1219,4 +1219,62 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveEmptyUserSpot)
       },
       wait_budget));
 }
+
+TEST (ActorMaintenanceJoin, TwoMeshesSameFixedRidSelectByMeshName)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    constexpr auto other_mesh = "other-actors";
+
+    host_t host;
+    configure (host, evidence, first_rid, store, relocations, default_follow_duration, 0, true);
+    host.app.add_zlink_framework ()
+      .add_route_mesh (other_mesh)
+      .set_object_role (fw::object_role_t::server)
+      .set_routing_id (zlink::routing_id_t::from (first_rid))
+      .listen ("tcp://127.0.0.1:0")
+      .add_entry_spot<entry_t> ([evidence] (fw::entry_spot_context_t context) {
+          return std::make_shared<entry_t> (std::move (context), evidence);
+      })
+      .add_actor_factory<actor_t, factory_t> (
+        actor_type, std::make_shared<factory_t> (evidence),
+        [] (auto &factory) { factory.recreate_on_relocation (); });
+    host.start ();
+    ASSERT_TRUE (ready (host));
+
+    auto services = host.app.advanced ().services ().build_provider ();
+    auto &actors = services.get_required<fw::actor_manager_t> ();
+    const auto created_first = actors.create (fw::actor_id_t ("actor-first"), actor_type)
+                                 .in_mesh (mesh_name)
+                                 .timeout (wait_budget)
+                                 .async ()
+                                 .result ();
+    ASSERT_TRUE (created_first);
+    ASSERT_TRUE (std::holds_alternative<fw::actor_create_created_t> (created_first.value ()));
+    const auto first_actor = std::get<fw::actor_create_created_t> (created_first.value ()).actor;
+    EXPECT_EQ (first_actor.mesh_name (), mesh_name);
+
+    const auto created_second = actors.create (fw::actor_id_t ("actor-second"), actor_type)
+                                  .in_mesh (other_mesh)
+                                  .timeout (wait_budget)
+                                  .async ()
+                                  .result ();
+    ASSERT_TRUE (created_second);
+    ASSERT_TRUE (std::holds_alternative<fw::actor_create_created_t> (created_second.value ()));
+    const auto second_actor = std::get<fw::actor_create_created_t> (created_second.value ()).actor;
+    EXPECT_EQ (second_actor.mesh_name (), other_mesh);
+    EXPECT_EQ (first_actor.node_rid ().value (), second_actor.node_rid ().value ());
+
+    const auto destroyed_second = actors.destroy (second_actor).result ();
+    ASSERT_TRUE (destroyed_second);
+    EXPECT_TRUE (destroyed_second.value ());
+
+    const auto still_first = actors.find (fw::actor_id_t ("actor-first")).result ();
+    ASSERT_TRUE (still_first && still_first.value ().has_value ());
+    EXPECT_EQ (still_first.value ()->mesh_name (), mesh_name);
+
+    const auto gone_second = actors.find (fw::actor_id_t ("actor-second")).result ();
+    ASSERT_TRUE (gone_second && !gone_second.value ().has_value ());
+}
 } // namespace zlink::framework::test::actor_maintenance_join

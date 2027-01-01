@@ -48,17 +48,13 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
       location_repository_t &store,
       location_options_t options = {},
       std::shared_ptr<actor_location_observer_t> actor_locations =
-        std::make_shared<actor_location_observer_t> (),
-      std::string actor_mesh_name = {});
-
-    void set_actor_mesh_name (std::string mesh_name);
+        std::make_shared<actor_location_observer_t> ());
 
     explicit store_location_resolvers_t (
       live_location_reader_t &store,
       location_options_t options = {},
       std::shared_ptr<actor_location_observer_t> actor_locations =
-        std::make_shared<actor_location_observer_t> (),
-      std::string actor_mesh_name = {});
+        std::make_shared<actor_location_observer_t> ());
 
     task_t<std::vector<mesh_node_descriptor_t>> list_live_mesh_nodes (std::string mesh_name);
 
@@ -206,7 +202,6 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
     live_location_reader_t *_store;
     location_options_t _options;
     std::shared_ptr<actor_location_observer_t> _actor_locations;
-    std::string _actor_mesh_name;
 
     mutable state_lane_t _lane;
     route_cache_table_t<spot_address_t> _spot_routes;

@@ -171,7 +171,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         if (_applicationTaskRunner is { } taskRunner)
             _sourceExecution = taskRunner.RegisterSource(
                 "mesh-application-source",
-                _applicationSource.Completion
+                _applicationSource
             );
         _applicationSource.StopOnCancellation(_stop.Token);
         if (Volatile.Read(ref _pendingReadyDomains) != 0)

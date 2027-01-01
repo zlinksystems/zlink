@@ -148,7 +148,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                           {recovery->second.handoff_id, recovery->second.source_actor,
                            ::zlink::framework::detail::actor_ref_access_t::make (
                              node_rid_t::from_string (target.node_id), type->second, target.key,
-                             target.object_generation),
+                             target.object_generation, target.mesh_name),
                            recovery->second.source_spot_id, recovery->second.source_spot_generation,
                            recovery->second.target_spot_id, recovery->second.target_node_generation,
                            target.authority_owner_generation, 0,
