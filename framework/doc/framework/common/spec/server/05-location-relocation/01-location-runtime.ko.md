@@ -784,10 +784,11 @@ Owner lease 갱신 한 번이 host 전체의 실행권을 갱신한다. 객체�
   열릴 때 보류한 작업마다 실행할지 정한다. Deadline이 이미 지났거나 취소된 것으로 확인된 작업은 실행하지 않고 permit을 반환한다. Deadline이
   닫히기 전에 지났는지 닫힌 동안 지났는지는 따지지 않는다. Caller가 끝난 뒤 같은 일을 다시 요청했을 수 있어, 오래 보류한 request를
   실행하면 두 번 실행되기 쉽기 때문이다.
-  - 다른 host가 보낸 Spot·Actor request는 `ChannelHeader.deadline`으로 판정한다. Source는 이 값에 그 request에 실제로 적용한 timeout이 끝나는 시각을
-    적고, target은 받은 때 읽는다. 형식과 읽는 규칙은
-    [Spot 주소 메시징 §5](../03-spot-actor/06-spot-address-messaging.ko.md#5-existing-owner를-향한-direct-call과-완료-경계)를 두 request에 똑같이 쓴다. 값이 없거나, 읽을 수 없거나, 받은 때 이미 지난 값이면
-    deadline이 없는 request이므로 실행한다.
+  - 다른 host가 보낸 Spot request는 `ChannelHeader.deadline`으로, Actor request는
+    [`ActorRequest.deadline_unix_ms`(command 25)](../02-channel-transport/06-wire-protocol.ko.md#actor-typed-message-profile)로 판정한다.
+    Source는 그 요청에 실제로 적용한 timeout이 끝나는 시각을 적는다. Target은 받은 때 남은 시간을 한 번 계산하고 이후에는 단조 시계로 잰다.
+    값이 없거나 받은 때 이미 기한에 이르렀으면 기한이 없는 요청으로 보아 실행한다.
+    [Spot 주소 메시징 §5](../03-spot-actor/06-spot-address-messaging.ko.md#5-existing-owner를-향한-direct-call과-완료-경계)에 따라 Spot의 기한을 읽을 수 없을 때도 같다.
   - 전달되지 않은 취소는 이 host가 알 수 없으므로 판정에 쓰지 않는다.
   - Deadline이 없는 one-way send와 timer tick은 위 규칙대로 실행한다.
   - Gate가 열린 뒤에 deadline이 지난 request는 [Submit과 완료 §9](../01-execution/01-submit-and-completion.ko.md#9-request-completion--완료-경쟁과-timeout-budget)에 따라 기존 순서에서 실행한다.
