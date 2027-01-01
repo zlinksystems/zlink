@@ -1135,6 +1135,46 @@ final class ZLinkRelocationMembershipAdmissionTest {
         }
     }
 
+    static CompletionStage<ZLinkFrameworkRelocationResult> beginRelocationAndAwaitAdmissionsClosed(
+            Hosts hosts) throws Exception {
+        return beginRelocationAndAwaitAdmissionsClosed(hosts, () -> {});
+    }
+
+    static CompletionStage<ZLinkFrameworkRelocationResult> beginRelocationAndAwaitAdmissionsClosed(
+            Hosts hosts, Runnable onOperationInProgress) throws Exception {
+        long deadlineNanos = System.nanoTime() + WAIT.toNanos();
+        while (true) {
+            var relocation = hosts.relocate(WAIT);
+            var future = relocation.toCompletableFuture();
+            while (System.nanoTime() < deadlineNanos) {
+                if (hosts.allAdmissionsClosed()) {
+                    return relocation;
+                }
+                if (future.isDone()) {
+                    ZLinkFrameworkRelocationResult result = future.join();
+                    if (result.outcome() == ZLinkFrameworkRelocationOutcome.BLOCKED
+                            && result.reason()
+                                    == ZLinkFrameworkRelocationReason.OPERATION_IN_PROGRESS) {
+                        onOperationInProgress.run();
+                        Thread.sleep(10);
+                        break;
+                    }
+                    throw new AssertionError(
+                            "relocation finished before closing admission: " + result);
+                }
+                Thread.sleep(10);
+            }
+            if (System.nanoTime() >= deadlineNanos) {
+                if (hosts.allAdmissionsClosed()) {
+                    return relocation;
+                }
+                throw new AssertionError(
+                        "admissions did not close before deadline; last relocation done="
+                                + future.isDone());
+            }
+        }
+    }
+
     /**
      * While inbound Joins arrive continuously from another host, {@code relocate} closes admission
      * first, waits only for the already-accepted Join held in {@code onActorJoin}, and starts and
@@ -1285,8 +1325,7 @@ final class ZLinkRelocationMembershipAdmissionTest {
                                 WAIT.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS),
                         "all continuous Join senders must start");
 
-                relocation = hosts.relocate(WAIT);
-                awaitCondition(hosts::allAdmissionsClosed);
+                relocation = beginRelocationAndAwaitAdmissionsClosed(hosts);
                 admissionsClosed.countDown();
                 awaitCondition(() -> unavailableCount.get() > 0);
                 unavailableBeforeRelease = unavailableCount.get();

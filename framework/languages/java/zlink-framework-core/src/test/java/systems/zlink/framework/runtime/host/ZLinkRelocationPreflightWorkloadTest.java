@@ -1272,7 +1272,7 @@ final class ZLinkRelocationPreflightWorkloadTest {
         volatile RoutingId ownerAtRead;
     }
 
-    private record HeldCall(ZLinkStoreKey key, Gate gate, BooleanSupplier condition) {
+    record HeldCall(ZLinkStoreKey key, Gate gate, BooleanSupplier condition) {
         HeldCall(ZLinkStoreKey key, Gate gate) {
             this(key, gate, () -> true);
         }
