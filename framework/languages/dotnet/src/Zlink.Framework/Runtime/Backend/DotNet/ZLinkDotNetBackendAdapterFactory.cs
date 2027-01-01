@@ -7,8 +7,7 @@ namespace Zlink.Framework.Runtime.Backend.DotNet;
 internal sealed class ZLinkDotNetBackendAdapterFactory(
     ILoggerFactory? loggerFactory = null,
     ZLinkTelemetrySubmission? telemetrySubmission = null,
-    ZLinkDrainAdmissionGate? drainAdmission = null,
-    TimeProvider? timeProvider = null
+    ZLinkDrainAdmissionGate? drainAdmission = null
 ) : IZLinkBackendAdapterFactory
 {
     private static readonly IZLinkMonitoringBackendAdapter MonitoringAdapter =
@@ -18,8 +17,7 @@ internal sealed class ZLinkDotNetBackendAdapterFactory(
         new ZLinkDotNetBackendRuntimeContext(
             loggerFactory?.CreateLogger<ZLinkManagedMeshNode>(),
             telemetrySubmission,
-            drainAdmission,
-            timeProvider
+            drainAdmission
         );
 
     public IZLinkMonitoringBackendAdapter CreateMonitoringAdapter()

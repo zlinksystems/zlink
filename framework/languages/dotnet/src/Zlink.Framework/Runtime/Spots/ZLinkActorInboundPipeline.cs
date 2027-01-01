@@ -101,7 +101,9 @@ internal sealed class ZLinkActorInboundPipeline(
                 var due = DateTimeOffset.FromUnixTimeMilliseconds(
                     (long)frame.RouteContext.DeadlineUnixMs
                 );
-                var remaining = due - clock.GetUtcNow();
+                // Mesh operation deadlines use system UTC. Only the remaining budget
+                // crosses into the execution clock, which can advance independently.
+                var remaining = due - DateTimeOffset.UtcNow;
                 if (remaining > TimeSpan.Zero)
                     frame.RequestDeadline = clock.GetElapsedTime(0) + remaining;
             }

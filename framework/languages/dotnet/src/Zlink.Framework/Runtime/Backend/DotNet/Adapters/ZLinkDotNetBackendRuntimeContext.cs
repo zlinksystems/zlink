@@ -13,7 +13,6 @@ namespace Zlink.Framework.Runtime.Backend.DotNet.Adapters;
 internal sealed class ZLinkDotNetBackendRuntimeContext : IZLinkBackendRuntimeContext
 {
     private readonly IContext _context;
-    private readonly TimeProvider? _timeProvider;
     private readonly ILogger<ZLinkManagedMeshNode>? _meshNodeLogger;
     private readonly ZLinkTelemetrySubmission? _telemetrySubmission;
     private readonly ZLinkDrainAdmissionGate? _drainAdmission;
@@ -23,29 +22,25 @@ internal sealed class ZLinkDotNetBackendRuntimeContext : IZLinkBackendRuntimeCon
     public ZLinkDotNetBackendRuntimeContext(
         ILogger<ZLinkManagedMeshNode>? meshNodeLogger = null,
         ZLinkTelemetrySubmission? telemetrySubmission = null,
-        ZLinkDrainAdmissionGate? drainAdmission = null,
-        TimeProvider? timeProvider = null
+        ZLinkDrainAdmissionGate? drainAdmission = null
     )
         : this(
             Systems.Zlink.Zlink.CreateContext(),
             meshNodeLogger,
             telemetrySubmission,
-            drainAdmission,
-            timeProvider
+            drainAdmission
         ) { }
 
     internal ZLinkDotNetBackendRuntimeContext(
         IContext context,
         ILogger<ZLinkManagedMeshNode>? meshNodeLogger = null,
         ZLinkTelemetrySubmission? telemetrySubmission = null,
-        ZLinkDrainAdmissionGate? drainAdmission = null,
-        TimeProvider? timeProvider = null
+        ZLinkDrainAdmissionGate? drainAdmission = null
     )
     {
         _meshNodeLogger = meshNodeLogger;
         _telemetrySubmission = telemetrySubmission;
         _drainAdmission = drainAdmission;
-        _timeProvider = timeProvider;
         _context = context;
         try
         {
@@ -122,7 +117,6 @@ internal sealed class ZLinkDotNetBackendRuntimeContext : IZLinkBackendRuntimeCon
             new ZLinkManagedMeshNode(
                 _context,
                 meshName,
-                deadlineTimeProvider: _timeProvider,
                 applicationJobQueue: _applicationJobQueue,
                 logger: _meshNodeLogger,
                 telemetrySubmission: _telemetrySubmission,
