@@ -1616,6 +1616,8 @@ std::uint64_t spot_context_state_t::reserve_close_core (spot_node_builder_state_
         serial_queue->invalidate_execution_ready ();
     close_reservation = token;
     close_reservation_kind = kind;
+    if (kind == close_reservation_kind_t::relocation_out)
+        relocated_out = true;
     const auto found = owner.spot_contexts_by_id.find (std::string (spot_id));
     close_registered_context =
       found == owner.spot_contexts_by_id.end () ? nullptr : std::addressof (found->second);

@@ -625,7 +625,7 @@ export class DefaultZLinkSpotManager {
   }
 
   activeSpotCount(meshName: string): number {
-    return this.activations.list(meshName).length;
+    return this.activations.activeCount(meshName);
   }
 
   resolveRelocationActivation(

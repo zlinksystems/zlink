@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <typeinfo>
 #include <utility>
 #include <vector>
@@ -14,6 +15,19 @@ namespace zlink::framework::detail
 {
 struct spot_node_runtime_test_access_t
 {
+    static std::shared_ptr<spot_context_state_t>
+    find_spot_context (const spot_node_runtime_t &runtime, std::string_view spot_id)
+    {
+        return runtime._state->lane
+          .run ([&] () -> std::shared_ptr<spot_context_state_t> {
+              const auto found = runtime._state->spot_contexts_by_id.find (std::string (spot_id));
+              return found == runtime._state->spot_contexts_by_id.end ()
+                       ? std::shared_ptr<spot_context_state_t>{}
+                       : spot_context_access_t::state (found->second);
+          })
+          .get ();
+    }
+
     static void filter (const spot_node_builder_state_t &state,
                         std::vector<runtime::stateful::object_inventory_t> &inventory)
     {
