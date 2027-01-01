@@ -60,6 +60,22 @@ struct spot_objects_t
 inline spot_objects_t create_spots (role_t &role, const std::atomic<bool> &stopping)
 {
     const auto &config = role.config;
+    wait_for_public (
+      role, stopping,
+      [&] {
+          const auto *host = role.runtime.load ();
+          if (!host)
+              return false;
+          const auto status = host->status ();
+          if (!status.is_ready || !status.accepting_work)
+              return false;
+          const auto *mesh = role.mesh.load ();
+          if (!mesh)
+              return false;
+          const auto snapshot = mesh->snapshot (*config.mesh_name);
+          return snapshot && snapshot->is_ready;
+      },
+      "the Spot host to be ready");
     auto &manager = role.service<fw::spot_manager_t> ();
     json created = json::array ();
     for (const auto &spot_id : config.spot_ids) {

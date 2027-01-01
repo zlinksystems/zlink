@@ -9,7 +9,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BiConsumer;
@@ -22,6 +24,21 @@ import java.util.function.Supplier;
  * instead of re-entering it.
  */
 public final class CompletionLoop {
+    private static final AtomicInteger LOOP_WORKER_IDS = new AtomicInteger();
+    private static final AtomicInteger REQUEST_LOOP_IDS = new AtomicInteger();
+    private static final ExecutorService LOOP_EXECUTOR =
+            Executors.newFixedThreadPool(
+                    Math.max(2, Runtime.getRuntime().availableProcessors()),
+                    runnable -> {
+                        Thread thread =
+                                new Thread(
+                                        runnable,
+                                        "perf-completion-loop-"
+                                                + LOOP_WORKER_IDS.incrementAndGet());
+                        thread.setDaemon(true);
+                        return thread;
+                    });
+
     private CompletionLoop() {}
 
     /** One operation and the recording its scenario does when the operation completes. */
@@ -46,7 +63,7 @@ public final class CompletionLoop {
 
     public static <T> void run(
             CompletableFuture<Void> done, Supplier<Optional<Iteration<T>>> next) {
-        run(done, ForkJoinPool.commonPool(), next);
+        run(done, LOOP_EXECUTOR, next);
     }
 
     public static <T> void run(
@@ -87,8 +104,8 @@ public final class CompletionLoop {
         }
         AtomicLong outstanding = new AtomicLong(1);
         try {
-            ForkJoinPool.commonPool()
-                    .execute(
+            Thread issuer =
+                    new Thread(
                             () -> {
                                 int stream = 0;
                                 try {
@@ -130,7 +147,10 @@ public final class CompletionLoop {
                                         done.complete(null);
                                     }
                                 }
-                            });
+                            },
+                            "perf-request-loop-" + REQUEST_LOOP_IDS.incrementAndGet());
+            issuer.setDaemon(true);
+            issuer.start();
         } catch (Throwable failure) {
             done.completeExceptionally(failure);
         }

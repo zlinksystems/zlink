@@ -15,6 +15,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReference;
@@ -311,5 +312,53 @@ final class CompletionLoopTest {
 
         CompletionException failure = assertThrows(CompletionException.class, done::join);
         assertSame(expected, failure.getCause());
+    }
+
+    @Test
+    void runSubmitsOutsideTheCommonPool() throws Exception {
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        CompletableFuture<Void> first = new CompletableFuture<>();
+        AtomicInteger issued = new AtomicInteger();
+        AtomicBoolean onForkJoinWorker = new AtomicBoolean();
+        CompletionLoop.run(
+                done,
+                () -> {
+                    int number = issued.incrementAndGet();
+                    if (number == 1) {
+                        return Optional.of(new CompletionLoop.Iteration<>(first, (v, e) -> {}));
+                    }
+                    if (Thread.currentThread() instanceof java.util.concurrent.ForkJoinWorkerThread) {
+                        onForkJoinWorker.set(true);
+                    }
+                    return Optional.empty();
+                });
+        first.complete(null);
+        done.get(5, TimeUnit.SECONDS);
+        assertEquals(2, issued.get());
+        assertFalse(onForkJoinWorker.get(), "CompletionLoop.run resumed on a ForkJoinPool worker");
+    }
+
+    @Test
+    void runRequestsSubmitsOutsideTheCommonPool() throws Exception {
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        AtomicInteger issued = new AtomicInteger();
+        AtomicBoolean onForkJoinWorker = new AtomicBoolean();
+        CompletionLoop.runRequests(
+                done,
+                2,
+                stream -> {
+                    if (Thread.currentThread() instanceof java.util.concurrent.ForkJoinWorkerThread) {
+                        onForkJoinWorker.set(true);
+                    }
+                    if (issued.incrementAndGet() > 4) {
+                        return Optional.empty();
+                    }
+                    return Optional.of(
+                            new CompletionLoop.Iteration<>(
+                                    CompletableFuture.completedFuture(null), (v, e) -> {}));
+                });
+        done.get(5, TimeUnit.SECONDS);
+        assertFalse(
+                onForkJoinWorker.get(), "CompletionLoop.runRequests ran on a ForkJoinPool worker");
     }
 }
