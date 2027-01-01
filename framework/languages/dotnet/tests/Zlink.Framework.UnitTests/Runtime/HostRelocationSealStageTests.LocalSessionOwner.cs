@@ -586,6 +586,9 @@ public sealed partial class HostRelocationSealStageTests
         Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, moved.Outcome);
         Assert.True(target.Runtime.TryGetActorState(actorId, out var targetState));
         Assert.True(targetState.TryGetBoundSession(out var binding));
+        await targetState
+            .Handoff.WaitForTargetReplayCompletionAsync(CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(targetState.Handoff.BlocksLocalDispatch);
 
         // Simulate a local bound-session frame entering the pipeline right after
@@ -994,6 +997,9 @@ public sealed partial class HostRelocationSealStageTests
             );
             Assert.Contains("unavailable", failure.Message, StringComparison.OrdinalIgnoreCase);
             Assert.Equal(new[] { "prefix" }, trace.DeliveredMarkers);
+            await targetState
+                .Handoff.WaitForTargetReplayCompletionAsync(CancellationToken.None)
+                .WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(targetState.Handoff.BlocksLocalDispatch);
             var settleDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
             while (targetState.Handoff.MayBlockLocalDispatch && DateTime.UtcNow < settleDeadline)

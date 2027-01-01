@@ -10,6 +10,7 @@ using Zlink.Framework.Contracts.Dispatch;
 using Zlink.Framework.Contracts.Handlers;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
@@ -120,7 +121,20 @@ public sealed class CommittedJoinCallbackTests
     }
 
     [Fact]
-    public async Task DeferredJoin_RemoteRoomCanReturnActorDuringJoinedCallback()
+    public Task DeferredJoin_RemoteRoomCanReturnActorDuringJoinedCallback() =>
+        ReturnFromRemoteRoomAsync(ZLinkUserSpotExecutionMode.SpotWide, yieldAfterLeave: false);
+
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    public Task RemoteRoomLeaveWaitsForJoinedCallbackAfterEntryJoined(
+        ZLinkUserSpotExecutionMode mode
+    ) => ReturnFromRemoteRoomAsync(mode, yieldAfterLeave: true);
+
+    private static async Task ReturnFromRemoteRoomAsync(
+        ZLinkUserSpotExecutionMode mode,
+        bool yieldAfterLeave
+    )
     {
         var probe = new JoinProbe { RoomJoined = Joined.Leave, JoinTimeout = Limit };
         var stores = new ZLinkInMemoryProviderLocationStore();
@@ -129,7 +143,14 @@ public sealed class CommittedJoinCallbackTests
         probe.Observe(source);
         var actor = await CreateActorAsync(source);
         Assert.Equal("entry:source", await WhereAsync(source, actor));
-        using var target = BuildHost(probe, "target", stores, peer: source, registerRoom: true);
+        using var target = BuildHost(
+            probe,
+            "target",
+            stores,
+            peer: source,
+            mode: mode,
+            registerRoom: true
+        );
         await target.StartAsync();
         probe.Observe(target);
         try
@@ -144,6 +165,22 @@ public sealed class CommittedJoinCallbackTests
                     break;
 
             var room = await CreateRoomAsync(target);
+            if (yieldAfterLeave)
+            {
+                var serial = Room(target, room)._serial;
+                probe.DuringRoomJoined = async () =>
+                {
+                    await probe.WaitForAsync("target:entry-joined");
+                    // Give the Room a full application turn with OnLeaveActor already
+                    // queued. Only the joined callback's lifecycle item holds it back.
+                    using var timeout = new CancellationTokenSource(Limit);
+                    await ZLinkSerialTurn.Current!.YieldFrameworkCallAsync(
+                        ct => serial.ExecuteAsync((_, _) => ValueTask.CompletedTask, ct),
+                        timeout.Token
+                    );
+                    probe.Record("target:joined-ending");
+                };
+            }
             await JoinRoomAsync(source, actor, room);
             Assert.Equal("Accepted", await probe.NextCompletionAsync());
             await probe.WaitForAsync("target:leave-ended");
@@ -160,6 +197,16 @@ public sealed class CommittedJoinCallbackTests
                 ["target:entry-joined", "target:room-left"],
                 timeline.Where(static item => item is "target:entry-joined" or "target:room-left")
             );
+            if (yieldAfterLeave)
+                Assert.Equal(
+                    ["target:entry-joined", "target:joined-ending", "target:room-left"],
+                    timeline.Where(static item =>
+                        item
+                            is "target:entry-joined"
+                                or "target:joined-ending"
+                                or "target:room-left"
+                    )
+                );
             Assert.Equal(1, probe.Count("source:entry-left"));
             Assert.True(
                 Array.IndexOf(timeline, "target:leave-ended")
@@ -680,6 +727,8 @@ public sealed class JRoom(IZLinkSpotContext context, JoinProbe probe, JoinHost h
             await Task.Yield();
             await Context.LeaveActorAsync(actor, ct);
             probe.Record(host.Name + ":leave-ended");
+            if (probe.DuringRoomJoined is { } afterLeave)
+                await afterLeave();
             return;
         }
         if (probe.DuringRoomJoined is { } during)
