@@ -160,7 +160,10 @@ internal static class ZLinkFrameworkServiceRegistrar
                 provider.GetService<ILoggerFactory>(),
                 provider.GetService<ZLinkTelemetrySubmission>(),
                 provider.GetRequiredService<ZLinkDrainAdmissionGate>(),
-                () => provider.GetRequiredService<ZLinkFrameworkRegistration>().TimeProvider
+                () =>
+                    provider
+                        .GetRequiredService<ZLinkFrameworkRegistration>()
+                        .CreationDeadlineTimeProvider
             )
         );
         services.TryAddSingleton<ZLinkMessageFlowLogger>(provider =>

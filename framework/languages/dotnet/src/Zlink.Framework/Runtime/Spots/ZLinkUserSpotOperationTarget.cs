@@ -525,8 +525,9 @@ internal sealed class ZLinkUserSpotOperationTarget(
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (
-                catalog.Runtime.Registration.TimeProvider.GetUtcNow().ToUnixTimeMilliseconds()
-                >= checked((long)operation.DeadlineUnixMs)
+                catalog
+                    .Runtime.Registration.CreationDeadlineTimeProvider.GetUtcNow()
+                    .ToUnixTimeMilliseconds() >= checked((long)operation.DeadlineUnixMs)
             )
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.DeadlineExceeded,

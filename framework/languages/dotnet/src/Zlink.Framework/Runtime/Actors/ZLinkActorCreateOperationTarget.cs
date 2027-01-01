@@ -463,7 +463,7 @@ internal sealed class ZLinkActorOperationTarget(
                     new ZLinkCapacityVector(1, 0, null)
                 ),
                 null,
-                runtime.Registration.TimeProvider.GetUtcNow()
+                DateTimeOffset.UtcNow
             );
             var ready = new ReadyActor(
                 reserved!,
@@ -496,7 +496,7 @@ internal sealed class ZLinkActorOperationTarget(
     private void ThrowIfDeadlineElapsed(ActorCreateOperation operation, string phase)
     {
         if (
-            runtime.Registration.TimeProvider.GetUtcNow().ToUnixTimeMilliseconds()
+            runtime.Registration.CreationDeadlineTimeProvider.GetUtcNow().ToUnixTimeMilliseconds()
             >= checked((long)operation.DeadlineUnixMs)
         )
             throw new ZLinkFrameworkException(

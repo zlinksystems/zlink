@@ -3117,8 +3117,9 @@ public sealed class RealHostCreationStoredResultTests
             {
                 targetProvider = Build($"adm-target-{suffix}", true, targetStore);
                 if (targetTimeProvider is not null)
-                    targetProvider.GetRequiredService<ZLinkFrameworkRegistration>().TimeProvider =
-                        targetTimeProvider;
+                    targetProvider
+                        .GetRequiredService<ZLinkFrameworkRegistration>()
+                        .CreationDeadlineTimeProvider = targetTimeProvider;
                 peerProvider = Build($"adm-peer-{suffix}", true, sharedStore);
                 sourceProvider = Build($"adm-source-{suffix}", false, sharedStore);
 
