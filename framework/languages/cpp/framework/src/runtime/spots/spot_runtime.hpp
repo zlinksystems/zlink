@@ -1127,6 +1127,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
         teardown
     };
     close_reservation_kind_t close_reservation_kind = close_reservation_kind_t::none;
+    bool relocated_out = false;
     const spot_context_t *close_registered_context = nullptr;
     std::atomic<std::int64_t> last_application_work_completed_ns{0};
     // The node state lane owns lifecycle admission and close/eviction state.
@@ -1546,6 +1547,7 @@ class spot_node_runtime_t
     /* Entry spots are host infrastructure and are excluded. */
     std::size_t active_user_spot_count () const;
     task_t<std::size_t> active_user_spot_count_async () const;
+    std::size_t remaining_user_spot_count () const;
     task_t<std::pair<std::size_t, std::size_t>> monitoring_counts_async () const;
     std::size_t local_actor_count () const;
     /* Actors still joined to this node's spots, for the drain handoff pass
@@ -2081,6 +2083,7 @@ class spot_node_runtime_t
       const spot_node_builder_state_t &state,
       const std::vector<runtime::stateful::object_inventory_t> &inventory);
     std::size_t active_user_spot_count_on_lane () const;
+    std::size_t remaining_user_spot_count_on_lane () const;
     std::optional<std::string> spot_name_for_unlocked (const spot_id_t &spot_id) const;
 
     static std::shared_ptr<service::spot_t>

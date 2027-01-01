@@ -31,6 +31,22 @@
 
 namespace zlink::framework::detail
 {
+struct spot_node_runtime_test_access_t
+{
+    static std::shared_ptr<spot_context_state_t>
+    find_spot_context (const spot_node_runtime_t &runtime, std::string_view spot_id)
+    {
+        return runtime._state->lane
+          .run ([&] () -> std::shared_ptr<spot_context_state_t> {
+              const auto found = runtime._state->spot_contexts_by_id.find (std::string (spot_id));
+              return found == runtime._state->spot_contexts_by_id.end ()
+                       ? std::shared_ptr<spot_context_state_t>{}
+                       : spot_context_access_t::state (found->second);
+          })
+          .get ();
+    }
+};
+
 struct mesh_node_runtime_session_relocation_test_access_t
 {
     static void before_session_seal (mesh_node_runtime_t &mesh, std::function<void ()> before)
@@ -1091,5 +1107,138 @@ TEST (LocationStoreOnlyRelocation, RouteSessionRemoteClearsAbortTerminalWhenSend
     EXPECT_THROW ((void) native->route_session_remote (owner_rid, abort_second).result ().value (),
                   std::exception);
     EXPECT_EQ (session_journal_terminals (source), 0u);
+}
+
+TEST (LocationStoreOnlyRelocation,
+      RelocationOutSpotActiveCountIsZeroBeforeCloseFinishesAndStaysZeroOnFailure)
+{
+    auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto joins = std::make_shared<join_signal_t> ();
+    host_t source;
+    configure_location_only_server (source, source_rid, locations, joins);
+    ASSERT_TRUE (source.start ());
+
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (source_services.get_required<fw::spot_manager_t> ()
+                   .get_or_create (fw::spot_id_t (object_id), room_type)
+                   .async ()
+                   .result ());
+    ASSERT_EQ (source_services.get_required<fw::route_mesh_runtime_t> ()
+                 .snapshot (mesh_name)
+                 ->placement.active_spot_count,
+               1u);
+
+    const auto spot_runtime =
+      fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (spot_runtime);
+    const auto context =
+      fw::detail::spot_node_runtime_test_access_t::find_spot_context (*spot_runtime, object_id);
+    ASSERT_TRUE (context);
+
+    std::promise<void> begin_entered;
+    auto begin_entered_future = begin_entered.get_future ();
+    std::promise<void> release_begin;
+    auto release_begin_future = release_begin.get_future ().share ();
+    std::promise<fw::result_t<bool>> close_done;
+    auto close_done_future = close_done.get_future ();
+
+    context->request_close (
+      [&begin_entered,
+       release_begin_future] () mutable -> fw::task_t<fw::runtime::host::spot_close_commit_t> {
+          begin_entered.set_value ();
+          release_begin_future.wait ();
+          return fw::task_t<fw::runtime::host::spot_close_commit_t> (
+            fw::result_t<fw::runtime::host::spot_close_commit_t>::failure (
+              fw::framework_error_kind_t::unavailable, "simulated relocation_out close failure"));
+      },
+      [&close_done] (fw::result_t<bool> result) mutable {
+          close_done.set_value (std::move (result));
+      },
+      fw::spot_close_reason_t::relocation_out);
+
+    ASSERT_EQ (begin_entered_future.wait_for (wait_budget), std::future_status::ready);
+
+    // Before closed = reason or OnClosing(RelocationOut) runs, monitoring active_spot_count must be 0.
+    EXPECT_EQ (source_services.get_required<fw::route_mesh_runtime_t> ()
+                 .snapshot (mesh_name)
+                 ->placement.active_spot_count,
+               0u);
+
+    // Failing the relocation_out close clears close_reservation (spot_runtime.cpp:1629),
+    // yet active_spot_count must remain 0.
+    release_begin.set_value ();
+    ASSERT_EQ (close_done_future.wait_for (wait_budget), std::future_status::ready);
+    EXPECT_FALSE (close_done_future.get ());
+    EXPECT_EQ (source_services.get_required<fw::route_mesh_runtime_t> ()
+                 .snapshot (mesh_name)
+                 ->placement.active_spot_count,
+               0u);
+}
+
+TEST (LocationStoreOnlyRelocation, ShutdownDoesNotSucceedWhileRelocationOutSpotRemainsUnclosed)
+{
+    auto locations = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto joins = std::make_shared<join_signal_t> ();
+    host_t source;
+    configure_location_only_server (source, source_rid, locations, joins);
+    ASSERT_TRUE (source.start ());
+
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (source_services.get_required<fw::spot_manager_t> ()
+                   .get_or_create (fw::spot_id_t (object_id), room_type)
+                   .async ()
+                   .result ());
+
+    auto spot_runtime =
+      fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (spot_runtime);
+    const auto context =
+      fw::detail::spot_node_runtime_test_access_t::find_spot_context (*spot_runtime, object_id);
+    ASSERT_TRUE (context);
+
+    std::promise<void> begin_entered;
+    auto begin_entered_future = begin_entered.get_future ();
+    std::promise<void> release_begin;
+    auto release_begin_future = release_begin.get_future ().share ();
+    std::promise<fw::result_t<bool>> close_done;
+    auto close_done_future = close_done.get_future ();
+
+    context->request_close (
+      [&begin_entered,
+       release_begin_future] () mutable -> fw::task_t<fw::runtime::host::spot_close_commit_t> {
+          begin_entered.set_value ();
+          release_begin_future.wait ();
+          return fw::task_t<fw::runtime::host::spot_close_commit_t> (
+            fw::result_t<fw::runtime::host::spot_close_commit_t>::failure (
+              fw::framework_error_kind_t::unavailable, "simulated relocation_out close failure"));
+      },
+      [&close_done] (fw::result_t<bool> result) mutable {
+          close_done.set_value (std::move (result));
+      },
+      fw::spot_close_reason_t::relocation_out);
+
+    ASSERT_EQ (begin_entered_future.wait_for (wait_budget), std::future_status::ready);
+
+    // Monitoring count is 0 as soon as relocation_out begins.
+    EXPECT_EQ (spot_runtime->active_user_spot_count (), 0u);
+
+    std::stop_source stop_source;
+    const auto now_steady = std::chrono::steady_clock::now ();
+    const auto now_sys = std::chrono::system_clock::now ();
+    auto wait_shutdown = spot_runtime->begin_close_all_spots (
+      now_steady + wait_budget, now_sys + wait_budget, stop_source, {});
+
+    release_begin.set_value ();
+    ASSERT_EQ (close_done_future.wait_for (wait_budget), std::future_status::ready);
+    EXPECT_FALSE (close_done_future.get ());
+
+    // Even though active_user_spot_count is 0, the Spot failed to close and remains unclosed,
+    // so shutdown must not report success.
+    EXPECT_FALSE (wait_shutdown ());
+    EXPECT_EQ (spot_runtime->active_user_spot_count (), 0u);
+
+    // A subsequent host_shutdown close actually closes the remaining Spot and succeeds.
+    EXPECT_TRUE (spot_runtime->close_all_spots (now_steady + wait_budget, now_sys + wait_budget,
+                                                stop_source, {}));
 }
 } // namespace
