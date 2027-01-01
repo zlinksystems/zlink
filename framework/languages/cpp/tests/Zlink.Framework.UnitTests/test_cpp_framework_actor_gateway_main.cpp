@@ -226,8 +226,12 @@ int run (int argc, char **argv)
             return native_handoff_terminal_races ();
         if (test == "--reply-order") {
             zlink::framework::completion_owner_t completion_owner;
-            const auto turn = local_turn_registers_reply_before_followup_push ();
-            return turn ? turn : session_actor_binding_section5_reply_slot_lifecycle ();
+            if (const auto turn = local_turn_registers_reply_before_followup_push (); turn != 0)
+                return turn;
+            if (const auto acquire = acquire_turn_settles_reply_before_followup_push ();
+                acquire != 0)
+                return acquire;
+            return session_actor_binding_section5_reply_slot_lifecycle ();
         }
         if (test == "--handoff-alloc")
             return stable_actor_dispatch_skips_handoff_metadata_allocations ();
