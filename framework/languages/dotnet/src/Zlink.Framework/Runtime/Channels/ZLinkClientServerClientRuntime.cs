@@ -687,6 +687,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         var check = false;
         lock (_outboundDrainGate)
         {
+            var incomingIsStale =
+                _hasOutboundDrainingSignal
+                && outboundDrainingToken.IsCancellationRequested
+                && _outboundDrainingSignal.CanBeCanceled
+                && !_outboundDrainingSignal.IsCancellationRequested;
             if (!_hasOutboundDrainingSignal)
             {
                 _outboundDrainingSignal = outboundDrainingToken;
@@ -698,7 +703,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 }
             }
             else if (
-                outboundDrainingToken.CanBeCanceled
+                !incomingIsStale
+                && outboundDrainingToken.CanBeCanceled
                 && !_outboundDrainingSignal.Equals(outboundDrainingToken)
             )
             {
@@ -716,7 +722,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             _backpressuredSubmissions.Add(submissionCancellation);
             if (_checkingOutboundDrain)
                 _outboundDrainRevision++;
-            if (outboundDrainingToken.IsCancellationRequested)
+            if (_outboundDrainingSignal.IsCancellationRequested)
             {
                 StartOutboundDrainObservationUnderLock();
                 check = true;

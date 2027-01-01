@@ -627,6 +627,105 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Fact]
+    public async Task StaleCanceledDrainTokenDoesNotDisplaceLiveDrainTokenForSend()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        using var firstDraining = new CancellationTokenSource();
+        using var secondDraining = new CancellationTokenSource();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            backendContext,
+            new ZLinkSocketConfig(),
+            CancellationToken.None,
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
+        );
+
+        firstDraining.Cancel();
+
+        var liveSend = client
+            .SendRecordAsync(new Message(0), CancellationToken.None, secondDraining.Token)
+            .AsTask();
+        Assert.False(liveSend.IsCompleted);
+
+        var staleSend = client
+            .SendRecordAsync(new Message(0), CancellationToken.None, firstDraining.Token)
+            .AsTask();
+        await Task.Yield();
+
+        Assert.False(liveSend.IsCompleted);
+        Assert.False(staleSend.IsCompleted);
+
+        secondDraining.Cancel();
+
+        Assert.Equal(
+            ZLinkOneWaySubmitStatus.Shutdown,
+            (await liveSend.WaitAsync(TimeSpan.FromSeconds(2))).Status
+        );
+        Assert.Equal(
+            ZLinkOneWaySubmitStatus.Shutdown,
+            (await staleSend.WaitAsync(TimeSpan.FromSeconds(2))).Status
+        );
+    }
+
+    [Fact]
+    public async Task StaleCanceledDrainTokenDoesNotDisplaceLiveDrainTokenForRequest()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        using var firstDraining = new CancellationTokenSource();
+        using var secondDraining = new CancellationTokenSource();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            backendContext,
+            new ZLinkSocketConfig(),
+            CancellationToken.None,
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
+        );
+
+        firstDraining.Cancel();
+
+        var liveRequest = client
+            .RequestRecordAsync(
+                new Message(0),
+                TimeSpan.FromSeconds(5),
+                CancellationToken.None,
+                outboundDrainingToken: secondDraining.Token
+            )
+            .AsTask();
+        Assert.False(liveRequest.IsCompleted);
+
+        var staleRequest = client
+            .RequestRecordAsync(
+                new Message(0),
+                TimeSpan.FromSeconds(5),
+                CancellationToken.None,
+                outboundDrainingToken: firstDraining.Token
+            )
+            .AsTask();
+        await Task.Yield();
+
+        Assert.False(liveRequest.IsCompleted);
+        Assert.False(staleRequest.IsCompleted);
+
+        secondDraining.Cancel();
+
+        var liveFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            liveRequest.WaitAsync(TimeSpan.FromSeconds(2))
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, liveFailure.Kind);
+
+        var staleFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            staleRequest.WaitAsync(TimeSpan.FromSeconds(2))
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, staleFailure.Kind);
+    }
+
+    [Fact]
     public async Task ReturnToServingStopsFirstDrainObservationWhenLastServerLeaves()
     {
         using var firstDraining = new CancellationTokenSource();
