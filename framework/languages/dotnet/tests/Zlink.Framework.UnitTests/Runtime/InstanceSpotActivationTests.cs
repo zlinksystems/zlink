@@ -352,6 +352,7 @@ public sealed class InstanceSpotActivationTests
         arrivals.Add(host.Arrive("b", cancellationToken: stop.Token));
         arrivals.Add(host.Arrive("c", request: false, cancellationToken: stop.Token));
 
+        var pending = host.Entering;
         stop.Cancel();
 
         foreach (var arrival in arrivals)
@@ -359,6 +360,7 @@ public sealed class InstanceSpotActivationTests
         Assert.Empty(host.Handled);
         host.State.OnReinitialize = null;
         held.Release();
+        await pending!.WaitAsync(TestTimeouts.Hang);
         await AssertOkAsync(host.Arrive("d"));
         // Only a message whose Ready was already submitted goes on without its caller.
         Assert.Equal(committing ? ["a", "d"] : ["d"], host.Handled);
