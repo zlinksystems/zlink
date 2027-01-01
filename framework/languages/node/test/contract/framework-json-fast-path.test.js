@@ -113,12 +113,13 @@ test('fast stringify bails out before invoking getters so fallback matches repla
       codec.stringifyFrameworkJsonV1({ obj, arr }),
       '{"obj":{"plain":1,"a":"hello","b":"CQg="},"arr":[1,7]}'
     );
-    // Native JSON.stringify reads each getter once and defaultReplacer reads this[key] once;
-    // the plain-value pre-check must not add a third read.
-    assert.equal(aReads, 2);
-    assert.equal(bReads, 2);
-    assert.equal(uReads, 2);
-    assert.equal(arrReads, 2);
+    // Node single-pass serializer reads each getter once (matching native JSON.stringify);
+    // the portable stream-wire fallback uses JSON.stringify + defaultReplacer (2 reads).
+    const expectedReads = codec === nodeJson ? 1 : 2;
+    assert.equal(aReads, expectedReads);
+    assert.equal(bReads, expectedReads);
+    assert.equal(uReads, expectedReads);
+    assert.equal(arrReads, expectedReads);
   }
 });
 
@@ -219,4 +220,240 @@ test('fast stringify supports plain class instances and falls back for Map, Set,
       message: /custom toJSON/
     });
   }
+});
+
+test('single-pass stringify matches reference output and errors on randomized and edge-case values', () => {
+  let seed = 0x5f3759df;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  const pick = (arr) => arr[Math.floor(rand() * arr.length)];
+
+  const sampleKeys = ['a', 'b', '2', '0', '10', 'z', 'k:1', 'q"w', '한글', '__proto__'];
+  const sampleStrings = [
+    '',
+    'ascii',
+    '한글 문자열',
+    'quote"slash\\ctrl\n\t\x00',
+    'emoji 😀 lone \ud800 \udfff',
+    'x'.repeat(80),
+    '한'.repeat(60)
+  ];
+
+  function genValue(depth) {
+    const r = rand();
+    if (depth >= 3 || r < 0.55) {
+      return pick([
+        null,
+        true,
+        false,
+        0,
+        -0,
+        1,
+        -42.5,
+        1e20,
+        undefined,
+        () => {},
+        Symbol('sym'),
+        9007199254740993n,
+        -(1n << 63n),
+        Uint8Array.of(1, 2, 3),
+        Buffer.from('hi'),
+        new Number(7),
+        new String('boxed'),
+        new Boolean(false),
+        ...sampleStrings
+      ]);
+    }
+    if (r < 0.78) {
+      const len = Math.floor(rand() * 6);
+      const arr = new Array(len);
+      for (let i = 0; i < len; i++) {
+        if (rand() < 0.2) continue; // sparse hole
+        arr[i] = genValue(depth + 1);
+      }
+      return arr;
+    }
+    const obj = rand() < 0.25 ? Object.create(null) : {};
+    const count = Math.floor(rand() * 6);
+    for (let i = 0; i < count; i++) {
+      const k = pick(sampleKeys);
+      Object.defineProperty(obj, k, {
+        value: genValue(depth + 1),
+        enumerable: rand() > 0.15,
+        configurable: true,
+        writable: true
+      });
+    }
+    if (rand() < 0.2) obj[Symbol('hidden')] = 123;
+    return obj;
+  }
+
+  function runBoth(value) {
+    let refOut;
+    let refErr;
+    try {
+      refOut = wireJson.stringifyFrameworkJsonV1(value);
+    } catch (e) {
+      refErr = e;
+    }
+    let nodeOut;
+    let nodeErr;
+    try {
+      nodeOut = nodeJson.stringifyFrameworkJsonV1(value);
+    } catch (e) {
+      nodeErr = e;
+    }
+    if (refErr !== undefined || nodeErr !== undefined) {
+      assert.ok(refErr && nodeErr, `mismatch error: ref=${refErr} node=${nodeErr}`);
+      assert.equal(nodeErr.name, refErr.name);
+      assert.equal(nodeErr.message, refErr.message);
+    } else {
+      assert.equal(nodeOut, refOut);
+    }
+  }
+
+  for (let i = 0; i < 200; i++) {
+    const v = genValue(0);
+    if (v === undefined || typeof v === 'function' || typeof v === 'symbol') {
+      runBoth(v);
+    } else {
+      runBoth(v);
+    }
+  }
+
+  // Deterministic edge cases: numeric-like key order, non-enumerable, symbol keys, null-proto, -0, rawJSON.
+  const ordered = { b: 1, 2: 'two', 0: 'zero', 10: 'ten', a: -0 };
+  Object.defineProperty(ordered, 'hidden', { value: 99, enumerable: false });
+  ordered[Symbol('s')] = 'ignored';
+  runBoth(ordered);
+  runBoth([1, undefined, () => {}, Symbol('s'), , -0]);
+  if (typeof JSON.rawJSON === 'function') {
+    runBoth({ raw: JSON.rawJSON('123.45'), nested: [JSON.rawJSON('"ok"')] });
+  }
+
+  // Nested toJSON receives the exact property key / array index before rejecting.
+  const nodeKeys = [];
+  const wireKeys = [];
+  const makeToJsonObj = (log) => ({
+    outer: {
+      inner: [
+        0,
+        {
+          toJSON(k) {
+            log.push(k);
+            return 'ignored';
+          }
+        }
+      ]
+    }
+  });
+  assert.throws(() => nodeJson.stringifyFrameworkJsonV1(makeToJsonObj(nodeKeys)), {
+    name: 'TypeError',
+    message: /custom toJSON/
+  });
+  assert.throws(() => wireJson.stringifyFrameworkJsonV1(makeToJsonObj(wireKeys)), {
+    name: 'TypeError',
+    message: /custom toJSON/
+  });
+  assert.deepEqual(nodeKeys, ['1']);
+  assert.deepEqual(nodeKeys, wireKeys);
+});
+
+test('single-pass stringify snapshots keys at object start when getters add or delete keys', () => {
+  const makeMutating = () => {
+    const proto = { deletedWithProto: 'from-proto' };
+    const obj = Object.create(proto);
+    Object.defineProperty(obj, 'first', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        delete this.deletedPlain;
+        delete this.deletedWithProto;
+        this.addedLater = 'should-not-appear';
+        return 1;
+      }
+    });
+    obj.deletedPlain = 'gone';
+    obj.deletedWithProto = 'own';
+    obj.last = 2;
+    return obj;
+  };
+  const expected = JSON.stringify(makeMutating());
+  assert.equal(nodeJson.stringifyFrameworkJsonV1(makeMutating()), expected);
+  assert.equal(wireJson.stringifyFrameworkJsonV1(makeMutating()), expected);
+});
+
+test('single-pass stringify preserves TypeError for cycles and RangeError for deep non-cyclic objects', () => {
+  // Deep cycle beyond depth 32 must still throw TypeError, not RangeError.
+  const root = {};
+  let cur = root;
+  for (let i = 0; i < 40; i++) {
+    cur.next = {};
+    cur = cur.next;
+  }
+  cur.next = root;
+  assert.throws(() => nodeJson.stringifyFrameworkJsonV1(root), TypeError);
+  assert.throws(() => wireJson.stringifyFrameworkJsonV1(root), TypeError);
+
+  // Very deep non-cyclic chain must throw RangeError matching native JSON.stringify.
+  const deep = {};
+  let tail = deep;
+  for (let i = 0; i < 20000; i++) {
+    tail.next = {};
+    tail = tail.next;
+  }
+  assert.throws(() => nodeJson.stringifyFrameworkJsonV1(deep), RangeError);
+  assert.throws(() => wireJson.stringifyFrameworkJsonV1(deep), RangeError);
+});
+
+test('single-pass stringify observes dynamic prototype toJSON additions and large-object fallback', () => {
+  // Dynamic Object.prototype / Array.prototype toJSON addition must be detected live.
+  try {
+    Object.prototype.toJSON = function () {
+      return 'hijacked';
+    };
+    assert.throws(() => nodeJson.stringifyFrameworkJsonV1({ a: 1 }), {
+      name: 'TypeError',
+      message: /custom toJSON/
+    });
+  } finally {
+    delete Object.prototype.toJSON;
+  }
+  assert.equal(nodeJson.stringifyFrameworkJsonV1({ a: 1 }), '{"a":1}');
+
+  try {
+    Array.prototype.toJSON = function () {
+      return 'hijacked';
+    };
+    assert.throws(() => nodeJson.stringifyFrameworkJsonV1([1, 2]), {
+      name: 'TypeError',
+      message: /custom toJSON/
+    });
+  } finally {
+    delete Array.prototype.toJSON;
+  }
+  assert.equal(nodeJson.stringifyFrameworkJsonV1([1, 2]), '[1,2]');
+
+  // Large object (>= 24 keys): plain fallback, getter read-once, BigInt/Uint8Array, and cycle.
+  const bigPlain = Object.fromEntries(Array.from({ length: 64 }, (_, i) => ['k' + i, i * 0.5]));
+  assert.equal(nodeJson.stringifyFrameworkJsonV1(bigPlain), JSON.stringify(bigPlain));
+
+  let bigGetterReads = 0;
+  const bigGetter = { ...bigPlain };
+  Object.defineProperty(bigGetter, 'k0', {
+    enumerable: true,
+    get() {
+      bigGetterReads++;
+      return 99n;
+    }
+  });
+  const bigNodeOut = nodeJson.stringifyFrameworkJsonV1(bigGetter);
+  assert.equal(bigGetterReads, 1);
+  assert.equal(bigNodeOut, wireJson.stringifyFrameworkJsonV1(bigGetter));
+
+  const bigCycle = { ...bigPlain };
+  bigCycle.self = bigCycle;
+  assert.throws(() => nodeJson.stringifyFrameworkJsonV1(bigCycle), TypeError);
 });
