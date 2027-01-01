@@ -24,6 +24,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActorContext;
@@ -60,6 +61,7 @@ import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest
 import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.WideRoom;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -80,6 +82,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 
 /**
  * Membership admission while a host relocates (spec 05-host-relocation-flow §4, §7, §15): accepted
@@ -902,6 +905,89 @@ final class ZLinkRelocationMembershipAdmissionTest {
             assertEquals(ZLinkFrameworkRuntimeState.RELOCATED, hosts.source.status().state());
             assertEquals(TARGET, hosts.owner(Kind.ACTOR, incoming));
             assertEquals(0, hosts.activeActorCountOnSource());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void shutdownDrainsAcceptedJoinThroughReplySubmission(boolean failSubmission) throws Exception {
+        var gate = new JoinReplyGate(failSubmission);
+        try (var hosts = new Hosts(null, gate::observe)) {
+            String room = hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "room", "");
+            String incoming = hosts.createOnTarget(Kind.ACTOR, "incoming", "");
+            var node = ZLinkFrameworkRuntimeTestAccess.meshNode(hosts.source, MESH);
+            var join = hosts.beginJoinFromTarget(incoming, room);
+            try {
+                assertTrue(await(gate.submitting));
+                var shutdown = hosts.source.shutdown(WAIT);
+                var drains = ZLinkFrameworkRuntimeTestAccess.meshDrains(hosts.source);
+                awaitCondition(() -> node.status().state() == MeshNodeState.DRAINING);
+                var drained = drains.awaitZero(MESH);
+                assertFalse(drained.toCompletableFuture().isDone());
+                assertFalse(shutdown.toCompletableFuture().isDone());
+                gate.release.complete(null);
+                await(gate.submitted);
+                await(drained);
+                await(shutdown);
+                if (!failSubmission) {
+                    var failed =
+                            assertInstanceOf(ZLinkActorJoinCompletion.Failed.class, await(join));
+                    assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failed.kind());
+                }
+                assertEquals(ZLinkFrameworkRuntimeState.STOPPED, hosts.source.status().state());
+                assertEquals(MeshNodeState.STOPPED, node.status().state());
+            } finally {
+                gate.release.complete(null);
+            }
+        }
+    }
+
+    private static final class JoinReplyGate {
+        final CompletableFuture<Boolean> submitting = new CompletableFuture<>();
+        final CompletableFuture<Void> release = new CompletableFuture<>();
+        final CompletableFuture<Void> submitted = new CompletableFuture<>();
+        final boolean failSubmission;
+
+        JoinReplyGate(boolean failSubmission) {
+            this.failSubmission = failSubmission;
+        }
+
+        ZLinkInternalMeshNode observe(ZLinkInternalMeshNode node) {
+            return (ZLinkInternalMeshNode)
+                    Proxy.newProxyInstance(
+                            ZLinkInternalMeshNode.class.getClassLoader(),
+                            new Class<?>[] {ZLinkInternalMeshNode.class},
+                            (proxy, method, args) -> {
+                                if (method.getName().equals("setCanonicalActorJoinReceiver")) {
+                                    var receiver =
+                                            (ZLinkInternalMeshNode.CanonicalActorJoinReceiver)
+                                                    args[0];
+                                    node.setCanonicalActorJoinReceiver(
+                                            (rid, join, payload, reply) ->
+                                                    receiver.receive(
+                                                            rid, join, payload, hold(reply)));
+                                    return null;
+                                }
+                                try {
+                                    return method.invoke(node, args);
+                                } catch (InvocationTargetException failure) {
+                                    throw failure.getCause();
+                                }
+                            });
+        }
+
+        private BiConsumer<ZLinkInternalMeshNode.CanonicalActorJoinResponse, Throwable> hold(
+                BiConsumer<ZLinkInternalMeshNode.CanonicalActorJoinResponse, Throwable> reply) {
+            return (response, failure) -> {
+                submitting.complete(failure == null && response != null && response.accepted());
+                release.join();
+                try {
+                    if (failSubmission) throw new IllegalStateException("reply rejected");
+                    reply.accept(response, failure);
+                } finally {
+                    submitted.complete(null);
+                }
+            };
         }
     }
 
