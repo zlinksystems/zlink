@@ -2832,6 +2832,26 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         await bounded;
     }
 
+    private static async Task AdvanceHeartbeatUntilAsync(
+        ControllableTimeProvider heartbeat,
+        TimeSpan interval,
+        Task pendingRearm,
+        Task expected
+    )
+    {
+        var bounded = expected.WaitAsync(TimeSpan.FromSeconds(5));
+        var rearmed = pendingRearm;
+        while (!bounded.IsCompleted)
+        {
+            if (await Task.WhenAny(bounded, rearmed) == bounded)
+                break;
+            await rearmed;
+            rearmed = heartbeat.WaitForNextTimerAsync(interval);
+            heartbeat.Advance(interval);
+        }
+        await bounded;
+    }
+
     private static async Task WaitForHostStateAsync(
         IZLinkFrameworkRuntime host,
         ZLinkFrameworkRuntimeState expected
@@ -4929,7 +4949,16 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         const string secondMeshName = "play-b";
         var firstRid = RoutingId.From("fixed-rid-mesh-a");
         var secondRid = RoutingId.From("fixed-rid-mesh-b");
-        var time = new ManualTimeProvider();
+        var heartbeat = new ControllableTimeProvider();
+        var interval = new ZLinkLocationOptions().OwnerLeaseRenewInterval;
+        var armed = heartbeat.WaitForNextTimerAsync(interval);
+        var time = new ManualTimeProvider
+        {
+            TimerFactory = (callback, state, due, period) =>
+                due == interval && period == Timeout.InfiniteTimeSpan
+                    ? heartbeat.CreateTimer(callback, state, due, period)
+                    : TimeProvider.System.CreateTimer(callback, state, due, period),
+        };
         var backingStore = new ZLinkInMemoryProviderLocationStore(time);
         var seedRepository = new ZLinkProviderLocationRepository(backingStore, time);
         var previousOwner = await ClaimAsync(
@@ -5004,9 +5033,16 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, host.Status.State);
             Assert.Equal(0, ObservationCount(locationRuntime.Store));
 
+            // Drive renewals through the host heartbeat loop so manual renewals
+            // cannot race the background heartbeat on the same owner lease version.
+            await armed.WaitAsync(TimeSpan.FromSeconds(5));
             startupStore.BlockWrites = false;
+            var rearmed = heartbeat.WaitForNextTimerAsync(interval);
             time.Advance(TimeSpan.FromSeconds(1));
-            Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
+            heartbeat.Advance(interval);
+            await rearmed.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Null(locationRuntime.GetHealthSnapshot().LeaseError);
+            Assert.False(string.IsNullOrEmpty(locationRuntime.OwnerToken.OwnerId));
             await WaitForFixedRidObservationsAsync(
                 locationRuntime.Store,
                 firstMeshStore,
@@ -5014,9 +5050,14 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             );
             Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, host.Status.State);
 
+            var postReleaseArmed = heartbeat.WaitForNextTimerAsync(interval);
             time.Advance(FixedRidReleaseWait);
-            await RenewOwnerLeaseUntilAsync(
-                locationRuntime,
+            if (!postReleaseArmed.IsCompleted)
+                heartbeat.Advance(interval);
+            await AdvanceHeartbeatUntilAsync(
+                heartbeat,
+                interval,
+                postReleaseArmed,
                 Task.WhenAll(
                     firstMeshStore.SecondDescriptorWritten,
                     secondMeshStore.SecondDescriptorWritten
