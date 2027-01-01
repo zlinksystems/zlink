@@ -887,10 +887,12 @@ every new callback.
   Work whose deadline has already passed, or which is known to be cancelled, does not run and its permit is returned. It does not matter
   whether the deadline passed before or while the gate was closed. The caller may have requested the same work again after it ended, so
   running a request held for a long time easily runs it twice.
-  - A Spot or Actor request sent by another host is judged by `ChannelHeader.deadline`. The source writes the time at which the timeout
-    actually applied to that request ends, and the target reads it on receipt. The format and the reading rules of
-    [Spot address messaging §5](../03-spot-actor/06-spot-address-messaging.en.md#5-direct-call-to-an-existing-owner-and-the-completion-boundary) apply to both kinds of request. If the
-    value is absent, unreadable, or already past on receipt, the request has no deadline and therefore runs.
+  - For a request from another host, use `ChannelHeader.deadline` for a Spot and
+    [`ActorRequest.deadline_unix_ms` (command 25)](../02-channel-transport/06-wire-protocol.en.md#actor-typed-message-profile) for an Actor.
+    The source writes the end of the timeout actually applied to the request. The target computes the remaining time once
+    on receipt and uses a monotonic clock thereafter. An absent deadline or one already reached on receipt means no deadline,
+    so the request runs. The same applies to an unreadable Spot deadline under
+    [Spot address messaging §5](../03-spot-actor/06-spot-address-messaging.en.md#5-direct-call-to-an-existing-owner-and-the-completion-boundary).
   - A cancellation that was not delivered is unknown to this host and is not used.
   - One-way sends and timer ticks have no deadline and run under the rules above.
   - A request whose deadline passes after the gate opens runs in its existing order under
