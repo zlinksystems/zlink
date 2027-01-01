@@ -46,7 +46,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -537,15 +536,8 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         // Alternate backends may not yet own Framework Actor creation.
     }
 
-    /** Adapts a stage-only actorJoin(28) handler with no additional drain ownership. */
+    /** Installs the canonical service-wire actorJoin(28) admission owner. */
     default void setCanonicalActorJoinHandler(CanonicalActorJoinHandler handler) {
-        setCanonicalActorJoinReceiver(
-                (source, join, payload, reply) ->
-                        handler.admit(source, join, payload).whenComplete(reply));
-    }
-
-    /** The receiver owns admission through the synchronous reply submission. */
-    default void setCanonicalActorJoinReceiver(CanonicalActorJoinReceiver receiver) {
         // Alternate backends may not accept canonical actorJoin service records.
     }
 
@@ -994,16 +986,6 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     interface CanonicalActorJoinHandler {
         CompletionStage<CanonicalActorJoinResponse> admit(
                 RoutingId sourceNodeRid, ServiceWireV1.ActorJoin join, byte[] payload);
-    }
-
-    @FunctionalInterface
-    interface CanonicalActorJoinReceiver {
-        /** Invoke reply once with the admission result or its failure. */
-        void receive(
-                RoutingId sourceNodeRid,
-                ServiceWireV1.ActorJoin join,
-                byte[] payload,
-                BiConsumer<CanonicalActorJoinResponse, Throwable> reply);
     }
 
     record CanonicalActorJoinRequest(
