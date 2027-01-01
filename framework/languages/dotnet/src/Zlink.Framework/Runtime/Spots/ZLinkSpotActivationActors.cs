@@ -371,16 +371,17 @@ internal abstract partial class ZLinkSpotActivation
                 ZLinkFrameworkErrorKind.NotFound,
                 $"Actor '{actorState.ActorId}' has no transferred instance at commit."
             );
-        return _serial.ExecuteApplicationCallbackAsync(
-            static (activation, state, ct) =>
+        // Leave may yield the Spot gate inside OnJoinedActor. Keep the lifecycle
+        // item until the callback returns so the queued OnLeaveActor cannot overtake it.
+        return _serial.ExecuteLifecycleAsync(
+            (activation, ct) =>
                 activation.CompleteTransferredActorJoinLifecycleCoreAsync(
-                    state.Actor,
-                    state.ActorState,
-                    state.HandoffId,
-                    state.Reply,
+                    actor,
+                    actorState,
+                    handoffId,
+                    reply,
                     ct
                 ),
-            (Actor: actor, ActorState: actorState, HandoffId: handoffId, Reply: reply),
             cancellationToken
         );
     }

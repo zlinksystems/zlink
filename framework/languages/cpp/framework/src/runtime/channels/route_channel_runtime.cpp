@@ -7,6 +7,7 @@
 #include "runtime/messaging/request_deadline.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <utility>
 #include <variant>
 
@@ -63,7 +64,7 @@ struct route_channel_runtime_t::state_t
     std::shared_ptr<runtime::foundation::operation_registry_t> readiness_operations{
       runtime::foundation::operation_registry_t::create_scheduled (_lane)};
     std::optional<zlink::routing_id_t> _routing_id;
-    std::chrono::milliseconds _default_request_timeout{
+    std::atomic<std::chrono::milliseconds> _default_request_timeout{
       runtime::configuration::default_request_timeout};
     std::string _bind_endpoint;
     std::vector<std::string> _manual_connections;
@@ -231,7 +232,7 @@ void route_channel_runtime_t::default_request_timeout (std::chrono::milliseconds
 
 std::chrono::milliseconds route_channel_runtime_t::default_request_timeout () const
 {
-    return _state->_lane.run_sync ([&, this] { return _state->_default_request_timeout; });
+    return _state->_default_request_timeout.load (std::memory_order_relaxed);
 }
 
 void route_channel_runtime_t::start ()

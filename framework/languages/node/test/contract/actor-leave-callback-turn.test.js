@@ -21,6 +21,7 @@ const {
   ZLinkActorPacketRelay
 } = require('../../packages/framework/dist/runtime/host/actor-packet-relay');
 const { createSpotContext } = require('../../packages/framework/dist/runtime/spots/spot-context');
+const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
 
 function deferred() {
   let resolve;
@@ -160,7 +161,12 @@ function createFixture({ onTimer, onJoined, onCommit, onPrevious, owner, actorId
     entrySpot: () => ({ routingId: 'node-a', status: () => ({ lifecycleGeneration: 1n }) }),
     restoreActorAuthority(_id, _type, _generation, _owner, spotId, spotGeneration, epoch) {
       events.push('membership');
-      location = { actor: actorRef, spotId: spotId ?? 'node-a', spotGeneration, membershipEpoch: epoch };
+      location = {
+        actor: actorRef,
+        spotId: spotId ?? 'node-a',
+        spotGeneration,
+        membershipEpoch: epoch
+      };
       return actorRef;
     }
   };
@@ -199,6 +205,7 @@ function createFixture({ onTimer, onJoined, onCommit, onPrevious, owner, actorId
     }
   });
 
+  const entryJoined = deferred();
   const leaveFailed = deferred();
   leaveFailed.promise.catch(() => {});
   const coordinator = new framework.ZLinkActorNativeJoinCoordinator({
@@ -230,6 +237,7 @@ function createFixture({ onTimer, onJoined, onCommit, onPrevious, owner, actorId
       }),
     localSourceLeave: (actor, spotId, signal, joined) => {
       assert.equal(spotId, 'room', 'canonical Join retains the source membership');
+      entryJoined.resolve(joined);
       return membership.notifyActorLeftAfterTransfer(spotId, actor, signal, joined);
     },
     reportSourceLeaveError(error) {
@@ -237,7 +245,13 @@ function createFixture({ onTimer, onJoined, onCommit, onPrevious, owner, actorId
     }
   });
 
-  const context = new DefaultZLinkActorContext(state, coordinator, undefined, undefined, () => 'game');
+  const context = new DefaultZLinkActorContext(
+    state,
+    coordinator,
+    undefined,
+    undefined,
+    () => 'game'
+  );
   const actor = { context };
   state.getOrStartCreation('player', false, async () => ({ status: 'created', actor }));
   state.bindActor(actor, context);
@@ -269,12 +283,16 @@ function createFixture({ onTimer, onJoined, onCommit, onPrevious, owner, actorId
 
   return {
     events,
+    actor,
+    actorRef,
+    source,
     serial,
     timers,
     clock,
     leaveEntered,
     leaveRelease,
     leaveFailed,
+    entryJoined: entryJoined.promise,
     timerAdmitted,
     handlerAdmitted,
     timerDone,
@@ -382,7 +400,11 @@ for (const afterWait of [false, true]) {
         false,
         'a Spot timer ran while onLeaveActor was waiting'
       );
-      assert.equal(returnedSettled, returnedBeforeLeave, 'calling turn resumed while onLeaveActor was waiting');
+      assert.equal(
+        returnedSettled,
+        returnedBeforeLeave,
+        'calling turn resumed while onLeaveActor was waiting'
+      );
       assert.equal(f.state().overlapCount, 0, 'callbacks overlapped during onLeaveActor');
 
       f.leaveRelease.resolve();
@@ -392,7 +414,11 @@ for (const afterWait of [false, true]) {
       assert.equal(snapshot.leaveFinished, true);
       assert.equal(leaveFinishedAtReturn, !returnedBeforeLeave);
       assert.equal(nextHandlerStarted, true);
-      assert.equal(nextHandlerFollowedLeave, true, 'subsequent handler must run after onLeaveActor');
+      assert.equal(
+        nextHandlerFollowedLeave,
+        true,
+        'subsequent handler must run after onLeaveActor'
+      );
       assert.equal(snapshot.timerStarted, true);
       assert.equal(snapshot.timerFollowedLeave, true, 'Spot timer must run after onLeaveActor');
       assert.equal(timerTurn.isSpotTurn, true, 'Spot timer must run inside a Spot turn');
@@ -407,8 +433,14 @@ for (const afterWait of [false, true]) {
       const handlerStartIdx = f.events.indexOf('handler:start');
       const timerStartIdx = f.events.indexOf('timer:start');
       assert.ok(leaveEndIdx >= 0, `missing leave:end in ${JSON.stringify(f.events)}`);
-      assert.ok(handlerStartIdx > leaveEndIdx, `handler ran before leave:end: ${JSON.stringify(f.events)}`);
-      assert.ok(timerStartIdx > handlerStartIdx, `timer ran before handler:start: ${JSON.stringify(f.events)}`);
+      assert.ok(
+        handlerStartIdx > leaveEndIdx,
+        `handler ran before leave:end: ${JSON.stringify(f.events)}`
+      );
+      assert.ok(
+        timerStartIdx > handlerStartIdx,
+        `timer ran before handler:start: ${JSON.stringify(f.events)}`
+      );
     } finally {
       go.resolve();
       f.leaveRelease.resolve();
@@ -429,10 +461,11 @@ for (const lifecycle of [false, true]) {
       }
     });
     let returned = false;
-    const call = () => f.serial.execute(async () => {
-      await f.leave();
-      returned = true;
-    });
+    const call = () =>
+      f.serial.execute(async () => {
+        await f.leave();
+        returned = true;
+      });
     const result = lifecycle ? f.serial.executeLifecycleOperation(call) : call();
     try {
       await new Promise(setImmediate);
@@ -456,15 +489,77 @@ for (const lifecycle of [false, true]) {
 for (const mode of ['SpotWide', 'PerActor']) {
   async function runMember(f, action) {
     const turns = new framework.ZLinkSpotSerialExecutor(
-      f.serial, framework.ZLinkUserSpotExecutionMode[mode], 'room'
+      f.serial,
+      framework.ZLinkUserSpotExecutionMode[mode],
+      'room'
     );
     return turns.executeActor('alice', (serial) => serial.execute(action));
   }
 
+  test(`Actor membership §4.1 remote Room leave during joined (${mode})`, async () => {
+    const releaseEntry = deferred();
+    const f = createFixture({ onJoined: () => releaseEntry.promise });
+    const turns = new framework.ZLinkSpotSerialExecutor(
+      f.serial,
+      framework.ZLinkUserSpotExecutionMode[mode],
+      'room'
+    );
+    f.leaveRelease.resolve();
+    turns.setExecutionBarrier(new framework.ZLinkExecutionBarrier(mode === 'SpotWide'));
+    const application = deferred();
+    const runApplication = application.promise.then(() =>
+      turns.executeSpot(() => f.events.push('application'))
+    );
+    f.source.spot.onJoinedActor = async () => {
+      await f.leave();
+      f.events.push('leave-returned');
+      releaseEntry.resolve();
+      await f.entryJoined;
+      // Give Room a full application turn while its departure notification is ready.
+      application.resolve();
+      await f.serial.currentTurn.yieldFrameworkPromise(runApplication);
+      f.events.push('joined-ending');
+    };
+    const manager = {
+      options: { entryNodeRid: 'node-a' },
+      activations: { resolve: () => f.source },
+      formalRemoteActorAdmissions: {
+        get: () => ({
+          state: 'restoring',
+          admission: { actorId: 'alice', spotId: 'room', actorRef: { nodeRid: 'source' } },
+          result: { accepted: true }
+        }),
+        markCommitted() {}
+      }
+    };
+    try {
+      await DefaultZLinkSpotManager.prototype.finalizeActorJoinRelocation.call(
+        manager,
+        'game',
+        'relocation',
+        f.actor,
+        f.actorRef,
+        async () => {}
+      );
+      await Promise.race([f.leaveEntered.promise, f.leaveFailed.promise]);
+      assert.equal(f.location().spotId, 'node-a');
+      assert.deepEqual(
+        f.events.filter((event) =>
+          ['leave-returned', 'application', 'joined-ending', 'leave:start'].includes(event)
+        ),
+        ['leave-returned', 'application', 'joined-ending', 'leave:start']
+      );
+    } finally {
+      await turns.close();
+    }
+  });
+
   test(`Actor membership §4.1 source application turn (${mode})`, async () => {
     const owner = new framework.ZLinkSpotSerialTurnExecutor();
     const turns = new framework.ZLinkSpotSerialExecutor(
-      owner, framework.ZLinkUserSpotExecutionMode[mode], 'room'
+      owner,
+      framework.ZLinkUserSpotExecutionMode[mode],
+      'room'
     );
     const f = createFixture({
       owner,
@@ -486,18 +581,26 @@ for (const mode of ['SpotWide', 'PerActor']) {
 
   test(`Actor membership §4.1 source at admission (${mode})`, async () => {
     const f = createFixture({ onPrevious: (move) => move('other') });
-    await assert.rejects(runMember(f, f.leave), (error) =>
-      error.kind === framework.ZLinkFrameworkErrorKind.NotFound);
+    await assert.rejects(
+      runMember(f, f.leave),
+      (error) => error.kind === framework.ZLinkFrameworkErrorKind.NotFound
+    );
     assert.equal(f.location().spotId, 'other');
     assert.deepEqual(f.events, []);
   });
 
   test(`Actor membership §4.1 source ownership (${mode})`, async () => {
     const failure = new Error('membership unavailable');
-    const f = createFixture({ onCommit() { throw failure; } });
+    const f = createFixture({
+      onCommit() {
+        throw failure;
+      }
+    });
     await runMember(f, async () => {
-      await assert.rejects(f.leaveFrom('other'), (error) =>
-        error.kind === framework.ZLinkFrameworkErrorKind.NotFound);
+      await assert.rejects(
+        f.leaveFrom('other'),
+        (error) => error.kind === framework.ZLinkFrameworkErrorKind.NotFound
+      );
       assert.deepEqual(f.events, []);
       await assert.rejects(f.leave(), failure);
     });
@@ -527,7 +630,9 @@ for (const mode of ['SpotWide', 'PerActor']) {
   test(`Actor membership §4.1 lifecycle members (${mode})`, async () => {
     const owner = new framework.ZLinkSpotSerialTurnExecutor();
     const turns = new framework.ZLinkSpotSerialExecutor(
-      owner, framework.ZLinkUserSpotExecutionMode[mode], 'room'
+      owner,
+      framework.ZLinkUserSpotExecutionMode[mode],
+      'room'
     );
     const first = createFixture({ owner });
     const second = createFixture({ owner, actorId: 'bob' });
