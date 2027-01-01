@@ -46,8 +46,12 @@ public final class ZLinkBlockedCarrierShutdownProbe {
     }
 
     public static final class LargeReplyHandler implements ZLinkRequestHandler<Ping, Pong> {
+        static final CountDownLatch ALL_HANDLED =
+                new CountDownLatch(ZLinkClientServerReplyWaitTest.BURST);
+
         @Override
         public CompletionStage<Pong> handle(Ping request, ZLinkMessageContext context) {
+            ALL_HANDLED.countDown();
             return CompletableFuture.completedFuture(
                     new Pong("x".repeat(ZLinkClientServerReplyWaitTest.REPLY_BYTES)));
         }
@@ -108,6 +112,9 @@ public final class ZLinkBlockedCarrierShutdownProbe {
             ZLinkChannelRuntimeTestAccess.operationLane(server.channels())
                     .tryPost(() -> CompletableFuture.completedFuture(null));
 
+        if (features.contains("request") && !repliesWait(server))
+            throw new AssertionError("reply wait ended before shutdown started");
+
         ZLinkBlockedCarriers.reportStop(
                 options.registration(),
                 DEADLINE,
@@ -160,6 +167,8 @@ public final class ZLinkBlockedCarrierShutdownProbe {
                         .endpoint();
         // The end of this JVM closes it.
         new ZLinkClientServerReplyWaitTest.Client(endpoint, "slow").requestBurst(null);
+        if (!LargeReplyHandler.ALL_HANDLED.await(10, TimeUnit.SECONDS))
+            throw new AssertionError("burst replies were not all handled");
         long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (!repliesWait(server)) {
             if (System.nanoTime() > limit) throw new AssertionError("no reply waits");
