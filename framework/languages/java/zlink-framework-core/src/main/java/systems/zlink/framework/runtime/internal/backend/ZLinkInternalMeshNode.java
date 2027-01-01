@@ -683,6 +683,9 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         // Alternate backends may not support command 42/43 dispatch.
     }
 
+    /** Orders command 56 completion with STREAM push admission. */
+    default void setBoundSessionReplyHandler(Function<Runnable, CompletionStage<Void>> handler) {}
+
     default void setBoundSessionSendHandler(BoundSessionSendHandler handler) {
         // Alternate backends may not support command 36 dispatch.
     }
