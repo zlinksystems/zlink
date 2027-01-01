@@ -404,4 +404,89 @@ public sealed class EnvelopeCodecTests
 
         Assert.Equal(ZLinkFrameworkErrorKind.ProtocolError, exception.Kind);
     }
+
+    [Fact]
+    public void ReusedProtoHeaderClearsAllOptionalFieldsBeforeNextEncode()
+    {
+        var prepared = new ZLinkEnvelopeCodec.PreparedEncoding();
+        var full = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Command,
+            "orders",
+            "CreateOrder",
+            ZLinkEnvelopeCodec.DefaultContentType,
+            "corr-1",
+            DateTimeOffset.UnixEpoch.AddSeconds(10),
+            "topic-a",
+            "ERR_SAMPLE",
+            "sample error",
+            "source-a"
+        )
+        {
+            FlowId = "0195b6f0-7c4a-7a3b-8e2d-1a2b3c4d5e6f",
+            FlowOrigin = ZLinkFlowOrigin.Inbound,
+            Metadata = new Dictionary<string, string>(StringComparer.Ordinal) { ["k1"] = "v1" },
+            Encoding = prepared,
+        };
+        var minimal = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Command,
+            "orders",
+            "CreateOrder",
+            ZLinkEnvelopeCodec.DefaultContentType,
+            null,
+            null,
+            null,
+            null,
+            null
+        )
+        {
+            Encoding = prepared,
+        };
+
+        using var fullRecord = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
+            full,
+            null,
+            null,
+            null
+        );
+        using var reusedRecord = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
+            minimal,
+            null,
+            null,
+            null
+        );
+        var expected = new Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelHeader
+        {
+            Kind = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelKind.Command,
+            ChannelName = "orders",
+            MessageName = "CreateOrder",
+            ContentType = ZLinkEnvelopeCodec.DefaultContentType,
+        };
+        using var expectedRecord = ZLinkRecordCodec.Encode(ZLinkRecordKind.Channel, expected);
+        Assert.True(
+            reusedRecord.AsReadOnlySpan().SequenceEqual(expectedRecord.AsReadOnlySpan()),
+            "Reused protobuf header retained fields from the previous encode."
+        );
+
+        var minimalWithoutPrefix = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Command,
+            "orders",
+            "CreateOrder",
+            ZLinkEnvelopeCodec.DefaultContentType,
+            null,
+            null,
+            null,
+            null,
+            null
+        );
+        using var uncachedRecord = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
+            minimalWithoutPrefix,
+            null,
+            null,
+            null
+        );
+        Assert.True(
+            uncachedRecord.AsReadOnlySpan().SequenceEqual(expectedRecord.AsReadOnlySpan()),
+            "Reused protobuf header without prefix differed from a freshly constructed header."
+        );
+    }
 }
