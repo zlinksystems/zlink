@@ -36,6 +36,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -61,12 +62,25 @@ public final class ZLinkStoreLocationResolvers
     private final Duration routeCacheMaxAge;
     private final Map<String, CachedRoute<SpotRoute>> spotRoutes = new ConcurrentHashMap<>();
     // Entries exist only while a store resolution is in flight. All changes to a key's
-    // read eligibility and positive route use spotRoutes.compute for the same key.
-    private final Map<String, SpotRouteRead> spotRouteReads = new ConcurrentHashMap<>();
+    // read eligibility, joinable single-flight read, and positive route use spotRoutes.compute
+    // for the same key.
+    private final Map<String, SpotInFlight> spotInFlight = new ConcurrentHashMap<>();
+
+    private static final class SpotInFlight {
+        private SpotRouteRead joinable;
+        private final Set<SpotRouteRead> cacheable = new HashSet<>();
+    }
 
     private static final class SpotRouteRead {
+        private final CompletableFuture<SpotRoute> sharedFuture;
         private String storeVersion;
+
+        private SpotRouteRead(CompletableFuture<SpotRoute> sharedFuture) {
+            this.sharedFuture = sharedFuture;
+        }
     }
+
+    private record SpotReadAcquisition(SpotRouteRead read, boolean joined) {}
 
     private final Map<String, CachedRoute<ActorRoute>> actorRoutes = new ConcurrentHashMap<>();
     private final Map<String, PlacementObservation> placement = new HashMap<>();
@@ -162,18 +176,86 @@ public final class ZLinkStoreLocationResolvers
         }
         CachedRoute<SpotRoute> stale = cached.entry();
         if (stale != null && isAuthorityUnreachable()) {
-            maybeStartBackgroundRefresh(() -> readSpotForCache(spotId, this::isClosed));
+            maybeStartBackgroundRefresh(() -> readSpotNonJoinable(spotId, this::isClosed));
             return CompletableFuture.completedFuture(stale.value());
         }
-        return readSpotForCache(spotId, () -> false)
-                .handle(
-                        (value, failure) ->
-                                fallbackOrRethrow(spotRoutes, spotId, stale, value, failure));
+        if (routeCacheMaxAge.isZero()) {
+            return readSpotNonJoinable(spotId, () -> false)
+                    .handle(
+                            (value, failure) ->
+                                    fallbackOrRethrow(spotRoutes, spotId, stale, value, failure));
+        }
+        return resolveSpotJoinable(spotId, stale, true);
     }
 
-    private CompletionStage<SpotRoute> readSpotForCache(
+    private CompletionStage<SpotRoute> resolveSpotJoinable(
+            String spotId, CachedRoute<SpotRoute> stale, boolean allowRetryOnNonReady) {
+        SpotReadAcquisition acquisition = beginOrJoinSpotRead(spotId);
+        SpotRouteRead read = acquisition.read();
+        if (!acquisition.joined()) {
+            startJoinableSpotRead(spotId, read);
+        }
+        if (!acquisition.joined() || !allowRetryOnNonReady) {
+            return read.sharedFuture.handle(
+                    (value, failure) ->
+                            fallbackOrRethrow(spotRoutes, spotId, stale, value, failure));
+        }
+        return read.sharedFuture
+                .handle(
+                        (value, failure) -> {
+                            if (failure != null) {
+                                return CompletableFuture.completedFuture(
+                                        fallbackOrRethrow(
+                                                spotRoutes, spotId, stale, value, failure));
+                            }
+                            if (value != null
+                                    && value.authorityState()
+                                            == ZLinkServiceAuthorityPayloadCodec.State.READY) {
+                                return CompletableFuture.completedFuture(value);
+                            }
+                            CacheLookup<SpotRoute> refreshed =
+                                    lookup(
+                                            spotRoutes,
+                                            spotId,
+                                            nanoTime.getAsLong(),
+                                            storeTimeReached);
+                            if (refreshed.hit() != null) {
+                                return CompletableFuture.completedFuture(refreshed.hit());
+                            }
+                            return resolveSpotJoinable(spotId, refreshed.entry(), false);
+                        })
+                .thenCompose(Function.identity());
+    }
+
+    private void startJoinableSpotRead(String spotId, SpotRouteRead pending) {
+        long readSequence = ZLinkOwnerLeaseReadOrder.nextSequence();
+        CompletionStage<SpotRoute> stage;
+        try {
+            stage =
+                    observeAuthorityRead(
+                                    readSequence,
+                                    stores.unifiedStore()
+                                            .read(ZLinkAuthorityKeyCodec.spot(spotId), () -> false))
+                            .thenCompose(read -> resolveReadySpot(spotId, read, pending));
+        } catch (RuntimeException | Error failure) {
+            endSpotRead(spotId, pending);
+            pending.sharedFuture.completeExceptionally(failure);
+            return;
+        }
+        stage.whenComplete(
+                (value, failure) -> {
+                    endSpotRead(spotId, pending);
+                    if (failure != null) {
+                        pending.sharedFuture.completeExceptionally(failure);
+                    } else {
+                        pending.sharedFuture.complete(value);
+                    }
+                });
+    }
+
+    private CompletionStage<SpotRoute> readSpotNonJoinable(
             String spotId, ZLinkStoreCancellation cancellation) {
-        SpotRouteRead pending = beginSpotRead(spotId);
+        SpotRouteRead pending = beginNonJoinableSpotRead(spotId);
         long readSequence = ZLinkOwnerLeaseReadOrder.nextSequence();
         try {
             return observeAuthorityRead(
@@ -946,8 +1028,13 @@ public final class ZLinkStoreLocationResolvers
         spotRoutes.compute(
                 Objects.requireNonNull(spotId, "spotId"),
                 (key, cached) -> {
-                    if (source != null && spotRouteReads.get(key) != source) return cached;
-                    spotRouteReads.remove(key);
+                    if (source != null) {
+                        SpotInFlight inFlight = spotInFlight.get(key);
+                        if (inFlight == null || !inFlight.cacheable.contains(source)) {
+                            return cached;
+                        }
+                    }
+                    spotInFlight.remove(key);
                     return null;
                 });
     }
@@ -992,7 +1079,7 @@ public final class ZLinkStoreLocationResolvers
                 spot.spotId(),
                 (key, current) -> {
                     if (current != cached) return current;
-                    spotRouteReads.remove(key);
+                    spotInFlight.remove(key);
                     removed[0] = true;
                     return null;
                 });
@@ -1005,19 +1092,41 @@ public final class ZLinkStoreLocationResolvers
     }
 
     public void invalidateAllRoutes() {
-        spotRouteReads.keySet().forEach(this::invalidateSpotRoute);
+        spotInFlight.keySet().forEach(this::invalidateSpotRoute);
         spotRoutes.clear();
         actorRoutes.clear();
         authorityStoreFailure.set(false);
         lastAuthorityCommunicationFailure.set(null);
     }
 
-    private SpotRouteRead beginSpotRead(String spotId) {
-        SpotRouteRead pending = new SpotRouteRead();
+    private SpotReadAcquisition beginOrJoinSpotRead(String spotId) {
+        SpotReadAcquisition[] result = new SpotReadAcquisition[1];
         spotRoutes.compute(
                 spotId,
                 (key, cached) -> {
-                    spotRouteReads.put(key, pending);
+                    SpotInFlight inFlight =
+                            spotInFlight.computeIfAbsent(key, ignored -> new SpotInFlight());
+                    if (inFlight.joinable != null) {
+                        result[0] = new SpotReadAcquisition(inFlight.joinable, true);
+                    } else {
+                        SpotRouteRead pending = new SpotRouteRead(new CompletableFuture<>());
+                        inFlight.joinable = pending;
+                        inFlight.cacheable.add(pending);
+                        result[0] = new SpotReadAcquisition(pending, false);
+                    }
+                    return cached;
+                });
+        return result[0];
+    }
+
+    private SpotRouteRead beginNonJoinableSpotRead(String spotId) {
+        SpotRouteRead pending = new SpotRouteRead(null);
+        spotRoutes.compute(
+                spotId,
+                (key, cached) -> {
+                    SpotInFlight inFlight =
+                            spotInFlight.computeIfAbsent(key, ignored -> new SpotInFlight());
+                    inFlight.cacheable.add(pending);
                     return cached;
                 });
         return pending;
@@ -1027,30 +1136,71 @@ public final class ZLinkStoreLocationResolvers
         spotRoutes.compute(
                 spotId,
                 (key, cached) -> {
-                    spotRouteReads.remove(key, pending);
+                    SpotInFlight inFlight = spotInFlight.get(key);
+                    if (inFlight != null) {
+                        removeInFlightRead(key, inFlight, pending);
+                    }
                     return cached;
                 });
+    }
+
+    private void removeInFlightRead(String key, SpotInFlight inFlight, SpotRouteRead pending) {
+        inFlight.cacheable.remove(pending);
+        if (inFlight.joinable == pending) {
+            inFlight.joinable = null;
+        }
+        if (inFlight.joinable == null && inFlight.cacheable.isEmpty()) {
+            spotInFlight.remove(key, inFlight);
+        }
     }
 
     private void observeSpotAuthority(String spotId, String storeVersion, SpotRouteRead source) {
         spotRoutes.compute(
                 spotId,
                 (key, cached) -> {
-                    SpotRouteRead pending = spotRouteReads.get(key);
-                    if (source != null && pending != source) return cached;
-                    if (pending != null) {
-                        if (storeVersion == null
-                                || (pending.storeVersion != null
-                                        && !pending.storeVersion.equals(storeVersion))) {
-                            spotRouteReads.remove(key);
-                        } else {
-                            pending.storeVersion = storeVersion;
+                    SpotInFlight inFlight = spotInFlight.get(key);
+                    if (source != null) {
+                        if (inFlight == null || !inFlight.cacheable.contains(source)) {
+                            return cached;
+                        }
+                        if (source.storeVersion != null
+                                && (storeVersion == null
+                                        || !source.storeVersion.equals(storeVersion))) {
+                            removeInFlightRead(key, inFlight, source);
+                            return cached;
+                        }
+                    }
+                    if (storeVersion == null) {
+                        spotInFlight.remove(key);
+                        return null;
+                    }
+                    boolean cacheVersionChanged =
+                            cached != null && !cached.storeVersion().equals(storeVersion);
+                    if (inFlight != null) {
+                        var iterator = inFlight.cacheable.iterator();
+                        while (iterator.hasNext()) {
+                            SpotRouteRead candidate = iterator.next();
+                            if (candidate.storeVersion != null
+                                    && !candidate.storeVersion.equals(storeVersion)) {
+                                iterator.remove();
+                                if (inFlight.joinable == candidate) {
+                                    inFlight.joinable = null;
+                                }
+                            } else {
+                                candidate.storeVersion = storeVersion;
+                            }
+                        }
+                        if (cacheVersionChanged
+                                && inFlight.joinable != null
+                                && inFlight.joinable != source) {
+                            inFlight.joinable = null;
+                        }
+                        if (inFlight.joinable == null && inFlight.cacheable.isEmpty()) {
+                            spotInFlight.remove(key, inFlight);
                         }
                     }
                     // StoreVersion is opaque; a different observation invalidates the snapshot.
-                    return cached != null && !cached.storeVersion().equals(storeVersion)
-                            ? null
-                            : cached;
+                    return cacheVersionChanged ? null : cached;
                 });
     }
 
@@ -1059,7 +1209,7 @@ public final class ZLinkStoreLocationResolvers
                 spotId,
                 read instanceof ZLinkAuthoritySnapshot snapshot ? snapshot.storeVersion() : null,
                 null);
-        SpotRouteRead pending = beginSpotRead(spotId);
+        SpotRouteRead pending = beginNonJoinableSpotRead(spotId);
         try {
             return resolveReadySpot(spotId, read, pending)
                     .whenComplete((value, failure) -> endSpotRead(spotId, pending));
@@ -1249,12 +1399,15 @@ public final class ZLinkStoreLocationResolvers
                                 cache.compute(
                                         key,
                                         (id, cached) -> {
-                                            if (pending != null
-                                                    && (spotRouteReads.get(id) != pending
-                                                            || (pending.storeVersion != null
-                                                                    && !pending.storeVersion.equals(
-                                                                            storeVersion)))) {
-                                                return cached;
+                                            if (pending != null) {
+                                                SpotInFlight inFlight = spotInFlight.get(id);
+                                                if (inFlight == null
+                                                        || !inFlight.cacheable.contains(pending)
+                                                        || (pending.storeVersion != null
+                                                                && !pending.storeVersion.equals(
+                                                                        storeVersion))) {
+                                                    return cached;
+                                                }
                                             }
                                             return route;
                                         });
@@ -1426,14 +1579,14 @@ public final class ZLinkStoreLocationResolvers
     public void invalidateOwnerLease(String ownerId, long ownerLeaseGeneration) {
         // An in-flight read may not yet have projected its owner; none may cache a
         // snapshot admitted before this owner lease invalidation.
-        spotRouteReads
+        spotInFlight
                 .keySet()
                 .forEach(
                         key ->
                                 spotRoutes.compute(
                                         key,
                                         (id, cached) -> {
-                                            spotRouteReads.remove(id);
+                                            spotInFlight.remove(id);
                                             return cached;
                                         }));
         spotRoutes

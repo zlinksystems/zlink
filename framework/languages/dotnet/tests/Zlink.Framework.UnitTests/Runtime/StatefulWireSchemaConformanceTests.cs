@@ -29,6 +29,12 @@ public sealed class StatefulWireSchemaConformanceTests
                 ),
                 error.ToString()
             );
+            if (vector.Name == "actorRequest-deadline")
+            {
+                Assert.True(parsed.ActorRequest.HasDeadlineUnixMs);
+                Assert.Equal(1_735_689_600_000UL, parsed.ActorRequest.DeadlineUnixMs);
+            }
+
             var record = ZLinkServiceWireCodec.ProjectStateful(parsed, "mesh");
             Assert.Equal((WireCommand)commandId, record.Command);
             Assert.Equal(new MeshOperationId(2, 3), record.OperationId);
@@ -388,9 +394,11 @@ public sealed class StatefulWireSchemaConformanceTests
             "spotSend-plain" => 488, // 456 B generated decode plus 32 B RID copy.
             "spotRequest-plain" => 496, // 464 B generated decode plus 32 B RID copy.
             "actorSend-plain" => 464, // 432 B generated decode plus 32 B RID copy.
-            "actorRequest-plain" => 472, // 440 B generated decode plus 32 B RID copy.
+            // Generated ActorRequest adds one 8 B ulong even when absent. Presence reuses
+            // _hasBits0, so reading the field allocates nothing beyond that slot.
+            "actorRequest-plain" or "actorRequest-deadline" => 480, // 440 + 8 B generated decode plus 32 B RID copy.
             "actorSend-source-metadata" => 720, // 688 B generated decode with source and metadata plus 32 B RID copy.
-            "actorRequest-source-metadata" => 728, // 696 B generated decode with source and metadata plus 32 B RID copy.
+            "actorRequest-source-metadata" => 736, // 696 + 8 B generated decode plus 32 B RID copy.
             _ => throw new ArgumentOutOfRangeException(
                 nameof(name),
                 name,

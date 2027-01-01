@@ -59,6 +59,99 @@ final class ZLinkRelocationHandOffTest {
     }
 
     @Test
+    void sourcePreserveCarriesRecordedPreReadyFailureKindAcrossDeadline() {
+        assertEquals(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
+                runPreserveFailureKind(
+                        ZLinkRelocationTransitionClient.Preparation.UNKNOWN_UNAVAILABLE));
+        assertEquals(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                runPreserveFailureKind(ZLinkRelocationTransitionClient.Preparation.UNKNOWN));
+        assertEquals(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                runPreserveFailureKind(ZLinkRelocationTransitionClient.Preparation.READY));
+    }
+
+    private static systems.zlink.framework.errors.ZLinkFrameworkErrorKind runPreserveFailureKind(
+            ZLinkRelocationTransitionClient.Preparation preparation) {
+        var observed =
+                new java.util.concurrent.atomic.AtomicReference<
+                        ZLinkRelocationTransitionClient.AuthoritySettlement>();
+        var req = request();
+        ZLinkRelocationHandOff.run(
+                        clientWithPreparation(preparation),
+                        req,
+                        settlement -> CompletableFuture.completedFuture(null),
+                        Duration.ofSeconds(1),
+                        Instant.EPOCH,
+                        new ZLinkRelocationMetricOperation(req, System.nanoTime()),
+                        null,
+                        null,
+                        () -> CompletableFuture.completedFuture(null),
+                        () -> CompletableFuture.completedFuture(null),
+                        (restore, cause) -> CompletableFuture.failedFuture(cause),
+                        () -> CompletableFuture.completedFuture(null),
+                        settlement -> {
+                            observed.set(settlement);
+                            return CompletableFuture.completedFuture(null);
+                        },
+                        settled -> settled)
+                .toCompletableFuture()
+                .join();
+        return observed.get().preserveFailureKind();
+    }
+
+    private static ZLinkRelocationTransitionClient clientWithPreparation(
+            ZLinkRelocationTransitionClient.Preparation preparation) {
+        return new ZLinkRelocationTransitionClient() {
+            @Override
+            public CompletionStage<Void> stage(
+                    RoutingId rid,
+                    ZLinkSpotRetireControl.StageRequest value,
+                    Duration timeout,
+                    Instant deadline) {
+                return CompletableFuture.completedFuture(null);
+            }
+
+            @Override
+            public CompletionStage<Preparation> stageForHandoff(
+                    RoutingId rid,
+                    ZLinkSpotRetireControl.StageRequest value,
+                    Duration timeout,
+                    Instant deadline) {
+                return CompletableFuture.completedFuture(preparation);
+            }
+
+            @Override
+            public CompletionStage<Void> relay(
+                    RoutingId rid,
+                    ZLinkSpotRetireControl.Fence value,
+                    WireRecord record,
+                    Duration timeout) {
+                return CompletableFuture.completedFuture(null);
+            }
+
+            @Override
+            public CompletionStage<Void> publish(
+                    RoutingId rid, ZLinkSpotRetireControl.Fence value, Duration timeout) {
+                return CompletableFuture.completedFuture(null);
+            }
+
+            @Override
+            public CompletionStage<Settlement> settle(
+                    RoutingId rid, ZLinkSpotRetireControl.Fence value, Instant preserveAt) {
+                return CompletableFuture.completedFuture(Settlement.SOURCE_PRESERVED);
+            }
+
+            @Override
+            public CompletionStage<Void> abort(
+                    RoutingId rid, ZLinkSpotRetireControl.Fence value, Duration timeout) {
+                return CompletableFuture.completedFuture(null);
+            }
+        };
+    }
+
+    @Test
     void targetCommitOwnsTheCutoverSubmitTerminal() {
         var cutover = new CompletableFuture<Void>();
         var result =
@@ -233,7 +326,90 @@ final class ZLinkRelocationHandOffTest {
 
         assertSame(failure, failureOf(result));
         assertArrayEquals(new Throwable[] {storeFailure}, failure.getSuppressed());
-        assertEquals(List.of("abort target", "abort record"), steps);
+        assertEquals(List.of("abort target", "abort record", "release source"), steps);
+    }
+
+    @Test
+    void failedTargetAbortBeforeRelayReadinessReleasesTheSource() {
+        var failure = new IllegalStateException("target stage failed");
+        var abortFailure = new IllegalStateException("target abort transport closed");
+        var steps = new ArrayList<String>();
+        var result =
+                relocate(
+                        client(
+                                CompletableFuture.failedFuture(failure),
+                                steps,
+                                () -> new CompletableFuture<>(),
+                                CompletableFuture.completedFuture(null),
+                                CompletableFuture.failedFuture(abortFailure)),
+                        steps);
+
+        assertSame(failure, failureOf(result));
+        assertArrayEquals(new Throwable[] {abortFailure}, failure.getSuppressed());
+        assertEquals(List.of("abort target", "release source"), steps);
+    }
+
+    @Test
+    void failedExplicitResumeBeforeRelayReadinessReleasesTheSource() {
+        var failure = new IllegalStateException("target rejected relocation");
+        var explicit = new ZLinkRelocationHandOff.ExplicitFailure(failure);
+        var resumeFailure = new IllegalStateException("source resume failed");
+        var steps = new ArrayList<String>();
+        var result =
+                ZLinkRelocationHandOff.relocate(
+                        client(
+                                CompletableFuture.failedFuture(explicit),
+                                steps,
+                                () -> new CompletableFuture<>()),
+                        request(),
+                        ignored -> CompletableFuture.completedFuture(null),
+                        Duration.ofSeconds(1),
+                        Instant.now(),
+                        new ZLinkRelocationMetricOperation(request(), 0L),
+                        () -> step(steps, "abort source"),
+                        () -> {
+                            steps.add("resume source");
+                            return CompletableFuture.failedFuture(resumeFailure);
+                        },
+                        () -> step(steps, "release source"),
+                        settlement -> step(steps, settlement.outcome().name()));
+
+        assertSame(failure, failureOf(result));
+        assertArrayEquals(new Throwable[] {resumeFailure}, failure.getSuppressed());
+        assertEquals(List.of("resume source", "release source"), steps);
+    }
+
+    @Test
+    void runBeforeReadyAbortFailureReleasesTheSource() {
+        var failure = new IllegalStateException("prepare failed");
+        var abortFailure = new IllegalStateException("store deadline expired");
+        var steps = new ArrayList<String>();
+        var result =
+                ZLinkRelocationHandOff.run(
+                        client(
+                                CompletableFuture.failedFuture(failure),
+                                steps,
+                                () -> new CompletableFuture<>()),
+                        request(),
+                        ignored -> CompletableFuture.completedFuture(null),
+                        Duration.ofSeconds(1),
+                        Instant.now(),
+                        new ZLinkRelocationMetricOperation(request(), 0L),
+                        null,
+                        null,
+                        () -> step(steps, "resume source"),
+                        () -> {
+                            steps.add("abort source");
+                            return CompletableFuture.failedFuture(abortFailure);
+                        },
+                        (restore, cause) -> ZLinkRelocationHandOff.failAfter(restore.get(), cause),
+                        () -> step(steps, "release source"),
+                        settlement -> step(steps, settlement.outcome().name()),
+                        settled -> settled);
+
+        assertSame(failure, failureOf(result));
+        assertArrayEquals(new Throwable[] {abortFailure}, failure.getSuppressed());
+        assertEquals(List.of("abort source", "release source"), steps);
     }
 
     /** Relocation §4.4: after relay readiness only a decided authority reopens the source. */
@@ -383,6 +559,15 @@ final class ZLinkRelocationHandOffTest {
             List<String> steps,
             Supplier<CompletionStage<ZLinkRelocationTransitionClient.Settlement>> settlement,
             CompletionStage<Void> cutover) {
+        return client(stage, steps, settlement, cutover, CompletableFuture.completedFuture(null));
+    }
+
+    private static ZLinkRelocationTransitionClient client(
+            CompletionStage<Void> stage,
+            List<String> steps,
+            Supplier<CompletionStage<ZLinkRelocationTransitionClient.Settlement>> settlement,
+            CompletionStage<Void> cutover,
+            CompletionStage<Void> abort) {
         return new ZLinkRelocationTransitionClient() {
             @Override
             public CompletionStage<Void> stage(
@@ -417,7 +602,8 @@ final class ZLinkRelocationHandOffTest {
             @Override
             public CompletionStage<Void> abort(
                     RoutingId rid, ZLinkSpotRetireControl.Fence value, Duration timeout) {
-                return step(steps, "abort target");
+                steps.add("abort target");
+                return abort;
             }
         };
     }

@@ -894,7 +894,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     /**
      * Ends a message that still waits when its limit passes, and only that message. A request with
      * a deadline ends at its own deadline, also behind an earlier message. A message without one (a
-     * one-way send, or an Actor message whose header carries no deadline) gets the default request
+     * one-way send, or an Actor message with a separate admission budget) gets the default request
      * timeout of this node for its Store read (06-spot-address-messaging §5). A read that ends
      * later finds the message ended.
      *
@@ -3619,7 +3619,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                         stale.messageFollowHopCount() + 1,
                                         stale.sourceActor(),
                                         target,
-                                        stale.boundSession()),
+                                        stale.boundSession(),
+                                        stale.deadline()),
                                 MetadataFrame.getDefaultInstance()),
                         parts);
         CompletionStage<List<Message>> forwarded;
@@ -3869,7 +3870,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                         new ZLinkServiceM6BWireCodec.BoundSessionTail(
                                                 sourceSessionRid,
                                                 sourceBindingGeneration,
-                                                sourceSessionSequence)),
+                                                sourceSessionSequence),
+                                        ZLinkServiceM6BWireCodec.ActorDeadline.after(timeout)),
                                 MetadataFrame.getDefaultInstance()),
                         parts);
         var caller =
@@ -4536,7 +4538,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                         operationId.getLeastSignificantBits(),
                                         0,
                                         null,
-                                        target),
+                                        target,
+                                        null,
+                                        ZLinkServiceM6BWireCodec.ActorDeadline.after(
+                                                operationOwner.remainingTimeout(operationId))),
                                 MetadataFrame.getDefaultInstance()),
                         parts);
         try {
@@ -9570,7 +9575,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         header.target().actor().actorId(),
                         header.boundSession() != null,
                         authority);
-        // Actor headers carry no deadline, so the Store read gets the default request timeout.
+        // The Actor deadline governs held requests. The Store read uses its own timeout.
         limitWait(place, authority, false, receivedMessages);
         try {
             var acceptance = place == null ? authority : place.accepted();

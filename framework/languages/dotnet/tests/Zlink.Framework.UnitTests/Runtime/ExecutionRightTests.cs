@@ -322,6 +322,43 @@ public sealed class ExecutionRightTests
         AssertDiscarded();
     }
 
+    [Fact]
+    public void OnlyTheLatestReopeningMovesTheRequestCutoff()
+    {
+        OpenWithCompanion();
+        var first = _right.Current.LastOpenedAt;
+        Assert.NotNull(first);
+        LoseStoreUntil(TimeSpan.FromMinutes(5));
+        _right.PeerClosed(Peer);
+        AssertPaused();
+        Assert.Equal(first, _right.Current.LastOpenedAt);
+        var due = _clock.GetElapsedTime(0) + Seconds(1);
+        Assert.False(_right.ExpiredAtReopening(due, _clock));
+        LoseStoreFor(Seconds(1));
+        _right.PeerReady(PeerAgain);
+        News(PeerAgain, Store, StoreStart);
+        AssertAllowed();
+        Assert.True(_right.ExpiredAtReopening(due, _clock));
+        var later = due + Interval;
+        var reopened = _right.Current.LastOpenedAt;
+        Assert.Equal(Seconds(301), reopened!.Value.Monotonic - first.Value.Monotonic);
+        Advance(Interval);
+        News(PeerAgain, Store, StoreStart);
+        Assert.Equal(reopened, _right.Current.LastOpenedAt);
+        Assert.False(_right.ExpiredAtReopening(later, _clock));
+        _right.PeerClosed(PeerAgain);
+        AssertPaused();
+        var third = Connection(3);
+        _right.PeerReady(third);
+        News(third, Store, StoreStart);
+        AssertAllowed();
+        Assert.True(_right.ExpiredAtReopening(later, _clock));
+        Assert.Equal(
+            Interval,
+            _right.Current.LastOpenedAt!.Value.Monotonic - reopened.Value.Monotonic
+        );
+    }
+
     // Rule 3
 
     [Fact]

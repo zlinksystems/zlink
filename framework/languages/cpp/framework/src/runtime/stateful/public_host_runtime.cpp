@@ -1365,6 +1365,7 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
             if (accepted && accepted->admission.durable ()) {
                 auto previous = std::move (accepted);
                 accepted = std::make_shared<runtime::serial_application_record_t> ();
+                accepted->request_deadline = previous->request_deadline;
                 accepted->admission = std::move (previous->admission);
                 accepted->native_reply = std::exchange (previous->native_reply, {});
                 accepted->actor_handoff_identity = std::move (previous->actor_handoff_identity);
@@ -1372,6 +1373,12 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                   .emplace<serial_application_admission_t::initial_t> ();
             } else if (!accepted) {
                 accepted = std::make_shared<runtime::serial_application_record_t> ();
+            }
+            if (delivery->request
+                && record.source_node_rid.to_bytes () == status ().routing_id ().to_bytes ()) {
+                const auto registry = _transport->operation_registry ();
+                if (registry)
+                    accepted->request_deadline = registry->deadline (record.operation_id);
             }
             accepted->admission.jobs = _options.mesh.application_jobs;
             assign_payload (*accepted, parts);
@@ -1647,6 +1654,12 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
         record.before_application_handler = std::move (before);
         record.transferred_owner_byte_cost = slot.claim->records[slot.index].byte_cost;
         auto accepted = std::make_shared<runtime::serial_application_record_t> ();
+        if (header.correlation
+            && record.source_node_rid.to_bytes () == status ().routing_id ().to_bytes ()) {
+            const auto registry = _transport->operation_registry ();
+            if (registry)
+                accepted->request_deadline = registry->deadline (record.operation_id);
+        }
         accepted->target = std::move (target);
         accepted->admission.jobs = _options.mesh.application_jobs;
         record.application_record = accepted;

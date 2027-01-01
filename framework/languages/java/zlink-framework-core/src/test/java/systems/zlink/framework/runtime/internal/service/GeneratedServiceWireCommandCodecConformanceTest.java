@@ -86,8 +86,8 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             }
         }
         assertEquals(23, filesChecked);
-        assertEquals(79, canonicalCount);
-        assertEquals(115, rejectCount);
+        assertEquals(80, canonicalCount);
+        assertEquals(116, rejectCount);
         addMetadataAndUtf8Tests(tests);
         return tests.stream();
     }
@@ -482,8 +482,8 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
         var shared = fixture("stateful-message-v2.json");
         var canonical = shared.required("canonical");
         var rejected = shared.required("reject");
-        assertEquals(7, canonical.size());
-        assertEquals(2, rejected.size());
+        assertEquals(8, canonical.size());
+        assertEquals(3, rejected.size());
         assertEquals(6, shared.required("dropped").size());
         var commands =
                 List.of(
@@ -493,6 +493,7 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                         ServiceWireV1.ServiceRecord.CommandCase.ACTOR_SEND,
                         ServiceWireV1.ServiceRecord.CommandCase.ACTOR_REQUEST,
                         ServiceWireV1.ServiceRecord.CommandCase.ACTOR_REQUEST,
+                        ServiceWireV1.ServiceRecord.CommandCase.ACTOR_REQUEST,
                         ServiceWireV1.ServiceRecord.CommandCase.INSTANCE_SPOT_FOLLOW);
         for (int index = 0; index < canonical.size(); index++) {
             var frames = fixtureFrames(canonical.get(index));
@@ -500,6 +501,17 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             var record =
                     ZLinkServiceM6AWireCodec.parseHead(java.nio.ByteBuffer.wrap(frames.get(0)));
             assertEquals(commands.get(index), record.getCommandCase());
+            if (record.hasActorRequest()) {
+                boolean hasDeadline =
+                        canonical
+                                .get(index)
+                                .required("name")
+                                .asText()
+                                .equals("actorRequest-deadline");
+                assertEquals(hasDeadline, record.getActorRequest().hasDeadlineUnixMs());
+                if (hasDeadline)
+                    assertEquals(1_735_689_600_000L, record.getActorRequest().getDeadlineUnixMs());
+            }
             assertFramesEqual(
                     List.of(ZLinkWireFiles.serviceRecord(frames.getFirst(), frames.get(1))),
                     ZLinkRouteMeshApplicationWire.bytes(record, frames.get(1)));

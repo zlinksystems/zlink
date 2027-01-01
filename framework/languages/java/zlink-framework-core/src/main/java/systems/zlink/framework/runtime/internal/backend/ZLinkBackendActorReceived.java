@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.internal.backend;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.ActorDeadline;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -13,7 +14,7 @@ import java.util.function.Supplier;
 
 public final class ZLinkBackendActorReceived implements AutoCloseable {
     private final Instant receivedAt;
-    // Local-only. A direct remote Actor frame has no ChannelHeader.
+    private ActorDeadline wireDeadline;
     private Instant localRequestDeadline;
 
     /**
@@ -313,6 +314,14 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
         return contentType;
     }
 
+    public void attachWireRequestDeadline(ActorDeadline deadline) {
+        wireDeadline = deadline;
+    }
+
+    public ActorDeadline wireDeadline() {
+        return wireDeadline;
+    }
+
     public void attachLocalRequestDeadline(Instant deadline) {
         localRequestDeadline = deadline;
     }
@@ -342,6 +351,7 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
                         () -> {},
                         relocationRedirect,
                         receivedAt);
+        copy.wireDeadline = wireDeadline;
         copy.localRequestDeadline = localRequestDeadline;
         if (relocationRedirect != null) copy.redirectOwner = redirectOwner;
         return copy;

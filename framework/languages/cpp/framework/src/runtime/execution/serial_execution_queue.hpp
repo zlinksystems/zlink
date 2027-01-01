@@ -302,6 +302,8 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     void confirm_execution_ready (std::chrono::steady_clock::time_point at);
     void invalidate_execution_ready ();
     std::optional<std::chrono::steady_clock::time_point> execution_ready_at () const;
+    void observe_reopening (std::chrono::steady_clock::time_point at) const noexcept;
+    bool expired_at_reopening (std::chrono::steady_clock::time_point deadline) const noexcept;
     execution_status_t execution_status () const;
     bool fence_execution ();
     bool execution_allowed () const;
@@ -533,6 +535,8 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     std::shared_ptr<offload_executor_t> _executor_owner;
     const serial_execution_queue_options_t _options;
     const serial_lane_policy_t _lane_policy;
+    mutable std::atomic<std::chrono::steady_clock::rep> _last_opened_at{
+      std::chrono::steady_clock::time_point::min ().time_since_epoch ().count ()};
     error_handler_t _error_handler;
     application_start_policy_t _application_start_policy;
     struct execution_policy_t : std::enable_shared_from_this<execution_policy_t>

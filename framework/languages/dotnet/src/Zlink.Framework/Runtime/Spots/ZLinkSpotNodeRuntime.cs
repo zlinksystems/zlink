@@ -1202,7 +1202,17 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                         );
                     return false;
                 }
-                UpdateStartupState(unclaimed with { StoreGeneration = claim.Generation });
+                UpdateStartupState(
+                    unclaimed with
+                    {
+                        Descriptor = unclaimed.Descriptor with
+                        {
+                            OwnerId = owner.OwnerId,
+                            LeaseGeneration = owner.LeaseGeneration,
+                        },
+                        StoreGeneration = claim.Generation,
+                    }
+                );
             }
         }
 

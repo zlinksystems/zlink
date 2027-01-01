@@ -626,19 +626,40 @@ public sealed class DiscardedActorJoinCompletionTests
         public async ValueTask DisposeAsync()
         {
             _flowListener.Dispose();
-            if (_stopTask is not null)
-                await _stopTask;
-            else
+            try
             {
-                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                await _app.StopAsync(deadline.Token);
+                await _time
+                    .RunWithRealTimeAdvanceAsync(async () =>
+                    {
+                        if (_stopTask is not null)
+                            await _stopTask.ConfigureAwait(false);
+                        else
+                        {
+                            using var deadline = new CancellationTokenSource(
+                                TimeSpan.FromSeconds(10)
+                            );
+                            await _app.StopAsync(deadline.Token).ConfigureAwait(false);
+                        }
+                    })
+                    .ConfigureAwait(false);
             }
-            _app.Dispose();
-            if (_spotApp is not null)
+            finally
             {
-                using var spotDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                await _spotApp.StopAsync(spotDeadline.Token);
-                _spotApp.Dispose();
+                _app.Dispose();
+                if (_spotApp is not null)
+                {
+                    try
+                    {
+                        using var spotDeadline = new CancellationTokenSource(
+                            TimeSpan.FromSeconds(10)
+                        );
+                        await _spotApp.StopAsync(spotDeadline.Token).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        _spotApp.Dispose();
+                    }
+                }
             }
         }
     }

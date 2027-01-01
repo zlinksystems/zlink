@@ -126,6 +126,11 @@ public final class ZLinkStateLane {
         return publishOutsideLane(submit(work, false));
     }
 
+    public <T> CompletionStage<T> runAsync(Supplier<T> work, Executor completionExecutor) {
+        Objects.requireNonNull(completionExecutor, "completionExecutor");
+        return publishOutsideLane(submit(work, false), completionExecutor);
+    }
+
     public <T> CompletionStage<T> runNowOrQueue(Supplier<T> work) {
         return publishOutsideLane(submit(work, true));
     }
@@ -232,7 +237,12 @@ public final class ZLinkStateLane {
         return queued;
     }
 
-    private static <T> CompletionStage<T> publishOutsideLane(CompletableFuture<T> result) {
+    private <T> CompletionStage<T> publishOutsideLane(CompletableFuture<T> result) {
+        return publishOutsideLane(result, DEFAULT_EXECUTOR);
+    }
+
+    private <T> CompletionStage<T> publishOutsideLane(
+            CompletableFuture<T> result, Executor completionExecutor) {
         // No caller can observe the private result before submission returns.
         // A completed turn needs no completion task; a pending turn must still
         // publish outside the lane so a dependent can reenter it and wait.
@@ -241,7 +251,7 @@ public final class ZLinkStateLane {
         }
         // Observers may hold a source gate while waiting for this completion. Keep its
         // publication on infrastructure execution, independent of the observation dispatcher.
-        return result.handleAsync((value, error) -> result.join(), DEFAULT_EXECUTOR);
+        return result.handleAsync((value, error) -> result.join(), completionExecutor);
     }
 
     /** Registers the publication itself so a raced terminal cannot inline it in an owner turn. */

@@ -526,7 +526,7 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
         };
         try
         {
-            jobQueue.MarkQueuedBatch(leases);
+            jobQueue.MarkQueuedBatch(leases, static lease => lease);
         }
         finally
         {
@@ -540,7 +540,7 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
         Assert.Equal((ulong)count, queuedStatus.QueuedApplicationJobs);
 
         // Calling MarkQueuedBatch a second time or releasing each lease twice must never double-count.
-        jobQueue.MarkQueuedBatch(leases);
+        jobQueue.MarkQueuedBatch(leases, static lease => lease);
         var afterRepeat = jobQueue.GetStatus();
         Assert.Equal((ulong)count, afterRepeat.QueuedApplicationJobs);
         Assert.Equal(0UL, afterRepeat.ReservedSupplyPermits);

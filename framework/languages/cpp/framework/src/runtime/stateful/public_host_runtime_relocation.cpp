@@ -432,7 +432,8 @@ public_host_runtime_t::prepare_relocation_remote (const zlink::routing_id_t &tar
 {
     if (timeout <= std::chrono::milliseconds::zero ())
         co_return stateful::relocation_prepare_result_t{
-          stateful::relocation_reason_t::restore_failed};
+          stateful::relocation_reason_t::restore_failed, std::nullopt,
+          framework_error_kind_t::deadline_exceeded};
     const auto response = co_await _transport->request_relocation_prepare (target_node.to_bytes (),
                                                                            prepare, timeout, scope);
     if (response.shutting_down)
@@ -457,7 +458,7 @@ public_host_runtime_t::prepare_relocation_remote (const zlink::routing_id_t &tar
     }
     if (!response.ready)
         co_return stateful::relocation_prepare_result_t{
-          stateful::relocation_reason_t::restore_failed};
+          stateful::relocation_reason_t::restore_failed, std::nullopt, response.failure_kind};
     const auto &ready = *response.ready;
     if (ready.relocation != prepare.relocation
         || ready.target_attempt_generation != prepare.target_attempt_generation
