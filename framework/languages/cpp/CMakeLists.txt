@@ -3247,6 +3247,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     unit)
   target_sources(test_cpp_framework_relocation_seal_contract PRIVATE
     tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_capacity.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_disconnect.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_lane_suspension.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_mailbox_claim.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_native_claim.cpp

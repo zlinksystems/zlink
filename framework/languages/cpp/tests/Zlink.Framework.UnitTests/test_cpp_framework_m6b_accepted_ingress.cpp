@@ -636,6 +636,14 @@ void verify_location_store_accepted_record_authority ()
       .requested_object_generation = committed.ready.object_generation};
     assert (!resolver (stale).result ().value ());
 
+    auto disconnect = stale;
+    disconnect.disconnect_notification = true;
+    const auto relay = resolver (disconnect).result ().value ();
+    assert (relay && relay->source.owner_id == target_owner.owner_id);
+    assert (relay->source.node_routing_id == bytes ("raw-target"));
+    ++disconnect.target_node_generation;
+    assert (!resolver (disconnect).result ().value ());
+
     auto previous_incarnation = stale;
     previous_incarnation.source_node_generation = 1;
     previous_incarnation.requested_object_generation = committed.ready.object_generation + 1;
