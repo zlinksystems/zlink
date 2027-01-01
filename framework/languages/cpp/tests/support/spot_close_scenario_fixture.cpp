@@ -11,7 +11,6 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/timers/timer_runtime.hpp"
-#include "owner_lease_options.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/host_readiness.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -1691,10 +1690,7 @@ nlohmann::json run_scenario (const nlohmann::json &scenario, std::string &failur
             locations.owner_lease_ttl = 60s;
             locations.owner_isolation_timeout = 180s;
             locations.polling_interval = 30s;
-        } else
-            locations.owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
+        }
         options.add_location_store (store);
         options.add_route_mesh (mesh_name)
           .set_object_role (zf::object_role_t::server)

@@ -6,7 +6,6 @@
 // Both relocation coordination modes follow the same rule.
 
 #include "../support/channel_messaging_route_fixture.hpp"
-#include "../support/owner_lease_options.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "../support/aggregate_page_read_fixture.hpp"
@@ -476,9 +475,6 @@ class two_hosts_t
     void configure (host_t &host, const char *rid, node_t node)
     {
         auto &options = host.app.add_zlink_framework ();
-        options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (_scenario.locations);
         if (node == node_t::target && _scenario.initialization) {
             fw::detail::dispatch_options_access_t::set_observer_for_tests (
