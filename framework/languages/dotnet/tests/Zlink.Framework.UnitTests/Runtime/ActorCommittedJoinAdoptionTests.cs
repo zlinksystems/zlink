@@ -1213,6 +1213,60 @@ public sealed class ActorCommittedJoinAdoptionTests
     // an already-committed target handoff resumes adoption after the shutdown seal
     // once the target owner lease reopens, without adopting while the lease is closed.
     [Fact]
+    public async Task Same_owner_lease_recovery_after_draining_publish_renews_instead_of_conflicting()
+    {
+        var storeTime = new ControllableTimeProvider(DateTimeOffset.UtcNow);
+        var shared = new ZLinkInMemoryProviderLocationStore(storeTime);
+        var time = new ControllableTimeProvider(storeTime.GetUtcNow());
+        var renewInterval = TimeSpan.FromSeconds(5);
+        var renewTimeout = TimeSpan.FromSeconds(3);
+        var state = new RecoveryState();
+
+        await using var host = await RecoveryHost.StartAsync(
+            "target",
+            shared,
+            state,
+            hostsRoom: true,
+            timeProvider: time,
+            ownerLeaseRenewInterval: renewInterval,
+            ownerLeaseRenewTimeout: renewTimeout
+        );
+        var locations = host.Services.GetRequiredService<ZLinkLocationRuntime>();
+        var api = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+        var autoConnect = host.Services.GetRequiredService<ZLinkLocationAutoConnectHost>();
+
+        var originalSubmit = locations.SubmitRecoveryDescriptorsAsync;
+        Assert.NotNull(originalSubmit);
+        var drainingPublishedBeforeRecovery = false;
+        locations.SubmitRecoveryDescriptorsAsync = async token =>
+        {
+            if (!drainingPublishedBeforeRecovery)
+            {
+                drainingPublishedBeforeRecovery = true;
+                Assert.True(await autoConnect.MarkDrainingAsync(token));
+            }
+            return await originalSubmit(token);
+        };
+
+        storeTime.Advance(TimeSpan.FromSeconds(30));
+        time.AdvanceMonotonicWithoutTimers(renewInterval + renewTimeout + TimeSpan.FromTicks(1));
+        Assert.False(host.Runtime.IsOwnerAdmissionOpen);
+
+        var leaseRenewed = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        locations.OwnerLeaseRenewed += _ => leaseRenewed.TrySetResult();
+        time.Advance(renewInterval);
+        await leaseRenewed.Task.WaitAsync(Wait);
+        Assert.True(drainingPublishedBeforeRecovery);
+        Assert.True(host.Runtime.IsOwnerAdmissionOpen);
+
+        var shutdown = await api.ShutdownAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, shutdown.Outcome);
+        Assert.Equal(ZLinkFrameworkTerminationReason.None, shutdown.Reason);
+    }
+
+    [Fact]
     public async Task Committed_join_adoption_resumes_after_shutdown_seal_when_owner_lease_reopens()
     {
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
