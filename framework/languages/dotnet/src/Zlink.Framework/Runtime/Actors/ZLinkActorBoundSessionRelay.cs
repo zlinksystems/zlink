@@ -1,3 +1,4 @@
+using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.Runtime.Actors;
@@ -56,6 +57,18 @@ internal static class ZLinkActorBoundSessionRelay
             && sessionNodeRid == sourceNodeRid
             && session.SessionRid == sourceSessionRid;
     }
+
+    internal static ReadOnlyMemory<byte> EncodeSessionDisconnectedHeader(ulong requestSeq) =>
+        ZLinkStreamProtocolDefaults.EncodeHeader(
+            new ZlinkStreamHeader(
+                ZlinkStreamMessageKind.Request,
+                ZlinkStreamCodec.Raw,
+                ZlinkStreamHeaderFlags.HasRequestSeq,
+                new ZlinkStreamRequestSeq(requestSeq),
+                ZLinkRemoteActorJoinPackets.SessionDisconnectedPacketName,
+                ZlinkStreamMetadata.Empty
+            )
+        );
 
     public static byte[] EncodeSessionDisconnected(
         RoutingId sessionOwnerNodeRid,
