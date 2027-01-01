@@ -12,16 +12,17 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /** Tracks pending relocation turn boundaries so direct host close can withdraw them once. */
 public final class ZLinkPendingRelocationBoundaries {
-    private final ConcurrentHashMap<Attempt<?>, Boolean> attempts = new ConcurrentHashMap<>();
+    private final Object lock = new Object();
+    private final Set<Attempt<?>> attempts = Collections.newSetFromMap(new IdentityHashMap<>());
     private final AtomicBoolean cancelledByDirectClose = new AtomicBoolean();
-    private volatile boolean directClosing;
+    private boolean directClosing;
 
     public boolean cancelledByDirectClose() {
         return cancelledByDirectClose.get();
@@ -29,73 +30,149 @@ public final class ZLinkPendingRelocationBoundaries {
 
     public <T> Attempt<T> beginAttempt() {
         var attempt = new Attempt<T>(this);
-        attempts.put(attempt, Boolean.TRUE);
-        if (directClosing) {
-            attempt.withdraw();
+        boolean closing;
+        synchronized (lock) {
+            closing = directClosing;
+            if (!closing) {
+                attempts.add(attempt);
+            }
+        }
+        if (closing) {
+            attempt.markCancelledBeforeReserve();
         }
         return attempt;
     }
 
-    public <T> CompletionStage<Optional<T>> track(
-            ZLinkSerialExecutionQueue.RelocationBoundary boundary,
-            CompletionStage<Optional<T>> sealStage) {
+    public <T> CompletionStage<Optional<T>> reserveAndTrack(
+            Supplier<Optional<ZLinkSerialExecutionQueue.RelocationBoundary>> reservation,
+            Function<ZLinkSerialExecutionQueue.RelocationBoundary, CompletionStage<Optional<T>>>
+                    sealStage) {
         Attempt<T> attempt = beginAttempt();
-        attempt.addBoundary(boundary);
-        return attempt.completeWith(sealStage);
+        Optional<ZLinkSerialExecutionQueue.RelocationBoundary> reserved;
+        try {
+            reserved = attempt.reserveBoundary(reservation);
+        } catch (RuntimeException | Error failure) {
+            removeAttempt(attempt);
+            throw failure;
+        }
+        if (reserved.isEmpty()) {
+            return attempt.completeWith(CompletableFuture.completedFuture(Optional.empty()));
+        }
+        return attempt.completeWith(sealStage.apply(reserved.orElseThrow()));
     }
 
     public CompletionStage<Void> cancelPending() {
-        directClosing = true;
+        List<Attempt<?>> snapshot;
+        synchronized (lock) {
+            directClosing = true;
+            snapshot = List.copyOf(attempts);
+        }
+        if (snapshot.isEmpty()) {
+            return CompletableFuture.completedFuture(null);
+        }
         CompletableFuture<?>[] withdrawals =
-                attempts.keySet().stream()
+                snapshot.stream()
                         .map(attempt -> attempt.withdraw().toCompletableFuture())
                         .toArray(CompletableFuture[]::new);
-        return withdrawals.length == 0
-                ? CompletableFuture.completedFuture(null)
-                : CompletableFuture.allOf(withdrawals);
+        return CompletableFuture.allOf(withdrawals);
+    }
+
+    private void removeAttempt(Attempt<?> attempt) {
+        synchronized (lock) {
+            attempts.remove(attempt);
+        }
     }
 
     public static final class Attempt<T> {
         private final ZLinkPendingRelocationBoundaries owner;
         private final CompletableFuture<Optional<T>> resultStage = new CompletableFuture<>();
         private final AtomicBoolean cancelled = new AtomicBoolean();
-        private final CopyOnWriteArrayList<ZLinkSerialExecutionQueue.RelocationBoundary>
-                boundaries = new CopyOnWriteArrayList<>();
-        private final CopyOnWriteArrayList<ZLinkSpotCloseCallAccess.SharedBoundaryReservation>
-                sharedReservations = new CopyOnWriteArrayList<>();
-        private final CopyOnWriteArrayList<Supplier<CompletionStage<Boolean>>> withdrawers =
-                new CopyOnWriteArrayList<>();
+        private final List<ZLinkSerialExecutionQueue.RelocationBoundary> boundaries =
+                new ArrayList<>();
+        private final List<ZLinkSpotCloseCallAccess.SharedBoundaryReservation> sharedReservations =
+                new ArrayList<>();
+        private final List<Supplier<CompletionStage<Boolean>>> withdrawers = new ArrayList<>();
+        private final Set<CompletableFuture<Void>> inFlightReservations =
+                Collections.newSetFromMap(new IdentityHashMap<>());
 
         private Attempt(ZLinkPendingRelocationBoundaries owner) {
             this.owner = owner;
         }
 
-        public void addBoundary(ZLinkSerialExecutionQueue.RelocationBoundary boundary) {
-            boundaries.add(boundary);
-            withdrawers.add(() -> ZLinkSpotCloseCallAccess.withdrawRelocationBoundary(boundary));
-            if (cancelled.get() || owner.directClosing) {
-                withdraw();
+        public Optional<ZLinkSerialExecutionQueue.RelocationBoundary> reserveBoundary(
+                Supplier<Optional<ZLinkSerialExecutionQueue.RelocationBoundary>> reservation) {
+            return reserve(
+                    reservation,
+                    boundary -> {
+                        boundaries.add(boundary);
+                        withdrawers.add(
+                                () -> ZLinkSpotCloseCallAccess.withdrawRelocationBoundary(boundary));
+                    },
+                    boundary -> {});
+        }
+
+        public Optional<ZLinkSpotCloseCallAccess.SharedBoundaryReservation> reserveShared(
+                Supplier<ZLinkSpotCloseCallAccess.SharedBoundaryReservation> reservation) {
+            return reserve(
+                    () -> Optional.ofNullable(reservation.get()),
+                    shared -> {
+                        sharedReservations.add(shared);
+                        withdrawers.add(shared.withdraw());
+                    },
+                    shared ->
+                            shared.reserved()
+                                    .thenAccept(
+                                            map -> {
+                                                if (cancelled.get()
+                                                        && map != null
+                                                        && !map.isEmpty()) {
+                                                    map.values()
+                                                            .forEach(
+                                                                    ZLinkSerialExecutionQueue
+                                                                            .RelocationBoundary
+                                                                            ::release);
+                                                }
+                                            }));
+        }
+
+        private <R> Optional<R> reserve(
+                Supplier<Optional<R>> reservation,
+                Consumer<R> registerLocked,
+                Consumer<R> afterRegister) {
+            CompletableFuture<Void> inFlight = new CompletableFuture<>();
+            boolean rejected;
+            synchronized (owner.lock) {
+                rejected = owner.directClosing || cancelled.get();
+                if (!rejected) {
+                    inFlightReservations.add(inFlight);
+                }
+            }
+            if (rejected) {
+                markCancelledBeforeReserve();
+                return Optional.empty();
+            }
+            try {
+                Optional<R> reserved = reservation.get();
+                if (reserved.isPresent()) {
+                    R value = reserved.orElseThrow();
+                    synchronized (owner.lock) {
+                        registerLocked.accept(value);
+                    }
+                    afterRegister.accept(value);
+                }
+                return reserved;
+            } finally {
+                synchronized (owner.lock) {
+                    inFlightReservations.remove(inFlight);
+                }
+                inFlight.complete(null);
             }
         }
 
-        public void addSharedReservation(
-                ZLinkSpotCloseCallAccess.SharedBoundaryReservation reservation) {
-            sharedReservations.add(reservation);
-            withdrawers.add(reservation.withdraw());
-            reservation
-                    .reserved()
-                    .thenAccept(
-                            map -> {
-                                if (cancelled.get() && map != null && !map.isEmpty()) {
-                                    map.values()
-                                            .forEach(
-                                                    ZLinkSerialExecutionQueue.RelocationBoundary
-                                                            ::release);
-                                }
-                            });
-            if (cancelled.get() || owner.directClosing) {
-                withdraw();
-            }
+        private void markCancelledBeforeReserve() {
+            cancelled.set(true);
+            owner.cancelledByDirectClose.set(true);
+            resultStage.complete(Optional.empty());
         }
 
         public CompletionStage<Optional<T>> completeWith(CompletionStage<Optional<T>> sealStage) {
@@ -104,11 +181,26 @@ public final class ZLinkPendingRelocationBoundaries {
                         if (failure != null) resultStage.completeExceptionally(failure);
                         else resultStage.complete(seal);
                     });
-            return resultStage.whenComplete((seal, failure) -> owner.attempts.remove(this));
+            return resultStage.whenComplete((seal, failure) -> owner.removeAttempt(this));
         }
 
         CompletionStage<Void> withdraw() {
-            List<Supplier<CompletionStage<Boolean>>> snapshot = List.copyOf(withdrawers);
+            List<CompletableFuture<Void>> inFlight;
+            synchronized (owner.lock) {
+                inFlight = List.copyOf(inFlightReservations);
+            }
+            CompletionStage<Void> ready =
+                    inFlight.isEmpty()
+                            ? CompletableFuture.completedFuture(null)
+                            : CompletableFuture.allOf(inFlight.toArray(CompletableFuture[]::new));
+            return ready.thenCompose(ignored -> withdrawRegistered());
+        }
+
+        private CompletionStage<Void> withdrawRegistered() {
+            List<Supplier<CompletionStage<Boolean>>> snapshot;
+            synchronized (owner.lock) {
+                snapshot = List.copyOf(withdrawers);
+            }
             if (snapshot.isEmpty()) {
                 return CompletableFuture.completedFuture(null);
             }
@@ -131,10 +223,17 @@ public final class ZLinkPendingRelocationBoundaries {
                                 } else if (!cancelled.get()) {
                                     return CompletableFuture.completedFuture(null);
                                 }
+                                List<ZLinkSerialExecutionQueue.RelocationBoundary> boundarySnapshot;
+                                List<ZLinkSpotCloseCallAccess.SharedBoundaryReservation>
+                                        sharedSnapshot;
+                                synchronized (owner.lock) {
+                                    boundarySnapshot = List.copyOf(boundaries);
+                                    sharedSnapshot = List.copyOf(sharedReservations);
+                                }
                                 Set<ZLinkSerialExecutionQueue.RelocationBoundary> activeBoundaries =
                                         Collections.newSetFromMap(new IdentityHashMap<>());
-                                activeBoundaries.addAll(boundaries);
-                                for (var shared : sharedReservations) {
+                                activeBoundaries.addAll(boundarySnapshot);
+                                for (var shared : sharedSnapshot) {
                                     CompletableFuture<
                                                     Map<
                                                             ZLinkSerialExecutionQueue,

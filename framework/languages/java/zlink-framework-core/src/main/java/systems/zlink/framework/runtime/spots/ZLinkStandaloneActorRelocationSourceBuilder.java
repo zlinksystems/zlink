@@ -794,15 +794,10 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                     ? CompletableFuture.completedFuture(Optional.empty())
                     : ZLinkSpotCloseCallAccess.trySealActiveRelocation(queue, activeTurnSeal);
         }
-        Optional<ZLinkSerialExecutionQueue.RelocationBoundary> reserved =
-                queue.reserveRelocationTurnBoundary();
-        if (reserved.isEmpty()) {
-            return CompletableFuture.completedFuture(Optional.empty());
-        }
-        ZLinkSerialExecutionQueue.RelocationBoundary boundary = reserved.orElseThrow();
-        return pendingBoundaries.track(
-                boundary,
-                boundary.reached()
+        return pendingBoundaries.reserveAndTrack(
+                queue::reserveRelocationTurnBoundary,
+                boundary ->
+                        boundary.reached()
                         .thenCompose(
                                 ignored -> {
                                     CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>>
