@@ -325,10 +325,10 @@ event, the framework in all four languages runs the session error callback once 
 `zlink_disconnect_reason_t` value Core reported in the event's `value` in an optional field (named
 `disconnectReason`, `DisconnectReason`, or `disconnect_reason()` in each exact interface). The field
 exists only on errors produced by `DISCONNECTED`, and `UNKNOWN` (0) counts as present
-([Core monitoring §3.2](../../../../../../../core/doc/spec/core/06-monitoring.en.md#32-value-and-flags)). The framework doesn't interpret a value in the
-public list of close reasons or turn it into another close reason. In all four languages, a value that isn't in the
-list is carried as `UNKNOWN` (0), and the error callback and the connection-close handling run exactly as they do for a
-value in the list.
+([Core monitoring §3.2](../../../../../../../core/doc/spec/core/06-monitoring.en.md#32-value-and-flags)). A value in the public list of close
+reasons is carried unchanged; the framework doesn't interpret it or turn it into another close reason. In all four
+languages, a value that isn't in the list is carried as `UNKNOWN` (0), and the error callback and the connection-close
+handling run exactly as they do for a value in the list.
 
 A server STREAM session follows the heartbeat rule of [Stream Connector §6](../../stream-connector/32-stream-connector.en.md#6-connection-lifecycle). The heartbeat interval and timeout default to that section's defaults and can be changed in the Stream node configuration. On the server, the result of the no-inbound timeout is closing the session with `heartbeat_timeout`, not reconnecting.
 

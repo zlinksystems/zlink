@@ -688,7 +688,9 @@ uses the sending node's owner values (`OwnerId`, `LeaseGeneration`), such as the
 - When peer admission finishes and there is no value for that peer, the validation in this section starts immediately.
   Admission doesn't wait for it.
 - **When a remembered value exists, a message neither reads the Store nor waits for a read in progress.** A remembered value
-  is used only when its mesh, Node RID, and lifecycle generation all match the peer connected now.
+  is used only when its mesh, Node RID, and lifecycle generation all match the peer of the route the message was received on.
+  That route must belong to the peer connected now or be an
+  [ended admitted generation](../02-channel-transport/05-transport-liveness.en.md#ended-admitted-generation) of that RID.
 - The descriptor check that runs every `PollingInterval` validates the descriptor and owner lease of every connected peer
   and, on success, refreshes the remembered `ExpiresAt`. This includes manual connections that don't use automatic discovery.
   The `ExpiresAt` of a peer that has sent no message for a while therefore stays recent.
@@ -702,10 +704,11 @@ uses the sending node's owner values (`OwnerId`, `LeaseGeneration`), such as the
     used for a new request or bind even before the lease of the new token is validated.
   - The host learned, as described in §5.1, that the Store was replaced.
 - **Messages that a peer sent before it shut down normally, and that Core has already received, are processed to the end.**
-  When the `StoreNow` of the `Missing` answer is earlier than the remembered `ExpiresAt`, the peer is taken to have released
-  its lease normally. The peer is excluded from new target selection at once. The remembered value stays in use only for
-  checking the source of records received on a RouteMesh route that already finished admission, and it is dropped at the
-  earliest of the following.
+  While a value is remembered, if an exact read of that owner lease returns `Missing` and the `StoreNow` of that answer is
+  earlier than the remembered `ExpiresAt`, the peer is taken to have released its lease normally. The peer is excluded from
+  new target selection at once. The remembered value stays in use only for checking the source of records received on a
+  RouteMesh route that already finished admission, and it is dropped at the earliest of the following. An answer that arrives
+  late doesn't bring back a value that was already dropped.
   - One of the other cases above happens: the confirmed Store time reaches `ExpiresAt`, another token is read, or the host
     learns that the Store was replaced.
   - The peer's [ended admitted generation](../02-channel-transport/05-transport-liveness.en.md#ended-admitted-generation) is
@@ -2708,10 +2711,13 @@ store record golden fixture. Each item maps to one test.
   answer reaches the remembered `ExpiresAt`, the value is no longer used. A later request is validated again: it is accepted on
   success and ends with `Unavailable` on failure.
 - A peer sends a request and a one-way message, then shuts down normally and releases its owner lease, and the receiving host
-  reads `Missing` for that lease before it processes the messages. Each message runs once. The peer is excluded from target
-  selection made after `Missing` was read. This holds for automatically and manually connected peers.
+  reads `Missing` for that lease before it processes the messages. Each message runs once, even when it is processed after
+  the connection ended. The peer is excluded from target selection made after `Missing` was read. This holds for
+  automatically and manually connected peers.
 - In the same order of events, if the confirmed Store time reaches the remembered `ExpiresAt`, another token is read, or the
-  host learns that the Store was replaced before the messages are processed, the value isn't used.
+  host learns that the Store was replaced before the messages are processed, the value isn't used. After a new route of the
+  same RID finishes admission, the value of the previous generation isn't used. A `Missing` answer that arrives after the
+  value was dropped doesn't bring it back.
 - A request from a peer without a validated value ends with `Unavailable` when the Store can't be read. Concurrent requests from
   the same peer share one read, and requests from other peers are processed meanwhile.
 - When a descriptor with a new token has been seen and the read of its lease is delayed, the previous value is not used to accept

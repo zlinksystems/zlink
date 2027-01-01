@@ -753,11 +753,11 @@ Operation이 deadline까지 완료 조건을 만족하지 못한 결과를
 | Target이 relay-ready reply 전에 Restore를 명시적으로 거부해 source queue를 복원할 수 있다. Target의 Shutdown admission seal이 PREPARE를 거부한 경우도 여기에 든다. | 아직 cutover를 시도하지 않은 source workload를 복원하고 `Blocked/RelocationFailed` |
 | Relay-ready reply가 accepted 상태가 되기 전에 연결 손실이나 handover로 결과가 불명확해진다. | [공통 relocation §9](04-relocation-flow.ko.md#9-timeout-failure와-cancellation)에 따라 바로 `Preserve`를 시작하고, 성공을 확인한 뒤에만 source workload를 복원하고 `Blocked/RelocationFailed` |
 | Relay-ready 뒤 Restore deadline에 target commit이 확정되지 않는다. | Source가 [Location runtime §6.1·§10](01-location-runtime.ko.md#61-read와-cas)의 `Preserve` fence로 authority를 확정한다. 모든 unit의 source fence가 이기면 `Serving`과 `Blocked/RelocationFailed`, 모든 unit의 target commit이 확인되면 `Relocated/None`, 양쪽에 commit된 unit이 있으면 `Error`와 `Blocked/RelocationFailed`다. Fence 결과가 불확정이면 source lease가 유효한 동안 기존 Store 실패 정책에 따라 보관과 판정을 계속한다. |
-| [Location runtime §10](01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)이 source 작업을 expired-owner terminal로 끝낸다(source owner lease 만료 또는 authority `Missing`). Owner lease를 잃지 않은 host가 폐기한 object의 record를 자기 token으로 정리해 `Missing`이 된 경우는 아래 행을 따른다. | [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 expired-owner terminal로 해당 unit을 실패 처리하고 host는 `Error`, 결과는 `Blocked/RelocationFailed`로 끝낸다. 원인은 §10이 확정한 조건이다. Target staging은 [Location runtime §10](01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)을 따른다. |
-| 이전하는 동안 실행권을 잃어 object를 폐기했지만([Location runtime §5.1](01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)) source owner lease는 잃지 않았다. | 폐기한 object의 unit을 실패 처리하고 결과는 `Blocked/RelocationFailed`로 끝낸다. 나머지 unit의 authority까지 확정했을 때 target에 commit된 unit이 하나도 없으면 host는 `Serving`으로 돌아가고, 하나라도 있으면 `Error`가 된다. 폐기한 object는 되살리지 않는다. |
+| [Location runtime §10](01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)이 source 작업을 expired-owner terminal로 끝낸다(source owner lease 만료 또는 authority `Missing`). Owner lease를 잃지 않은 host가 [Location runtime §5.1](01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)에 따라 먼저 폐기한 object는, 그 authority를 누가 지워 `Missing`이 됐는지와 관계없이 아래 행을 따른다. | [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 expired-owner terminal로 해당 unit을 실패 처리하고 host는 `Error`, 결과는 `Blocked/RelocationFailed`로 끝낸다. 원인은 §10이 확정한 조건이다. Target staging은 [Location runtime §10](01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)을 따른다. |
+| 이전하는 동안 실행권을 잃어 object를 폐기했지만([Location runtime §5.1](01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)) source owner lease는 잃지 않았다. | 폐기한 object의 unit을 실패 처리하고 결과는 `Blocked/RelocationFailed`로 끝낸다. 나머지 unit의 authority까지 확정했을 때 target에 commit된 unit이 하나도 없으면 host는 `Serving`으로 돌아가고, 하나라도 있으면 `Error`가 된다. 그 전에 source owner lease를 잃으면 위 행에 따라 `Error`다. 폐기한 object는 되살리지 않고 그 queue도 재개하지 않는다. |
 
 Relay-ready 전 명시적 실패 또는 source `Preserve` fence 성공은 해당 unit의 source
-authority와 queue를 재개한다. Target commit이 확인된 unit은 source로 돌아오지 않는다.
+authority와 queue를 재개한다. 폐기한 object는 재개하지 않는다. Target commit이 확인된 unit은 source로 돌아오지 않는다.
 Host 결과는 위 표의 확정된 unit별 authority를 따른다.
 
 Restore 만료 뒤 Store 판정은 [Location runtime §10](01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)을 따르고, host 결과는 위 표의 unit별 authority로 정한다. Session route-update 실패의 결과는 [Session과 Actor binding §8](../04-session/02-session-actor-binding.ko.md#8-actor-relocation-중-session의-책임)이 정한다.
@@ -1029,7 +1029,9 @@ Telemetry provider failure는 operation 진행을 막지 않는다. 전체 관�
 - Target을 기다리는 동안 진행 중인 create, Join과 `LeaveActor`가 없을 때 마지막 object를 destroy하거나 `Close`하면 deadline을 기다리지 않고 `Relocated/None`으로 끝난다.
 - 이전하는 동안 실행권을 잃어 아직 target에 commit되지 않은 Actor나 Spot이 폐기되면, 다른 실패가 없을 때 폐기가 이전 절차의 어느 단계와
   겹쳐도 `Blocked/RelocationFailed`로 끝난다. Owner lease를 잃었으면 host는 `Error`다. Lease를 잃지 않았고 target에 commit된 unit이 없으면
-  host는 `Serving`으로 돌아가 새 object를 만들 수 있으며, 이미 commit된 unit이 있으면 `Error`다.
+  host는 `Serving`으로 돌아가 새 object를 만들 수 있으며, 이미 commit된 unit이 있으면 `Error`다. 폐기한 object의 authority를 이 host가
+  정리했을 때와 이미 `Missing`이었을 때의 결과가 같다.
+- 위의 폐기 뒤 나머지 unit을 판정하는 동안 owner lease를 잃으면 commit된 unit이 없어도 host는 `Error`다.
 - 상태를 보존하는 Actor와 Spot의 `Capture`가 실행되는 동안 owner node에서 호출한 destroy와 `Close`는 `Unavailable`로
   끝난다. 이어서 이전이 성공하면 그 object는 target에 있다.
 - Host가 `Relocating`이고 source가 User Spot과 그 member인 Actor A와 B의 owner일 때 다음 셋을 요청한다. `SpotWide`는 aggregate를
