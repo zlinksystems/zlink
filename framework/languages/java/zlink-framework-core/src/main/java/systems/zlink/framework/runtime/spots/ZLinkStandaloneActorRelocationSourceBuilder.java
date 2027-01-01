@@ -410,7 +410,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                 boolean deadline = cancellation.isCancellationRequested();
                                 boolean closing =
                                         !deadline
-                                                && (pendingBoundaries.isDirectClosing()
+                                                && (pendingBoundaries.cancelledByDirectClose()
                                                         || relocationReplies.isClosing());
                                 if (!deadline && !closing) {
                                     return failed(

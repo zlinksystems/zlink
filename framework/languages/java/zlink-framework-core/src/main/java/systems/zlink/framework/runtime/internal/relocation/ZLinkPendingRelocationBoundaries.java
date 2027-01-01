@@ -23,10 +23,6 @@ public final class ZLinkPendingRelocationBoundaries {
     private final AtomicBoolean cancelledByDirectClose = new AtomicBoolean();
     private volatile boolean directClosing;
 
-    public boolean isDirectClosing() {
-        return directClosing;
-    }
-
     public boolean cancelledByDirectClose() {
         return cancelledByDirectClose.get();
     }

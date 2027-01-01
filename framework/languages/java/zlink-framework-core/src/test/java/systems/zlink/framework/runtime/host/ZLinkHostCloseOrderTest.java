@@ -40,7 +40,7 @@ final class ZLinkHostCloseOrderTest {
     }
 
     @Test
-    void directCloseCompletesWithinBudget() throws Exception {
+    void directCloseStartsDrainingWhenItsBudgetEnds() throws Exception {
         try (var hosts = new Hosts()) {
             var id = hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "source", "");
             var spots = ZLinkFrameworkRuntimeTestAccess.spots(hosts.source);
