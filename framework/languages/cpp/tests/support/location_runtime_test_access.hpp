@@ -201,8 +201,7 @@ struct location_runtime_test_access_t
                         continue;
                     found = true;
                     if (!cleanup->settled.await_ready ()
-                        || (!cleanup->drained.task ().await_ready ()
-                            && (!cleanup->pending || !cleanup->pending->await_ready ())))
+                        || (!cleanup->drained.task ().await_ready () && !cleanup->pending_ready ()))
                         return false;
                 }
                 return found;

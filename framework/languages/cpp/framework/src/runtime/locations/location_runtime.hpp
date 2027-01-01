@@ -209,11 +209,15 @@ class location_runtime_t
     {
         discarded_authority_t (discarded_cleanup_t cleanup, task_t<void> settled);
 
+        mutable std::mutex mutex;
         discarded_cleanup_t cleanup;
         std::function<void ()> stop_waiting;
         task_t<void> settled;
-        std::optional<task_t<bool>> pending;
+        std::shared_ptr<task_t<bool>> pending;
+        bool in_progress = false;
+        bool observation_stopped = false;
 
+        bool pending_ready () const;
         std::optional<std::string> failure () const override;
 
         void progress (location_owner_token_t owner) override;
@@ -223,6 +227,14 @@ class location_runtime_t
 
     // Reads the MeshNode descriptors of the whole namespace.
     struct object_host_scan_t : repository_operation_t
+    {
+        std::stop_source cancellation;
+
+        void stop_observation () override { cancellation.request_stop (); }
+    };
+
+    // Repeats descriptor publication off the lease lane after a renewal or claim.
+    struct heartbeat_publish_op_t : repository_operation_t
     {
         std::stop_source cancellation;
 
@@ -880,7 +892,11 @@ class location_runtime_t
                                           std::chrono::system_clock::time_point store_now,
                                           bool renewal);
 
-    static task_t<void> heartbeat_publish (std::shared_ptr<heartbeat_attempt_t> attempt);
+    void schedule_heartbeat_publish_on_lane (std::chrono::steady_clock::time_point deadline_at);
+    static task_t<void>
+    run_heartbeat_publish_async (location_runtime_t *runtime,
+                                 std::shared_ptr<heartbeat_publish_op_t> operation,
+                                 std::chrono::steady_clock::time_point deadline_at);
 
     // The Store showed another token or none.
     static task_t<void> heartbeat_lost (std::shared_ptr<heartbeat_attempt_t> attempt,
@@ -1011,6 +1027,9 @@ class location_runtime_t
       std::make_shared<std::vector<std::shared_ptr<repository_operation_t>>> ();
     std::shared_ptr<repository_operation_t> _reply_renewal;
     std::optional<std::chrono::system_clock::time_point> _next_reply_scan;
+    std::shared_ptr<heartbeat_publish_op_t> _heartbeat_publish;
+    bool _heartbeat_publish_pending = false;
+    std::chrono::steady_clock::time_point _heartbeat_publish_pending_deadline{};
 
     // Owner subscriptions contain no retained object inventory or Ready evidence.
     descriptor_publisher_t _descriptor_publisher;
@@ -1021,7 +1040,10 @@ class location_runtime_t
       std::make_shared<owner_lease_ended_registry_t> ();
     std::shared_ptr<std::vector<execution_observer_t>> _execution_discard_requests =
       std::make_shared<std::vector<execution_observer_t>> ();
-    mutable std::shared_ptr<state_lane_t> _lane = std::make_shared<state_lane_t> ();
+    // Dedicated single-thread executor keeps lease turns off the shared infrastructure pool.
+    std::shared_ptr<offload_executor_t> _lease_executor =
+      std::make_shared<offload_executor_t> (1, "zlink-loc-lease");
+    mutable std::shared_ptr<state_lane_t> _lane = std::make_shared<state_lane_t> (_lease_executor);
 
     std::shared_ptr<std::atomic<execution_update_state_t>> _execution_update_requested =
       std::make_shared<std::atomic<execution_update_state_t>> (execution_update_state_t::idle);

@@ -3949,6 +3949,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_auto_connect_publication.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_execution_right.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_lease_heartbeat.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_lease_isolation.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_lease_startup.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_auto_connect_worker.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_auto_connect_shutdown.cpp
