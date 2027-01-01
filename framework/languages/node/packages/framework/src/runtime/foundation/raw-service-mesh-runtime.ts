@@ -271,7 +271,7 @@ export class RawServiceMeshRuntime {
   selectedRoutes = new Map<string, bigint>();
   /** Routes that ended since the socket was last empty; they can still hold records. */
   private endedRoutes = 0;
-  private receiveStartSeq = 0n;
+  private receiveStartSeq = 0;
   private connectionAttempts: readonly ConnectionAttempt[] = [];
   private readonly bindingPort: ZLinkRawBindingPort;
   private readonly applicationJobQueue: ApplicationJobQueuePort;

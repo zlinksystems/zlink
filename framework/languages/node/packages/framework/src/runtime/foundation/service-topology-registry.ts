@@ -67,7 +67,7 @@ interface EndedServiceAdmission {
   readonly routeGeneration: bigint;
   readonly descriptor: Pick<ServiceNodeDescriptor, 'advertisedEndpoint' | 'lifecycleGeneration'>;
   readonly liveness?: undefined;
-  retiredAfterReceiveSeq?: bigint;
+  retiredAfterReceiveSeq?: number;
 }
 
 export interface ServicePeerAdmissionExpectation {
@@ -251,7 +251,7 @@ export class ServiceTopologyRegistry {
     endedRoute?: {
       readonly generation: bigint;
       readonly expectedLifecycle?: bigint;
-      readonly receiveSeq: bigint;
+      readonly receiveSeq: number;
     }
   ): boolean {
     const current = this.peersByRid.get(nodeRoutingId);
@@ -304,7 +304,7 @@ export class ServiceTopologyRegistry {
 
   retireEndedAdmission(
     nodeRoutingId: string,
-    receiveSeq: bigint,
+    receiveSeq: number,
     endpoint?: string,
     lifecycle?: bigint
   ): void {
@@ -330,7 +330,7 @@ export class ServiceTopologyRegistry {
 
   retireEndedAdmissionsAtEndpoint(
     endpoint: string,
-    receiveSeq: bigint,
+    receiveSeq: number,
     nodeRoutingId?: string,
     lifecycle?: bigint
   ): void {
@@ -346,7 +346,7 @@ export class ServiceTopologyRegistry {
     }
   }
 
-  clearRetiredEndedAdmissionsOnEmptyReceive(startedReceiveSeq: bigint): void {
+  clearRetiredEndedAdmissionsOnEmptyReceive(startedReceiveSeq: number): void {
     for (const [rid, ended] of this.endedByRid) {
       if (
         ended.retiredAfterReceiveSeq !== undefined &&
