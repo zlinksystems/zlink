@@ -1209,9 +1209,8 @@ public sealed class ActorCommittedJoinAdoptionTests
         Assert.Equal(1, Volatile.Read(ref completionCount));
     }
 
-    // Common relocation §4.4, Host relocation §14 step 3:
-    // an already-committed target handoff resumes adoption after the shutdown seal
-    // once the target owner lease reopens, without adopting while the lease is closed.
+    // Location runtime §5.1:
+    // same-owner lease recovery renews the claimed MeshNode descriptor under the same OwnerId.
     [Fact]
     public async Task Same_owner_lease_recovery_after_draining_publish_renews_instead_of_conflicting()
     {
@@ -1266,6 +1265,9 @@ public sealed class ActorCommittedJoinAdoptionTests
         Assert.Equal(ZLinkFrameworkTerminationReason.None, shutdown.Reason);
     }
 
+    // Common relocation §4.4, Host relocation §14 step 3:
+    // an already-committed target handoff resumes adoption after the shutdown seal
+    // once the target owner lease reopens, without adopting while the lease is closed.
     [Fact]
     public async Task Committed_join_adoption_resumes_after_shutdown_seal_when_owner_lease_reopens()
     {
