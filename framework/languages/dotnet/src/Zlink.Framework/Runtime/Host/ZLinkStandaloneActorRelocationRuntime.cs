@@ -2792,12 +2792,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
 
     internal void SchedulePublishedTargetsReconciliation()
     {
-        if (
-            Volatile.Read(ref _targetAttemptAdmissionSealed) != 0
-            || runtime.DrainAdmission.IsTerminallySealed
-            || !runtime.IsOwnerAdmissionOpen
-            || _targetAttempts.IsEmpty
-        )
+        if (!runtime.IsOwnerAdmissionOpen || _targetAttempts.IsEmpty)
             return;
         runtime.TryRunDetached(
             "standalone-actor-reconcile-published",
@@ -2809,54 +2804,81 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
     {
         foreach (var pair in _targetAttempts.ToArray())
         {
-            if (cancellationToken.IsCancellationRequested)
+            if (cancellationToken.IsCancellationRequested || !runtime.IsOwnerAdmissionOpen)
                 return;
-            if (!TryAcquireTargetAttempt(pair.Key, pair.Value, out var lease))
-                continue;
-            using (lease)
+            if (TryAcquireTargetAttempt(pair.Key, pair.Value, out var lease))
             {
-                if (
-                    lease.Slot.Stage is not { AuthorityPublished: true } candidate
-                    || candidate.RemoteJoinRequest is null
-                    || candidate.RemoteJoinRecovery is null
-                )
-                    continue;
-                try
+                using (lease)
                 {
-                    await lease
-                        .Slot.RunAsync(async () =>
-                        {
-                            if (
-                                lease.Slot.Stage is { AuthorityPublished: true } current
-                                && current.RemoteJoinRequest is not null
-                                && current.RemoteJoinRecovery is not null
+                    if (
+                        !await ReconcilePublishedTargetSlotAsync(
+                                pair.Key,
+                                lease.Slot,
+                                cancellationToken
                             )
-                                await ReconcilePublishedTargetOnLaneAsync(
-                                        pair.Key,
-                                        lease.Slot,
-                                        current,
-                                        cancellationToken
-                                    )
-                                    .ConfigureAwait(false);
-                        })
-                        .ConfigureAwait(false);
+                            .ConfigureAwait(false)
+                    )
+                        return;
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    return;
-                }
-                catch (Exception exception)
-                {
-                    ZLinkFrameworkDebugLog.TaskFailure(
-                        "standalone-actor-reconcile-published",
-                        exception
-                    );
-                }
-                finally
-                {
-                    CloseTargetAttemptIfEmpty(pair.Key, lease.Slot);
-                }
+                continue;
             }
+            if (
+                pair.Value.Stage is { AuthorityPublished: true } published
+                && published.RemoteJoinRequest is not null
+                && published.RemoteJoinRecovery is not null
+                && _targetAttempts.TryGetValue(pair.Key, out var currentSlot)
+                && ReferenceEquals(currentSlot, pair.Value)
+                && !await ReconcilePublishedTargetSlotAsync(pair.Key, pair.Value, cancellationToken)
+                    .ConfigureAwait(false)
+            )
+                return;
+        }
+    }
+
+    private async ValueTask<bool> ReconcilePublishedTargetSlotAsync(
+        AttemptKey key,
+        AttemptSlot slot,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            slot.Stage is not { AuthorityPublished: true } candidate
+            || candidate.RemoteJoinRequest is null
+            || candidate.RemoteJoinRecovery is null
+        )
+            return true;
+        try
+        {
+            await slot.RunAsync(async () =>
+                {
+                    if (
+                        slot.Stage is { AuthorityPublished: true } current
+                        && current.RemoteJoinRequest is not null
+                        && current.RemoteJoinRecovery is not null
+                    )
+                        await ReconcilePublishedTargetOnLaneAsync(
+                                key,
+                                slot,
+                                current,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                })
+                .ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (Exception exception)
+        {
+            ZLinkFrameworkDebugLog.TaskFailure("standalone-actor-reconcile-published", exception);
+            return true;
+        }
+        finally
+        {
+            CloseTargetAttemptIfEmpty(key, slot);
         }
     }
 
@@ -3601,6 +3623,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     .ConfigureAwait(false);
             }
         }
+
+        SchedulePublishedTargetsReconciliation();
     }
 
     internal void CompleteTargetGenerationReset()
