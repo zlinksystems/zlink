@@ -1166,7 +1166,7 @@ var ZlinkStreamConnectorBundle = (() => {
         throw new TypeError("framework-json-v1 only accepts finite JSON numbers.");
       return "" + value;
     }
-    if (type === "boolean") return value ? "true" : "false";
+    if (type === "boolean") return value === true ? "true" : "false";
     if (value === null) return "null";
     if (type === "bigint") {
       const big = value;
@@ -1227,7 +1227,7 @@ var ZlinkStreamConnectorBundle = (() => {
         } else if (t === "string") {
           out2 += quoteJsonString(item);
         } else if (t === "boolean") {
-          out2 += item ? "true" : "false";
+          out2 += item === true ? "true" : "false";
         } else if (item === null || t === "undefined" || t === "symbol") {
           out2 += "null";
         } else {
@@ -1239,7 +1239,7 @@ var ZlinkStreamConnectorBundle = (() => {
             primitiveBrands,
             ancestors
           );
-          out2 += elem === void 0 ? "null" : elem;
+          out2 += elem != null ? elem : "null";
         }
       }
       ancestors.pop();
@@ -1270,7 +1270,7 @@ var ZlinkStreamConnectorBundle = (() => {
         if (!Number.isFinite(item))
           throw new TypeError("framework-json-v1 only accepts finite JSON numbers.");
         encoded = "" + item;
-      } else if (t === "boolean") encoded = item ? "true" : "false";
+      } else if (t === "boolean") encoded = item === true ? "true" : "false";
       else if (item === null) encoded = "null";
       else {
         encoded = serializeProjectedValue(

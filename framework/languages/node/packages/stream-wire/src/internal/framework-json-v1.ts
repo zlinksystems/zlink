@@ -149,7 +149,7 @@ function serializeProjectedValue(
       throw new TypeError('framework-json-v1 only accepts finite JSON numbers.');
     return '' + (value as number);
   }
-  if (type === 'boolean') return value ? 'true' : 'false';
+  if (type === 'boolean') return value === true ? 'true' : 'false';
   if (value === null) return 'null';
   if (type === 'bigint') {
     const big = value as bigint;
@@ -212,7 +212,7 @@ function serializeProjectedValue(
       } else if (t === 'string') {
         out += quoteJsonString(item as string);
       } else if (t === 'boolean') {
-        out += item ? 'true' : 'false';
+        out += item === true ? 'true' : 'false';
       } else if (item === null || t === 'undefined' || t === 'symbol') {
         out += 'null';
       } else {
@@ -224,7 +224,7 @@ function serializeProjectedValue(
           primitiveBrands,
           ancestors
         );
-        out += elem === undefined ? 'null' : elem;
+        out += elem ?? 'null';
       }
     }
     ancestors.pop();
@@ -265,7 +265,7 @@ function serializeProjectedValue(
       if (!Number.isFinite(item))
         throw new TypeError('framework-json-v1 only accepts finite JSON numbers.');
       encoded = '' + (item as number);
-    } else if (t === 'boolean') encoded = item ? 'true' : 'false';
+    } else if (t === 'boolean') encoded = item === true ? 'true' : 'false';
     else if (item === null) encoded = 'null';
     else {
       encoded = serializeProjectedValue(
