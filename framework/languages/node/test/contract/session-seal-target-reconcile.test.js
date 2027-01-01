@@ -542,13 +542,14 @@ for (const abort of [true, false]) {
   test(`after seal installation, ${outcome}`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const closed = [];
-    const cleanup = Promise.withResolvers();
-    t.after(() => cleanup.resolve());
+    let releaseCleanup;
+    const cleanup = new Promise((resolve) => (releaseCleanup = resolve));
+    t.after(() => releaseCleanup());
     const f = await fixture({
       sealTimeoutMs: 1000,
       onClose: () => {
         closed.push('session');
-        return cleanup.promise;
+        return cleanup;
       }
     });
     t.after(() => f.close());
@@ -611,7 +612,7 @@ for (const abort of [true, false]) {
         /Session is closing/
       );
     } finally {
-      cleanup.resolve();
+      releaseCleanup();
     }
   });
 }
