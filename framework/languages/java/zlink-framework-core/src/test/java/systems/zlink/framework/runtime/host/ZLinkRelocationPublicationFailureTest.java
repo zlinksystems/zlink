@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationR
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkSpot;
+import systems.zlink.framework.spots.ZLinkSpotClosingContext;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 
 import java.io.IOException;
@@ -285,11 +286,42 @@ final class ZLinkRelocationPublicationFailureTest {
                                                         d.state()
                                                                 == ZLinkFrameworkRuntimeState
                                                                         .SERVING));
-                    } else {
+                    } else if (outcome == BlockedRollbackOutcome.SHUTDOWN_DURING_ROLLBACK) {
                         store.armed.set(false);
+                        var shutdown =
+                                source.shutdown(Duration.ofSeconds(30)).toCompletableFuture();
+                        long startedNanos = System.nanoTime();
+                        store.rollbackReply.completeExceptionally(
+                                new IOException("Serving rollback reply lost during shutdown"));
+                        var result = relocation.get(2, TimeUnit.SECONDS);
+                        var terminal = shutdown.get(2, TimeUnit.SECONDS);
+                        long elapsedMs =
+                                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
+                        assertTrue(
+                                elapsedMs < 1_500,
+                                "shutdown during rollback must not wait on relocation deadline, elapsedMs="
+                                        + elapsedMs);
+                        assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome());
+                        assertEquals(
+                                ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED, result.reason());
+                        assertEquals(ZLinkFrameworkRuntimeState.STOPPED, source.status().state());
+                        assertNotNull(terminal);
+                    } else {
+                        Room.CLOSING_CALLED.set(false);
+                        store.armed.set(false);
+                        long startedNanos = System.nanoTime();
                         store.rollbackReply.completeExceptionally(
                                 new IOException("Serving rollback reply lost"));
                         relocation.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                        long elapsedMs =
+                                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
+                        assertTrue(
+                                elapsedMs < 1_200,
+                                "rollback failure teardown must not block on source_relocation until 2s budget expires, elapsedMs="
+                                        + elapsedMs);
+                        assertTrue(
+                                Room.CLOSING_CALLED.get(),
+                                "spot closing stage after source_relocation must run during rollback failure teardown");
                         var terminal = source.status().terminationResult().orElseThrow();
                         assertEquals(
                                 ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, terminal.outcome());
@@ -318,7 +350,8 @@ final class ZLinkRelocationPublicationFailureTest {
 
     enum BlockedRollbackOutcome {
         CONFIRMED,
-        ROLLBACK_FAILED
+        ROLLBACK_FAILED,
+        SHUTDOWN_DURING_ROLLBACK
     }
 
     private static DefaultZLinkFrameworkOptions relocationHostOptions(
@@ -354,6 +387,14 @@ final class ZLinkRelocationPublicationFailureTest {
     }
 
     public record Room(ZLinkSpotContext context) implements ZLinkSpot<ZLinkActor> {
+        static final AtomicBoolean CLOSING_CALLED = new AtomicBoolean();
+
+        @Override
+        public CompletionStage<Void> onClosing(ZLinkSpotClosingContext closingContext) {
+            CLOSING_CALLED.set(true);
+            return CompletableFuture.completedFuture(null);
+        }
+
         @Override
         public CompletionStage<Void> onJoinedActor(ZLinkActor actor) {
             return CompletableFuture.completedFuture(null);

@@ -912,7 +912,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
         std::lock_guard lock (operation.mutex);
         return operation.shutdown_requested;
     };
-    auto complete = [&] (relocation_result_t result, bool authority_lost = false) {
+    auto complete = [&] (relocation_result_t result, bool authority_lost = false) -> task_t<void> {
         std::unique_lock lock (operation.mutex);
         const bool interrupted = operation.shutdown_requested;
         if (interrupted) {
@@ -950,6 +950,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
         }
 
         lock.unlock ();
+        co_await release_inventory_seals (state, sealed_meshes);
         for (const auto &mesh_name : readiness_meshes) {
             auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh_name);
             if (runtime) {
@@ -982,26 +983,27 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                     waiter->complete (result);
             };
             lock.unlock ();
-            return;
+            co_return;
         }
         lock.unlock ();
         for (auto &waiter : waiters)
             waiter->complete (result);
+        co_return;
     };
-    const auto record_settlement = [&] (const auto &unit) {
+    const auto record_settlement = [&] (const auto &unit) -> task_t<bool> {
         using unit_state = runtime::stateful::relocation_terminal_t;
         if (unit.terminal == unit_state::completed) {
             // Source retirement can fail after the target has acquired authority.
             ++committed_units;
-            return true;
+            co_return true;
         }
         // A pre-commit conflict can preserve the source. Settlement determines authority.
         const bool authority_lost =
           unit.terminal == unit_state::data_lost || unit.terminal == unit_state::recovery_required
           || unit.reason == runtime::stateful::relocation_reason_t::authority_unsettled_at_stop;
         terminal.reason = relocation_reason_t::relocation_failed;
-        complete (terminal, authority_lost);
-        return false;
+        co_await complete (terminal, authority_lost);
+        co_return false;
     };
 
     try {
@@ -1030,12 +1032,12 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
         for (;;) {
             if (shutdown_requested ()) {
                 terminal.reason = relocation_reason_t::shutdown_requested;
-                complete (terminal);
+                co_await complete (terminal);
                 co_return;
             }
             if (std::chrono::steady_clock::now () >= deadline_at) {
                 terminal.reason = relocation_reason_t::deadline_exceeded;
-                complete (terminal);
+                co_await complete (terminal);
                 co_return;
             }
             inventory.clear ();
@@ -1049,13 +1051,13 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             if (shutdown_requested ()) {
                 co_await release_inventory_seals (state, sealed_meshes);
                 terminal.reason = relocation_reason_t::shutdown_requested;
-                complete (terminal);
+                co_await complete (terminal);
                 co_return;
             }
             if (std::chrono::steady_clock::now () >= deadline_at) {
                 co_await release_inventory_seals (state, sealed_meshes);
                 terminal.reason = relocation_reason_t::deadline_exceeded;
-                complete (terminal);
+                co_await complete (terminal);
                 co_return;
             }
             const auto post_seal_observed = co_await runtime::observe_until (
@@ -1066,7 +1068,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 co_await release_inventory_seals (state, sealed_meshes);
                 if (shutdown_requested ()) {
                     terminal.reason = relocation_reason_t::shutdown_requested;
-                    complete (terminal);
+                    co_await complete (terminal);
                     co_return;
                 }
                 (void) post_seal_observed.value ();
@@ -1077,34 +1079,33 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             co_await release_inventory_seals (state, sealed_meshes);
             if (post_seal.blocker != relocation_reason_t::target_unavailable) {
                 terminal.reason = *post_seal.blocker;
-                complete (terminal);
+                co_await complete (terminal);
                 co_return;
             }
             const auto waited = co_await relocation_topology_preflight_until (
               state, operation.options, deadline_at, shutdown_requested);
             if (waited.blocker) {
                 terminal.reason = *waited.blocker;
-                complete (terminal);
+                co_await complete (terminal);
                 co_return;
             }
         }
         if (shutdown_requested ()) {
             co_await release_inventory_seals (state, sealed_meshes);
             terminal.reason = relocation_reason_t::shutdown_requested;
-            complete (terminal);
+            co_await complete (terminal);
             co_return;
         }
         if (std::chrono::steady_clock::now () >= deadline_at) {
             co_await release_inventory_seals (state, sealed_meshes);
             terminal.reason = relocation_reason_t::deadline_exceeded;
-            complete (terminal);
+            co_await complete (terminal);
             co_return;
         }
         relocating_publish_attempted = true;
         if (!publish_mesh_descriptor_state (state, framework_runtime_state_t::relocating)) {
-            co_await release_inventory_seals (state, sealed_meshes);
             terminal.reason = relocation_reason_t::store_unavailable;
-            complete (terminal);
+            co_await complete (terminal);
             co_return;
         }
         readiness_meshes = begin_application_relocation_readiness (state);
@@ -1137,7 +1138,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
 
             if (!peers || !location_store) {
                 terminal.reason = relocation_reason_t::store_unavailable;
-                complete (terminal);
+                co_await complete (terminal);
                 co_return;
             }
 
@@ -1162,7 +1163,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                                 });
                 if (found == live_source.end ()) {
                     terminal.reason = relocation_reason_t::store_unavailable;
-                    complete (terminal);
+                    co_await complete (terminal);
                     co_return;
                 }
                 source_descriptor = *found;
@@ -1178,13 +1179,13 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             for (const auto &[actor, owner_generation] : units.standalone_actors) {
                 if (shutdown_requested ()) {
                     terminal.reason = relocation_reason_t::shutdown_requested;
-                    complete (terminal);
+                    co_await complete (terminal);
                     co_return;
                 }
                 const auto now = std::chrono::steady_clock::now ();
                 if (now >= deadline_at) {
                     terminal.reason = relocation_reason_t::deadline_exceeded;
-                    complete (terminal);
+                    co_await complete (terminal);
                     co_return;
                 }
                 const std::vector<std::string> actor_types{
@@ -1198,7 +1199,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                   terminal.effective_target_application_version, std::nullopt, actor_types, closed,
                   terminal.reason);
                 if (!target && terminal.reason != relocation_reason_t::none) {
-                    complete (terminal);
+                    co_await complete (terminal);
                     co_return;
                 }
 
@@ -1220,7 +1221,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                     continue;
                 if (status != relocation_source_state_t::ready || !target) {
                     terminal.reason = relocation_reason_t::state_incompatible;
-                    complete (terminal);
+                    co_await complete (terminal);
                     co_return;
                 }
                 auto moved = co_await node->relocate_application_actor (
@@ -1232,7 +1233,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 if (moved.terminal
                     == runtime::stateful::relocation_terminal_t::closed_before_relocation)
                     continue;
-                if (!record_settlement (moved))
+                if (!(co_await record_settlement (moved)))
                     co_return;
                 const std::vector<runtime::stateful::object_ref_t> source_unit{source.value ()};
                 co_await spot_runtime.retire_relocation_source (source_unit);
@@ -1247,7 +1248,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                     terminal.reason = shutdown_requested ()
                                         ? relocation_reason_t::shutdown_requested
                                         : relocation_reason_t::deadline_exceeded;
-                    complete (terminal);
+                    co_await complete (terminal);
                     co_return;
                 }
                 co_await detail::delay (state.delays, std::chrono::milliseconds (1));
@@ -1269,7 +1270,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                   relocation_spot_requirement_t{unit.kind, unit.spot_type}, actor_types, closed,
                   terminal.reason);
                 if (!target && terminal.reason != relocation_reason_t::none) {
-                    complete (terminal);
+                    co_await complete (terminal);
                     co_return;
                 }
 
@@ -1287,14 +1288,14 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                   closed);
                 if (status == relocation_source_state_t::missing) {
                     terminal.reason = relocation_reason_t::relocation_failed;
-                    complete (terminal, true);
+                    co_await complete (terminal, true);
                     co_return;
                 }
                 if (status == relocation_source_state_t::closing && unit.actors.empty ())
                     continue;
                 if (status != relocation_source_state_t::ready || !target) {
                     terminal.reason = relocation_reason_t::state_incompatible;
-                    complete (terminal);
+                    co_await complete (terminal);
                     co_return;
                 }
                 std::vector<runtime::stateful::object_ref_t> sources{*spot_source};
@@ -1316,7 +1317,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                              owner_generation, source, authority)
                              != relocation_source_state_t::ready) {
                         terminal.reason = relocation_reason_t::state_incompatible;
-                        complete (terminal);
+                        co_await complete (terminal);
                         co_return;
                     }
                     sources.push_back (*source);
@@ -1329,7 +1330,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 if (moved.terminal
                     == runtime::stateful::relocation_terminal_t::closed_before_relocation)
                     continue;
-                if (!record_settlement (moved))
+                if (!(co_await record_settlement (moved)))
                     co_return;
                 co_await spot_runtime.retire_relocation_source (sources);
                 relocated_ready_spots[node_mesh].push_back (unit.spot_id);
@@ -1353,8 +1354,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                             ? relocation_reason_t::shutdown_requested
                             : relocation_reason_t::store_unavailable;
     }
-    co_await release_inventory_seals (state, sealed_meshes);
-    complete (terminal);
+    co_await complete (terminal);
     co_return;
 }
 

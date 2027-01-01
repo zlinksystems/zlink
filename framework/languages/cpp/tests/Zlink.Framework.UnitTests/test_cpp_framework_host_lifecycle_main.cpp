@@ -118,6 +118,11 @@ int main (int argc, char **argv)
     if (!run_stage ("relocation_serving_rollback_failure_force_stops_host",
                     verify_relocation_serving_rollback_failure_force_stops_host ()))
         return EXIT_FAILURE;
+    if (
+      !run_stage (
+        "relocation_publish_failure_keeps_admission_closed_until_serving_rollback",
+        verify_relocation_publish_failure_keeps_admission_closed_until_serving_rollback_confirmed ()))
+        return EXIT_FAILURE;
     if (!run_stage ("application_signaled_relocation",
                     verify_application_signaled_relocation (true)))
         return EXIT_FAILURE;

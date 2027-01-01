@@ -1722,3 +1722,80 @@ for (const failurePath of ['relocateHost', 'rollbackRetiring']) {
     });
   });
 }
+
+test('Host relocation rollback failure during concurrent shutdown returns ShutdownRequested without deadlock (rollbackRetiring)', async (t) => {
+  const harness = await createPreflightLoopHost(t, {
+    initialCommittedWork: true,
+    initialTargetReady: true
+  });
+  let rollbackEnteredResolve;
+  const rollbackEntered = new Promise((resolve) => {
+    rollbackEnteredResolve = resolve;
+  });
+  let rollbackFinishReject;
+  const rollbackFinish = new Promise((_, reject) => {
+    rollbackFinishReject = reject;
+  });
+
+  harness.host.routeMeshCoordinator.shutdownHost = async () => ({ kind: 'drained' });
+  harness.host.routeMeshCoordinator.relocateHost = async () => {
+    throw new Error('injected relocation drain failure');
+  };
+  harness.host.routeMeshCoordinator.rollbackHostRetire = async () => {
+    rollbackEnteredResolve();
+    return await rollbackFinish;
+  };
+
+  const relocatePromise = harness.host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 5_000
+  });
+  await rollbackEntered;
+
+  const shutdownPromise = harness.host.shutdown(5_000);
+  rollbackFinishReject(new ZLinkRetiringRollbackError());
+
+  let timer;
+  const [relocateResult, shutdownResult] = await Promise.race([
+    Promise.all([relocatePromise, shutdownPromise]),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('deadlock between rollback failure and shutdown')), 1_000);
+    })
+  ]).finally(() => clearTimeout(timer));
+
+  assert.equal(relocateResult.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+  assert.equal(relocateResult.reason, ZLinkFrameworkRelocationReason.ShutdownRequested);
+  assert.equal(shutdownResult.outcome, ZLinkFrameworkTerminationOutcome.Stopped);
+  assert.equal(shutdownResult.reason, ZLinkFrameworkTerminationReason.None);
+});
+
+test('Host relocation rollback failure after shutdown already started returns ShutdownRequested without deadlock (relocateHost)', async (t) => {
+  const harness = await createPreflightLoopHost(t, {
+    initialCommittedWork: true,
+    initialTargetReady: true
+  });
+  harness.host.routeMeshCoordinator.shutdownHost = async () => ({ kind: 'drained' });
+  let shutdownPromise;
+  harness.host.routeMeshCoordinator.relocateHost = async () => {
+    shutdownPromise = harness.host.shutdown(5_000);
+    throw new ZLinkRetiringRollbackError();
+  };
+
+  const relocatePromise = harness.host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 5_000
+  });
+
+  let timer;
+  const [relocateResult, shutdownResult] = await Promise.race([
+    relocatePromise.then(async (r) => [r, await shutdownPromise]),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('deadlock between relocateHost rollback failure and shutdown')), 1_000);
+    })
+  ]).finally(() => clearTimeout(timer));
+
+  assert.equal(relocateResult.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+  assert.equal(relocateResult.reason, ZLinkFrameworkRelocationReason.ShutdownRequested);
+  assert.equal(shutdownResult.outcome, ZLinkFrameworkTerminationOutcome.Stopped);
+  assert.equal(shutdownResult.reason, ZLinkFrameworkTerminationReason.None);
+});

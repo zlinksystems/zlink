@@ -1061,4 +1061,180 @@ bool verify_relocation_serving_rollback_failure_force_stops_host ()
     }
     return passed;
 }
+
+bool verify_relocation_publish_failure_keeps_admission_closed_until_serving_rollback_confirmed ()
+{
+    class publish_fail_pause_rollback_store_t final : public zlink::framework::location_store_t
+    {
+      public:
+        explicit publish_fail_pause_rollback_store_t (
+          std::shared_ptr<zlink::framework::runtime::in_memory_location_store_t> inner) :
+            _inner (std::move (inner))
+        {
+        }
+
+        std::atomic_bool armed{false};
+        std::atomic_bool relocating_failed{false};
+        std::atomic_bool rollback_entered{false};
+        std::atomic_bool rollback_release{false};
+
+        zlink::framework::task_t<zlink::framework::store_read_result_t>
+        read (zlink::framework::store_key_t key) override
+        {
+            return _inner->read (std::move (key));
+        }
+
+        zlink::framework::task_t<zlink::framework::store_write_result_t>
+        write (zlink::framework::store_write_request_t request) override
+        {
+            if (armed.load (std::memory_order_acquire)) {
+                for (const auto &mutation : request.mutations) {
+                    if (const auto *put = std::get_if<zlink::framework::store_put_t> (&mutation);
+                        put && put->key.value.find ("mesh-node") != std::string::npos) {
+                        const std::string payload (
+                          reinterpret_cast<const char *> (put->bytes.data ()), put->bytes.size ());
+                        if (payload.find ("relocating") != std::string::npos
+                            || payload.find ("Relocating") != std::string::npos) {
+                            relocating_failed.store (true, std::memory_order_release);
+                            return zlink::framework::task_t<
+                              zlink::framework::store_write_result_t> (
+                              zlink::framework::result_t<zlink::framework::store_write_result_t>::
+                                failure (zlink::framework::framework_error_kind_t::unavailable,
+                                         "injected relocating publish failure"));
+                        }
+                        break;
+                    }
+                }
+            }
+            return _inner->write (std::move (request));
+        }
+
+        zlink::framework::task_t<zlink::framework::store_scan_result_t>
+        scan (zlink::framework::store_scan_request_t request) override
+        {
+            if (armed.load (std::memory_order_acquire)
+                && relocating_failed.load (std::memory_order_acquire)
+                && request.prefix.find ("mesh-node") != std::string::npos
+                && !rollback_entered.exchange (true, std::memory_order_acq_rel)) {
+                while (!rollback_release.load (std::memory_order_acquire))
+                    std::this_thread::sleep_for (std::chrono::milliseconds (5));
+            }
+            return _inner->scan (std::move (request));
+        }
+
+      private:
+        std::shared_ptr<zlink::framework::runtime::in_memory_location_store_t> _inner;
+    };
+
+    constexpr auto ready_timeout = std::chrono::seconds (7);
+    constexpr auto shutdown_timeout = std::chrono::seconds (5);
+    relocation_ready_spot_t::readiness_entered.reset ();
+    relocation_ready_spot_t::readiness_release.reset ();
+    relocation_ready_adapter_t::capture_entered.reset ();
+    relocation_ready_adapter_t::capture_release.reset ();
+
+    auto inner_store = std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ();
+    auto source_store = std::make_shared<publish_fail_pause_rollback_store_t> (inner_store);
+
+    auto source = zlink::framework::app_t::create ();
+    configure_relocation_app (source, source_store, "zz-pub-fail-source");
+    char source_program[] = "relocation-pub-fail-source";
+    char *source_arguments[] = {source_program, nullptr};
+    int source_exit_code = -1;
+    std::thread source_thread ([&] { source_exit_code = source.run (1, source_arguments); });
+    if (!wait_until ([&] { return source.is_ready (); }, ready_timeout)) {
+        source.request_stop ();
+        source_thread.join ();
+        return false;
+    }
+
+    auto target = zlink::framework::app_t::create ();
+    configure_relocation_app (target, inner_store, "aa-pub-fail-target");
+    char target_program[] = "relocation-pub-fail-target";
+    char *target_arguments[] = {target_program, nullptr};
+    int target_exit_code = -1;
+    std::thread target_thread ([&] { target_exit_code = target.run (1, target_arguments); });
+    if (!wait_until ([&] { return target.is_ready (); }, ready_timeout)) {
+        target.request_stop ();
+        source.request_stop ();
+        target_thread.join ();
+        source_thread.join ();
+        return false;
+    }
+
+    auto source_services = source.advanced ().services ().build_provider ();
+    auto &source_repository =
+      source_services.get_required<zlink::framework::location_repository_t> ();
+    auto source_spot_manager = source_services.get_required<zlink::framework::spot_manager_t> ();
+    const bool peers_ready = wait_until (
+      [&] {
+          const auto listed =
+            source_repository.list_mesh_nodes_core (host_relocation_mesh_name).result ();
+          return listed && listed.value ().items.size () >= 2;
+      },
+      ready_timeout);
+
+    source_store->armed.store (true, std::memory_order_release);
+    auto relocation =
+      source.relocate ({.mode = zlink::framework::relocation_mode_t::planned_maintenance,
+                        .deadline = std::chrono::seconds (5)});
+
+    const bool entered_rollback =
+      wait_until ([&] { return source_store->rollback_entered.load (std::memory_order_acquire); },
+                  ready_timeout);
+
+    // While Serving rollback has not yet been confirmed, new placements MUST be rejected.
+    bool rejected_during_rollback = false;
+    if (entered_rollback) {
+        const auto attempt = source_spot_manager
+                               .get_or_create (zlink::framework::spot_id_t ("during-rollback-spot"),
+                                               "host-relocation-spot")
+                               .in_mesh (host_relocation_mesh_name)
+                               .timeout (std::chrono::seconds (1))
+                               .async ()
+                               .result ();
+        rejected_during_rollback = !attempt;
+    }
+
+    source_store->rollback_release.store (true, std::memory_order_release);
+    const auto moved = relocation.result ().value ();
+    source_store->armed.store (false, std::memory_order_release);
+
+    // Once Serving rollback is confirmed, new placements must be accepted again.
+    const auto after_rollback =
+      source_spot_manager
+        .get_or_create (zlink::framework::spot_id_t ("after-rollback-spot"), "host-relocation-spot")
+        .in_mesh (host_relocation_mesh_name)
+        .timeout (std::chrono::seconds (2))
+        .async ()
+        .result ();
+    const bool accepted_after_rollback = static_cast<bool> (after_rollback);
+
+    source_services.close ();
+    const auto target_stopped = target.shutdown (shutdown_timeout).result ().value ();
+    const auto source_stopped = source.shutdown (shutdown_timeout).result ().value ();
+    target_thread.join ();
+    source_thread.join ();
+
+    const bool passed =
+      peers_ready && entered_rollback && rejected_during_rollback && accepted_after_rollback
+      && moved.outcome == zlink::framework::relocation_outcome_t::blocked
+      && moved.reason == zlink::framework::relocation_reason_t::store_unavailable
+      && target_stopped.outcome == zlink::framework::termination_outcome_t::stopped
+      && source_stopped.outcome == zlink::framework::termination_outcome_t::stopped
+      && target_exit_code == 0 && source_exit_code == 0;
+    if (!passed) {
+        std::cerr << "relocation-publish-failure-admission peers=" << peers_ready
+                  << " entered=" << entered_rollback
+                  << " rejected-during=" << rejected_during_rollback
+                  << " accepted-after=" << accepted_after_rollback
+                  << " outcome=" << static_cast<int> (moved.outcome)
+                  << " reason=" << static_cast<int> (moved.reason)
+                  << " target-stop=" << static_cast<int> (target_stopped.outcome)
+                  << " source-stop=" << static_cast<int> (source_stopped.outcome)
+                  << " target-exit=" << target_exit_code << " source-exit=" << source_exit_code
+                  << '\n';
+    }
+    return passed;
+}
 }
