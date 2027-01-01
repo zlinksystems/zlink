@@ -1,0 +1,248 @@
+package systems.zlink.framework.runtime.locations;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import org.junit.jupiter.api.Test;
+
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReleaseResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewed;
+import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+
+final class ZLinkLocationLeaseRenewalExecutorTest {
+    @Test
+    void renewalStartsAndSettlesOnDedicatedPlatformExecutorWhenVirtualCarriersAreBusy()
+            throws Exception {
+        var renewalThread = new AtomicReference<Thread>();
+        var renewals = new AtomicInteger();
+        ExecutorService storeResponder =
+                Executors.newSingleThreadExecutor(
+                        r -> {
+                            Thread t = new Thread(r, "test-location-store-responder");
+                            t.setDaemon(true);
+                            return t;
+                        });
+        var store =
+                new LeaseStore() {
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+                            ZLinkLocationOwnerToken token, Duration ttl) {
+                        renewalThread.set(Thread.currentThread());
+                        renewals.incrementAndGet();
+                        var future = new CompletableFuture<ZLinkOwnerLeaseRenewResult>();
+                        storeResponder.execute(
+                                () ->
+                                        future.complete(
+                                                new ZLinkOwnerLeaseRenewed(
+                                                        Instant.EPOCH.plus(ttl), Instant.EPOCH)));
+                        return future;
+                    }
+                };
+        var clock = new AtomicLong(1L);
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
+        var releaseSpinners = new AtomicBoolean(false);
+        int carrierCount = Math.max(4, Runtime.getRuntime().availableProcessors());
+        var spinnersRunning = new CountDownLatch(carrierCount);
+        List<Thread> spinners = new ArrayList<>(carrierCount);
+        long safetyDeadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(store),
+                        "owner",
+                        Duration.ofSeconds(15),
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(3),
+                        clock::get,
+                        scheduler)) {
+            runtime.start(RoutingId.from("node")).toCompletableFuture().join();
+            var heartbeat =
+                    scheduler.tasks.stream()
+                            .filter(
+                                    t ->
+                                            !t.isDone()
+                                                    && !t.isCancelled()
+                                                    && t.getDelay(TimeUnit.SECONDS) == 5)
+                            .findFirst()
+                            .orElseThrow();
+
+            for (int i = 0; i < carrierCount; i++) {
+                spinners.add(
+                        Thread.startVirtualThread(
+                                () -> {
+                                    spinnersRunning.countDown();
+                                    while (!releaseSpinners.get()
+                                            && System.nanoTime() < safetyDeadlineNanos) {
+                                        Thread.onSpinWait();
+                                    }
+                                }));
+            }
+            assertTrue(
+                    spinnersRunning.await(2, TimeUnit.SECONDS),
+                    "virtual-thread spinners must start");
+
+            clock.addAndGet(Duration.ofSeconds(5).toNanos());
+            var nextScheduled = scheduler.nextTask(t -> t.getDelay(TimeUnit.SECONDS) == 5);
+            heartbeat.run();
+            var next = nextScheduled.get(1500, TimeUnit.MILLISECONDS);
+            assertNotNull(next, "next heartbeat must be scheduled promptly");
+            assertEquals(1, renewals.get(), "renewal must execute promptly");
+            assertTrue(runtime.isOwnerAdmissionOpen(), "admission must stay open");
+            assertNotNull(renewalThread.get());
+            assertFalse(
+                    renewalThread.get().isVirtual(),
+                    "renewal state lane must run on a dedicated platform thread");
+        } finally {
+            releaseSpinners.set(true);
+            for (Thread spinner : spinners) spinner.join(TimeUnit.SECONDS.toMillis(2));
+            storeResponder.shutdownNow();
+            storeResponder.close();
+        }
+    }
+
+    @Test
+    void actualStallExceedingIntervalPlusTimeoutClosesAdmissionByRule4() throws Exception {
+        var pending = new CompletableFuture<ZLinkOwnerLeaseRenewResult>();
+        var store =
+                new LeaseStore() {
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+                            ZLinkLocationOwnerToken token, Duration ttl) {
+                        return pending;
+                    }
+                };
+        var clock = new AtomicLong(1L);
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(store),
+                        "owner",
+                        Duration.ofSeconds(15),
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(3),
+                        clock::get,
+                        scheduler)) {
+            runtime.start(RoutingId.from("node")).toCompletableFuture().join();
+            assertTrue(runtime.isOwnerAdmissionOpen());
+            var heartbeat =
+                    scheduler.tasks.stream()
+                            .filter(
+                                    t ->
+                                            !t.isDone()
+                                                    && !t.isCancelled()
+                                                    && t.getDelay(TimeUnit.SECONDS) == 5)
+                            .findFirst()
+                            .orElseThrow();
+            var timeoutScheduled = scheduler.nextTask(t -> t.getDelay(TimeUnit.SECONDS) == 3);
+            // Simulate an actual stall exceeding interval (5s) + renew timeout (3s).
+            clock.addAndGet(Duration.ofSeconds(8).plusMillis(1).toNanos());
+            heartbeat.run();
+            timeoutScheduled.get(1, TimeUnit.SECONDS);
+            assertFalse(
+                    runtime.isOwnerAdmissionOpen(),
+                    "Rule 4 must close admission after an actual stall past interval + timeout");
+            var nextScheduled = scheduler.nextTask(t -> t.getDelay(TimeUnit.SECONDS) == 5);
+            pending.complete(
+                    new ZLinkOwnerLeaseRenewed(
+                            Instant.EPOCH.plusSeconds(15), Instant.EPOCH));
+            nextScheduled.get(1, TimeUnit.SECONDS);
+            assertTrue(
+                    runtime.isOwnerAdmissionOpen(),
+                    "admission must reopen after renewal completes");
+        } finally {
+            pending.completeExceptionally(new java.util.concurrent.CancellationException());
+        }
+    }
+
+    @Test
+    void closeStopsDedicatedStateLaneThreadAfterStopSettlementAndIsIdempotent() throws Exception {
+        var released = new AtomicBoolean(false);
+        var laneThread = new AtomicReference<Thread>();
+        var store =
+                new LeaseStore() {
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+                            ZLinkLocationOwnerToken token, Duration ttl) {
+                        laneThread.set(Thread.currentThread());
+                        return CompletableFuture.completedFuture(
+                                new ZLinkOwnerLeaseRenewed(Instant.EPOCH.plus(ttl), Instant.EPOCH));
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseReleaseResult> releaseOwnerLease(
+                            ZLinkLocationOwnerToken token) {
+                        released.set(true);
+                        return CompletableFuture.completedFuture(
+                                ZLinkOwnerLeaseReleaseResult.RELEASED);
+                    }
+                };
+        var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(store),
+                        Duration.ofSeconds(15),
+                        Duration.ofSeconds(5));
+        try {
+            runtime.start(RoutingId.from("node")).toCompletableFuture().join();
+            Thread dedicated =
+                    runtime.stateLane
+                            .runAsync(Thread::currentThread)
+                            .toCompletableFuture()
+                            .get(2, TimeUnit.SECONDS);
+            assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().get(2, TimeUnit.SECONDS));
+            assertNotNull(dedicated);
+            assertFalse(dedicated.isVirtual(), "state lane must use a dedicated platform thread");
+            assertEquals("zlink-location-state-lane", dedicated.getName());
+            assertTrue(dedicated.isAlive());
+            assertNotNull(laneThread.get());
+            assertFalse(laneThread.get().isVirtual(), "renewal continuation must not use a virtual thread");
+
+            runtime.stop().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            assertTrue(released.get(), "stop must release the owner lease before close");
+            assertTrue(
+                    dedicated.isAlive(),
+                    "dedicated state lane thread must remain alive until close");
+
+            runtime.close();
+            dedicated.join(TimeUnit.SECONDS.toMillis(2));
+            assertFalse(dedicated.isAlive(), "close must terminate the dedicated state lane thread");
+            assertDoesNotThrow(runtime::close, "close must be idempotent");
+        } finally {
+            runtime.close();
+        }
+    }
+
+    private abstract static class LeaseStore extends ZLinkLocationStoreTestAdapter {
+        @Override
+        public CompletionStage<Long> removeAllByOwner(ZLinkLocationOwnerToken owner) {
+            return CompletableFuture.completedFuture(0L);
+        }
+
+        @Override
+        public CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(
+                String ownerId, Duration ttl) {
+            return CompletableFuture.completedFuture(
+                    new ZLinkOwnerLeaseClaimed(
+                            new ZLinkLocationOwnerToken(ownerId, 1),
+                            Instant.EPOCH.plus(ttl),
+                            Instant.EPOCH));
+        }
+    }
+}
