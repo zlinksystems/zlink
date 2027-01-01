@@ -224,9 +224,9 @@ void verify_actor_source_creation ()
                   const auto outcome = command.actor_id == "lost"
                                          ? protocol::actor_create_result_t::created
                                          : protocol::actor_create_result_t::rejected;
-                  const auto actor =
-                    detail::actor_ref_access_t::make (node_rid_t::from_string (rid.to_string ()),
-                                                      command.stable_type, command.actor_id, 17);
+                  const auto actor = detail::actor_ref_access_t::make (
+                    node_rid_t::from_string (rid.to_string ()), command.stable_type,
+                    command.actor_id, 17, "m6b-mesh");
                   const protocol::application_payload_t reply{
                     "player", "application/octet-stream", {0x41, 0x42}};
                   creation_terminal_record_t terminal{
@@ -372,7 +372,7 @@ void verify_actor_source_creation ()
     assert (!deferred.await_ready ());
     location.stop ();
     const auto ref = detail::actor_ref_access_t::make (node_rid_t::from_string ("creation-client"),
-                                                       "player", "lease-actor", 7);
+                                                       "player", "lease-actor", 7, "m6b-mesh");
     const auto bytes = creation::actor_terminal_envelope (
       wire_pb::REQUEST_TERMINAL_RESULT_OK, std::nullopt, protocol::actor_create_result_t::rejected,
       ref, std::nullopt);

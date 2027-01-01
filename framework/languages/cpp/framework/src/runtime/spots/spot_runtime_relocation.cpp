@@ -689,7 +689,7 @@ spot_node_runtime_t::current_actor_ref (const actor_ref_t &actor_ref) const
         return ::zlink::framework::detail::actor_ref_access_t::make (
           node_rid_t::from_string (node_rid_value),
           std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref)),
-          std::string (actor_ref.actor_id ().value ()), found->second);
+          std::string (actor_ref.actor_id ().value ()), found->second, _state->snapshot.name);
     });
 }
 

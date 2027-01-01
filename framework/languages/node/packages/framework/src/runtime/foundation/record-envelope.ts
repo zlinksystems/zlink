@@ -11,7 +11,8 @@ const PREFIX_BYTES = 5;
 
 export interface RecordPayloadWriter {
   readonly byteLength: number;
-  writeTo(destination: Buffer, offset: number): void;
+  /** Only an owned destination may be retained by the writer after submission. */
+  writeTo(destination: Buffer, offset: number, owned?: boolean): void;
 }
 
 export function materializeRecordPayload(payload: Uint8Array | RecordPayloadWriter): Uint8Array {
@@ -34,7 +35,8 @@ export function writeRecord(
   kind: RecordKind,
   head: Uint8Array,
   payload?: RecordPayload,
-  offset = 0
+  offset = 0,
+  owned = false
 ): Buffer {
   const bodyOffset = offset + PREFIX_BYTES + head.byteLength;
   bytes[offset] = kind;
@@ -42,12 +44,19 @@ export function writeRecord(
   bytes.set(head, offset + PREFIX_BYTES);
   if (typeof payload === 'string') bytes.write(payload, bodyOffset, 'utf8');
   else if (payload instanceof Uint8Array) bytes.set(payload, bodyOffset);
-  else payload?.writeTo(bytes, bodyOffset);
+  else payload?.writeTo(bytes, bodyOffset, owned);
   return bytes;
 }
 
 export function encodeRecord(kind: RecordKind, head: Uint8Array, payload?: RecordPayload): Buffer {
-  return writeRecord(Buffer.allocUnsafe(recordByteLength(head, payload)), kind, head, payload);
+  return writeRecord(
+    Buffer.allocUnsafe(recordByteLength(head, payload)),
+    kind,
+    head,
+    payload,
+    0,
+    true
+  );
 }
 
 export function decodeRecordKind<T extends Uint8Array | { data(): Uint8Array }>(

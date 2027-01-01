@@ -44,10 +44,26 @@ public sealed class StreamPermitLivenessTests
 
     [Theory]
     [MemberData(nameof(Cases))]
-    public async Task Reader_permit_wait_suspends_receive_deadlines(
+    public Task Reader_permit_wait_suspends_receive_deadlines(
         string transport,
         string scenario,
         int holdMilliseconds
+    ) => RunPermitLivenessAsync(transport, scenario, holdMilliseconds);
+
+    [Fact]
+    public Task Silent_after_release_closes_at_deadline_when_coincident_ping_precedes_confirmation() =>
+        RunPermitLivenessAsync(
+            "inproc",
+            "silent_after_release",
+            1500,
+            forceCoincidentPingBeforeConfirmation: true
+        );
+
+    private static async Task RunPermitLivenessAsync(
+        string transport,
+        string scenario,
+        int holdMilliseconds,
+        bool forceCoincidentPingBeforeConfirmation = false
     )
     {
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -184,14 +200,72 @@ public sealed class StreamPermitLivenessTests
 
             var timeout = idle ? Idle : Heartbeat;
             var tick = TimeSpan.FromMilliseconds(1);
-            await AdvanceAndExpectPingsAsync(releaseAt + timeout - tick);
-            Assert.True(time.HasTimerDueIn(tick));
-            time.Advance(tick);
-            var closing = await peer.ReadAsync();
-            Assert.Equal(
-                idle ? ZlinkStreamCloseReason.IdleTimeout : ZlinkStreamCloseReason.HeartbeatTimeout,
-                closing.Reason
-            );
+            if (forceCoincidentPingBeforeConfirmation)
+            {
+                // Advance to the previous ping phase (2400ms), then advance to deadline - 1ms so
+                // the probe session timer (2500ms) wakes the shared reader and captures startedAt
+                // at deadline - 1ms, advancing 1ms to the deadline before liveness confirmation.
+                await AdvanceAndExpectPingsAsync(releaseAt + timeout - Interval);
+                var armed = 1;
+                var advanced = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                time.AfterTimestampRead = () =>
+                {
+                    if (
+                        Volatile.Read(ref armed) == 0
+                        || !time.HasTimerDueIn(tick)
+                        || !Environment.StackTrace.Contains(
+                            "ReceivePacketsAsync",
+                            StringComparison.Ordinal
+                        )
+                        || Interlocked.Exchange(ref armed, 0) == 0
+                    )
+                        return;
+                    time.AfterTimestampRead = null;
+                    time.AdvanceMonotonic(tick);
+                    advanced.TrySetResult();
+                };
+                try
+                {
+                    time.Advance(Interval - tick);
+                    await advanced.Task.WaitAsync(token);
+                }
+                finally
+                {
+                    time.AfterTimestampRead = null;
+                }
+                var ping = await peer.ReadAsync();
+                Assert.Equal(ZlinkStreamControlProtocol.HeartbeatPingName, ping.Name);
+                var deadlineAt = time.GetElapsedTime(start);
+                Assert.Equal(releaseAt + timeout, deadlineAt);
+                var confirmedClose = await peer.ExpectClosingAsync(allowCoincidentPing: false);
+                Assert.Equal(deadlineAt, time.GetElapsedTime(start));
+                Assert.Equal(ZlinkStreamCloseReason.HeartbeatTimeout, confirmedClose);
+            }
+            else
+            {
+                await AdvanceAndExpectPingsAsync(releaseAt + timeout - tick);
+                Assert.True(time.HasTimerDueIn(tick));
+                time.Advance(tick);
+                var deadlineAt = time.GetElapsedTime(start);
+                // STREAM session §7: expiry is confirmed only by a receive attempt started at or
+                // after the deadline, never by one started earlier. When the deadline coincides
+                // with a ping phase, evaluation before the post-deadline empty receive may emit
+                // that single phase's HeartbeatPing before the confirming round emits
+                // SessionClosing; if the post-deadline empty receive completes first,
+                // SessionClosing arrives directly.
+                var closeReason = await peer.ExpectClosingAsync(
+                    allowCoincidentPing: !idle && nextPing == releaseAt + timeout
+                );
+                Assert.Equal(deadlineAt, time.GetElapsedTime(start));
+                Assert.Equal(
+                    idle
+                        ? ZlinkStreamCloseReason.IdleTimeout
+                        : ZlinkStreamCloseReason.HeartbeatTimeout,
+                    closeReason
+                );
+            }
 
             async Task WaitForTimerDueInAsync(TimeSpan delay, ITimer? excludedTimer = null)
             {
@@ -304,6 +378,15 @@ public sealed class StreamPermitLivenessTests
                 frame = await ReadAsync();
             } while (frame.Name == ZlinkStreamControlProtocol.HeartbeatPingName);
             Assert.Equal(ZlinkStreamControlProtocol.HeartbeatPongName, frame.Name);
+        }
+
+        public async Task<ZlinkStreamCloseReason?> ExpectClosingAsync(bool allowCoincidentPing)
+        {
+            var frame = await ReadAsync();
+            if (allowCoincidentPing && frame.Name == ZlinkStreamControlProtocol.HeartbeatPingName)
+                frame = await ReadAsync();
+            Assert.Equal(ZlinkStreamSessionClosingCodec.ControlName, frame.Name);
+            return frame.Reason;
         }
 
         public async ValueTask<(string Name, ZlinkStreamCloseReason? Reason)> ReadAsync()

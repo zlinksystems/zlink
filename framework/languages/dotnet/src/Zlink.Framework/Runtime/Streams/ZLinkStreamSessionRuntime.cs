@@ -617,6 +617,15 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             () => CompleteAfterTransportClosedAsync(notifyDisconnected: true),
             socketClose: true
         );
+        if (_serial.IsCurrentTurn)
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(
+                static session => _ = session.TryCloseTransportAsync(),
+                this,
+                preferLocal: false
+            );
+            return;
+        }
         await CloseTransportAsync().ConfigureAwait(false);
     }
 

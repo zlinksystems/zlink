@@ -6,7 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { ZLinkFrameworkRelocationOutcome } = require('../../packages/framework/dist');
 const { testEtcdEndpoint, prepareEtcdNamespace } = require('./helpers/etcd-fixture');
-const { startChild, stopChild } = require('./helpers/native-process-harness')(
+const { startChild, stopChildren } = require('./helpers/native-process-harness')(
   path.join(__dirname, 'fixtures', 'actor-direct-route-process.js')
 );
 
@@ -39,10 +39,13 @@ test(
         if (next !== undefined) await next.command('resumePublication');
         if (relocation !== undefined) await relocation;
       } finally {
-        await Promise.all(children.map(stopChild));
-        await etcd.dispose();
-        if (!process.env.ZLINK_NODE_BOOTSTRAP_FLOW_DIR)
-          fs.rmSync(flowDirectory, { recursive: true, force: true });
+        try {
+          await stopChildren(children);
+        } finally {
+          await etcd.dispose();
+          if (!process.env.ZLINK_NODE_BOOTSTRAP_FLOW_DIR)
+            fs.rmSync(flowDirectory, { recursive: true, force: true });
+        }
       }
     });
     const base = {

@@ -74,15 +74,17 @@ public final class Dungeon implements ZLinkSpot<Player> {
     public CompletionStage<DungeonLeft> leave(Player actor) {
         return context.leaveActor(actor)
                 .thenApply(
-                        ignored ->
-                                new DungeonLeft(
-                                        context.spotId(),
-                                        context.objectGeneration(),
-                                        state.entered.size()));
+                        ignored -> {
+                            state.leave(actor.context().actorId());
+                            return new DungeonLeft(
+                                    context.spotId(),
+                                    context.objectGeneration(),
+                                    state.entered.size());
+                        });
     }
 
     public CompletionStage<Void> onLeaveActor(Player actor) {
-        state.entered.remove(actor.context().actorId());
+        state.leave(actor.context().actorId());
         System.out.println("Player left " + context.spotId());
         return CompletableFuture.completedFuture(null);
     }

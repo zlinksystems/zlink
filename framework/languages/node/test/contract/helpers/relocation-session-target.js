@@ -134,8 +134,8 @@ function fixture(participant, reverse = false) {
   };
   const { projectBoundSession } = new ZLinkActorRuntimeOptionsFactory({
     registration: {},
-    primaryMeshNodeOrUndefined: () => node,
-    meshNode: () => node,
+    resolveMeshNode: () => node,
+    requireMeshNode: () => node,
     boundSessionRoute: (rid) => ({ routerChannelId: 'mesh', targetNodeRid: rid }),
     createLocationSpotRouteResolver: () => undefined,
     locationLifecycle: () => undefined,

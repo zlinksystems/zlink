@@ -518,7 +518,8 @@ internal interface IZLinkBackendCanonicalRelocation
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationTransferPayload payload,
         TimeSpan timeout,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkRequestAdmission? requestAdmission = null
     );
 
     ValueTask SendCanonicalActorLeftAsync(

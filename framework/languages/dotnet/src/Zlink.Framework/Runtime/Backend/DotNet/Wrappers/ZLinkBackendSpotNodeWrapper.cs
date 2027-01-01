@@ -389,7 +389,8 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationTransferPayload payload,
         TimeSpan timeout,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkRequestAdmission? requestAdmission = null
     )
     {
         EnsureStarted();
@@ -398,7 +399,8 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             prepare,
             payload,
             timeout,
-            cancellationToken
+            cancellationToken,
+            requestAdmission
         );
     }
 

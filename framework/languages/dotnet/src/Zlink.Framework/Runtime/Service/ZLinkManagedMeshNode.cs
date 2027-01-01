@@ -2232,7 +2232,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationTransferPayload payload,
         TimeSpan timeout,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkRequestAdmission? requestAdmission = null
     )
     {
         ArgumentNullException.ThrowIfNull(payload);
@@ -2278,7 +2279,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                 )
             );
         }
-        var requestAdmission = new ZLinkRequestAdmission();
+        requestAdmission ??= new ZLinkRequestAdmission();
         Func<ManagedRequestCompletion, ZLinkServiceWireCodec.RelocationReadyRecord> decode;
         {
             var receiverTarget = targetNodeRid;
@@ -9310,33 +9311,37 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         InboundRelocationPreparation preparation;
         try
         {
-            var assembler = new ZLinkRelocationChunkAssembler(
-                prepare.PayloadTotalLength,
-                prepare.PayloadChunkCount,
-                prepare.PayloadChecksumCrc32c
-            );
-            var lease = new ZLinkCanonicalRelocationPreparationLease(_deadlineTimeProvider);
-            var candidate = new InboundRelocationPreparation(
-                sourceNodeRid,
-                prepare,
-                assembler,
-                lease,
-                new Lazy<Task<ZLinkServiceWireCodec.RelocationReadyRecord>>(() =>
-                    PrepareRelocationTargetAsync(target, sourceNodeRid, prepare, assembler, lease)
-                )
-            );
-            if (
-                !candidate.MatchesIdentity(
-                    sourceNodeRid,
-                    prepare.SourceNodeRid,
-                    prepare.SourceNodeGeneration,
-                    prepare.Coordinator,
-                    prepare.Target,
-                    prepare.Object
-                )
-            )
+            if (sourceNodeRid != prepare.SourceNodeRid)
                 return;
-            preparation = _inboundRelocationAssemblies.GetOrAdd(assemblyKey, candidate);
+            if (!_inboundRelocationAssemblies.TryGetValue(assemblyKey, out preparation!))
+            {
+                var assembler = new ZLinkRelocationChunkAssembler(
+                    prepare.PayloadTotalLength,
+                    prepare.PayloadChunkCount,
+                    prepare.PayloadChecksumCrc32c
+                );
+                var lease = new ZLinkCanonicalRelocationPreparationLease(_deadlineTimeProvider);
+                var candidate = new InboundRelocationPreparation(
+                    sourceNodeRid,
+                    prepare,
+                    assembler,
+                    lease,
+                    new Lazy<Task<ZLinkServiceWireCodec.RelocationReadyRecord>>(() =>
+                        PrepareRelocationTargetAsync(
+                            target,
+                            sourceNodeRid,
+                            prepare,
+                            assembler,
+                            lease
+                        )
+                    )
+                );
+                preparation = _inboundRelocationAssemblies.GetOrAdd(assemblyKey, candidate);
+                if (ReferenceEquals(preparation, candidate))
+                    _ = RetireInboundPreparationAsync(candidate);
+                else
+                    assembler.Dispose();
+            }
             if (
                 !preparation.MatchesIdentity(
                     sourceNodeRid,
@@ -9375,14 +9380,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         _ = preparation.Ready.Value;
         TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Admitted, "prepare_accepted");
         RunInboundOperation(() =>
-            ProcessRelocationPrepareAsync(
-                target,
-                sourceNodeRid,
-                nativeReply,
-                prepare,
-                assemblyKey,
-                preparation
-            )
+            ProcessRelocationPrepareAsync(target, sourceNodeRid, nativeReply, prepare, preparation)
         );
     }
 
@@ -9400,10 +9398,10 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             _inboundRelocationAssemblies.TryGetValue(
                 (relocationId, targetAttemptGeneration),
                 out var preparation
-            )
+            ) && preparation.Assembler is { } assembler
         )
         {
-            chunkCount = preparation.Assembler.AppendedChunkCount;
+            chunkCount = assembler.AppendedChunkCount;
             return true;
         }
         chunkCount = 0;
@@ -9509,15 +9507,30 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         }
     }
 
+    // Only the owner of the shared Restore releases it. Drop the payload at
+    // preparation completion, but keep the reply available for the stage lifetime.
+    private async Task RetireInboundPreparationAsync(InboundRelocationPreparation preparation)
+    {
+        await ((Task)preparation.Ready.Value).ConfigureAwait(
+            ConfigureAwaitOptions.SuppressThrowing
+        );
+        preparation.ReleaseAssembly();
+        if (preparation.Lease.StageTerminal is { } terminal)
+            await terminal.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        var prepare = preparation.Prepare;
+        _inboundRelocationAssemblies.TryRemove(
+            new KeyValuePair<
+                (ZLinkServiceWireCodec.RelocationWireId, ulong),
+                InboundRelocationPreparation
+            >((prepare.RelocationId, prepare.TargetAttemptGeneration), preparation)
+        );
+    }
+
     private async Task ProcessRelocationPrepareAsync(
         ICanonicalRelocationTarget target,
         RoutingId sourceNodeRid,
         ReplyOperation nativeReply,
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
-        (
-            ZLinkServiceWireCodec.RelocationWireId RelocationId,
-            ulong TargetAttemptGeneration
-        ) assemblyKey,
         InboundRelocationPreparation preparation
     )
     {
@@ -9548,19 +9561,9 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     "relay_ready_submit_failed",
                     submitFailure
                 );
-                // The command-40 terminal submission failed.  That does not
-                // invalidate the verified target stage: a same-identity
-                // Prepare retries its native reply leg,
-                // while stage retention and the source deadline own eventual
-                // expiry. In contrast, a restore/prepare failure below remains
-                // an explicit terminal.
+                // The stage remains available to identical Restore requests
+                // until authority settlement or target teardown (§4.4).
                 target.ReadySubmissionFailed(prepare, sourceNodeRid);
-                _inboundRelocationAssemblies.TryRemove(
-                    new KeyValuePair<
-                        (ZLinkServiceWireCodec.RelocationWireId, ulong),
-                        InboundRelocationPreparation
-                    >(assemblyKey, preparation)
-                );
                 ZLinkFrameworkDebugLog.TaskFailure(
                     "canonical-relocation-ready-submit",
                     submitFailure
@@ -9570,12 +9573,6 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             target.ReadySubmitted(prepare, sourceNodeRid);
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"canonical_ready_sent relocation={ready.RelocationId.High:x16}{ready.RelocationId.Low:x16} attempt={ready.TargetAttemptGeneration} kind={ready.Object.Kind}"
-            );
-            _inboundRelocationAssemblies.TryRemove(
-                new KeyValuePair<
-                    (ZLinkServiceWireCodec.RelocationWireId, ulong),
-                    InboundRelocationPreparation
-                >(assemblyKey, preparation)
             );
         }
         catch (Exception readySubmissionFailure) when (lease.IsPrepared)
@@ -9591,12 +9588,6 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             // not a relocation failure: keep the exact stage and let a
             // retransmitted Prepare submit READY again.
             target.ReadySubmissionFailed(prepare, sourceNodeRid);
-            _inboundRelocationAssemblies.TryRemove(
-                new KeyValuePair<
-                    (ZLinkServiceWireCodec.RelocationWireId, ulong),
-                    InboundRelocationPreparation
-                >(assemblyKey, preparation)
-            );
             ZLinkFrameworkDebugLog.TaskFailure(
                 "canonical-relocation-ready-submit",
                 readySubmissionFailure
@@ -9604,12 +9595,6 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         }
         catch (Exception exception)
         {
-            _inboundRelocationAssemblies.TryRemove(
-                new KeyValuePair<
-                    (ZLinkServiceWireCodec.RelocationWireId, ulong),
-                    InboundRelocationPreparation
-                >(assemblyKey, preparation)
-            );
             await SendRelocationPrepareFailureAsync(nativeReply, prepare, exception)
                 .ConfigureAwait(false);
             TraceRelocationStage(
@@ -9782,9 +9767,11 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             );
             return;
         }
+        if (preparation.Assembler is not { } assembler)
+            return;
         try
         {
-            preparation.Assembler.Append(state.ChunkOrdinal, state.ChunkData);
+            assembler.Append(state.ChunkOrdinal, state.ChunkData);
         }
         catch (ZLinkRelocationDataLostException exception)
         {
@@ -9794,7 +9781,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     InboundRelocationPreparation
                 >(key, preparation)
             );
-            preparation.Assembler.Fail(exception);
+            assembler.Fail(exception);
             Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceNodeRid);
         }
     }
@@ -16779,14 +16766,23 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         }
     }
 
-    private sealed record InboundRelocationPreparation(
-        RoutingId AuthenticatedSourceNodeRid,
-        ZLinkServiceWireCodec.RelocationPrepareRecord Prepare,
-        ZLinkRelocationChunkAssembler Assembler,
-        ZLinkCanonicalRelocationPreparationLease Lease,
-        Lazy<Task<ZLinkServiceWireCodec.RelocationReadyRecord>> Ready
+    private sealed class InboundRelocationPreparation(
+        RoutingId authenticatedSource,
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        ZLinkRelocationChunkAssembler assembler,
+        ZLinkCanonicalRelocationPreparationLease lease,
+        Lazy<Task<ZLinkServiceWireCodec.RelocationReadyRecord>> ready
     )
     {
+        private ZLinkRelocationChunkAssembler? _assembler = assembler;
+        internal ZLinkRelocationChunkAssembler? Assembler => Volatile.Read(ref _assembler);
+
+        internal void ReleaseAssembly() => Volatile.Write(ref _assembler, null);
+
+        internal ZLinkServiceWireCodec.RelocationPrepareRecord Prepare { get; } = prepare;
+        internal ZLinkCanonicalRelocationPreparationLease Lease { get; } = lease;
+        internal Lazy<Task<ZLinkServiceWireCodec.RelocationReadyRecord>> Ready { get; } = ready;
+
         internal bool MatchesIdentity(
             RoutingId authenticatedSourceNodeRid,
             RoutingId sourceNodeRid,
@@ -16795,7 +16791,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             ZLinkServiceWireCodec.RelocationTargetRecord target,
             ZLinkServiceWireCodec.RelocationObjectRecord @object
         ) =>
-            AuthenticatedSourceNodeRid == authenticatedSourceNodeRid
+            authenticatedSource == authenticatedSourceNodeRid
             && sourceNodeRid == authenticatedSourceNodeRid
             && Prepare.SourceNodeRid == sourceNodeRid
             && Prepare.SourceNodeGeneration == sourceNodeGeneration

@@ -67,7 +67,9 @@ export interface ZLinkLocalNativeActorJoinOptions {
   ) => Promise<void>;
   readonly reportSourceLeaveError: (error: unknown) => void;
   readonly postCommitBinder?: ZLinkPostCommitActorBinder;
-  readonly completionTableProvider: () => ZLinkMeshCompletionTable | undefined;
+  readonly completionTableProvider: (
+    meshName: string | undefined
+  ) => ZLinkMeshCompletionTable | undefined;
   readonly actorJoinRelocation?: ZLinkActorJoinRelocation;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
 }
@@ -223,11 +225,21 @@ export class ZLinkLocalNativeActorJoin {
     leave?: ZLinkActorLeave
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     const meshName = runtimeActorMeshName(actor, state, target.routerChannelId);
+    const activeExemptRelocationId =
+      leave?.insideJoin !== undefined
+        ? () =>
+            leave.insideJoin!()
+              ? this.options.actorJoinRelocation?.activeJoinedActorRelocationId?.(
+                  actor.context.actorId
+                )
+              : undefined
+        : undefined;
     // The previous relocation's target flow may still write this Actor's authority row and
     // location (Relocation Flow §9); commit only after it ends, as a cross-node Join does.
     await this.options.actorJoinRelocation?.awaitPreviousActorRelocation?.(
       actor.context.actorId,
-      signal
+      signal,
+      activeExemptRelocationId?.()
     );
     // The preceding relocation may have changed the source.
     leave?.ensureSource();
@@ -262,7 +274,8 @@ export class ZLinkLocalNativeActorJoin {
         spotGeneration,
         target.spotKind === ZLinkSpotKind.Entry ? ZLinkSpotKind.Entry : ZLinkSpotKind.User,
         node.status().lifecycleGeneration,
-        signal
+        signal,
+        activeExemptRelocationId
       );
       const committedActor = node.restoreActorAuthority!(
         actor.context.actorId,
@@ -378,7 +391,7 @@ export class ZLinkLocalNativeActorJoin {
       state.meshName ?? meshName,
       actorType
     );
-    const completions = this.requireCompletions();
+    const completions = this.requireCompletions(state.meshName ?? meshName);
     let relocationId: string = randomUUID();
     const operationId = completionOperationId ?? createRandomOperationIdentity();
     const completionRequested = completionOperationId !== undefined;
@@ -607,8 +620,8 @@ export class ZLinkLocalNativeActorJoin {
     };
   }
 
-  private requireCompletions(): ZLinkMeshCompletionTable {
-    const completions = this.options.completionTableProvider();
+  private requireCompletions(meshName: string | undefined): ZLinkMeshCompletionTable {
+    const completions = this.options.completionTableProvider(meshName);
     if (completions === undefined) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.ActorRouteNotFound,

@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.host;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.channels.ZLinkRequestHandler;
 import systems.zlink.framework.configuration.ZLinkFrameworkOptions;
+import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.binding.ZLinkSmallSendSpaceBackend;
@@ -65,9 +66,9 @@ public final class ZLinkBlockedCarrierShutdownProbe {
         boolean store = features.contains("store");
         boolean held = features.contains("blocked");
         var options = new DefaultZLinkFrameworkOptions();
+        var pending = features.contains("renewal") ? new PendingLeaseStore() : null;
         if (store) {
-            options.addLocationStore(new ZLinkInMemoryLocationStore());
-            // Keep renewals out of host setup while the probe prepares the blocked turn.
+            options.addLocationStore(pending == null ? new ZLinkInMemoryLocationStore() : pending);
             options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofSeconds(30));
             options.configureLocations().setOwnerLeaseTtl(Duration.ofSeconds(60));
             options.configureLocations().setOwnerIsolationTimeout(Duration.ofMinutes(2));
@@ -94,6 +95,11 @@ public final class ZLinkBlockedCarrierShutdownProbe {
             holdRequest(server);
             holdReplies(server);
         }
+        if (pending != null) {
+            pending.hold = true;
+            ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(server);
+            pending.entered.get(10, TimeUnit.SECONDS);
+        }
         if (store && held) holdLocationLaneAndCarriers(server);
         else if (held) ZLinkBlockedCarriers.hold();
 
@@ -108,6 +114,7 @@ public final class ZLinkBlockedCarrierShutdownProbe {
                 held,
                 () -> !repliesWait(server),
                 () -> features.contains("direct") ? closeDirectly(server) : shutDownTwice(server));
+        if (pending != null) pending.release.complete(null);
         ZLinkBlockedCarriers.report("STATE", server.status().state());
     }
 
@@ -189,5 +196,35 @@ public final class ZLinkBlockedCarrierShutdownProbe {
                         });
         if (!NeverCompletingHandler.ENTERED.await(10, TimeUnit.SECONDS))
             throw new AssertionError("handler was not entered");
+    }
+
+    private static final class PendingLeaseStore implements ZLinkLocationStore {
+        private final ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        final CompletableFuture<Void> entered = new CompletableFuture<>();
+        final CompletableFuture<Void> release = new CompletableFuture<>();
+        volatile boolean hold;
+
+        @Override
+        public CompletionStage<ZLinkStoreReadResult> read(
+                ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            if (hold && key.value().startsWith("owner-lease\0")) {
+                hold = false;
+                entered.complete(null);
+                return release.thenCompose(ignored -> store.read(key, cancellation));
+            }
+            return store.read(key, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreWriteResult> write(
+                ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+            return store.write(request, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreScanResult> scan(
+                ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
+            return store.scan(request, cancellation);
+        }
     }
 }

@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -123,6 +122,8 @@ final class ZLinkLocalSpotMessageFollowTest {
         final CompletableFuture<Void> preGateEntered = new CompletableFuture<>();
         volatile CompletableFuture<Void> holdCapture;
         final CompletableFuture<Void> captureEntered = new CompletableFuture<>();
+        volatile CompletableFuture<Void> holdClosing;
+        final CompletableFuture<Void> closingEntered = new CompletableFuture<>();
 
         CompletableFuture<Held> oneWay(String value) {
             return oneWays.computeIfAbsent(value, ignored -> new CompletableFuture<>());
@@ -999,13 +1000,16 @@ final class ZLinkLocalSpotMessageFollowTest {
                                             resumeArrivals,
                                             WAIT);
                     }
+                    boolean holdDetachedClosing =
+                            destination == Destination.LOCAL_SPOT
+                                    || destination == Destination.REMOTE_SPOT;
+                    if (holdDetachedClosing) {
+                        sourceRecorder.holdClosing = new CompletableFuture<>();
+                    }
                     assertRelocated(relocate(source));
-                    if (destination == Destination.LOCAL_SPOT
-                            || destination == Destination.REMOTE_SPOT) {
+                    if (holdDetachedClosing) {
                         assertEquals(0, source.activeSpotCount(MESH));
-                        assertNull(
-                                ZLinkJavaRawSpotNodeTestAccess.localSpot(
-                                        sourceNode.spotNode(), SPOT));
+                        await(sourceRecorder.closingEntered);
                     }
                     var replies = new AtomicInteger();
                     try (var observed =
@@ -1028,9 +1032,23 @@ final class ZLinkLocalSpotMessageFollowTest {
                                         .queuedApplicationJobs());
                         assertEquals(request ? 1 : 0, replies.get());
                     }
+                    if (holdDetachedClosing) {
+                        sourceRecorder.holdClosing.complete(null);
+                        long deadline = System.nanoTime() + WAIT.toNanos();
+                        while (ZLinkJavaRawSpotNodeTestAccess.localSpot(sourceNode.spotNode(), SPOT)
+                                != null) {
+                            assertTrue(
+                                    System.nanoTime() < deadline,
+                                    "detached relocation cleanup must close source backend spot");
+                            Thread.sleep(5);
+                        }
+                    }
                 } finally {
                     release.complete(null);
                     resumeArrivals.complete(null);
+                    if (sourceRecorder.holdClosing != null) {
+                        sourceRecorder.holdClosing.complete(null);
+                    }
                 }
             }
         }
@@ -1838,6 +1856,15 @@ final class ZLinkLocalSpotMessageFollowTest {
         @Override
         public CompletionStage<Void> onLeaveActor(Player actor) {
             return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> onClosing(
+                systems.zlink.framework.spots.ZLinkSpotClosingContext closing) {
+            recorder.closingEntered.complete(null);
+            return recorder.holdClosing != null
+                    ? recorder.holdClosing
+                    : CompletableFuture.completedFuture(null);
         }
     }
 

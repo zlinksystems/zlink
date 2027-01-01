@@ -188,6 +188,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private RoutingId nodeRid;
     private volatile boolean started;
     private String lastError;
+    private Runnable storeHealthSignal;
     private Instant ownerLeaseRenewedAt;
     // The Store this start joined. Only a start that remembers none may create the Store ID.
     private volatile ZLinkStoreId storeId;
@@ -793,6 +794,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     int pendingCreations() {
         return creations.size();
+    }
+
+    public Instant lastReopenedAt() {
+        return right.lastReopenedAt();
     }
 
     ZLinkExecutionRight executionRight() {
@@ -1406,6 +1411,15 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         inStateLane(
                 () -> {
                     ownerLeaseEndedListener = Objects.requireNonNull(listener, "listener");
+                    return null;
+                });
+    }
+
+    /** Runtime monitoring §6. The signal only schedules projection on the status dispatcher. */
+    public void setStoreHealthSignal(Runnable signal) {
+        inStateLane(
+                () -> {
+                    storeHealthSignal = Objects.requireNonNull(signal, "signal");
                     return null;
                 });
     }
@@ -3359,6 +3373,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 inStateLane(
                         () -> {
                             started = false;
+                            storeHealthSignal = null;
                             cancelCommittedCleanup();
                             cancel(judgmentTask);
                             judgmentTask = null;
@@ -3417,11 +3432,18 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     private void recordSuccessfulLeaseCore(Instant storeNow) {
         ownerLeaseRenewedAt = storeNow;
-        lastError = null;
+        updateStoreError(null);
     }
 
     private void recordFailureCore(String message) {
-        lastError = message == null || message.isBlank() ? "owner lease operation failed" : message;
+        updateStoreError(
+                message == null || message.isBlank() ? "owner lease operation failed" : message);
+    }
+
+    private void updateStoreError(String error) {
+        boolean wasHealthy = lastError == null;
+        lastError = error;
+        if (wasHealthy != (error == null) && storeHealthSignal != null) storeHealthSignal.run();
     }
 
     private static void cancel(Future<?> task) {

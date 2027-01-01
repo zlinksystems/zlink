@@ -18,6 +18,7 @@ void verify_request_to_never_admitted_target_reports_not_found ();
 void LocalPlacementIgnoresStaleStoreResult ();
 void LocalLifecycleIgnoresStaleStoreResult ();
 void verify_local_host_lifecycle_uses_runtime_owner ();
+void verify_location_polling_interval ();
 void verify_observation_starts_with_weight_changed_before_subscription ();
 void verify_snapshot_peer_changes ();
 void verify_snapshot_location_order ();

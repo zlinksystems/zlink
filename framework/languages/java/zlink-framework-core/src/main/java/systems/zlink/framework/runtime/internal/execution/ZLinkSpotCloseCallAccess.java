@@ -120,6 +120,8 @@ public final class ZLinkSpotCloseCallAccess {
 
         void ensureAllowed(ZLinkSerialExecutionQueue queue);
 
+        boolean isLifecycleCurrent(ZLinkSerialExecutionQueue queue);
+
         void executionPolicy(ZLinkSerialExecutionQueue queue, ExecutionPolicy policy);
 
         void requireExecution(ZLinkSerialExecutionQueue queue, boolean application);
@@ -185,6 +187,11 @@ public final class ZLinkSpotCloseCallAccess {
     /** Enforces the queue's Spot Close execution gate check. */
     public static void ensureAllowed(ZLinkSerialExecutionQueue queue) {
         selectedAccess().ensureAllowed(Objects.requireNonNull(queue, "queue"));
+    }
+
+    /** Returns whether {@code queue} currently owns the calling thread's lifecycle serial turn. */
+    public static boolean isLifecycleCurrent(ZLinkSerialExecutionQueue queue) {
+        return selectedAccess().isLifecycleCurrent(Objects.requireNonNull(queue, "queue"));
     }
 
     public static void executionPolicy(ZLinkSerialExecutionQueue queue, ExecutionPolicy policy) {

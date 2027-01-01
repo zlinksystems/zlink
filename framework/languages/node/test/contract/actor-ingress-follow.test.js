@@ -459,7 +459,14 @@ for (const updated of [false, true]) {
       spotNodeRuntime: () => ({
         primaryMeshNode: node,
         meshNode: () => node,
+        resolveMeshNode: () => node,
         meshCompletionTable: () => ({
+          submit(start) {
+            start();
+            return terminal;
+          }
+        }),
+        resolveMeshCompletionTable: () => ({
           submit(start) {
             start();
             return terminal;

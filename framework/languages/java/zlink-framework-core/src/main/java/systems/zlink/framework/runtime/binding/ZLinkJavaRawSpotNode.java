@@ -69,12 +69,14 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -114,8 +116,10 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     private final AtomicLong nextRequestSequence = new AtomicLong(1);
     private final AtomicLong nextActorRequestSequence = new AtomicLong(1);
     private final AtomicLong nextStreamBindingGeneration = new AtomicLong();
-    private final Map<Long, CompletableFuture<List<Message>>> actorRequests =
-            new ConcurrentHashMap<>();
+
+    private record LocalActorRequest(CompletableFuture<List<Message>> reply, Instant deadline) {}
+
+    private final Map<Long, LocalActorRequest> actorRequests = new ConcurrentHashMap<>();
     final Map<Long, Consumer<List<Message>>> actorRemoteReplies = new ConcurrentHashMap<>();
     // Session owner index of this node's published Session routes, by Actor. Only the Session
     // owner changes it, in this node's lane; push and command 36 delivery read it.
@@ -756,7 +760,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         // The request caller owns its result. Drain joins only terminal lifetime.
         var pending =
                 actorRequests.values().stream()
-                        .map(request -> request.handle((reply, failure) -> (Void) null))
+                        .map(request -> request.reply().handle((reply, failure) -> (Void) null))
                         .toArray(CompletableFuture[]::new);
         return CompletableFuture.allOf(pending);
     }
@@ -1080,7 +1084,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             long requestId,
             int flags,
             List<Message> parts) {
-        CompletableFuture<List<Message>> pending = actorRequests.remove(requestId);
+        var request = actorRequests.remove(requestId);
+        var pending = request == null ? null : request.reply();
         if (pending != null) {
             pending.complete(ZLinkJavaRawSpot.copy(parts));
             return;
@@ -1282,7 +1287,11 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkServiceOperationRegistry.Operation<?> logical,
             long requestId) {
         CompletableFuture<List<Message>> completion = new CompletableFuture<>();
-        actorRequests.put(requestId, completion);
+        var registry = logical.registeredOwner();
+        if (registry == null) return CompletableFuture.failedFuture(new CancellationException());
+        var remaining = registry.remainingTimeout(logical.id());
+        var pending = new LocalActorRequest(completion, Instant.now().plus(remaining));
+        actorRequests.put(requestId, pending);
         CompletionStage<Void> dispatched;
         try {
             dispatched =
@@ -1291,18 +1300,18 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                     requestId,
                                     logical.requestProgress().localAdmission(requestAdmission)));
         } catch (RuntimeException | Error failure) {
-            actorRequests.remove(requestId, completion);
+            actorRequests.remove(requestId, pending);
             throw failure;
         }
         systems.zlink.framework.runtime.internal.ZLinkCompletionBridge.forwardCancellation(
                 logical, dispatched);
         logical.whenComplete(
                 (ignored, failure) -> {
-                    if (actorRequests.remove(requestId, completion)) completion.cancel(false);
+                    if (actorRequests.remove(requestId, pending)) completion.cancel(false);
                 });
         dispatched.whenComplete(
                 (ignored, error) -> {
-                    if (error != null && actorRequests.remove(requestId, completion)) {
+                    if (error != null && actorRequests.remove(requestId, pending)) {
                         completion.completeExceptionally(unwrapActorDispatchFailure(error));
                     }
                 });
@@ -2082,8 +2091,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         spots.values().forEach(ZLinkJavaRawSpot::close);
         spots.clear();
         actors.clear();
-        actorRequests
-                .values()
+        actorRequests.values().stream()
+                .map(LocalActorRequest::reply)
                 .forEach(
                         completion ->
                                 completion.completeExceptionally(
@@ -3000,6 +3009,9 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                     contentType,
                                     partTerminal));
         }
+        var local = localRequestId == 0 ? null : actorRequests.get(localRequestId);
+        if (local != null && !messages.isEmpty())
+            messages.getFirst().attachLocalRequestDeadline(local.deadline());
         CompletionStage<Void> dispatched = target.enqueueActor(messages, requestAdmission);
         if (terminalRelease != null)
             reportActorIngressFailure(
@@ -4564,7 +4576,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                     ? null
                                     : replies -> {
                                         var request = actorRequests.remove(requestId);
-                                        if (request != null) request.complete(replies);
+                                        if (request != null) request.reply().complete(replies);
                                         else replies.forEach(Message::close);
                                     },
                             failure -> {
@@ -4583,7 +4595,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                             failure);
                                 }
                                 var request = actorRequests.remove(requestId);
-                                if (request != null) request.completeExceptionally(failure);
+                                if (request != null) request.reply().completeExceptionally(failure);
                             },
                             null,
                             requestAdmission,
@@ -4730,7 +4742,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                     contentType,
                     replies -> {
                         var request = actorRequests.remove(requestId);
-                        if (request != null) request.complete(replies);
+                        if (request != null) request.reply().complete(replies);
                         else replies.forEach(Message::close);
                     },
                     failure -> {
@@ -4782,7 +4794,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 requestAdmission);
     }
 
-    private static CompletionStage<Void> enqueueLocalActorMessages(
+    private CompletionStage<Void> enqueueLocalActorMessages(
             ZLinkBackendActorRef currentActor,
             ZLinkJavaRawSpot target,
             List<Message> copied,
@@ -4808,6 +4820,9 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                             index == 0 ? acceptedRecord : null,
                             contentType));
         }
+        var local = requestId == 0 ? null : actorRequests.get(requestId);
+        if (local != null && !messages.isEmpty())
+            messages.getFirst().attachLocalRequestDeadline(local.deadline());
         return target.enqueueActor(messages, requestAdmission);
     }
 

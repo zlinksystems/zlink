@@ -213,7 +213,8 @@ export class ZLinkLocationLifecycle {
     spotGeneration: bigint,
     spotKind: ZLinkSpotKind.Entry | ZLinkSpotKind.User,
     ownerNodeGeneration: bigint,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    exemptRelocationId?: () => string | undefined
   ): Promise<void> {
     await this.actorClaims.commitMembership(
       actorType,
@@ -223,7 +224,8 @@ export class ZLinkLocationLifecycle {
       spotGeneration,
       spotKind,
       ownerNodeGeneration,
-      signal
+      signal,
+      exemptRelocationId
     );
   }
 

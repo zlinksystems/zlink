@@ -126,8 +126,11 @@ int bound_actors_are_current_ordered_snapshot ()
         return 1;
 
     zlink_builder_t builder = zlink::framework::test::runtime_failure_builder ();
+    builder.default_request_timeout (std::chrono::milliseconds (1735));
     builder.stream ("bound-snapshot").bind ("tcp://127.0.0.1:0");
     auto runtime = stream_runtime_t::from (builder);
+    if (runtime.default_request_timeout () != std::chrono::milliseconds (1735))
+        return 101;
     auto stream = runtime.open_session ("bound-snapshot");
     const auto session_id = stream.session_id ();
     runtime.attach_transport_writer (stream,
@@ -494,7 +497,7 @@ int direct_rebind_publication_is_atomic_and_old_disconnect_is_fenced ()
       state->sync ([&] { return state->actors_by_id.at ("direct-rebind-actor").binding_token; });
     const auto route_owner = zlink::routing_id_t::from ("session-owner");
     const auto route_session = zlink::routing_id_t::from ("same-session-rid");
-    if (!gateway.record_bound_session_route (actor, route_owner, route_session, 11, 13, 17,
+    if (!gateway.record_bound_session_route (actor, route_owner, {}, route_session, 11, 13, 17,
                                              old_token, 0, 0)) {
         return 3;
     }
@@ -509,8 +512,8 @@ int direct_rebind_publication_is_atomic_and_old_disconnect_is_fenced ()
           issued_generation.store (binding_generation, std::memory_order_release);
           binder_entered_source.set_value ();
           release_binder.wait ();
-          auto recorded = gateway.record_bound_session_route (actor, route_owner, route_session, 11,
-                                                              13, 17, binding_generation, 0, 0);
+          auto recorded = gateway.record_bound_session_route (actor, route_owner, {}, route_session,
+                                                              11, 13, 17, binding_generation, 0, 0);
           if (!recorded) {
               return task_t<void> (result_t<void>::failure (
                 recorded.error_kind (),

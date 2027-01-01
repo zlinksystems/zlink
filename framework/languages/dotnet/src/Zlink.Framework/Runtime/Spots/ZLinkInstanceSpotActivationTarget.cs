@@ -418,6 +418,8 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
 
     public Task? Entering(string spotId) => operationGate.Last(spotId);
 
+    internal Func<Task>? BeforeActivationReplacement { get; set; }
+
     /// <summary>Returns null for an operation that this activation has already received.</summary>
     public ValueTask<InstanceSpotActivationTerminal?> ActivateAsync(
         InstanceSpotActivationOperation operation,
@@ -678,25 +680,25 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         }
 
         arrival.StartDeadline();
-        arrival.Ended.ThrowIfCancellationRequested();
+        if (!arrival.BeginActivation())
+            return null;
         var activation = new Activation(catalog, operation);
         var work = ActivateAsync(activation, arrival, key, requestSource);
         try
         {
             // A factory can ignore its cancellation, so the end of the operation does not wait.
-            if (
-                await Task.WhenAny(work, arrival.Decision).ConfigureAwait(false) == work
-                || await arrival.Decision.ConfigureAwait(false)
-            )
-                await work.ConfigureAwait(false);
-            else
-                _ = await arrival.Answer.ConfigureAwait(false);
+            await Task.WhenAny(work, arrival.Decision).ConfigureAwait(false);
+            if (arrival.Decision.IsCompletedSuccessfully && arrival.Decision.Result is { } ended)
+                ExceptionDispatchInfo.Throw(ended);
+            await work.ConfigureAwait(false);
         }
         catch (Exception error)
         {
-            arrival.Fail(error);
-            activation.Fail(error);
+            if (BeforeActivationReplacement is { } before)
+                await before().ConfigureAwait(false);
             operationGate.StartOverAfter(operation.Target.TargetSpotId, work);
+            activation.Fail(error);
+            arrival.Fail(error);
         }
         return activation;
     }
@@ -751,6 +753,9 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
     )
     {
         var operation = first.Operation;
+        // Hold the accepted cold activation through Ready settlement and publication.
+        using var admission = catalog.Runtime.DrainAdmission.EnterSpotAdmission();
+        using var stop = catalog.Runtime.CreateSourceStopDeadline(stopping);
         var creationTerm = catalog.Runtime.CurrentLocationExecutionTerm;
         var createdAttempt = catalog.Runtime.CurrentLocationAttemptNumber;
         EnsureActivationOpen();
@@ -848,7 +853,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                         DateTimeOffset.FromUnixTimeMilliseconds(
                             checked((long)operation.DeadlineUnixMs)
                         ),
-                        stopping
+                        stop.Token
                     )
                     .ConfigureAwait(false) as ZLinkObjectCommitResult.Committed
             )?.Snapshot;
@@ -1135,7 +1140,11 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
     {
         private readonly TimeProvider _time;
         private readonly CancellationTokenSource _ended = new();
-        private readonly TaskCompletionSource<bool> _decision = new(
+
+        // Cancellation before Reserve answers directly. Once the first turn owns
+        // the answer, it publishes the replacement before releasing the caller.
+        private int _activationOwnsAnswer;
+        private readonly TaskCompletionSource<Exception?> _decision = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         private readonly TaskCompletionSource<Task<InstanceSpotActivationTerminal>?> _answer = new(
@@ -1172,8 +1181,11 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         /// <summary>Cancelled when the operation ends, also after its message was taken.</summary>
         internal CancellationToken Ended { get; }
 
-        /// <summary>True when the message was taken, false when the operation ended first.</summary>
-        internal Task<bool> Decision => _decision.Task;
+        internal bool BeginActivation() =>
+            Interlocked.CompareExchange(ref _activationOwnsAnswer, 1, 0) == 0;
+
+        // Null means the message was taken. Otherwise the caller ended first.
+        internal Task<Exception?> Decision => _decision.Task;
 
         /// <summary>The result of the admitted message, or null for a dropped one.</summary>
         internal Task<Task<InstanceSpotActivationTerminal>?> Answer => _answer.Task;
@@ -1214,8 +1226,8 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         /// <summary>Takes the message, or fails with the end that came first.</summary>
         internal async ValueTask TakeAsync()
         {
-            if (!_decision.TrySetResult(true))
-                _ = await _answer.Task.ConfigureAwait(false);
+            if (!_decision.TrySetResult(null) && await Decision.ConfigureAwait(false) is { } end)
+                ExceptionDispatchInfo.Throw(end);
         }
 
         internal void Admit(Task<InstanceSpotActivationTerminal> terminal)
@@ -1250,9 +1262,16 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
 
         private void End(Exception failure, bool afterTaken)
         {
-            if (!_decision.TrySetResult(false) && !afterTaken)
+            var direct = Interlocked.CompareExchange(ref _activationOwnsAnswer, -1, 0) != 1;
+            if (_decision.TrySetResult(failure))
+            {
+                if (direct)
+                    _answer.TrySetException(failure);
+            }
+            else if (afterTaken && _decision.Task.Result is null)
+                _answer.TrySetException(failure);
+            else
                 return;
-            _answer.TrySetException(failure);
             _ended.Cancel();
         }
 

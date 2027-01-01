@@ -1135,7 +1135,7 @@ void LocalPlacementOwner::verify_relocation_membership (bool to_entry)
                stateful_error_t::none);
     auto &gateway = owner_services->get_required<fw::detail::actor_gateway_runtime_t> ();
     const auto departing = fw::detail::actor_ref_access_t::make (
-      node->node_rid, actor_type, old_member->key, old_member->object_generation);
+      node->node_rid, actor_type, old_member->key, old_member->object_generation, creation_mesh);
     fw::serializer_registry_t serializers;
     ASSERT_TRUE (gateway.bind_session_route (
       departing, native, serializers, "member", zlink::routing_id_t::from (old_member->node_id),
@@ -1224,10 +1224,10 @@ void LocalPlacementOwner::verify_relocation_membership (bool to_entry)
     EXPECT_EQ (application->execution_status (),
                rt::serial_execution_queue_t::execution_status_t::allowed);
     const auto actor = fw::detail::actor_ref_access_t::make (
-      node->node_rid, actor_type, created_actor, target.object_generation);
+      node->node_rid, actor_type, created_actor, target.object_generation, creation_mesh);
     const auto session = zlink::routing_id_t::from ("session-14");
     ASSERT_TRUE (gateway.record_bound_session_route (
-      actor, zlink::routing_id_t::from (target.node_id), session,
+      actor, zlink::routing_id_t::from (target.node_id), {}, session,
       placement.node_lifecycle_generation, target.authority_owner_generation,
       token->lease_generation, 1));
     ASSERT_TRUE (gateway.bound_session_route_async (actor).result ().value ());

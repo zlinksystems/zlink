@@ -881,7 +881,7 @@ bool verify_cancellable_serial_submission_lifecycle ()
         target_fence.target_node_routing_id = zlink::routing_id_t::from ("target").to_bytes ();
         target_fence.authority_owner_generation = 2;
         const auto target_actor = actor_ref_access_t::make (node_rid_t::from_string ("target"),
-                                                            "player", "atomic-admission", 1);
+                                                            "player", "atomic-admission", 1, {});
         handoff_packet_t send;
         send.packet_name = "PreparedSend";
         auto prepared = transfers.admit_dispatch_packet (key, nullptr, true, std::move (send));

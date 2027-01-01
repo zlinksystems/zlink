@@ -12,7 +12,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 {
     internal sealed class SubmissionCancellation : IDisposable
     {
-        private readonly CancellationTokenSource _source = new();
+        [ThreadStatic]
+        private static CancellationTokenSource? _spareSendSource;
+
+        private readonly CancellationTokenSource _source;
         private readonly CancellationToken _callerCancellation;
         private readonly CancellationTokenRegistration _callerRegistration;
         private TaskCompletionSource? _drainCancellation;
@@ -22,7 +25,24 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         private int _disposed;
 
         internal SubmissionCancellation(CancellationToken callerCancellation)
+            : this(callerCancellation, new CancellationTokenSource()) { }
+
+        internal static SubmissionCancellation ForSend(CancellationToken callerCancellation)
         {
+            var source = _spareSendSource;
+            _spareSendSource = null;
+            return new SubmissionCancellation(
+                callerCancellation,
+                source ?? new CancellationTokenSource()
+            );
+        }
+
+        private SubmissionCancellation(
+            CancellationToken callerCancellation,
+            CancellationTokenSource source
+        )
+        {
+            _source = source;
             _callerCancellation = callerCancellation;
             if (callerCancellation.CanBeCanceled)
                 _callerRegistration = callerCancellation.UnsafeRegister(
@@ -102,14 +122,28 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 && !cancellationToken.IsCancellationRequested;
         }
 
-        public void Dispose()
+        public void Dispose() => Release(false);
+
+        internal void CompleteSend() => Release(true);
+
+        private void Release(bool admittedSend)
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;
             if (_callerCancellation.IsCancellationRequested)
                 CancelForCaller();
             _callerRegistration.Dispose();
-            _source.Dispose();
+            // Successful one-way admission ends the binding registration. A drain owner
+            // can still be about to cancel its snapshot, so never recycle its source.
+            if (
+                admittedSend
+                && !DrainCancellationStarted
+                && _spareSendSource is null
+                && _source.TryReset()
+            )
+                _spareSendSource = _source;
+            else
+                _source.Dispose();
         }
 
         private TaskCompletionSource DrainCancellationCompletion =>
@@ -446,7 +480,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             );
         }
 
-        var submissionCancellation = new SubmissionCancellation(cancellationToken);
+        var submissionCancellation = SubmissionCancellation.ForSend(cancellationToken);
         string? sentPacketName = null;
         SendSubmission submission;
         try
@@ -488,7 +522,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
         if (submission.Result == SubmitResult.Ok)
         {
-            submissionCancellation.Dispose();
+            submissionCancellation.CompleteSend();
             TraceSentSend(sentPacketName);
             return ValueTask.FromResult(
                 new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted)
@@ -514,16 +548,33 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     {
         try
         {
-            var drained = await AwaitBackpressuredSubmissionAsync(
-                    submission.Admitted,
+            var admitted = submission.Admitted;
+            if (!admitted.IsCompleted)
+            {
+                TrackBackpressuredSubmission(
                     submissionCancellation,
-                    cancellationToken,
+                    admitted,
                     outboundDrainingToken
+                );
+                bool removed;
+                try
+                {
+                    // Classify drain cancellation before observing the admission outcome.
+                    await admitted.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                }
+                finally
+                {
+                    removed = TryRemoveBackpressuredSubmission(submissionCancellation);
+                }
+                if (
+                    !removed
+                    && await submissionCancellation
+                        .WasCanceledByDrainAsync(admitted, cancellationToken)
+                        .ConfigureAwait(false)
                 )
-                .ConfigureAwait(false);
-            if (drained)
-                return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown);
-            await submission.Admitted.ConfigureAwait(false);
+                    return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown);
+            }
+            await admitted.ConfigureAwait(false);
             TraceSentSend(sentPacketName);
             return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
         }
@@ -542,7 +593,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
         finally
         {
-            submissionCancellation.Dispose();
+            if (submission.Admitted.IsCompletedSuccessfully)
+                submissionCancellation.CompleteSend();
+            else
+                submissionCancellation.Dispose();
         }
     }
 

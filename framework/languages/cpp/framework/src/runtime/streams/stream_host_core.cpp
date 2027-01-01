@@ -67,7 +67,7 @@ struct stream_host_service_t::listener_t::core_session_t
     packet_stream_session_t *session = nullptr;
     session_actor_manager_t *actors = nullptr;
     stream_t stream;
-    std::optional<runtime::stateful::stream_connection_t> transport_connection;
+    std::shared_ptr<session_mesh_bindings_t> mesh_bindings;
     std::shared_ptr<replacement_session_state_t> replacement;
     std::shared_ptr<session_liveness_t> liveness;
     std::optional<asio::steady_timer> liveness_timer;
@@ -75,6 +75,7 @@ struct stream_host_service_t::listener_t::core_session_t
     bool connected = false;
     bool closing = false;
     bool finalized = false;
+    std::optional<std::stop_callback<std::function<void ()>>> close_request;
 
     core_session_t (detail::service_scope_t scope_, stream_t stream_) :
         scope (std::move (scope_)), stream (std::move (stream_))
@@ -121,6 +122,10 @@ try {
     // A pending route must expire even if its queued packets exhaust the receive permits.
     const session_liveness_t::reader_t unpaused;
     const auto &reader = find_core_transport (rid) ? _core_reader_liveness : unpaused;
+    if (_runtime.session_closed (current->stream).stop_requested ()) {
+        disconnect_core_peer (rid, "client_close");
+        return;
+    }
     const auto decision = _core_expiry.evaluate (
       session, *current->liveness, reader, session_liveness_t::clock_t::now (),
       [this] { return active_session_count (); }, released);
@@ -387,7 +392,7 @@ void stream_host_service_t::listener_t::run_core_stream ()
     try {
         {
             auto socket = std::make_unique<zlink::stream_socket_t> (
-              _mesh_node ? _mesh_node->native_context () : *_core_context);
+              _core_context ? *_core_context : _mesh_nodes.begin ()->second->native_context ());
             socket->options ().linger (stream_linger);
             // A shutdown can already look for the socket to change its linger.
             const std::lock_guard lock (_core_socket_mutex);
@@ -845,17 +850,14 @@ stream_host_service_t::listener_t::create_core_session (const zlink::routing_id_
 
     record_connection_opened ();
     // The ingress close path owns cleanup if setup or Connected submission fails.
-    if (_mesh_node) {
-        created->transport_connection = _mesh_node->native_node ().sessions ().open (
-          key, [this, rid] { request_core_peer_disconnect (rid, "transport_error"); },
-          _mesh_node->routing_id (), _mesh_node->native_node ().status ().lifecycle_generation (),
-          [this, rid] () -> task_t<void> {
-              _core_socket->disconnect_rid (rid);
-              co_return;
-          });
+    if (!_mesh_nodes.empty ()) {
+        created->mesh_bindings = std::make_shared<session_mesh_bindings_t> ();
         auto replacement = register_replacement_session (
           rid, created->stream,
-          [this, rid] { request_core_peer_disconnect (rid, "transport_error"); },
+          [this, rid, bindings = created->mesh_bindings] {
+              if (!bindings->physical_close_requested.exchange (true, std::memory_order_acq_rel))
+                  request_core_peer_disconnect (rid, "transport_error");
+          },
           [weak = std::weak_ptr<core_session_t> (created)] (stream_t &dispatch_stream,
                                                             std::string actor_id) {
               const auto owner = weak.lock ();
@@ -868,14 +870,22 @@ stream_host_service_t::listener_t::create_core_session (const zlink::routing_id_
         created->replacement = replacement;
         detail::session_actor_manager_access_t::bind_native (
           actors,
-          [this, transport_connection = *created->transport_connection, rid,
+          [this, bindings = created->mesh_bindings, rid,
            replacement] (actor_ref_t actor, std::uint64_t binding_generation, std::uint16_t,
                          std::function<void ()> publish) -> request_task_t<void> {
-              return bind_actor_session (transport_connection, rid, actor, replacement,
-                                         binding_generation, std::move (publish));
+              return bind_actor_session (bindings, rid, actor, replacement, binding_generation,
+                                         std::move (publish));
           });
-        configure_disconnect (actors, *created->transport_connection);
+        configure_disconnect (actors, created->mesh_bindings);
     }
+    // Wake ingress even when a packet is still running. A weak reference prevents
+    // a late close from disconnecting a new session with the same routing id.
+    created->close_request.emplace (
+      _runtime.session_closed (created->stream),
+      [owner = weak_from_this (), session = std::weak_ptr<core_session_t> (created)] {
+          if (const auto listener = owner.lock ())
+              listener->post_core_work (session);
+      });
     // The first job in the session lane gates Connected and every packet behind it.
     auto connected = _runtime.dispatch_infrastructure_async (
       created->stream,
@@ -1000,6 +1010,13 @@ void stream_host_service_t::listener_t::begin_core_session_close (
             return;
         }
         current->closing = true;
+        if (current->mesh_bindings) {
+            {
+                const std::lock_guard bindings_lock (current->mesh_bindings->mutex);
+                current->mesh_bindings->closing = true;
+            }
+            current->mesh_bindings->cv.notify_all ();
+        }
         record_connection_closed (close_reason);
         if (current->replacement) {
             current->replacement->deactivate ();
@@ -1058,13 +1075,13 @@ void stream_host_service_t::listener_t::begin_core_session_close (
                 finalize (result_t<void>::success ());
             }
         };
-        if (!current->transport_connection) {
+        if (!current->mesh_bindings) {
             after_retirement ();
         } else {
             auto retire = [self = shared_from_this (), current, stop_reason,
                            after_retirement = std::move (after_retirement)] () mutable {
-                self->retire_actor_session_bindings_async (*current->transport_connection,
-                                                           *current->actors, stop_reason,
+                self->retire_actor_session_bindings_async (current->mesh_bindings, *current->actors,
+                                                           stop_reason,
                                                            std::move (after_retirement));
             };
             const auto now = std::chrono::steady_clock::now ();
@@ -1138,10 +1155,17 @@ void stream_host_service_t::listener_t::disconnect_core_peer (const zlink::routi
             if (!current)
                 retire_core_rejection_locked (admission);
         }
+        try {
+            if (_core_socket)
+                disconnect_rid_if_present ([this, &rid] { _core_socket->disconnect_rid (rid); });
+        }
+        catch (...) {
+            if (current)
+                begin_core_session_close (current->stream.session_id (), current, close_reason);
+            throw;
+        }
         if (current)
             begin_core_session_close (current->stream.session_id (), current, close_reason);
-        if (_core_socket)
-            disconnect_rid_if_present ([this, &rid] { _core_socket->disconnect_rid (rid); });
     }
     catch (...) {
         detail::dispatch_error_reporter_t (_runtime.dispatch_options_ref ()).report_lazy ([] {
@@ -1579,9 +1603,39 @@ std::shared_ptr<void> stream_host_service_test_access_t::retain_connection (
     auto state = std::make_shared<stream_host_service_t::listener_t::core_session_t> (
       detail::service_scope_t::create (services, detail::service_scope_kind_t::stream_session),
       std::move (stream));
-    state->transport_connection = connection;
+    state->mesh_bindings =
+      std::make_shared<stream_host_service_t::listener_t::session_mesh_bindings_t> ();
+    state->mesh_bindings->by_mesh.emplace (
+      std::string{}, stream_host_service_t::listener_t::session_mesh_bindings_t::mesh_slot_t{
+                       nullptr, connection, false});
     (void) node.sessions ().close (connection);
     return state;
+}
+
+std::optional<stateful::stream_connection_t>
+stream_host_service_test_access_t::open_mesh_connection (stream_host_service_t &service,
+                                                         const zlink::routing_id_t &rid,
+                                                         std::string_view mesh_name)
+{
+    for (const auto &listener : service._listeners) {
+        if (!listener || !listener->_core_socket)
+            continue;
+        std::shared_ptr<stream_host_service_t::listener_t::core_session_t> current;
+        {
+            const auto key = runtime::stateful::stream_session_registry_t::connection_key (rid);
+            const std::lock_guard lock (listener->_core_sessions_mutex);
+            const auto found = listener->_core_sessions.find (key);
+            if (found != listener->_core_sessions.end ())
+                current = found->second.session;
+        }
+        if (!current || !current->mesh_bindings)
+            return std::nullopt;
+        const auto mesh_node = listener->find_mesh_node (mesh_name);
+        if (!mesh_node)
+            return std::nullopt;
+        return listener->get_or_open_mesh_connection (current->mesh_bindings, mesh_node, rid);
+    }
+    return std::nullopt;
 }
 
 } // namespace zlink::framework::runtime

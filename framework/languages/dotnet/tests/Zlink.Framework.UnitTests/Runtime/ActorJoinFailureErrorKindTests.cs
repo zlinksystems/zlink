@@ -196,7 +196,8 @@ public sealed class ActorJoinFailureErrorKindTests
             targetRid,
             targetGeneration,
             drainAdmission,
-            new()
+            new(),
+            "mesh"
         );
         var prepare = CreateSamplePrepare(sourceRid, sourceGeneration, targetRid, targetGeneration);
         var envelope = new ZLinkRelocationEnvelope(

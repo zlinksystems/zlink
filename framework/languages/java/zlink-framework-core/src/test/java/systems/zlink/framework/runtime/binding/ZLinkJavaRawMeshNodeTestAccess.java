@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.binding;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.ReplyOperation;
+import systems.zlink.contracts.messaging.ReplySubmitOperation;
 import systems.zlink.contracts.messaging.RequestOperation;
 import systems.zlink.contracts.messaging.RequestSubmission;
 import systems.zlink.contracts.messaging.RequestSubmitOperation;
@@ -38,6 +40,16 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
         private final RouterSocket observed;
 
         public ReplyObserver(ZLinkInternalMeshNode node, Runnable observer) {
+            this(node, observer, null);
+        }
+
+        public static ReplyObserver rejectReady(
+                ZLinkInternalMeshNode node, CompletableFuture<Void> rejected) {
+            return new ReplyObserver(node, () -> {}, rejected);
+        }
+
+        private ReplyObserver(
+                ZLinkInternalMeshNode node, Runnable observer, CompletableFuture<Void> rejected) {
             this.node = (ZLinkJavaRawMeshNode) node;
             original = this.node.router;
             observed =
@@ -49,7 +61,16 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
                                         if (method.getName().equals("equals")) {
                                             return proxy == args[0];
                                         }
-                                        if (method.getName().equals("reply")) observer.run();
+                                        if (method.getName().equals("reply")) {
+                                            observer.run();
+                                            if (rejected != null && !rejected.isDone()) {
+                                                var reply =
+                                                        (ReplyOperation)
+                                                                PendingRelay.invoke(
+                                                                        original, method, args);
+                                                return rejectReadyReply(reply, rejected);
+                                            }
+                                        }
                                         return PendingRelay.invoke(original, method, args);
                                     });
             this.node.port.inStateLane(
@@ -59,6 +80,28 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
                         this.node.router = observed;
                         return null;
                     });
+        }
+
+        private static ReplyOperation rejectReadyReply(
+                ReplyOperation reply, CompletableFuture<Void> rejected) {
+            return first -> {
+                if (!ZLinkServiceM6AWireCodec.parseRecord(first.dataBuffer())
+                        .hasRelocationReady()) {
+                    return reply.message(first);
+                }
+                return new ReplySubmitOperation() {
+                    @Override
+                    public ReplySubmitOperation message(Message part) {
+                        return this;
+                    }
+
+                    @Override
+                    public void submit() {
+                        rejected.complete(null);
+                        throw new IllegalStateException("Ready submit failed");
+                    }
+                };
+            };
         }
 
         @Override

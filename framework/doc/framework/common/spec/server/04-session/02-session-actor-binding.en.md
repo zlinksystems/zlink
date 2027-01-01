@@ -16,6 +16,8 @@ title: "Session and Actor Binding"
 
 ## 1. Session–Actor Binding Overview
 
+When a Session binds an Actor, the app’s default request timeout starts at bind entry. Only the time remaining after owner lookup is passed to native bind. If lookup exhausts the budget, the operation fails with DeadlineExceeded without submitting native bind.
+
 The application only uses the session object, `ActorRef`, typed
 payload/reply, and the bound-session API. It doesn't directly assemble or
 hold Node RID, STREAM transport handle, raw relay envelope, request
@@ -801,18 +803,22 @@ once. The automatic notification waits for the callback terminal within the
 lifecycle deadline before proceeding with the Session owner's local cleanup. Even
 on a deadline or callback failure, the remaining binding cleanup continues.
 
-**Accepted relays before the notification.** For each binding, the session
-owner delays submitting that binding's automatic notification until every
-packet callback accepted before the disconnect was observed, and that can
-choose to relay to that binding's Actor, has submitted its relay or reached
-its terminal. A `Send` sent just before the client closes is therefore
-processed on the same Actor queue before the disconnect notification, as long
-as it was accepted. This wait doesn't exceed the lifecycle deadline above.
-After the deadline the notification is submitted without waiting for the
-remaining callbacks; a relay submitted after that ends with `Unavailable`
-and is recorded in message-flow with `outcome=dropped`. The wait delays only
-that binding's notification submission and doesn't block other bindings,
-other sessions' handlers, or infrastructure tasks ([§10](#10-execution-and-lifetime)).
+**Accepted callbacks before the notification.** The session owner delays
+submitting a session's automatic notifications until every packet callback
+that the session accepted before the disconnect was observed has reached its
+terminal. It waits for the terminal even when the callback has already
+submitted a relay. A `Send` sent just before the client closes is therefore
+safe once accepted: every relay its callback submits is processed on the same
+Actor queue before the disconnect notification. The packet's Actor slot
+doesn't narrow which callbacks are waited for, because the callback of a
+slotted packet can also relay to another Actor bound to the same session.
+
+This wait doesn't exceed the lifecycle deadline above. After the deadline the
+notification is submitted without waiting for the remaining callbacks; a
+relay submitted after that ends with `Unavailable` and is recorded in
+message-flow with `outcome=dropped`. The wait delays only that session's
+notification submissions and doesn't block other sessions' notifications or
+handlers, or infrastructure tasks ([§10](#10-execution-and-lifetime)).
 
 A public logical notification also waits for that callback terminal until its
 deadline, then removes the Session owner's binding with a tombstone whether the
@@ -1155,9 +1161,9 @@ shared lock or callback stack.
 Request and binding-operation completion, binding update, relocation
 barrier, and disconnect cleanup proceed on an infrastructure task. This
 must proceed even while a session or Actor application callback is
-awaiting an async operation. The only exception is the accepted-relay wait in
-§7, which delays just that binding's disconnect notification submission up
-to the lifecycle deadline.
+awaiting an async operation. The only exception is the accepted-callback wait
+in §7, which delays just that session's disconnect notification submissions
+up to the lifecycle deadline.
 
 The Actor owner host's Relocate uses the §8 barrier. The session owner
 host's Relocate and Shutdown reject new sessions/bindings and process
@@ -1433,6 +1439,12 @@ here.
   The same holds for a push followed by a close.
 - When a client reconnects, the previous binding isn't restored and a new
   bind is required.
+- When the connection drops before an accepted callback that submits two relays
+  has finished, the Actor processes both relays and then receives one disconnect
+  notification. If the callback doesn't finish, the Session owner submits the
+  notification at the lifecycle deadline.
+- A session whose callback hasn't finished doesn't delay the submission of
+  another session's disconnect notification.
 - Even when the Session owner and the Actor owner use different languages, the
   disconnect notification carries the same binding identity in §7's body form, and
   the Actor owner runs the callback for the same binding and drops the notification

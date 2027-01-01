@@ -21,6 +21,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ConnectResult;
+import systems.zlink.contracts.errors.ZlinkConnectException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
@@ -3088,6 +3090,88 @@ final class ZLinkStreamRuntimeIngressTest {
                         lastRegistration.applicationJobQueue().snapshot().reservedSupplyPermits()
                                 == 0,
                 "reserved supply permits remained after the receive loop stopped");
+    }
+
+    @Test
+    void ownPacketCloseReturnsBeforeTerminalCallback() throws Exception {
+        FakeStream stream = new FakeStream();
+        stream.disconnectGate = new CompletableFuture<>();
+        CompletableFuture<Void> returned = new CompletableFuture<>();
+        TestSession.dispatchHook =
+                (session, dispatch) ->
+                        session.context().close().thenRun(() -> returned.complete(null));
+        try {
+            stream.enqueue(PEER_A, frame("close", "{}"));
+            runtimes.add(start(stream, 0));
+            TestSession session = awaitSession();
+            returned.get(5, TimeUnit.SECONDS);
+            stream.disconnectGate.complete(null);
+            assertEquals(PEER_A, stream.disconnectedPeer.get(5, TimeUnit.SECONDS));
+            assertEquals(List.of("disconnected"), session.transportClosed.get(5, TimeUnit.SECONDS));
+        } finally {
+            stream.disconnectGate.complete(null);
+            TestSession.dispatchHook = null;
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = ConnectResult.class,
+            names = {"NOT_FOUND", "BUSY"})
+    void externalClosePreservesTheTransportBoundary(ConnectResult result) throws Exception {
+        var failure = new ZlinkConnectException(result);
+        FakeStream stream =
+                new FakeStream() {
+                    @Override
+                    public void disconnectPeer(RoutingId routingId) {
+                        super.disconnectPeer(routingId);
+                        throw failure;
+                    }
+                };
+        stream.enqueue(PEER_A, frame("held", "{}"));
+        runtimes.add(start(stream, 0));
+        TestSession session = awaitSession();
+        var closing = session.context().close().toCompletableFuture();
+        if (result == ConnectResult.NOT_FOUND) {
+            closing.get(5, TimeUnit.SECONDS);
+            session.context().close().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        } else {
+            var error =
+                    assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> closing.get(5, TimeUnit.SECONDS));
+            assertSame(failure, error.getCause());
+        }
+        session.transportClosed.get(5, TimeUnit.SECONDS);
+        closeRuntimes();
+        assertEquals(List.of("disconnected"), session.transportCallbacks);
+        assertEquals(List.of(PEER_A), stream.sessionClosingPeers);
+        assertEquals(List.of(PEER_A), stream.disconnectedPeers);
+        assertEquals(1, stream.disconnectCalls.get());
+    }
+
+    @Test
+    void externalCloseDisconnectsBeforeHeldPacketReturns() throws Exception {
+        TestSession.holdFirstDispatch = true;
+        FakeStream stream = new FakeStream();
+        stream.disconnectGate = new CompletableFuture<>();
+        stream.enqueue(PEER_A, frame("held", "{}"));
+        runtimes.add(start(stream, 0));
+        TestSession session = awaitSession();
+        try {
+            assertTrue(session.dispatchLatch.await(5, TimeUnit.SECONDS));
+            var closing = session.context().close().toCompletableFuture();
+            assertEquals(PEER_A, stream.disconnectedPeer.get(5, TimeUnit.SECONDS));
+            assertFalse(closing.isDone());
+            stream.disconnectGate.complete(null);
+            closing.get(5, TimeUnit.SECONDS);
+            assertEquals(List.of(PEER_A), stream.disconnectedPeers);
+            assertFalse(session.transportClosed.isDone());
+        } finally {
+            stream.disconnectGate.complete(null);
+            session.firstDispatch.complete(null);
+        }
+        assertEquals(List.of("disconnected"), session.transportClosed.get(5, TimeUnit.SECONDS));
     }
 
     @Test
@@ -6945,6 +7029,7 @@ final class ZLinkStreamRuntimeIngressTest {
         private final List<Integer> heartbeatPongPayloadLengths = new CopyOnWriteArrayList<>();
         private final AtomicInteger actorUnboundSubmissions = new AtomicInteger();
         private final CountDownLatch sessionClosingSendsLatch = new CountDownLatch(1);
+        private CompletableFuture<Void> disconnectGate = CompletableFuture.completedFuture(null);
         private final CompletableFuture<RoutingId> disconnectedPeer = new CompletableFuture<>();
         private final List<RoutingId> disconnectedPeers =
                 new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -7203,6 +7288,7 @@ final class ZLinkStreamRuntimeIngressTest {
             disconnectStartedAt = System.nanoTime();
             disconnectCalls.incrementAndGet();
             disconnectedPeer.complete(routingId);
+            disconnectGate.join();
         }
 
         @Override

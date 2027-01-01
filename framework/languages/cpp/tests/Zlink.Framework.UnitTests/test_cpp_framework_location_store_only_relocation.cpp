@@ -778,7 +778,8 @@ void move_session_bound_actor (bool shutdown_before_seal)
         EXPECT_EQ (moved.value ().reason, fw::relocation_reason_t::shutdown_requested);
         const auto stopped = shutdown->result ();
         ASSERT_TRUE (stopped);
-        ASSERT_EQ (stopped.value ().outcome, fw::termination_outcome_t::stopped);
+        ASSERT_EQ (stopped.value ().outcome, fw::termination_outcome_t::stopped)
+          << "reason=" << static_cast<int> (stopped.value ().reason);
         const auto terminals = metrics.collect_fields ("zlink.relocation.completed");
         ASSERT_EQ (terminals.size (), 1u);
         ASSERT_EQ (std::stod (terminals.front ().at ("value")), 1.0);

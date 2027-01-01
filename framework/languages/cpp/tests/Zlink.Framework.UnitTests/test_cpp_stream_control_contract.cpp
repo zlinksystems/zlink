@@ -180,6 +180,7 @@ int server_cases (bool debug,
             co_await stream.close ();
             session.entered.set_value ();
             co_await session.release.task ();
+            session.completed.store (true);
         };
     }
     auto listeners = std::make_shared<fw::runtime::listener_status_registry_t> ();
@@ -189,7 +190,7 @@ int server_cases (bool debug,
       std::make_shared<fw::runtime::runtime_failure_collector_t> (), runtime, runtime.snapshots (),
       {{"test",
         [&] (fw::service_provider_t &) -> fw::packet_stream_session_t & { return session; }}},
-      std::chrono::milliseconds (30000), mesh, {}, listeners, jobs);
+      std::chrono::milliseconds (30000), {mesh}, {}, listeners, jobs);
     host.bind_monitoring (fw::test::runtime_failure_monitoring ());
     host.start (provider).result ().value ();
     const auto endpoint =
@@ -240,20 +241,33 @@ int server_cases (bool debug,
         auto entered = session.entered.get_future ();
         peer.connect (address);
         check (entered.wait_for (std::chrono::seconds (5)) == std::future_status::ready,
-               "issue4345 public stream close entered before control");
+               "public close returns before the control write");
         const auto control = wire::frame (std::string (closing_control));
-        wire::asio::write (peer, wire::asio::buffer (control));
-        if (closing_control == "$zlink.heartbeat.ping") {
-            const auto pong = wire::read_server_frame (peer);
-            check (!pong.first && pong.second == wire::frame ("$zlink.heartbeat.pong"),
-                   "issue4345 closing session still responds with pong");
-        } else {
-            std::array<std::uint8_t, 1> response{};
-            const auto error = wire::read_exact (peer, wire::asio::buffer (response));
-            check (error == wire::asio::error::eof || error == wire::asio::error::connection_reset,
-                   "issue4345 closing session terminates invalid control");
+        boost::system::error_code write_error;
+        wire::asio::write (peer, wire::asio::buffer (control), write_error);
+        check (!write_error || write_error == wire::asio::error::broken_pipe
+                 || write_error == wire::asio::error::connection_reset,
+               "control write succeeds or encounters peer shutdown");
+
+        // The reader may process one ping before submitting the disconnect.
+        // Require the complete response, if any, and closure within one deadline.
+        const auto pong = wire::frame ("$zlink.heartbeat.pong");
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        std::size_t received = 0;
+        std::array<std::uint8_t, 1> byte{};
+        boost::system::error_code error;
+        while (!(error = wire::read_exact (peer, wire::asio::buffer (byte), deadline))) {
+            if (closing_control != "$zlink.heartbeat.ping" || received >= pong.size ()
+                || byte[0] != pong[received]) {
+                check (false, "only one empty pong is allowed in response to ping");
+                break;
+            }
+            ++received;
         }
-        check (!session.completed.load (), "issue4345 callback remains held through control");
+        check (received == 0 || received == pong.size (), "control response is complete");
+        check (error == wire::asio::error::eof || error == wire::asio::error::connection_reset,
+               "public close disconnects the peer while the callback is held");
+        check (!session.completed.load (), "connected callback remains held through control");
         session.release.complete (fw::result_t<void>::success ());
         host.stop ();
         if (mesh)

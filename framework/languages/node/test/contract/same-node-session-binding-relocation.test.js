@@ -39,7 +39,10 @@ test('a same-node Session binding is installed once and carried by the relocatio
     },
     actorManager: () => ({ getState: (requested) => (requested === actorId ? state : undefined) }),
     spotManager: () => undefined,
-    spotNodeRuntime: () => ({ primaryMeshNode: { status: () => ({ routingId: localNode }) } }),
+    spotNodeRuntime: () => ({
+      primaryMeshNode: { status: () => ({ routingId: localNode }) },
+      resolveMeshNode: () => ({ status: () => ({ routingId: localNode }) })
+    }),
     errorSink: () => ({ reportRuntimeTaskException() {} })
   });
 
@@ -72,7 +75,7 @@ test('a same-node Session binding is installed once and carried by the relocatio
     routeTransport: {},
     spotManager: () => undefined,
     actorManager: () => ({ getState: () => state }),
-    primaryMeshNode: () => ({
+    requireMeshNode: () => ({
       status: () => ({ routingId: localNode, lifecycleGeneration: 2n })
     }),
     async notifyEntrySpotActorLeft() {},
@@ -126,7 +129,7 @@ test('a same-node Session binding is installed once and carried by the relocatio
   });
 
   const prepared = await runtime.prepareMaintenanceSession(
-    { context: { actorId } },
+    { context: { actorId, meshName: 'play' } },
     state,
     undefined,
     false,

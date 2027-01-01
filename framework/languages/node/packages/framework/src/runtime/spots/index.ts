@@ -1,4 +1,4 @@
-import { withLocalSpotClosingDeadline, type SpotClosingDeadline } from './spot-closing';
+import { type ExplicitCloseDeadlineSpec, type SpotClosingDeadline } from './spot-closing';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { actorRelayFailure } from '../actors/actor-client';
@@ -169,6 +169,7 @@ export type { ZLinkLocalSpotCreateResult } from './spot-manager-internal-contrac
 export type { ZLinkDetachedTaskRunner } from './spot-actor-join-dispatch';
 import { ZLinkSpotLocationClaim } from './spot-location-claim';
 import type { ZLinkUserSpotClosingAuthority } from '../locations/spot-location-claims';
+import { heldRequestDeadline } from './held-request-deadline';
 import { ZLinkRoutedSpotPacketDispatch } from './spot-routed-spot-packet-dispatch';
 export { ZLinkEntrySpotActivation } from './spot-entry-activation';
 export {
@@ -180,6 +181,7 @@ export {
 export { ZLinkPublicSpotManager, type ZLinkPublicSpotManagerOptions } from './spot-manager-public';
 
 export interface ZLinkSpotManagerOptions {
+  readonly getHostShutdownDeadline?: () => SpotClosingDeadline | undefined;
   readonly defaultRequestTimeoutMs?: number;
   readonly spotFactories: readonly Type<ZLinkSpot>[];
   readonly instanceSpotFactories?: ReadonlyMap<
@@ -383,6 +385,7 @@ export class DefaultZLinkSpotManager {
   }
   private readonly pendingInstanceTerminals = new Map<string, number>();
   private readonly discardDisposals = new Map<string, Set<Promise<void>>>();
+  private readonly hostShutdownDeadlines = new Map<string, SpotClosingDeadline>();
   private readonly pendingInstanceTerminalGenerations = new Map<string, Map<string, number>>();
   private readonly deferredInstanceAuthorityReleases = new Map<string, Set<bigint>>();
   private idleSweepTimer?: ReturnType<typeof scheduleDeadline>;
@@ -408,12 +411,18 @@ export class DefaultZLinkSpotManager {
       nodeGenerationProvider: options.nodeGenerationProvider
     });
     this.routedSpotPackets = new ZLinkRoutedSpotPacketDispatch({
+      admission: options.admission,
       resolveActivation: (spotId) => this.resolveApplicationActivation(spotId),
       claimApplicationWork:
         options.admission === undefined
           ? undefined
-          : (meshName) =>
-              options.admission!.claim(meshName, 'Spot route dispatch', ReceiveKind.SpotRequest),
+          : (meshName, queued) =>
+              options.admission!.claim(
+                meshName,
+                'Spot route dispatch',
+                ReceiveKind.SpotRequest,
+                queued
+              ),
       providerResolver: options.providerResolver,
       dispatchErrors: options.dispatchErrors
     });
@@ -473,6 +482,9 @@ export class DefaultZLinkSpotManager {
       actorHandoffRuntime: options.actorHandoffRuntime,
       admission: options.admission,
       statefulExecutionAllowed: options.statefulExecution?.admissionOpen,
+      defaultRequestTimeoutMs: options.defaultRequestTimeoutMs,
+      getHostShutdownDeadline: (meshName) =>
+        options.getHostShutdownDeadline?.() ?? this.hostShutdownDeadlines.get(meshName),
       leaveActor: (spotId, actor, signal, meshName) =>
         this.actorMembership.leaveActor(spotId, actor, signal, meshName),
       requestContextClose: (activation, objectGeneration, signal) =>
@@ -1362,6 +1374,9 @@ export class DefaultZLinkSpotManager {
     _signal?: AbortSignal,
     deadline?: SpotClosingDeadline
   ): Promise<void> {
+    if (deadline !== undefined) {
+      this.hostShutdownDeadlines.set(meshName, deadline);
+    }
     // A deadline requests cancellation. The lifecycle turn still owns the scope.
     const results = await Promise.allSettled([
       ...this.activations
@@ -1571,26 +1586,31 @@ export class DefaultZLinkSpotManager {
     }
     if (operation.ready === undefined) {
       const active = operation;
-      const execute = (closingDeadline?: SpotClosingDeadline) =>
-        active.activation.serial.executeControlLifecycleOperation(
-          () => this.runCloseOperation(meshName, spotId, active, signal, closingDeadline),
-          active.canExecuteApplication === undefined
-            ? undefined
-            : (active as import('../execution/serial-execution-queue').ZLinkSerialLifecycleContext)
-        );
-      const run =
+      const explicitCloseDeadline: ExplicitCloseDeadlineSpec | undefined =
         reason === ZLinkSpotCloseReason.ExplicitClose
-          ? withLocalSpotClosingDeadline(
-              execute,
-              this.options.defaultRequestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
-              explicitDeadline
-            )
-          : execute(deadline);
+          ? (() => {
+              const timeoutMs =
+                explicitDeadline !== undefined
+                  ? Math.max(0, explicitDeadline.getTime() - Date.now())
+                  : (this.options.defaultRequestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
+              return {
+                timeoutMs,
+                queuedWallTime: explicitDeadline ?? new Date(Date.now() + timeoutMs)
+              };
+            })()
+          : undefined;
+      const run = active.activation.serial.executeControlLifecycleOperation(
+        () =>
+          this.runCloseOperation(meshName, spotId, active, signal, deadline, explicitCloseDeadline),
+        active.canExecuteApplication === undefined
+          ? undefined
+          : (active as import('../execution/serial-execution-queue').ZLinkSerialLifecycleContext)
+      );
       active.ready = run;
       // Joiners wait on run itself. Its outcome settles before registration cleanup.
       const release = () => this.releaseCloseOperation(key, active);
       void run.then(release, release);
-      return await run;
+      return await awaitWithAbort(run, signal);
     }
     return await awaitWithAbort(operation.ready, signal);
   }
@@ -1600,7 +1620,8 @@ export class DefaultZLinkSpotManager {
     spotId: RoutingId,
     operation: ZLinkTargetSpotCloseOperation,
     signal?: AbortSignal,
-    deadline?: SpotClosingDeadline
+    deadline?: SpotClosingDeadline,
+    explicitCloseDeadline?: ExplicitCloseDeadlineSpec
   ): Promise<boolean> {
     if (this.activations.resolve(meshName, spotId) !== operation.activation) return false;
     const seal = await this.beginCloseAuthority(spotId, operation);
@@ -1613,7 +1634,8 @@ export class DefaultZLinkSpotManager {
     const closingFailure = await this.activationLifecycle.cleanupClosedActivation(
       operation.activation,
       operation.reason,
-      deadline
+      deadline,
+      explicitCloseDeadline
     );
     this.activations.finishClose(meshName, spotId, operation.activation);
     const intentRecords: unknown[] = [];
@@ -1719,6 +1741,16 @@ export class DefaultZLinkSpotManager {
     operation: ZLinkTargetSpotCloseOperation
   ): Promise<import('../execution').ZLinkExecutionBarrierSeal | true | undefined> {
     if (!operation.activation.canClose(operation.reason)) return undefined;
+    if (operation.reason === ZLinkSpotCloseReason.IdleEvicted) {
+      const timeoutMs =
+        this.options.instanceSpotIdleTimeoutMs?.get(operation.activation.meshName) ?? 0;
+      if (
+        timeoutMs <= 0 ||
+        !operation.activation.canIdleEvictOnLifecycle(performance.now(), timeoutMs)
+      ) {
+        return undefined;
+      }
+    }
     if (operation.activation.executionBarrier.isSealed) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.SpotMoving,
@@ -2102,9 +2134,14 @@ export class DefaultZLinkSpotManager {
       readonly admissionTimeoutMs?: number;
       readonly signal?: AbortSignal;
       readonly onAdmitted?: () => void;
+      readonly requestOperation?: import('../foundation/operation-registry').PendingOperation<unknown>;
     }
   ): Promise<TReply> {
-    return await this.routedSpotPackets.request<TReply>(spotId, packetName, request, context);
+    const due = context.requestOperation?.deadlineMs;
+    return await this.routedSpotPackets.request<TReply>(spotId, packetName, request, {
+      ...context,
+      requestDeadline: due === undefined ? undefined : Date.now() + due - performance.now()
+    });
   }
 
   async dispatchMeshSpot(
@@ -2165,11 +2202,11 @@ export class DefaultZLinkSpotManager {
       inboundFlow,
       sourceRid: record.sourceNodeRid === null ? undefined : String(record.sourceNodeRid),
       relocationAdmission,
-      ...(relocationAdmission !== undefined && envelope.header.deadline !== null
-        ? {
-            relocationDeadlineUnixMs: Date.parse(envelope.header.deadline)
-          }
-        : {}),
+      queued: record.acceptedObjectWork,
+      requestDeadline: heldRequestDeadline(
+        envelope.header.deadline,
+        record.receivedAt ?? record.statefulMailboxRecord?.receivedAt
+      ),
       metadata: envelope.header.metadata
     };
     flowIfEnabled(tracer, ZLinkMessageFlowOutcome.Received, undefined, inboundFlow?.flowId)?.trace({
@@ -2359,9 +2396,10 @@ export class DefaultZLinkSpotManager {
             awaitFirstHandlerTurn: record.kind === ReceiveKind.InstanceSpotActivation,
             activationRecord: record,
             relocationAdmission,
-            ...(relocationAdmission !== undefined && envelope.header.deadline !== null
-              ? { relocationDeadlineUnixMs: Date.parse(envelope.header.deadline) }
-              : {}),
+            requestDeadline: heldRequestDeadline(
+              envelope.header.deadline,
+              record.receivedAt ?? record.statefulMailboxRecord?.receivedAt
+            ),
             onOneWayError:
               this.options.dispatchErrors?.captureEnabled() === true
                 ? (error: unknown) =>
@@ -3309,16 +3347,15 @@ export class DefaultZLinkSpotManager {
     if (activation === undefined) {
       await this.options.dispatchEntryActorJoin?.(meshName, actor, [], onJoinedFailure);
     } else {
-      // Leave can yield the Spot gate. Keep the lifecycle item until onJoinedActor
-      // returns so the queued onLeaveActor cannot overtake it.
+      const runJoined = async () => {
+        try {
+          await activation.spot.onJoinedActor(actor);
+        } catch (error) {
+          onJoinedFailure(error);
+        }
+      };
       await activation.serial.executeLifecycleOperation(() =>
-        activation.serial.execute(async () => {
-          try {
-            await activation.spot.onJoinedActor(actor);
-          } catch (error) {
-            onJoinedFailure(error);
-          }
-        })
+        activation.serial.execute(() => activation.runJoinedActor(actorId, runJoined))
       );
     }
     try {

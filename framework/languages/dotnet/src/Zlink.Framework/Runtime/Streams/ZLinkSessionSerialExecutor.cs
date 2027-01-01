@@ -7,6 +7,8 @@ internal sealed class ZLinkSessionSerialExecutor : IAsyncDisposable
 {
     private readonly ZLinkSerialExecutionQueue _queue;
 
+    internal bool IsCurrentTurn => _queue.IsCurrentTurn || _queue.IsCurrentLifecycleTurn;
+
     internal void CollectRunning(List<string> items, string id) =>
         _queue.CollectRunning(items, id, "session");
 

@@ -855,7 +855,7 @@ TEST_F (local_actor_receiver_t, LocalRegistryTerminalsReachPreparedReceiverOnce)
         operation.receiver = [&] (const auto &) { ++calls; };
         auto actor = fw::detail::actor_ref_access_t::make (
           fw::node_rid_t::from_string (runtime->status ().routing_id ().to_string ()),
-          "late-result", "actor", fence.object_generation);
+          "late-result", "actor", fence.object_generation, {});
         std::vector<zlink::message_t> parts{zlink::message_t::from (std::string ("request"))};
         rt::mesh::inject_registry_clock (runtime->native_node ().transport ());
         auto submitted = runtime->request_to_actor (actor, parts, operation, 1h);

@@ -4,9 +4,7 @@ const test = require('node:test');
 
 const fixture = path.join(__dirname, 'fixtures', 'user-spot-native-process.js');
 const { testEtcdEndpoint, prepareEtcdNamespace } = require('./helpers/etcd-fixture');
-const { startChild, stopChild } = require('./helpers/native-process-harness')(
-  fixture
-);
+const { startChild, stopChildren } = require('./helpers/native-process-harness')(fixture);
 
 test(
   'public SpotManager completes User Spot lifecycle through two native MeshNode processes',
@@ -24,8 +22,11 @@ test(
     }
     const etcd = await prepareEtcdNamespace(etcdEndpoint, namespace, { tickClock: true });
     t.after(async () => {
-      await Promise.all(children.map(stopChild));
-      await etcd.dispose();
+      try {
+        await stopChildren(children);
+      } finally {
+        await etcd.dispose();
+      }
     });
 
     const target = startChild(children, {
@@ -76,3 +77,21 @@ test(
     assert.equal(await source.command('findAfterClose'), null);
   }
 );
+
+test('a failed native fixture exits without a stop request', { timeout: 15_000 }, async (t) => {
+  const children = [];
+  t.after(() => stopChildren(children));
+  const { child, ready } = startChild(children, {
+    signal: t.signal,
+    role: 'unsupported',
+    meshName: 'startup',
+    endpoint: 'tcp://127.0.0.1:*',
+    routingId: 'owner',
+    targetRoutingId: 'owner',
+    namespace: `startup-${process.pid}`,
+    etcdEndpoint: 'http://127.0.0.1:1'
+  });
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  await assert.rejects(ready, /Unsupported ZLINK_TEST_ROLE/);
+  assert.equal(await exited, 1);
+});

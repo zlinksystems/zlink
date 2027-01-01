@@ -94,6 +94,7 @@ std::optional<std::vector<relocation_participant_identity_t>>
 memory_authority_store_t::list_participant_identities ()
 {
     std::lock_guard lock (mutex);
+    ++inventory_reads;
     if (participant_identities.empty ())
         return std::nullopt;
     return participant_identities;
@@ -104,6 +105,10 @@ memory_authority_store_t::observe_relocation (const relocation_authority_fence_t
 {
     {
         std::lock_guard lock (mutex);
+        ++observations;
+        if (const auto move = observed_moves.find (fence.relocation.low);
+            move != observed_moves.end ())
+            return move->second;
         if (source_preserved)
             return relocation_authority_t::source_preserved;
     }

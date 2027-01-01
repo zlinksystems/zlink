@@ -29,6 +29,9 @@ const remote =
   publisherLeaves ||
   kind.endsWith('Remote') ||
   ['clientServer', 'meshNode', 'meshChannel', 'routeChannel'].includes(kind);
+const observeLateReply = remote && !kind.startsWith('fanout') && late === 'reply';
+const holdClosingForReply = observeLateReply && (kind === 'spotRemote' || kind === 'actorRemote');
+const useKeepOpenHandler = observeLateReply && !holdClosingForReply;
 
 // A held handler must not leave this process behind when its test is gone.
 setTimeout(() => process.exit(2), PROCESS_MS).unref();
@@ -51,15 +54,33 @@ logs.setGlobalLoggerProvider(
   })
 );
 
+function createGate() {
+  let openGate;
+  const gate = {
+    opened: false,
+    promise: new Promise((resolve) => {
+      openGate = () => {
+        gate.opened = true;
+        resolve();
+      };
+    }),
+    open() {
+      openGate();
+    }
+  };
+  return gate;
+}
+
 let entered = 0;
 let ended = 0;
-let release;
-const held = new Promise((resolve) => {
-  release = resolve;
-});
+const enteredGate = createGate();
+const heldGate = createGate();
+const keepOpenEnteredGate = createGate();
+const keepOpenHeldGate = createGate();
 async function hold() {
   entered += 1;
-  await held;
+  enteredGate.open();
+  await heldGate.promise;
   ended += 1;
   if (late === 'throw') throw new Error('late handler failure');
   return { value: 'held' };
@@ -70,9 +91,17 @@ class Hold {
     this.value = value;
   }
 }
+class KeepOpen {}
 class HoldHandler {
   handle() {
     return hold();
+  }
+}
+class KeepOpenHandler {
+  async handle() {
+    keepOpenEnteredGate.open();
+    await keepOpenHeldGate.promise;
+    return { value: 'kept-open' };
   }
 }
 class HoldPublishHandler {
@@ -99,15 +128,28 @@ class HoldEntrySpot {
   }
   async onJoinedActor() {}
   async onLeaveActor() {}
+  async onClosing() {
+    if (holdClosingForReply) await keepOpenHeldGate.promise;
+  }
 }
 class HoldSpot {
   async onCreate() {
     return { accepted: true };
   }
+  async onClosing() {
+    if (holdClosingForReply) await keepOpenHeldGate.promise;
+  }
 }
 class HoldSpotHandler extends HoldHandler {}
 class HoldActorHandler extends HoldHandler {}
-for (const type of [HoldHandler, HoldPublishHandler, HoldActorFactory, HoldEntrySpot, HoldSpot])
+for (const type of [
+  HoldHandler,
+  KeepOpenHandler,
+  HoldPublishHandler,
+  HoldActorFactory,
+  HoldEntrySpot,
+  HoldSpot
+])
   Injectable({ scope: Scope.TRANSIENT })(type);
 nestjs.zlinkSpotPacketHandler({ packetName: 'Hold', spot: () => HoldSpot })(HoldSpotHandler);
 nestjs.zlinkEntrySpotActorRequestHandler({
@@ -142,7 +184,10 @@ function server(store, port, publisherPort) {
     return routeHost({
       bind: `tcp://127.0.0.1:${port}`,
       routingId: 'held-handler-route-server',
-      requestHandlers: [{ packetName: 'Hold', handler: new HoldHandler() }]
+      requestHandlers: [
+        { packetName: 'Hold', handler: new HoldHandler() },
+        { packetName: 'KeepOpen', handler: new KeepOpenHandler() }
+      ]
     });
   const builder = nestjs.zlinkFramework();
   const providers = [];
@@ -152,8 +197,9 @@ function server(store, port, publisherPort) {
       .addClientServerChannel(CHANNEL)
       .server()
       .listen(port)
-      .addRequestHandler('Hold', HoldHandler);
-    return app(builder, [HoldHandler]);
+      .addRequestHandler('Hold', HoldHandler)
+      .addRequestHandler('KeepOpen', KeepOpenHandler);
+    return app(builder, [HoldHandler, KeepOpenHandler]);
   }
   builder.addLocationStore(store);
   if (kind.startsWith('fanout')) {
@@ -176,11 +222,15 @@ function server(store, port, publisherPort) {
     .listen(endpoint)
     .setRoutingIdPrefix('held-handler-server');
   if (kind === 'meshNode') {
-    mesh.addRequestHandler('Hold', HoldHandler);
-    providers.push(HoldHandler);
+    mesh.addRequestHandler('Hold', HoldHandler).addRequestHandler('KeepOpen', KeepOpenHandler);
+    providers.push(HoldHandler, KeepOpenHandler);
   } else if (kind === 'meshChannel') {
-    mesh.channel(CHANNEL).server().addRequestHandler('Hold', HoldHandler);
-    providers.push(HoldHandler);
+    mesh
+      .channel(CHANNEL)
+      .server()
+      .addRequestHandler('Hold', HoldHandler)
+      .addRequestHandler('KeepOpen', KeepOpenHandler);
+    providers.push(HoldHandler, KeepOpenHandler);
   } else if (kind.startsWith('spot')) {
     mesh
       .objects()
@@ -228,8 +278,7 @@ function caller(store, port, publisherPort) {
   return app(builder, []);
 }
 
-function send(from) {
-  const message = new Hold('hold');
+function send(from, message = new Hold('hold')) {
   switch (kind) {
     case 'clientServer':
       return from.get(nestjs.ZLINK_CHANNEL_CLIENT).requestToChannel(CHANNEL, message).submit();
@@ -279,6 +328,62 @@ async function within(promise, milliseconds) {
   return { ...result, ms: Math.round(performance.now() - started) };
 }
 
+async function sendUntilEntered(sendOnce, gate, label) {
+  const setup = performance.now();
+  // A slow machine may let more than one attempt in, so every attempt is kept.
+  const attempts = [];
+  while (!gate.opened) {
+    if (performance.now() - setup > SETUP_MS) {
+      const last = attempts.length > 0 ? await within(attempts.at(-1), 100) : undefined;
+      throw new Error(`setup: no ${label} ran. ${JSON.stringify(last)}`);
+    }
+    const attempt = Promise.resolve()
+      .then(sendOnce)
+      .then(
+        (reply) => ({ reply }),
+        (error) => ({ error: `${error?.kind ?? error?.name}: ${error?.message}` })
+      );
+    attempts.push(attempt);
+    const outcome = await Promise.race([
+      gate.promise.then(() => 'entered'),
+      attempt.then(() => 'settled'),
+      delay(500, 'timeout')
+    ]);
+    if (outcome === 'entered') break;
+    if (outcome === 'settled') await Promise.race([gate.promise, delay(20)]);
+  }
+  return attempts;
+}
+
+async function collectRequests(requests, timeoutMs) {
+  return (await Promise.all(requests.map((request) => within(request, timeoutMs)))).map(
+    ({ value }) => value
+  );
+}
+
+async function waitForHeldReply(requests, timeoutMs) {
+  const firstHeld = new Promise((resolve) => {
+    let remaining = requests.length;
+    if (remaining === 0) {
+      resolve(undefined);
+      return;
+    }
+    for (const request of requests) {
+      request.then((result) => {
+        if (result?.reply?.value === 'held') {
+          resolve(result);
+          return;
+        }
+        remaining -= 1;
+        if (remaining === 0) resolve(undefined);
+      });
+    }
+  });
+  const winner = await within(firstHeld, timeoutMs);
+  if (winner.done && winner.value !== undefined) return [winner.value];
+  return collectRequests(requests, 0);
+}
+
 async function main() {
   const port = await freePort();
   const store = new ZLinkInMemoryProviderLocationStore();
@@ -297,60 +402,68 @@ async function main() {
       .getOrCreate('held-actor', TYPE)
       .inMesh(MESH)
       .submit();
-  const setup = performance.now();
-  // A slow machine may let more than one attempt in, so every attempt is kept.
-  const requests = [];
-  while (entered === 0) {
-    if (performance.now() - setup > SETUP_MS)
-      throw new Error(`setup: no handler ran. ${JSON.stringify(await requests.at(-1))}`);
-    requests.push(
-      Promise.resolve()
-        .then(() => send(from))
-        .then(
-          (reply) => ({ reply }),
-          (error) => ({ error: `${error?.kind ?? error?.name}: ${error?.message}` })
-        )
-    );
-    for (let turn = 0; turn < 50 && entered === 0; turn += 1) await delay(10);
-  }
-
-  if (publisherLeaves) {
-    // The subscriber sees the lost connection, closes it and waits for the handler to end.
-    // A manual connection has no public status, so give the event time to arrive.
-    await from.close();
-    await delay(500);
-  }
-  const runtime = serverApp.get(nestjs.ZLINK_FRAMEWORK_RUNTIME);
-  const stopping = Promise.resolve(runtime.shutdown({ deadlineMs: DEADLINE_MS })).then(result => {
-    facts.endedAtReturn = ended;
-    return result;
-  });
-  const signal = runtime.shutdownDeadline.controller.signal;
-  const expired = new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
-  await Promise.race([expired, stopping]);
-  facts.expired = signal.aborted;
-  await new Promise(resolve => setImmediate(resolve));
-  release();
-  const shutdown = await within(stopping, AFTER_DEADLINE_MS);
-  facts.returned = shutdown.done;
-  facts.result = shutdown.value ?? shutdown.error;
-  if (!shutdown.done) return;
-  const next = await within(
-    server(new ZLinkInMemoryProviderLocationStore(), port, publisherPort),
-    5_000
-  );
-  facts.sameAddress = next.done ? (next.error ?? 'started') : 'pending';
-
-  stopped = true;
-
-  facts.requests = kind.startsWith('fanout')
-    ? []
-    : (await Promise.all(requests.map((request) => within(request, 1_000)))).map(
-        ({ value }) => value
+  try {
+    if (useKeepOpenHandler) {
+      await sendUntilEntered(
+        () => send(from, new KeepOpen()),
+        keepOpenEnteredGate,
+        'keep-open handler'
       );
-  await delay(200);
-  facts.entered = entered;
-  facts.ended = ended;
+    }
+    const requests = await sendUntilEntered(() => send(from), enteredGate, 'handler');
+
+    if (publisherLeaves) {
+      // The subscriber sees the lost connection, closes it and waits for the handler to end.
+      // A manual connection has no public status, so give the event time to arrive.
+      await from.close();
+      await delay(500);
+    }
+    const runtime = serverApp.get(nestjs.ZLINK_FRAMEWORK_RUNTIME);
+    let shutdownSettled = false;
+    const stopping = Promise.resolve(runtime.shutdown({ deadlineMs: DEADLINE_MS })).then(
+      (result) => {
+        shutdownSettled = true;
+        facts.endedAtReturn = ended;
+        return result;
+      }
+    );
+    const signal = runtime.shutdownDeadline.controller.signal;
+    const expired = new Promise((resolve) =>
+      signal.addEventListener('abort', resolve, { once: true })
+    );
+    await Promise.race([expired, stopping]);
+    facts.expired = signal.aborted;
+    await new Promise((resolve) => setImmediate(resolve));
+    heldGate.open();
+    if (observeLateReply) {
+      // Observe the late reply while another held handler or closing callback
+      // keeps ForceStop from closing the socket with zero linger (Host relocation §14).
+      facts.requests = await waitForHeldReply(requests, AFTER_DEADLINE_MS);
+      facts.shutdownCompletedBeforeReply = shutdownSettled;
+      keepOpenHeldGate.open();
+    }
+    const shutdown = await within(stopping, AFTER_DEADLINE_MS);
+    facts.returned = shutdown.done;
+    facts.result = shutdown.value ?? shutdown.error;
+    if (!shutdown.done) return;
+    const next = await within(
+      server(new ZLinkInMemoryProviderLocationStore(), port, publisherPort),
+      5_000
+    );
+    facts.sameAddress = next.done ? (next.error ?? 'started') : 'pending';
+
+    stopped = true;
+
+    if (!observeLateReply) {
+      facts.requests = kind.startsWith('fanout') ? [] : await collectRequests(requests, 1_000);
+    }
+    await delay(200);
+    facts.entered = entered;
+    facts.ended = ended;
+  } finally {
+    heldGate.open();
+    keepOpenHeldGate.open();
+  }
 }
 
 main()

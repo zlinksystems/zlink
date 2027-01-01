@@ -133,7 +133,8 @@ struct DisconnectIngress : ::testing::Test
               ++*callbacks;
               co_return;
           });
-        const auto ref = actor_ref_access_t::make (spot->node_rid, "player", object.key, 1);
+        const auto ref =
+          actor_ref_access_t::make (spot->node_rid, "player", object.key, 1, spot->mesh_name);
         node->lane
           .run ([&] {
               node->actor_factories["player"].actor_type = std::type_index (typeid (int));
@@ -151,7 +152,7 @@ struct DisconnectIngress : ::testing::Test
         auto &gateway = provider.get_required<actor_gateway_runtime_t> ();
         (void) gateway.actor_context (ref);
         ASSERT_TRUE (gateway.record_bound_session_route (
-          ref, zlink::routing_id_t::from (binding.session_owner_node_rid),
+          ref, zlink::routing_id_t::from (binding.session_owner_node_rid), {},
           zlink::routing_id_t::from ("session"), 2, 1, 1, 7));
         spot_node_runtime_t spots (node);
         serializer_registry_t serializers;

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../utils/available_processor_count.hpp"
+#include "runtime/dispatch/process_executor.hpp"
 
 #include "runtime/diagnostics/runtime_observation.hpp"
 
@@ -23,10 +24,10 @@ runtime::offload_executor_t &runtime_observation_dispatcher ()
     const auto processors = std::max<std::size_t> (
       minimum_worker_count, ::zlink::framework::runtime::default_channel_handler_worker_count ());
     const auto maximum = std::min<std::size_t> (maximum_worker_count, processors);
-    static runtime::offload_executor_t dispatcher (minimum_worker_count, maximum,
-                                                   runtime::default_worker_idle_timeout,
-                                                   "zlink-observation", maximum);
-    return dispatcher;
+    static runtime::process_executor_t<runtime::offload_executor_t> dispatcher (
+      minimum_worker_count, maximum, runtime::default_worker_idle_timeout, "zlink-observation",
+      maximum);
+    return dispatcher.get ();
 }
 
 } // namespace

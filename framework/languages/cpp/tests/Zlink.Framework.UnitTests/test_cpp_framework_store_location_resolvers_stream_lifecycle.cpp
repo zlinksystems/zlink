@@ -376,7 +376,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ForcedStreamCloseCannotOutliveReader
         [] (fw::service_provider_t &scope) -> fw::packet_stream_session_t & {
             return scope.get_required<echo_stream_session_t> ();
         }}},
-      std::chrono::seconds (30), nullptr, {}, statuses);
+      std::chrono::seconds (30), {}, {}, statuses);
     host.start (provider);
 
     std::promise<std::pair<std::weak_ptr<void>, std::weak_ptr<void>>> registered;

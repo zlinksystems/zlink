@@ -100,6 +100,12 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         removePeerConnection(connectionIntentId);
     }
 
+    /**
+     * Runtime monitoring §5·§11: updates the set of peer routing IDs whose Location descriptors
+     * were live in the last successful Store read (plus any manually configured peers).
+     */
+    default void updateLiveDiscoveryPeers(java.util.Set<RoutingId> liveNodeRids) {}
+
     default RoutingId routingId() {
         return null;
     }

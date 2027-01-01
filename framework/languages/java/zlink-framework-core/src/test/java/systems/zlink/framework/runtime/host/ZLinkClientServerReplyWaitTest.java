@@ -360,8 +360,8 @@ final class ZLinkClientServerReplyWaitTest {
             await(() -> ends().size() >= BURST + 1, "a reply was neither sent nor dropped");
             assertEveryRequestEndedOnce(BURST + 1);
             List<String> drops = recorded();
-            // How many replies left before the connection stalled depends on the OS buffers.
             assertFalse(drops.isEmpty());
+            assertTrue(drops.size() <= BURST, drops.toString());
             assertTrue(drops.stream().allMatch(text -> text.contains("reason=stale_target")));
             assertEquals(1, stalledEvents.size(), stalledEvents.toString());
             assertTrue(stalledEvents.getFirst().contains("stuck"), stalledEvents.getFirst());

@@ -18,6 +18,8 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessage
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
+import systems.zlink.framework.runtime.messaging.ZLinkRequestDeadline;
+import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -681,6 +683,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                 return CompletableFuture.completedFuture(null);
             }
             Message payloadCopy = Message.from(packet.payload());
+            var deadline = ZLinkRequestDeadline.parse(requestHeader.deadline());
             var response = new AtomicReference<List<Message>>();
             return host.admitApplicationJob(
                             () -> {
@@ -694,6 +697,8 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                         CompletableFuture.completedFuture(null),
                                         () -> {
                                             try {
+                                                host.checkHeldRequest(
+                                                        received.receivedAt(), deadline);
                                                 host.traceSpotRouteFlow(
                                                         ZLinkMessageFlowOutcome.DISPATCHED,
                                                         ZLinkDispatchMessageKind.REQUEST,
@@ -891,7 +896,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
     }
 
     final CompletionStage<Optional<Message>> handleRoutedActorPacketParts(
-            List<Message> parts, Instant receivedAt) {
+            List<Message> parts, Instant receivedAt, String channelDeadline) {
         List<Message> packetParts =
                 parts.size() == 2
                         ? systems.zlink.framework.runtime.actors.ZLinkActorEntryTransferEnvelope
@@ -912,6 +917,10 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                             packet.actorRef().actorId(),
                             packet.handoffArrivalIndex());
         }
+        Instant deadline =
+                packet.header().kind() == ZLinkStreamMessageKind.REQUEST
+                        ? ZLinkRequestDeadline.parse(channelDeadline)
+                        : null;
         String meshName = meshName();
         CompletionStage<Optional<LocalActorReply>> dispatched =
                 packet.handoffArrivalIndex() == null
@@ -920,19 +929,22 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                         packet.actorRef(),
                                         packet.header(),
                                         packet.payload(),
-                                        receivedAt)
+                                        receivedAt,
+                                        deadline)
                                 : host.dispatchMessageFollow(
                                         packet.actorRef(),
                                         packet.header(),
                                         packet.payload(),
                                         packet.acceptedJournalRecord(),
-                                        receivedAt)
+                                        receivedAt,
+                                        deadline)
                         : host.dispatchTransferBacklog(
                                         packet.actorRef(),
                                         packet.header(),
                                         packet.payload(),
                                         packet.acceptedJournalRecord(),
-                                        receivedAt)
+                                        receivedAt,
+                                        deadline)
                                 .thenApply(
                                         reply ->
                                                 reply.map(
