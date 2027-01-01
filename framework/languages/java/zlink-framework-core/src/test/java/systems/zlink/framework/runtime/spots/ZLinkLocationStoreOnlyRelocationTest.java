@@ -92,8 +92,9 @@ final class ZLinkLocationStoreOnlyRelocationTest {
             assertEquals(new Held(SOURCE, STATE), ask(source, moved, new Write(STATE)));
             assertEquals(moved == Moved.ACTOR ? 1 : 0, source.activeActorCount(MESH));
             assertEquals(moved == Moved.USER_SPOT ? 1 : 0, source.activeSpotCount(MESH));
-            try (var target = host(objects(TARGET, etcd, source))) {
+            try (var target = host(objects(TARGET, etcd))) {
                 awaitPeers(source, 1);
+                awaitPeers(target, 1);
 
                 assertRelocated(relocate(source));
 
@@ -116,7 +117,7 @@ final class ZLinkLocationStoreOnlyRelocationTest {
             ((ZLinkRouteMeshRuntimeOptions) source.routeMeshRuntime())
                     .mesh(MESH)
                     .setPlacementWeight(0);
-            try (var target = host(objects(TARGET, etcd, source))) {
+            try (var target = host(objects(TARGET, etcd))) {
                 awaitPeers(source, 1);
                 awaitPeers(target, 1);
                 var room = await(target.spotManager().getOrCreate("target-room", "room").submit());
@@ -156,9 +157,10 @@ final class ZLinkLocationStoreOnlyRelocationTest {
             serve(source);
             var actor = createActor(source);
             assertEquals(new Held(SOURCE, STATE), ask(source, Moved.ACTOR, new Write(STATE)));
-            try (var target = host(objects(TARGET, etcd, source));
-                    var gateway = host(gateway(etcd, source, target))) {
+            try (var target = host(objects(TARGET, etcd));
+                    var gateway = host(gateway(etcd))) {
                 awaitPeers(source, 2);
+                awaitPeers(target, 2);
                 awaitPeers(gateway, 2);
                 var address =
                         URI.create(
@@ -255,15 +257,13 @@ final class ZLinkLocationStoreOnlyRelocationTest {
                                 .submit(Held.class));
     }
 
-    private static DefaultZLinkFrameworkOptions objects(
-            String rid, EtcdTestServer etcd, ZLinkFrameworkRuntime... peers) {
+    private static DefaultZLinkFrameworkOptions objects(String rid, EtcdTestServer etcd) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store(etcd));
         var node =
                 options.addRouteMesh(MESH)
                         .listen("tcp://127.0.0.1:0")
                         .setRoutingId(RoutingId.from(rid));
-        for (var peer : peers) node.peerConnections().connect(endpoint(peer));
         var objects = node.objects().server();
         objects.addEntrySpot(Lobby.class);
         objects.addActorFactory(
@@ -276,15 +276,13 @@ final class ZLinkLocationStoreOnlyRelocationTest {
         return options;
     }
 
-    private static DefaultZLinkFrameworkOptions gateway(
-            EtcdTestServer etcd, ZLinkFrameworkRuntime... peers) {
+    private static DefaultZLinkFrameworkOptions gateway(EtcdTestServer etcd) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store(etcd));
         var node =
                 options.addRouteMesh(MESH)
                         .listen("tcp://127.0.0.1:0")
                         .setRoutingId(RoutingId.from("store-gateway"));
-        for (var peer : peers) node.peerConnections().connect(endpoint(peer));
         node.objects().client();
         var stream = options.addStreamNode("gateway");
         stream.bind("tcp://127.0.0.1:0");
@@ -298,10 +296,6 @@ final class ZLinkLocationStoreOnlyRelocationTest {
                 new ZLinkEtcdLocationOptions()
                         .setEndpoints(List.of(etcd.endpoint()))
                         .setNamespace(EtcdTestServer.NAMESPACE));
-    }
-
-    private static String endpoint(ZLinkFrameworkRuntime host) {
-        return host.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
     }
 
     /** Writes the state unless it is empty; the reply names the node and the state it holds. */

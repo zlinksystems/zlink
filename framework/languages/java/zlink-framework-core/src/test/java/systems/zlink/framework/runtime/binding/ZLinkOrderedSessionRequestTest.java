@@ -120,7 +120,23 @@ final class ZLinkOrderedSessionRequestTest {
                                     .toByteArray(),
                             data);
             var received = new Received(source, new Message[] {Message.from(record)});
-            node.setBoundSessionReplyHandler(fixture.runtime::handleBoundSessionReply);
+            var replySettled = new CompletableFuture<Void>();
+            node.setBoundSessionReplyHandler(
+                    reply -> {
+                        var completed = new CompletableFuture<Void>();
+                        fixture.runtime
+                                .handleBoundSessionReply(reply)
+                                .whenComplete(
+                                        (ignored, failure) -> {
+                                            try {
+                                                if (failure == null) completed.complete(null);
+                                                else completed.completeExceptionally(failure);
+                                            } finally {
+                                                replySettled.complete(null);
+                                            }
+                                        });
+                        return completed;
+                    });
             fixture.lane.runAsync(
                     () -> {
                         started.complete(null);
@@ -147,6 +163,7 @@ final class ZLinkOrderedSessionRequestTest {
             }
             try {
                 fixture.lane.runAsync(() -> {}).toCompletableFuture().join();
+                replySettled.orTimeout(5, TimeUnit.SECONDS).join();
                 assertEquals(
                         outcome.equals("expired")
                                 ? List.of("error", "push")

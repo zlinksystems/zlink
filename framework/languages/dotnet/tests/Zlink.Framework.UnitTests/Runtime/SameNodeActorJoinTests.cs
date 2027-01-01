@@ -135,6 +135,7 @@ public sealed partial class EntrySpotActorDispatchTests
             using var incoming = ZLinkActorHandoffIngress.CaptureMovingFrames(
                 ZLinkApplicationJobOrigin.Remote,
                 runtime,
+                "entry",
                 CreateActorRequestParts(actorRef, "join", target.Spot.SpotId, 91, 1)
             );
             var transferred = ZLinkActorHandoffFrames.Capture(incoming[0], 0);

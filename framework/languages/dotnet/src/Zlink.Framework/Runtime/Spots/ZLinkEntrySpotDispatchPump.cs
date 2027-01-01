@@ -5,6 +5,7 @@ namespace Zlink.Framework.Runtime.Spots;
 internal sealed class ZLinkEntrySpotDispatchPump : IAsyncDisposable
 {
     private readonly ZLinkFrameworkRuntime _runtime;
+    private readonly string _receiverMeshName;
     private readonly ZLinkEntrySpotActivation? _activation;
     private readonly ZLinkRuntimeTaskRunner _taskRunner;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<
@@ -28,6 +29,7 @@ internal sealed class ZLinkEntrySpotDispatchPump : IAsyncDisposable
     )
     {
         _runtime = runtime;
+        _receiverMeshName = receiverMeshName;
         _activation = activation;
         _taskRunner = taskRunner;
         _actorLanes = new(StringComparer.Ordinal);
@@ -128,6 +130,7 @@ internal sealed class ZLinkEntrySpotDispatchPump : IAsyncDisposable
         var dispatchable = ZLinkActorHandoffIngress.CaptureMovingFrames(
             info.ApplicationJobOrigin!.Value,
             _runtime,
+            _receiverMeshName,
             actorParts,
             info.ActorPayloadOwner
         );
