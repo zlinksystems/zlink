@@ -107,7 +107,7 @@ task_t<void> mesh_node_runtime_t::start (
         });
         return std::make_pair (snapshot, std::move (capabilities));
     });
-    auto [node_options, mesh_name, routing_id] = co_await _state->lane.run_task ([&] {
+    auto [node_options, configuration, routing_id] = co_await _state->lane.run_task ([&] {
         if (const auto options = _state->framework_options.lock ()) {
             if (!_state->bind_host_override) {
                 _state->bind_host = options->bind_host;
@@ -216,16 +216,19 @@ task_t<void> mesh_node_runtime_t::start (
           std::move (stable_types),   _owner_lease_fencing_margin,
           _state->core_context,       _session_relocation_seal_timeout};
         options.default_request_timeout = _state->default_request_timeout;
-        return std::make_tuple (std::move (options), _state->mesh_name, routing_id);
+        auto settings = std::make_shared<const startup_configuration_t> (startup_configuration_t{
+          _state->mesh_name, options.default_request_timeout, _state->object_role,
+          _state->actor_limit, _state->spot_limit, channel_names_on_lane (*_state)});
+        return std::make_tuple (std::move (options), std::move (settings), routing_id);
     });
+    const auto &mesh_name = configuration->mesh_name;
     node_options.mesh.shutdown_admission_seal = co_await spot_state->lane.run_task ([&] {
         spot_state->snapshot.routing_id = routing_id;
         return spot_state->drain_flag;
     });
     node_options.mesh.dispatch = spot_state->dispatch;
     co_await _state->lane.run_task ([&] {
-        for (const auto &[name, _] : _state->channels)
-            node_options.mesh.metric_channel_names.push_back (name);
+        node_options.mesh.metric_channel_names = configuration->channel_names;
         const bool manual = !_state->peer_connections.empty ()
                             || !spot_snapshot.router_manual_connections.empty ()
                             || !spot_snapshot.router_manual_rid_connections.empty ();
@@ -443,6 +446,8 @@ task_t<void> mesh_node_runtime_t::start (
     {
         std::lock_guard lock (_peer_callback_gate->mutex);
         _node = node;
+        std::atomic_store_explicit (&_startup_configuration, configuration,
+                                    std::memory_order_release);
     }
     co_await runtime::external_lifecycle_turn_t{};
     node->start ();
