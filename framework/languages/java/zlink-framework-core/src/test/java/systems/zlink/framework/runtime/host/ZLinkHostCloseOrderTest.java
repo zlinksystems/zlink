@@ -7,6 +7,7 @@ import static systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkl
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess;
 import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.Hosts;
 import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.Kind;
@@ -36,6 +37,63 @@ final class ZLinkHostCloseOrderTest {
     @Test
     void directCloseFollowsHostRelocationSection14ForSpotWideUserSpot() throws Exception {
         checkUserSpotOrder(Kind.SPOT_WIDE_SPOT);
+    }
+
+    @Test
+    void directCloseCompletesWithinBudget() throws Exception {
+        try (var hosts = new Hosts()) {
+            var id = hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "source", "");
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(hosts.source);
+            var lane = ZLinkSpotRuntimeTestAccess.spotQueue(spots, id);
+            var yielded = new CompletableFuture<Void>();
+            var remote = new CompletableFuture<Void>();
+            var resumed = new CompletableFuture<Void>();
+            var hold = new CompletableFuture<Void>();
+            var turn =
+                    lane.enqueue(
+                            () -> {
+                                CompletionStage<Void> continuation =
+                                        ZLinkSerialExecutionQueue.yieldCurrent(remote)
+                                                .thenRun(
+                                                        () -> {
+                                                            resumed.complete(null);
+                                                            try {
+                                                                hold.get(10, TimeUnit.SECONDS);
+                                                            } catch (Exception ignored) {
+                                                            }
+                                                        });
+                                yielded.complete(null);
+                                return continuation;
+                            },
+                            null);
+            try {
+                await(yielded);
+                long next = ZLinkSerialExecutionQueueTestAccess.nextSequence(lane);
+                var move = hosts.relocate(Duration.ofSeconds(30));
+                awaitCondition(() -> ZLinkSerialExecutionQueueTestAccess.nextSequence(lane) > next);
+                remote.complete(null);
+                await(resumed);
+
+                var closed = hosts.source.closeAsync(Duration.ofMillis(250));
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                while (hosts.source.status().state() != ZLinkFrameworkRuntimeState.DRAINING
+                        && System.nanoTime() < deadline) {
+                    Thread.sleep(10);
+                }
+                assertEquals(ZLinkFrameworkRuntimeState.DRAINING, hosts.source.status().state());
+                hold.complete(null);
+                Throwable closeFailure =
+                        closed.toCompletableFuture()
+                                .handle((ignored, failure) -> failure)
+                                .get(5, TimeUnit.SECONDS);
+                org.junit.jupiter.api.Assertions.assertNotNull(closeFailure);
+                await(turn);
+                move.toCompletableFuture().get(5, TimeUnit.SECONDS);
+            } finally {
+                hold.complete(null);
+                remote.complete(null);
+            }
+        }
     }
 
     private void checkActorOrder(boolean relocate) throws Exception {

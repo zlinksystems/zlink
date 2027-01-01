@@ -132,10 +132,18 @@ final class ZLinkHostStop {
      * Arms the budget of a direct close and returns it. A stop that already has a deadline keeps
      * it, and this returns null.
      */
+    final CompletableFuture<Void> directDeadlineElapsed = new CompletableFuture<>();
+
     ZLinkDrainDeadline startDirectClose(Duration budget, CompletableFuture<?> closed) {
         var closeDeadline = ZLinkDrainDeadline.after(budget);
         if (!deadline.compareAndSet(null, closeDeadline)) return null;
-        watchDeadline(closeDeadline, closed, () -> attempt(operations::expireStores));
+        watchDeadline(
+                closeDeadline,
+                closed,
+                () -> {
+                    directDeadlineElapsed.complete(null);
+                    attempt(operations::expireStores);
+                });
         return closeDeadline;
     }
 

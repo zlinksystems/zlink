@@ -433,8 +433,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                 cancellation.isCancellationRequested()
                                                         || unit.activation()
                                                                 .closingCommitted()
-                                                                .isDone()
-                                                        || pendingBoundaries.isDirectClosing(),
+                                                                .isDone(),
                                         cancellationSignal,
                                         pendingBoundaries))
                 .thenCompose(
@@ -455,7 +454,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                 boolean deadline = cancellation.isCancellationRequested();
                                 boolean closing =
                                         !deadline
-                                                && (pendingBoundaries.isDirectClosing()
+                                                && (pendingBoundaries.cancelledByDirectClose()
                                                         || (relocationReplies != null
                                                                 && relocationReplies.isClosing()));
                                 if (!deadline && !closing) {

@@ -601,6 +601,114 @@ final class ZLinkCompositeRelocationBarrierTest {
         nextBoundary.values().forEach(ZLinkSerialExecutionQueue.RelocationBoundary::release);
     }
 
+    @Test
+    void compositeTurnBoundaryCancellationReleasesAllLanes() throws Exception {
+        ZLinkSerialExecutionQueue laneA = new ZLinkSerialExecutionQueue();
+        ZLinkSerialExecutionQueue laneB = new ZLinkSerialExecutionQueue();
+        ZLinkSerialExecutionQueue spot = new ZLinkSerialExecutionQueue();
+        ZLinkSerialExecutionQueue.SharedSpotGate gate =
+                new ZLinkSerialExecutionQueue.SharedSpotGate(spot);
+        ZLinkSerialExecutionQueue actor = new ZLinkSerialExecutionQueue();
+        actor.bindSharedSpotGate(gate);
+        ZLinkPendingRelocationBoundaries pending = new ZLinkPendingRelocationBoundaries();
+
+        CompletableFuture<Void> heldStarted = new CompletableFuture<>();
+        CompletableFuture<Void> releaseHeld = new CompletableFuture<>();
+        CompletionStage<Void> heldTurn =
+                laneA.enqueue(
+                        () -> {
+                            heldStarted.complete(null);
+                            return releaseHeld;
+                        },
+                        null);
+        heldStarted.get(3, TimeUnit.SECONDS);
+
+        ZLinkPendingRelocationBoundaries.Attempt<ZLinkCompositeRelocationBarrier.Seal> attempt =
+                pending.beginAttempt();
+        ZLinkSerialExecutionQueue.RelocationBoundary boundaryA =
+                laneA.reserveRelocationTurnBoundary().orElseThrow();
+        attempt.addBoundary(boundaryA);
+
+        pending.cancelPending().toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertTrue(pending.cancelledByDirectClose());
+
+        ZLinkSerialExecutionQueue.RelocationBoundary boundaryB =
+                laneB.reserveRelocationTurnBoundary().orElseThrow();
+        boundaryB.reached().toCompletableFuture().get(3, TimeUnit.SECONDS);
+        ZLinkSpotCloseCallAccess.SharedBoundaryReservation sharedReservation =
+                ZLinkSpotCloseCallAccess.reserveSharedSpotBoundary(
+                        gate, java.util.List.of(spot, actor));
+        var sharedMap = sharedReservation.reserved().toCompletableFuture().get(3, TimeUnit.SECONDS);
+        for (var sharedBoundary : sharedMap.values()) {
+            sharedBoundary.reached().toCompletableFuture().get(3, TimeUnit.SECONDS);
+        }
+
+        CompletableFuture<Void> laneBFollowUp = new CompletableFuture<>();
+        laneB.enqueue(
+                () -> {
+                    laneBFollowUp.complete(null);
+                    return CompletableFuture.completedFuture(null);
+                },
+                null);
+        CompletableFuture<Void> spotFollowUp = new CompletableFuture<>();
+        spot.enqueue(
+                () -> {
+                    spotFollowUp.complete(null);
+                    return CompletableFuture.completedFuture(null);
+                },
+                null);
+        assertFalse(laneBFollowUp.isDone());
+        assertFalse(spotFollowUp.isDone());
+
+        attempt.addBoundary(boundaryB);
+        attempt.addSharedReservation(sharedReservation);
+
+        laneBFollowUp.get(3, TimeUnit.SECONDS);
+        spotFollowUp.get(3, TimeUnit.SECONDS);
+
+        releaseHeld.complete(null);
+        heldTurn.toCompletableFuture().get(3, TimeUnit.SECONDS);
+        var nextBoundary =
+                gate.reserveBoundary(java.util.List.of(spot, actor))
+                        .toCompletableFuture()
+                        .get(3, TimeUnit.SECONDS);
+        assertEquals(2, nextBoundary.size());
+        nextBoundary.values().forEach(ZLinkSerialExecutionQueue.RelocationBoundary::release);
+    }
+
+    @Test
+    void reachedCompositeBoundaryKeepsSealWhenDirectCloseStarts() throws Exception {
+        ZLinkSerialExecutionQueue spot = new ZLinkSerialExecutionQueue();
+        ZLinkSerialExecutionQueue actor = new ZLinkSerialExecutionQueue();
+        ZLinkSerialExecutionQueue timer = new ZLinkSerialExecutionQueue();
+        ZLinkCompositeRelocationBarrier barrier = new ZLinkCompositeRelocationBarrier();
+        ZLinkPendingRelocationBoundaries pending = new ZLinkPendingRelocationBoundaries();
+
+        CompletableFuture<Void> started = new CompletableFuture<>();
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        CompletionStage<Void> turn =
+                timer.enqueue(
+                        () -> {
+                            started.complete(null);
+                            return release;
+                        },
+                        null);
+        started.get(3, TimeUnit.SECONDS);
+
+        CompletableFuture<Optional<ZLinkCompositeRelocationBarrier.Seal>> sealing =
+                barrier.sealAtTurnBoundary(lanes(spot, actor, timer), () -> false, pending)
+                        .toCompletableFuture();
+        release.complete(null);
+        turn.toCompletableFuture().get(3, TimeUnit.SECONDS);
+        Optional<ZLinkCompositeRelocationBarrier.Seal> seal = sealing.get(3, TimeUnit.SECONDS);
+        assertTrue(seal.isPresent());
+
+        pending.cancelPending().toCompletableFuture().get(3, TimeUnit.SECONDS);
+        assertFalse(pending.cancelledByDirectClose());
+        assertTrue(
+                barrier.abort(seal.orElseThrow()).toCompletableFuture().get(3, TimeUnit.SECONDS));
+    }
+
     private static final class ManualExecutor implements Executor {
         private final LinkedBlockingQueue<Runnable> pending = new LinkedBlockingQueue<>();
 

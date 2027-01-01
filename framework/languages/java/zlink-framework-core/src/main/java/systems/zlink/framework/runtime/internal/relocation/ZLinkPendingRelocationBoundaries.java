@@ -62,6 +62,7 @@ public final class ZLinkPendingRelocationBoundaries {
     public static final class Attempt<T> {
         private final ZLinkPendingRelocationBoundaries owner;
         private final CompletableFuture<Optional<T>> resultStage = new CompletableFuture<>();
+        private final AtomicBoolean cancelled = new AtomicBoolean();
         private final CopyOnWriteArrayList<ZLinkSerialExecutionQueue.RelocationBoundary>
                 boundaries = new CopyOnWriteArrayList<>();
         private final CopyOnWriteArrayList<ZLinkSpotCloseCallAccess.SharedBoundaryReservation>
@@ -76,7 +77,7 @@ public final class ZLinkPendingRelocationBoundaries {
         public void addBoundary(ZLinkSerialExecutionQueue.RelocationBoundary boundary) {
             boundaries.add(boundary);
             withdrawers.add(() -> ZLinkSpotCloseCallAccess.withdrawRelocationBoundary(boundary));
-            if (owner.directClosing) {
+            if (cancelled.get() || owner.directClosing) {
                 withdraw();
             }
         }
@@ -85,7 +86,18 @@ public final class ZLinkPendingRelocationBoundaries {
                 ZLinkSpotCloseCallAccess.SharedBoundaryReservation reservation) {
             sharedReservations.add(reservation);
             withdrawers.add(reservation.withdraw());
-            if (owner.directClosing) {
+            reservation
+                    .reserved()
+                    .thenAccept(
+                            map -> {
+                                if (cancelled.get() && map != null && !map.isEmpty()) {
+                                    map.values()
+                                            .forEach(
+                                                    ZLinkSerialExecutionQueue.RelocationBoundary
+                                                            ::release);
+                                }
+                            });
+            if (cancelled.get() || owner.directClosing) {
                 withdraw();
             }
         }
@@ -117,10 +129,12 @@ public final class ZLinkPendingRelocationBoundaries {
                                         anyWithdrawn = true;
                                     }
                                 }
-                                if (!anyWithdrawn) {
+                                if (anyWithdrawn) {
+                                    cancelled.set(true);
+                                    owner.cancelledByDirectClose.set(true);
+                                } else if (!cancelled.get()) {
                                     return CompletableFuture.completedFuture(null);
                                 }
-                                owner.cancelledByDirectClose.set(true);
                                 Set<ZLinkSerialExecutionQueue.RelocationBoundary> activeBoundaries =
                                         Collections.newSetFromMap(new IdentityHashMap<>());
                                 activeBoundaries.addAll(boundaries);
