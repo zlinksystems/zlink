@@ -28,7 +28,7 @@ let transferState;
 let preparedRelocation;
 let authority;
 
-void start().catch(fatal);
+void require('../helpers/run-native-fixture')(start, onMessage, closeFixture);
 
 const { decodeServiceWireFields } = require('../../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const readSessionSeal = (bytes) => serviceWire.projectSessionRelocationSeal(decodeServiceWireFields([bytes]).value);
@@ -39,11 +39,7 @@ async function start() {
   if (role === 'session') await startSessionOwner();
   else if (role === 'target') await startTarget();
   else throw new Error(`Unsupported role '${role}'.`);
-  process.on('message', onMessage);
-  process.once('disconnect', () => void stop());
-  process.once('SIGTERM', () => void stop());
-  // The session owner reports the port it bound; the target connects to it.
-  send({ type: 'ready', role, pid: process.pid, port: server?.address().port });
+  return { role, pid: process.pid, port: server?.address().port };
 }
 
 async function startSessionOwner() {
@@ -162,7 +158,7 @@ async function startTarget() {
     locationLifecycle: () => undefined,
     currentOwner: () => ({ ownerId: authority.ownerId, leaseGeneration: authority.ownerLeaseGeneration }),
     routeTransport: {},
-    primaryMeshNode: () => ({
+    requireMeshNode: () => ({
       status: () => ({ routingId: 'source', lifecycleGeneration: 2n })
     }),
     notifyEntrySpotActorLeft: async () => {},
@@ -239,10 +235,6 @@ async function receiveRemote(socket, body) {
 }
 
 async function onMessage(message) {
-  if (message?.type === 'stop') {
-    await stop();
-    return;
-  }
   if (typeof message?.id !== 'number') return;
   try {
     const value = role === 'session'
@@ -355,16 +347,10 @@ function sendBoundSession(port, payload) {
   });
 }
 
-async function stop() {
+async function closeFixture() {
   if (server !== undefined) {
     await new Promise(resolve => server.close(resolve));
   }
-  process.exit(0);
-}
-
-function fatal(error) {
-  send({ type: 'fatal', message: error?.stack ?? String(error) });
-  process.exitCode = 1;
 }
 
 function send(message) {

@@ -21,6 +21,7 @@
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include <boost/beast/websocket.hpp>
+#include <cstdio>
 #include "../support/loopback_tcp_endpoint.hpp"
 
 
@@ -174,7 +175,7 @@ int descriptor_unavailable_replacement_records_drop ()
       std::make_shared<runtime::runtime_failure_collector_t> (), runtime, runtime.snapshots (),
       {{"drop-session",
         [session] (service_provider_t &) -> packet_stream_session_t & { return *session; }}},
-      std::chrono::seconds (30), mesh, {}, listeners);
+      std::chrono::seconds (30), {mesh}, {}, listeners);
     host.start (provider);
     auto client = connect_loopback (
       endpoint_port (listener_endpoint (*listeners, listener_kind_t::stream, "drop-stream")));
@@ -188,7 +189,7 @@ int descriptor_unavailable_replacement_records_drop ()
           {mesh->status ().routing_id ().to_bytes (), mesh->status ().lifecycle_generation (),
            "owner", 19, connected.get ().to_bytes (), 23}};
         if (provider.get_required<detail::actor_gateway_runtime_t> ()
-              .dispatch_bound_session_replaced (notice))
+              .dispatch_bound_session_replaced (notice, mesh->mesh_name ()))
             result = 2;
         test::acknowledge_delivery ();
         if (*drops != 1)
@@ -252,7 +253,7 @@ int transport_bound_close (bool tls, bool remote)
       std::make_shared<runtime::runtime_failure_collector_t> (), runtime, runtime.snapshots (),
       {{"close-session",
         [&] (service_provider_t &) -> packet_stream_session_t & { return session; }}},
-      30s, mesh, {}, listeners);
+      30s, {mesh}, {}, listeners);
     struct cleanup_t
     {
         runtime::stream_host_service_t &host;
@@ -292,8 +293,12 @@ int transport_bound_close (bool tls, bool remote)
     const auto rid = stream.routing_id ().value ();
     auto &sessions = mesh->native_node ().sessions ();
     const auto status = mesh->native_node ().status ();
-    const stateful::stream_connection_t connection{rid.to_hex (), 1, mesh->routing_id (),
-                                                   status.lifecycle_generation ()};
+    const auto opened_connection =
+      runtime::stream_host_service_test_access_t::open_mesh_connection (host, rid,
+                                                                        mesh->mesh_name ());
+    if (!opened_connection)
+        return 343;
+    const auto connection = *opened_connection;
     const stateful::object_ref_t actor{
       stateful::object_kind_t::actor,   "close-actor", 7, 11, "player",
       status.routing_id ().to_string ()};
@@ -374,21 +379,49 @@ int transport_bound_close (bool tls, bool remote)
         return 345;
     // Physical close removes the canonical binding even while the Session's
     // disconnected callback remains pending.
-    const auto cleanup_deadline = std::chrono::steady_clock::now () + 2s;
+    const auto cleanup_started = std::chrono::steady_clock::now ();
+    const auto cleanup_deadline = cleanup_started + 2s;
     while (sessions.is_current (binding) && std::chrono::steady_clock::now () < cleanup_deadline)
         std::this_thread::yield ();
     if (sessions.is_current (binding))
         return 348;
-    // The native socket must already be closed when the close task completes.
+    // Stream Session §4.1 leaves physical cleanup to Core. The peer observes
+    // the FIN or reset asynchronously, within the same cleanup budget.
     auto &socket = tls ? tls_client.next_layer () : ws_client.next_layer ();
-    socket.non_blocking (true);
-    std::array<char, 1> bytes{};
+    std::array<char, 256> bytes{};
     boost::system::error_code terminal;
-    do {
+    socket.non_blocking (true);
+    while (std::chrono::steady_clock::now () < cleanup_deadline) {
         socket.read_some (boost::asio::buffer (bytes), terminal);
-    } while (!terminal);
-    if (terminal != boost::asio::error::eof && terminal != boost::asio::error::connection_reset)
+        if (!terminal)
+            continue;
+        if (terminal != boost::asio::error::would_block
+            && terminal != boost::asio::error::try_again)
+            break;
+        io.restart ();
+        socket.async_wait (boost::asio::ip::tcp::socket::wait_read,
+                           [&terminal] (boost::system::error_code error) { terminal = error; });
+        io.run_until (cleanup_deadline);
+        if (!io.stopped ()) {
+            boost::system::error_code ignored;
+            socket.cancel (ignored);
+            io.run ();
+            terminal = boost::asio::error::timed_out;
+        }
+        if (terminal)
+            break;
+    }
+    if (!terminal)
+        terminal = boost::asio::error::timed_out;
+    if (terminal != boost::asio::error::eof && terminal != boost::asio::error::connection_reset) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+          std::chrono::steady_clock::now () - cleanup_started);
+        std::fprintf (
+          stderr, "transport_bound_close tls=%d remote=%d elapsed_ms=%lld socket=%s:%d (%s)\n",
+          int (tls), int (remote), static_cast<long long> (elapsed.count ()),
+          terminal.category ().name (), terminal.value (), terminal.message ().c_str ());
         return 346;
+    }
     return 0;
 }
 #endif
@@ -406,7 +439,7 @@ int binding_submission_order ()
     auto manager = gateway.manager ();
     detail::session_actor_manager_access_t::attach (manager, stream);
     auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
-                                                   "PlayerActor", "binding-order-actor", 1);
+                                                   "PlayerActor", "binding-order-actor", 1, {});
     bool registrar_sent = false;
     gateway.on_bound_session ([&] (const actor_ref_t &ref) {
         auto sent = gateway.actor_context (ref)
@@ -537,7 +570,7 @@ int reply_submission_after_unbound (bool retire)
     auto manager = gateway.manager ();
     session_actor_manager_access_t::attach (manager, stream);
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("actor-owner"),
-                                                 "PlayerActor", "reply-unbound-actor", 1);
+                                                 "PlayerActor", "reply-unbound-actor", 1, {});
     if (!manager.bind (actor).async ().result ())
         return 1;
     class deferred_reply_session_t final : public packet_stream_session_t

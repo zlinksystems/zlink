@@ -35,6 +35,10 @@ final class ZLinkSessionSerialExecutor {
                 queue, items, owner);
     }
 
+    boolean isCurrent() {
+        return queue.isCurrent();
+    }
+
     boolean admissionSealed() {
         return !queue.steady();
     }

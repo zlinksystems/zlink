@@ -458,15 +458,18 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
   runtime.sendRelocationStateChunks = async () => {};
   const recoveryEntered = deferred();
   const releaseRecovery = deferred();
-  runtime.sendControl = async (_mesh, _targetRid, request) => ({
-    kind: 'ready',
-    relocation: request.relocation,
-    targetAttemptGeneration: request.targetAttemptGeneration,
-    coordinator: request.coordinator,
-    target: request.target,
-    object: request.object,
-    senderRole: 'target'
-  });
+  runtime.sendControl = async (_mesh, _targetRid, request, signal, _deadline, onSubmitted) => {
+    await onSubmitted(signal);
+    return {
+      kind: 'ready',
+      relocation: request.relocation,
+      targetAttemptGeneration: request.targetAttemptGeneration,
+      coordinator: request.coordinator,
+      target: request.target,
+      object: request.object,
+      senderRole: 'target'
+    };
+  };
   runtime.settleSourceAuthority = async () => 'source';
   runtime.releaseSourceAuthority = async (_envelope, _primary, onRelease) => {
     recoveryEntered.resolve();

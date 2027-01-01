@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "../support/owner_lease_options.hpp"
 #include "../support/host_lifecycle_ready_probe.hpp"
 #include "host_lifecycle_tests.hpp"
 
@@ -41,9 +40,6 @@ bool verify_mesh_discovery_stop_wakes_polling_waits ()
     {
         auto app = zlink::framework::app_t::create ();
         auto &options = app.add_zlink_framework ();
-        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (
           std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ());
         options.configure_locations ().polling_interval = std::chrono::hours (24);

@@ -8,6 +8,7 @@
 
 #include "runtime/execution/task_result.hpp"
 #include "runtime/dispatch/owned_task.hpp"
+#include "runtime/host/host_relocation_test_probe.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/location_runtime.hpp"
@@ -175,9 +176,9 @@ complete_actor_creation (std::shared_ptr<host::public_host_runtime_t> node,
         ready = completed->ready.has_value ();
     else if (const auto *already =
                std::get_if<object_creation_already_completed_result_t> (&result)) {
-        const auto terminal =
-          actor_result_from_terminal (already->terminal, fence.target.node_rid, stable_type,
-                                      [] (zlink::message_t) { return message_t{}; });
+        const auto terminal = actor_result_from_terminal (
+          already->terminal, fence.target.node_rid, fence.target.mesh_name, stable_type,
+          [] (zlink::message_t) { return message_t{}; });
         const auto *created = std::get_if<actor_create_created_t> (&terminal);
         ready = created && created->actor.object_generation () == fence.object_generation
                 && already->ready.has_value ();
@@ -318,7 +319,8 @@ mesh_node_host_service_t::complete_remote_actor_creation (
                 co_return remote_result_t::success (
                   actor_create_existing_t{::zlink::framework::detail::actor_ref_access_t::make (
                     node_rid_t::from_string (target.rid.to_string ()), stable_type,
-                    completed_remote.reply.actor_id, completed_remote.reply.object_generation)});
+                    completed_remote.reply.actor_id, completed_remote.reply.object_generation,
+                    target.mesh_name)});
             }
             incomplete_result = result_t<actor_create_result_t>::failure (
               framework_error_kind_t::protocol_error,
@@ -333,7 +335,8 @@ mesh_node_host_service_t::complete_remote_actor_creation (
         } else {
             const auto created = ::zlink::framework::detail::actor_ref_access_t::make (
               node_rid_t::from_string (target.rid.to_string ()), stable_type,
-              completed_remote.reply.actor_id, completed_remote.reply.object_generation);
+              completed_remote.reply.actor_id, completed_remote.reply.object_generation,
+              target.mesh_name);
             std::optional<message_t> reply;
             if (completed_remote.application_reply)
                 reply = message_t::from_raw (
@@ -372,8 +375,8 @@ mesh_node_host_service_t::complete_remote_actor_creation (
                                             "Actor creation was cancelled");
     if (lookup.status == stored_terminal_status_t::found && lookup.terminal)
         co_return remote_result_t::success (actor_result_from_terminal (
-          *lookup.terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
-          [this] (zlink::message_t raw) {
+          *lookup.terminal, node_rid_t::from_string (target.rid.to_string ()), target.mesh_name,
+          stable_type, [this] (zlink::message_t raw) {
               return message_t::from_raw (std::move (raw), _serializers);
           }));
     if (!incomplete_result)
@@ -415,6 +418,10 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
         ~local_creation_t ()
         {
             admission.reset ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            if (ready && before_initial_entry_handoff)
+                before_initial_entry_handoff (actor);
+#endif
             node->settle_application_actor_creation (actor, ready);
         }
     } local{node, created, std::move (admission)};
@@ -514,8 +521,8 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
     if (settled.outcome == settle_outcome_t::terminal_found && settled.terminal) {
         tracked.mark_creation_finished ();
         auto result = actor_result_from_terminal (
-          *settled.terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
-          [serializers] (zlink::message_t raw) {
+          *settled.terminal, node_rid_t::from_string (target.rid.to_string ()), target.mesh_name,
+          stable_type, [serializers] (zlink::message_t raw) {
               return message_t::from_raw (std::move (raw), serializers);
           });
         if (accepted && !failed

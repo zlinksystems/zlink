@@ -128,9 +128,10 @@ $client = Start-Process -NoNewWindow .\build\Release\tutorial_client.exe -Redire
 $client.Id | Set-Content client.pid
 $ready = $false
 foreach ($i in 1..60) {
-  curl.exe -sf http://127.0.0.1:5180/ops/ready | Out-Null
+  if ($server.HasExited -or $client.HasExited) { throw "Tutorial exited: server=$($server.ExitCode), client=$($client.ExitCode). See server.log and client.log." }
+  curl.exe --max-time 2 -sf http://127.0.0.1:5180/ops/ready | Out-Null
   if ($LASTEXITCODE -eq 0) {
-    curl.exe -sf http://127.0.0.1:5181/ops/ready | Out-Null
+    curl.exe --max-time 2 -sf http://127.0.0.1:5181/ops/ready | Out-Null
     if ($LASTEXITCODE -eq 0) {
       $ready = $true
       break
@@ -159,10 +160,16 @@ executable. Run both while the Server and Client are up; each completes its own 
 Cleanup stops the two processes and the Location server container.
 
 ```powershell
-Get-Content client.pid, server.pid | ForEach-Object {
-  if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
+foreach ($file in 'client.pid', 'server.pid') {
+  if (-not (Test-Path $file)) { continue }
+  $processId = Get-Content $file
+  if ($processId -match '^[0-9]+$' -and (Get-Process -Id $processId -ErrorAction SilentlyContinue)) {
+    taskkill /PID $processId /T /F | Out-Null
+    if ($LASTEXITCODE -ne 0) { continue }
+  }
+  Remove-Item $file
 }
-docker stop zlink-tutorial-location
+docker rm -f zlink-tutorial-location *>$null || $null
 ```
 
 ```bash
@@ -170,7 +177,7 @@ for pid in "$(cat client.pid)" "$(cat server.pid)"; do
   pkill -TERM -P "$pid" 2>/dev/null || true
   kill "$pid" 2>/dev/null || true
 done
-docker stop zlink-tutorial-location
+docker rm -f zlink-tutorial-location 2>/dev/null || true
 ```
 
 The ports differ from the .NET tutorial so both can run on one machine.
@@ -240,10 +247,15 @@ docker rm -f zlink-tutorial-location 2>/dev/null || true
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-Get-Content client.pid, server.pid | ForEach-Object {
-  if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
+foreach ($file in 'client.pid', 'server.pid') {
+  if (-not (Test-Path $file)) { continue }
+  $processId = Get-Content $file
+  if ($processId -match '^[0-9]+$' -and (Get-Process -Id $processId -ErrorAction SilentlyContinue)) {
+    taskkill /PID $processId /T /F | Out-Null
+    if ($LASTEXITCODE -ne 0) { continue }
+  }
+  Remove-Item $file
 }
-Get-Job | Stop-Job -ErrorAction SilentlyContinue
 # Same as `|| true` in the Linux block: a failed removal does not fail shutdown.
 docker rm -f zlink-tutorial-location *>$null || $null
 ```

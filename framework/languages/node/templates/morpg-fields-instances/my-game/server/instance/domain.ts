@@ -36,6 +36,9 @@ export class DungeonState {
     if (this.entered.length === this.members.length && this.phase === 'Entering')
       this.phase = 'Active';
   }
+  leave(id: string): void {
+    this.entered = this.entered.filter((member) => member !== id);
+  }
   advance(): ActionRejected | null {
     if (this.phase !== 'Active') return new ActionRejected('run-not-active');
     if (++this.stage === Game.finalStage) this.phase = 'Completed';

@@ -125,7 +125,7 @@ void restore_probe (replay_case_t test_case, bool multiple_packets = false)
     node->actor_generations.emplace (actor_key, 1);
     node->actor_types_by_id.emplace ("actor", "probe");
     const auto actor = detail::actor_ref_access_t::make (
-      fw::node_rid_t::from_string ("probe-source"), "probe", "actor", 1);
+      fw::node_rid_t::from_string ("probe-source"), "probe", "actor", 1, {});
 
     struct observation_t
     {
@@ -467,7 +467,7 @@ void capacity_probe (bool handler_failure = false, bool extra_supply = false)
     node->actor_generations.emplace (actor_key, 1);
     node->actor_types_by_id.emplace ("actor", "probe");
     const auto actor = detail::actor_ref_access_t::make (
-      fw::node_rid_t::from_string ("probe-source"), "probe", "actor", 1);
+      fw::node_rid_t::from_string ("probe-source"), "probe", "actor", 1, {});
 
     std::atomic<bool> first_started{false}, second_started{false};
     fw::task_completion_source_t<void> release_first;

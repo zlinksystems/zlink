@@ -118,15 +118,19 @@ public sealed partial class ZLinkEtcdLocationStore
     )
     {
         var entry = new Entry(request, operation, Validate(request));
-        var remaining = operation.Deadline - DateTime.UtcNow;
-        using var timer = new CancellationTokenSource();
-        if (remaining.TotalMilliseconds < uint.MaxValue - 1)
-            timer.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
-        using var expiry = timer.Token.Register(() =>
-        {
-            lock (lifetime)
-                entry.Result.TrySetException(EtcdEncoding.Failure());
-        });
+        var remaining = operation.Deadline - timeProvider.GetUtcNow().UtcDateTime;
+        using var expiry = timeProvider.CreateTimer(
+            _ =>
+            {
+                lock (lifetime)
+                    entry.Result.TrySetException(EtcdEncoding.Failure());
+            },
+            null,
+            remaining.TotalMilliseconds >= uint.MaxValue - 1 ? Timeout.InfiniteTimeSpan
+                : remaining > TimeSpan.Zero ? remaining
+                : TimeSpan.Zero,
+            Timeout.InfiniteTimeSpan
+        );
         using var stop = operation.CancellationToken.Register(() =>
         {
             lock (lifetime)
@@ -286,7 +290,8 @@ public sealed partial class ZLinkEtcdLocationStore
                     entry.Operation.Started = true;
                 operation = new EtcdOperation(
                     batch.Max(e => e.Operation.Deadline),
-                    CancellationToken.None
+                    CancellationToken.None,
+                    timeProvider
                 );
                 observedTask = client.Txn(decision, operation);
             }

@@ -33,7 +33,39 @@ function queueWithOnePermit() {
 }
 
 test('canonical Actor Join returns the ingress permit before waiting for the Location Store', async () => {
+  await checkJoinAdmission(true);
+});
+
+test('canonical Actor Join completes accepted work under Host relocation §15', async () => {
+  await checkJoinAdmission(false);
+});
+
+async function checkJoinAdmission(success) {
   const queue = queueWithOnePermit();
+  const { ZLinkRuntimeAdmissionGate } = require('../../packages/framework/dist/runtime/admission');
+  const admission = new ZLinkRuntimeAdmissionGate();
+  const { ZLinkRouteMeshRuntimeCoordinator } = require('../../packages/framework/dist/internal');
+  const runtime = new ZLinkRouteMeshRuntimeCoordinator({
+    meshNames: ['mesh-a'],
+    meshOptions: new Map([['mesh-a', {}]]),
+    meshNode: () => undefined,
+    admission,
+    publishDraining: async () => {},
+    publishHostDraining: async () => {},
+    cleanupHostResources: async () => {}
+  });
+  runtime.markServing();
+  let closes = 0;
+  const claim = admission.claim.bind(admission);
+  admission.claim = (...args) => {
+    const work = claim(...args);
+    return {
+      close() {
+        closes++;
+        work.close();
+      }
+    };
+  };
   const store = deferred();
   const entered = deferred();
   const activation = {
@@ -46,9 +78,12 @@ test('canonical Actor Join returns the ingress permit before waiting for the Loc
     isSpotClosing: () => false,
     requireActorJoinTarget: DefaultZLinkSpotManager.prototype.requireActorJoinTarget,
     formalRemoteActorAdmissions: {
-      beginProvisional: () => ({ record: {}, created: true })
+      fail: (id, error) => assert.equal(error, failure),
+      beginProvisional: () => ({ record: {}, created: false }),
+      finalizeProvisional: () => ({ result: { accepted: true } })
     },
     options: {
+      admission,
       canonicalActorJoinResolver: () => {
         entered.resolve();
         return store.promise;
@@ -56,6 +91,8 @@ test('canonical Actor Join returns the ingress permit before waiting for the Loc
     },
     dispatchMeshActorJoinCore: DefaultZLinkSpotManager.prototype.dispatchMeshActorJoinCore
   };
+  const failure = new Error('Store unavailable');
+  const replies = [];
   const request = ZLinkBufferMessage.from('join');
   const record = {
     kindData: {
@@ -64,7 +101,14 @@ test('canonical Actor Join returns the ingress permit before waiting for the Loc
       canonicalActorJoin: { handoffId: 'join-a', actorNodeRid: 'node-a' }
     },
     parts: [request],
-    replyFailure: () => SubmitResult.Ok
+    replyFailure: () => {
+      replies.push('failure');
+      return SubmitResult.Ok;
+    },
+    replyActorJoin: (status) => {
+      replies.push(status);
+      return SubmitResult.Ok;
+    }
   };
   const first = await queue.acquire(undefined, 'remote');
   first.markApplicationQueued(0);
@@ -78,15 +122,27 @@ test('canonical Actor Join returns the ingress permit before waiting for the Loc
   );
   try {
     await entered.promise;
+    assert.equal(admission.pending('mesh-a'), 1);
     assert.equal(queue.snapshot().permitsInUse, 0n);
     const next = await queue.acquire(undefined, 'remote');
     next.releaseAfterInternalProcessing();
   } finally {
-    store.resolve({ actorType: 'Player' });
-    await dispatch.catch(() => undefined);
+    store.resolve(success ? { actorType: 'Player' } : Promise.reject(failure));
+    await dispatch;
     request.close();
   }
-});
+  assert.deepEqual(replies, success ? [0] : ['failure']);
+  const shutdown = new AbortController();
+  const deadline = setTimeout(() => shutdown.abort(), 5000);
+  try {
+    const result = await runtime.shutdownHost(5000, shutdown.signal);
+    assert.equal(result.kind, 'drained');
+  } finally {
+    clearTimeout(deadline);
+  }
+  assert.equal(admission.pending('mesh-a'), 0);
+  assert.equal(closes, 1);
+}
 
 test('ActorBinding tombstone returns the ingress permit before remote binding retirement', async () => {
   const queue = queueWithOnePermit();
@@ -132,7 +188,13 @@ test('ActorBinding tombstone returns the ingress permit before remote binding re
   const first = await queue.acquire(undefined, 'remote');
   first.markApplicationQueued(0);
   const dispatch = runWithApplicationJobPermit(first, () =>
-    ZLinkFrameworkRuntimeHost.prototype.dispatchMeshRecord.call(host, () => 'remote', 'mesh-a', {}, record)
+    ZLinkFrameworkRuntimeHost.prototype.dispatchMeshRecord.call(
+      host,
+      () => 'remote',
+      'mesh-a',
+      {},
+      record
+    )
   );
   try {
     await entered.promise;

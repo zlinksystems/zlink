@@ -598,18 +598,24 @@ for (const abort of [true, false]) {
                   framework.ZLinkEncodedPayload.from(Buffer.from('{}'))
                 )
               ),
-              /Session is closing/
+              /No current session binding exists/
             );
           } finally {
             f.context.exitDispatch();
           }
         }
       }
-      await assert.rejects(f.context.actors.bind(f.actor.ref), /Session is closing/);
-      await assert.rejects(f.context.actors.bindOrGet(f.actor.ref), /Session is closing/);
+      await assert.rejects(
+        f.context.actors.bind(f.actor.ref),
+        /Session is closed while installing an Actor binding/
+      );
+      await assert.rejects(
+        f.context.actors.bindOrGet(f.actor.ref),
+        /Session is closed while installing an Actor binding/
+      );
       await assert.rejects(
         f.context.actors.bind({ ...f.actor.ref, actorId: 'other' }),
-        /Session is closing/
+        /Session is closed while installing an Actor binding/
       );
     } finally {
       releaseCleanup();

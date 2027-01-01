@@ -219,7 +219,7 @@ async function startHost(configure) {
   return {
     host,
     client,
-    node: host.requirePrimaryMeshNode(),
+    node: host.requireMeshNode(undefined),
     completions: host.spotNodeRuntime.meshCompletionTable(NAME),
     requestToNode(step, timeoutMs = LONG_TIMEOUT_MS) {
       return client.requestToNode(NAME, SERVER_RID, new Echo(step)).timeout(timeoutMs).submit();

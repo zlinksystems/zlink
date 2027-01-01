@@ -149,8 +149,15 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
     }
     if (restored == stateful::stateful_error_t::none) {
         relocation_target_attempt_t owned;
-        owned.terminal = std::make_shared<task_completion_source_t<void>> ();
-        owned.prepare = pending->prepare;
+        const auto &prepare = pending->prepare;
+        const relocation_attempt_key_t key{prepare.relocation.high, prepare.relocation.low,
+                                           prepare.target_attempt_generation};
+        co_await _relocation_session_terminal_lane.run_task ([&] {
+            auto &attempt = _relocation_target_attempts.at (key);
+            owned.terminal = attempt.terminal;
+            owned.prepared_actor = std::move (attempt.prepared_actor);
+        });
+        owned.prepare = prepare;
         owned.restore_identity = staging->restore_identity;
         owned.targets = staging->targets;
         owned.wire_objects = staging->wire_objects;

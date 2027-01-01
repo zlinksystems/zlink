@@ -10,6 +10,7 @@
 #include <zlink/framework/contracts/monitoring/route_mesh_runtime.hpp>
 #include <zlink/framework/contracts/configuration/lifecycle.hpp>
 
+#include <zlink/framework/contracts/locations/options.hpp>
 #include <atomic>
 #include <functional>
 #include <map>
@@ -27,6 +28,7 @@ class monitoring_runtime_state_t;
 namespace zlink::framework::runtime
 {
 
+class live_location_reader_t;
 class route_mesh_runtime_service_t;
 struct route_mesh_runtime_service_test_access_t;
 
@@ -48,7 +50,9 @@ class route_mesh_runtime_service_t final : public route_mesh_runtime_t
       location_runtime_query_t *location_runtime,
       location_repository_t *location_store = nullptr,
       std::shared_ptr<zlink::framework::detail::monitoring_runtime_state_t> monitoring = {},
-      std::function<framework_runtime_state_t ()> host_state = {});
+      std::function<framework_runtime_state_t ()> host_state = {},
+      live_location_reader_t *reader = nullptr,
+      std::chrono::milliseconds polling_interval = location_options_t{}.polling_interval);
     ~route_mesh_runtime_service_t ();
 
     std::shared_ptr<const mesh_node_snapshot_t> snapshot (std::string mesh_name) const override;
@@ -64,6 +68,7 @@ class route_mesh_runtime_service_t final : public route_mesh_runtime_t
   private:
     friend struct route_mesh_runtime_service_test_access_t;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    void test_poll_descriptors (const std::string &name, std::chrono::steady_clock::time_point at);
     std::shared_ptr<detail::mesh_node_runtime_t> test_node (const std::string &mesh_name) const;
 #endif
 

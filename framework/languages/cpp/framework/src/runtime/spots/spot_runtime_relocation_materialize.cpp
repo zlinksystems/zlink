@@ -281,7 +281,7 @@ task_t<bool> spot_node_runtime_t::materialize_actor_relocation_state (
 
     const auto committed = ::zlink::framework::detail::actor_ref_access_t::make (
       node_rid_t::from_string (target.node_id), frozen.stable_type, target.key,
-      target.object_generation);
+      target.object_generation, target.mesh_name);
     actor_gateway_runtime_t local_actor_gateway;
     auto actor_context = actor_gateway != nullptr ? actor_gateway->actor_context (committed)
                                                   : local_actor_gateway.actor_context (committed);

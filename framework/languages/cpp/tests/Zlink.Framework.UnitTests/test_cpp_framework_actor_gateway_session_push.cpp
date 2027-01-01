@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/locations/in_memory_store_providers.hpp"
-#include "../support/owner_lease_options.hpp"
 #include "../support/actor_gateway_cases.hpp"
 #include "../support/actor_gateway_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -10,6 +9,9 @@
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/host/app_test_access.hpp"
+#include "runtime/mesh/mesh_node_host_service.hpp"
+#include "runtime/mesh/mesh_node_runtime.hpp"
 #include <zlink/framework/contracts/configuration/app.hpp>
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <zlink/framework/contracts/streams/stream.hpp>
@@ -41,8 +43,8 @@ invoke_app_bound_session_sender_with_temporary_arguments (
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
 
-    auto actor =
-      std::make_unique<actor_ref_t> (actor_ref_access_t::make (node_rid, "player", actor_id, 7));
+    auto actor = std::make_unique<actor_ref_t> (
+      actor_ref_access_t::make (node_rid, "player", actor_id, 7, {}));
     auto header = std::make_unique<stream_header_t> (
       stream_message_kind_t::send, stream_codec_t::json, stream_header_flags_t::none, std::nullopt,
       std::string (96, 'h'));
@@ -62,9 +64,6 @@ int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends (
     const auto framework_node_rid = node_rid_t::from_string (node_id);
     const auto node_rid = zlink::routing_id_t::from (node_id);
     app.add_zlink_framework ([&] (zlink_framework_options_t &options) {
-        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (
           std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ());
         options.add_route_mesh ("bound-session-lifetime-mesh")
@@ -82,13 +81,7 @@ int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends (
     }
 
     const std::string actor_id = "bound-session-lifetime-actor-" + std::string (48, 'a');
-    const auto actor = actor_ref_access_t::make (framework_node_rid, "player", actor_id, 7);
-    if (!gateway.record_bound_session_route (
-          actor, node_rid, zlink::routing_id_t::from ("bound-session-lifetime-session"), 11, 13, 17,
-          19)) {
-        provider.close ();
-        return 2;
-    }
+    const auto actor = actor_ref_access_t::make (framework_node_rid, "player", actor_id, 7, {});
 
     const char *const raw_arguments[] = {"actor-gateway-coroutine-lifetime"};
     auto **const arguments = const_cast<char **> (raw_arguments);
@@ -112,6 +105,35 @@ int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends (
         app_thread.join ();
         provider.close ();
         return 3;
+    }
+    auto *mesh_host = app_test_access_t::mesh_host (app);
+    if (!mesh_host || mesh_host->nodes ().empty ()) {
+        app.stop ();
+        app_thread.join ();
+        provider.close ();
+        return 2;
+    }
+    const auto mesh_node = mesh_host->nodes ().front ();
+    if (!gateway.record_bound_session_route_transition (
+          actor,
+          actor_bound_session_route_t{node_rid,
+                                      zlink::routing_id_t::from ("bound-session-lifetime-session"),
+                                      actor.object_generation (),
+                                      11,
+                                      13,
+                                      17,
+                                      19,
+                                      0,
+                                      0,
+                                      false,
+                                      {},
+                                      0,
+                                      "bound-session-lifetime-mesh",
+                                      mesh_node})) {
+        app.stop ();
+        app_thread.join ();
+        provider.close ();
+        return 2;
     }
 
     std::promise<void> lane_entered;
@@ -143,7 +165,20 @@ int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends (
 
     const auto sender = state->bound_session_sender;
     const actor_bound_session_route_t route{
-      node_rid, zlink::routing_id_t::from ("bound-session-lifetime-session"), 7, 11, 13, 17, 19};
+      node_rid,
+      zlink::routing_id_t::from ("bound-session-lifetime-session"),
+      7,
+      11,
+      13,
+      17,
+      19,
+      0,
+      0,
+      false,
+      {},
+      0,
+      "bound-session-lifetime-mesh",
+      mesh_node};
     auto pending = invoke_app_bound_session_sender_with_temporary_arguments (
       sender, framework_node_rid, actor_id, route);
     const bool suspended_on_route_lookup = !pending.result_for (std::chrono::milliseconds (0));
@@ -326,7 +361,7 @@ int reliable_remote_bound_session_push_waits_for_local_transport ()
     const auto actor = test_actor_ref ("actor-owner", "player", "remote-bound-push", 7);
     const auto owner = zlink::routing_id_t::from ("remote-session-owner");
     const auto rid = zlink::routing_id_t::from ("remote-session");
-    if (!gateway.record_bound_session_route (actor, owner, rid, 11, 13, 17, 19))
+    if (!gateway.record_bound_session_route (actor, owner, {}, rid, 11, 13, 17, 19))
         return 1;
 
     auto entered = std::make_shared<std::promise<void>> ();
@@ -380,7 +415,7 @@ int bound_session_push_keeps_original_native_writer (bool reliable)
     session_actor_manager_access_t::attach (manager, stream);
     auto registry = std::make_shared<stateful::stream_session_registry_t> (
       [] (const std::string &) { return std::optional<stateful::object_ref_t>{}; });
-    session_actor_manager_access_t::bind_disconnect (manager, {}, {}, registry);
+    session_actor_manager_access_t::bind_disconnect (manager, {}, {});
 
     const auto ref = test_actor_ref ("actor-owner", "player", "admitted-rebind", 7);
     const auto owner = zlink::routing_id_t::from ("session-owner");
@@ -405,8 +440,8 @@ int bound_session_push_keeps_original_native_writer (bool reliable)
             return false;
         gateway.bind_session_stream (actor.key, stream, stream_codec_t::json, stream.session_id (),
                                      generation, ref, 1);
-        return static_cast<bool> (
-          gateway.record_bound_session_route (ref, owner, rid, 11, 13, 17, generation));
+        return static_cast<bool> (gateway.record_bound_session_route (
+          ref, owner, registry, rid, 11, 13, 17, generation, 0, 0, false, {}, 0));
     };
     auto current = zlink::routing_id_t::from ("original-session");
     if (!publish (current, 19))

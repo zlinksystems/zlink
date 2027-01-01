@@ -589,18 +589,20 @@ zlink::message_t message_from_bytes (const std::vector<std::uint8_t> &bytes)
     return zlink::message_t::from (bytes);
 }
 
-actor_ref_t actor_ref_from_spot_route (const spot_actor_admission_route_request_t &request)
+actor_ref_t actor_ref_from_spot_route (const spot_actor_admission_route_request_t &request,
+                                       std::string mesh_name)
 {
     return ::zlink::framework::detail::actor_ref_access_t::make (
       node_rid_t::from_string (request.actor_node_rid), request.actor_type, request.actor_id,
-      request.actor_generation);
+      request.actor_generation, std::move (mesh_name));
 }
 
-actor_ref_t actor_ref_from_spot_route (const spot_actor_commit_route_request_t &request)
+actor_ref_t actor_ref_from_spot_route (const spot_actor_commit_route_request_t &request,
+                                       std::string mesh_name)
 {
     return ::zlink::framework::detail::actor_ref_access_t::make (
       node_rid_t::from_string (request.actor_node_rid), request.actor_type, request.actor_id,
-      request.actor_generation);
+      request.actor_generation, std::move (mesh_name));
 }
 
 spot_actor_join_route_reply_t make_spot_actor_join_route_reply (const actor_join_reply_t &reply)
@@ -618,12 +620,13 @@ spot_actor_join_route_reply_t make_spot_actor_join_route_reply (const actor_join
       .receive_chunk_limit_bytes = spot_actor_join_advertised_receive_chunk_limit_bytes};
 }
 
-actor_join_reply_t actor_join_reply_from_spot_route (const spot_actor_join_route_reply_t &reply)
+actor_join_reply_t actor_join_reply_from_spot_route (const spot_actor_join_route_reply_t &reply,
+                                                     std::string mesh_name)
 {
     return actor_join_reply_t{reply.result_code,
                               ::zlink::framework::detail::actor_ref_access_t::make (
                                 node_rid_t::from_string (reply.actor_node_rid), reply.actor_type,
-                                reply.actor_id, reply.actor_generation),
+                                reply.actor_id, reply.actor_generation, std::move (mesh_name)),
                               message_from_bytes (reply.payload)};
 }
 
@@ -675,11 +678,12 @@ spot_actor_packet_route_request_t make_spot_actor_packet_route_request (
       .payload = payload.to_bytes ()};
 }
 
-actor_ref_t actor_ref_from_spot_route (const spot_actor_packet_route_request_t &request)
+actor_ref_t actor_ref_from_spot_route (const spot_actor_packet_route_request_t &request,
+                                       std::string mesh_name)
 {
     return ::zlink::framework::detail::actor_ref_access_t::make (
       node_rid_t::from_string (request.actor_node_rid), request.actor_type, request.actor_id,
-      request.actor_generation);
+      request.actor_generation, std::move (mesh_name));
 }
 
 actor_bound_session_route_request_t
@@ -699,19 +703,21 @@ make_actor_bound_session_route_request (const actor_ref_t &actor_ref,
       .payload = payload.to_bytes ()};
 }
 
-actor_ref_t actor_ref_from_bound_session_route (const actor_bound_session_route_request_t &request)
+actor_ref_t actor_ref_from_bound_session_route (const actor_bound_session_route_request_t &request,
+                                                std::string mesh_name)
 {
     return ::zlink::framework::detail::actor_ref_access_t::make (
       node_rid_t::from_string (request.actor_node_rid), request.actor_type, request.actor_id,
-      request.actor_generation);
+      request.actor_generation, std::move (mesh_name));
 }
 
 actor_ref_t
-actor_ref_from_bound_session_route (const actor_bound_session_bind_route_request_t &request)
+actor_ref_from_bound_session_route (const actor_bound_session_bind_route_request_t &request,
+                                    std::string mesh_name)
 {
     return ::zlink::framework::detail::actor_ref_access_t::make (
       node_rid_t::from_string (request.actor_node_rid), request.actor_type, request.actor_id,
-      request.actor_generation);
+      request.actor_generation, std::move (mesh_name));
 }
 
 } // namespace zlink::framework::detail

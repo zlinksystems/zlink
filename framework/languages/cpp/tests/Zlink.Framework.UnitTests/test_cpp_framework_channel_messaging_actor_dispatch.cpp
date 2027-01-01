@@ -80,7 +80,7 @@ int verify_actor_dispatch (zlink::framework::service_provider_t &provider,
     auto stream = stream_runtime.open_session ("routed-bound-session");
     zlink::framework::detail::actor_gateway_runtime_t actor_gateway;
     auto actor_ref = zlink::framework::detail::actor_ref_access_t::make (
-      zlink::framework::node_rid_t::from_string ("play-node"), "PlayerActor", "observer", 3);
+      zlink::framework::node_rid_t::from_string ("play-node"), "PlayerActor", "observer", 3, {});
     auto bound_actor = actor_gateway.manager ().bind (actor_ref).async ().result ();
     if (!bound_actor) {
         return 66;

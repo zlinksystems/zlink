@@ -165,14 +165,14 @@ TEST (CppFrameworkLaneGetters, WarmActorIngressRetainsExistingIndexEntry)
 
     constexpr std::size_t actor_count = 1000;
     const auto rid = node_rid_t::from_string ("actor-index");
-    const auto actor = detail::actor_ref_access_t::make (rid, "player", "actor-0", 1);
+    const auto actor = detail::actor_ref_access_t::make (rid, "player", "actor-0", 1, {});
     const auto key = std::string ("player:actor-0");
     node->lane
       .run ([&] {
           for (std::size_t i = 0; i < actor_count; ++i) {
               const auto id = "actor-" + std::to_string (i);
               node->set_actor_instance ("player:" + id,
-                                        detail::actor_ref_access_t::make (rid, "player", id, 1),
+                                        detail::actor_ref_access_t::make (rid, "player", id, 1, {}),
                                         std::make_shared<int> (0));
           }
           node->actor_spot_ids.emplace (key, spot->spot_id);
@@ -210,8 +210,8 @@ TEST (CppFrameworkLaneGetters, ReplacingAndRecreatingActorRetiresOldAddresses)
 {
     auto node = std::make_shared<detail::spot_node_builder_state_t> ("actor-index");
     const auto rid = node_rid_t::from_string ("actor-index");
-    const auto original = detail::actor_ref_access_t::make (rid, "player", "actor-0", 1);
-    const auto recreated = detail::actor_ref_access_t::make (rid, "player", "actor-0", 2);
+    const auto original = detail::actor_ref_access_t::make (rid, "player", "actor-0", 1, {});
+    const auto recreated = detail::actor_ref_access_t::make (rid, "player", "actor-0", 2, {});
     const auto key = std::string ("player:actor-0");
     const auto first = std::make_shared<int> (1);
     const auto replacement = std::make_shared<int> (2);

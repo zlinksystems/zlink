@@ -48,6 +48,9 @@ export class DungeonState {
     this.phase = RunPhase.Active;
     return true;
   }
+  leave(id: string): void {
+    this.joined = this.joined.filter((member) => member !== id);
+  }
   advance(): string | null {
     if (this.stage >= MaximumInteger || this.stage < 0n) return Rejection.integerOutOfRange;
     if (this.phase !== RunPhase.Active) return Rejection.runNotActive;

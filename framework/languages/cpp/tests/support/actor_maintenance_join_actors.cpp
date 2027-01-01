@@ -193,8 +193,11 @@ void entry_t::move (actor_t &actor, fw::message_context_t &, const move_t &reque
     }
 }
 
-fw::task_t<fw::actor_create_response_t> entry_t::on_create_actor (actor_t &, const fw::message_t &)
+fw::task_t<fw::actor_create_response_t> entry_t::on_create_actor (actor_t &actor,
+                                                                  const fw::message_t &)
 {
+    if (observations->during_creation)
+        observations->during_creation (actor.context ().actor_ref ());
     {
         std::lock_guard lock (observations->mutex);
         ++observations->creation_callbacks;
@@ -493,6 +496,8 @@ fw::task_t<void> room_t::on_closing (const fw::spot_closing_context_t &context, 
 
 fw::task_t<void> room_t::on_leave_actor (actor_t &)
 {
+    if (observations->on_room_leave)
+        observations->on_room_leave (std::string_view (_context.spot_id ()));
     if (_context.spot_id () == previous_spot) {
         {
             std::lock_guard lock (observations->mutex);

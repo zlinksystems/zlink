@@ -21,6 +21,11 @@ import {
   ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET,
   ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET
 } from '../actors';
+import { heldRequestDeadline, expiredWhileHeld } from './held-request-deadline';
+import {
+  ZLinkFrameworkInternalErrorKind,
+  createInternalFrameworkException
+} from '../framework-errors-internal';
 import type { ZLinkApplicationWorkClaim } from '../admission';
 import { releaseApplicationJobPermitBeforeHandler } from '../application-jobs/application-job-queue-scope';
 import type { ZLinkBackendReceived as BackendReceived } from '../backend/runtime-values';
@@ -57,6 +62,7 @@ interface ZLinkSpotRoutePacketDispatchOptions {
   readonly providerResolver?: ZLinkProviderResolver;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
+  readonly admission?: import('../admission').ZLinkRuntimeAdmissionGate;
   readonly claimApplicationWork?: () => ZLinkApplicationWorkClaim;
 }
 
@@ -152,12 +158,24 @@ export class ZLinkSpotRoutePacketDispatch {
       correlationId: envelope.header.correlationId ?? undefined,
       receivedAt
     };
+    const deadline =
+      envelope.header.kind === ZLinkChannelMessageKind.Request
+        ? heldRequestDeadline(envelope.header.deadline, receivedAt)
+        : undefined;
+    const failure: { expiry?: ReturnType<typeof createInternalFrameworkException> } = {};
     let reply: ReturnType<typeof encodeChannelReplyParts> | undefined;
     try {
       const applicationClaim = this.options.claimApplicationWork?.();
       try {
         await runWithFlow(inboundFlow, () =>
           this.options.serial.execute(async () => {
+            if (expiredWhileHeld(deadline, this.options.admission)) {
+              failure.expiry = createInternalFrameworkException(
+                ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
+                'Spot request expired while execution was paused.'
+              );
+              throw failure.expiry;
+            }
             const spot = this.options.getTarget();
             // Keep the wire payload raw until this Spot has acquired its
             // execution authority. A rejected or superseded work item must not
@@ -221,16 +239,15 @@ export class ZLinkSpotRoutePacketDispatch {
       );
       if (reply !== undefined) throw error;
       if (replyable) {
-        // D5: only a decode failure created by the framework's own payload
-        // decoding carries the framework-origin marker; application handler
-        // failures never do.
+        // Only pre-handler framework failures carry the origin marker.
         submitRouteReply(
           appendRouteReplyParts(
             received.reply(),
             encodeChannelErrorReplyParts(
               envelope.header,
               error,
-              reason === ZLinkDispatchErrorReason.PayloadDecodeFailed
+              (failure.expiry !== undefined && error === failure.expiry) ||
+                reason === ZLinkDispatchErrorReason.PayloadDecodeFailed
                 ? FRAMEWORK_ORIGIN_REPLY_METADATA
                 : undefined
             )
@@ -283,10 +300,22 @@ export class ZLinkSpotRoutePacketDispatch {
       this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
       undefined
     );
+    const deadline =
+      envelope.kind === ZLinkChannelMessageKind.Request
+        ? heldRequestDeadline(envelope.deadline, receivedAt)
+        : undefined;
+    const failure: { expiry?: ReturnType<typeof createInternalFrameworkException> } = {};
     let reply: ReturnType<typeof encodeChannelReplyParts> | undefined;
     try {
       await runWithFlow(inboundFlow, () =>
         this.options.serial.execute(async () => {
+          if (expiredWhileHeld(deadline, this.options.admission)) {
+            failure.expiry = createInternalFrameworkException(
+              ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
+              'Spot request expired while execution was paused.'
+            );
+            throw failure.expiry;
+          }
           const spot = this.options.getTarget();
           for (const [index, registration] of registrations.entries()) {
             validateJsonDecodeType(resolveMessageTypeForDecode(registration.messageType));
@@ -343,7 +372,16 @@ export class ZLinkSpotRoutePacketDispatch {
       if (reply !== undefined) throw error;
       if (replyable) {
         submitRouteReply(
-          appendRouteReplyParts(received.reply(), encodeChannelErrorReplyParts(envelope, error))
+          appendRouteReplyParts(
+            received.reply(),
+            encodeChannelErrorReplyParts(
+              envelope,
+              error,
+              failure.expiry !== undefined && error === failure.expiry
+                ? FRAMEWORK_ORIGIN_REPLY_METADATA
+                : undefined
+            )
+          )
         );
         return;
       }
@@ -365,6 +403,7 @@ function decodeSpotDirectEnvelope(parts: readonly Message[]): ZLinkSpotDirectEnv
   try {
     const decoded = JSON.parse(parts[0].data().toString()) as {
       readonly marker?: unknown;
+      readonly deadline?: unknown;
       readonly kind?: unknown;
       readonly channelName?: unknown;
       readonly packetName?: unknown;
@@ -401,7 +440,7 @@ function decodeSpotDirectEnvelope(parts: readonly Message[]): ZLinkSpotDirectEnv
       messageName: typeof decoded.packetName === 'string' ? decoded.packetName : '',
       contentType: ZlinkStreamContentType.Json,
       correlationId,
-      deadline: null,
+      deadline: typeof decoded.deadline === 'string' ? decoded.deadline : null,
       topic: null,
       payload: decoded.payload,
       metadata: metadata as Readonly<Record<string, string>>

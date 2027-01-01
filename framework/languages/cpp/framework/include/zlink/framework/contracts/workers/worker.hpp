@@ -166,11 +166,25 @@ class worker_scheduler_t
         ++_running;
     }
 
+    bool has_running () const
+    {
+        std::lock_guard lock (_gate);
+        return _running != 0;
+    }
+
+    void set_on_finish (std::function<void ()> on_finish)
+    {
+        std::lock_guard lock (_gate);
+        _on_finish = std::move (on_finish);
+    }
+
     void finish_work ()
     {
         std::shared_ptr<task_completion_source_t<void>> drained;
         {
             std::lock_guard lock (_gate);
+            if (_on_finish)
+                _on_finish ();
             if (--_running == 0)
                 drained = std::move (_drained);
         }
@@ -189,9 +203,10 @@ class worker_scheduler_t
     }
 
   private:
-    std::mutex _gate;
+    mutable std::mutex _gate;
     std::size_t _running = 0;
     std::shared_ptr<task_completion_source_t<void>> _drained;
+    std::function<void ()> _on_finish;
 };
 
 // The queue and cancellation race for one reservation. Once execution

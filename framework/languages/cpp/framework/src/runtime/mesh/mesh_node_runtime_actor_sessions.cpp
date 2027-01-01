@@ -685,10 +685,11 @@ task_t<void> mesh_node_runtime_t::notify_application_actor_disconnected (
     if (!binding.connection.owner_node_rid || binding.connection.owner_node_generation == 0)
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "Actor disconnect source identity is unavailable");
-    const auto target =
-      actor_ref_access_t::make (node_rid_t::from_string (binding.actor.node_id),
-                                std::string (actor_ref_access_t::actor_type (actor)),
-                                binding.actor.key, binding.actor.object_generation);
+    const auto target = actor_ref_access_t::make (
+      node_rid_t::from_string (binding.actor.node_id),
+      std::string (actor_ref_access_t::actor_type (actor)), binding.actor.key,
+      binding.actor.object_generation,
+      binding.actor.mesh_name.empty () ? _state->mesh_name : binding.actor.mesh_name);
     const stream_header_t header (stream_message_kind_t::request, stream_codec_t::raw,
                                   stream_header_flags_t::none, std::nullopt,
                                   runtime::protocol::session_disconnected_packet_name);

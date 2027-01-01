@@ -225,7 +225,7 @@ int reliable_bound_session_push_waits_for_source_admission (
         state->serializers = &serializers;
         actor_gateway_runtime_t gateway (state);
         const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("local-node"),
-                                                     "player", "ordered-close", 7);
+                                                     "player", "ordered-close", 7, {});
         auto submitted = std::make_shared<std::promise<void>> ();
         auto started = submitted->get_future ();
         auto admission = std::make_shared<task_completion_source_t<void>> ();
@@ -242,7 +242,7 @@ int reliable_bound_session_push_waits_for_source_admission (
         const auto session_owner =
           zlink::routing_id_t::from (local ? "local-node" : "session-owner");
         if (!gateway.record_bound_session_route (
-              actor, session_owner, zlink::routing_id_t::from ("client"), 11, 13, 17, 19, 0, 0))
+              actor, session_owner, {}, zlink::routing_id_t::from ("client"), 11, 13, 17, 19, 0, 0))
             return 2;
         if (local)
             state->sync ([&] {
@@ -308,7 +308,7 @@ int reliable_bound_session_push_retires_only_unclaimed_work ()
         actor_gateway_runtime_t gateway;
         gateway.bind_serializers (serializers);
         const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("actor-owner"),
-                                                     "player", "queued-push", 7);
+                                                     "player", "queued-push", 7, {});
         auto entered = std::make_shared<std::promise<void>> ();
         auto started = entered->get_future ();
         std::promise<void> release;
@@ -326,8 +326,8 @@ int reliable_bound_session_push_retires_only_unclaimed_work ()
               }))
             return 1;
         if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
-                                                 zlink::routing_id_t::from ("client"), 11, 13, 17,
-                                                 19))
+                                                 {}, zlink::routing_id_t::from ("client"), 11, 13,
+                                                 17, 19))
             return 2;
 
         auto session = gateway.actor_context (actor).bound_session ();
@@ -374,7 +374,7 @@ int relocation_reply_precedes_later_push ()
         actor_gateway_runtime_t gateway;
         gateway.bind_serializers (serializers);
         const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("actor-owner"),
-                                                     "player", "replay-actor", 7);
+                                                     "player", "replay-actor", 7, {});
         auto submitted = std::make_shared<std::atomic_bool> (false);
         if (!gateway.bind_session_sink (
               actor, [submitted] (std::string, stream_codec_t, const zlink::message_t &) {
@@ -384,7 +384,7 @@ int relocation_reply_precedes_later_push ()
             return 1;
         const auto client = zlink::routing_id_t::from ("client");
         if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
-                                                 client, 11, 13, 17, 19, 0, 0))
+                                                 {}, client, 11, 13, 17, 19, 0, 0))
             return 2;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
         runtime::offload_executor_t executor (1, "zlink-call");
@@ -461,7 +461,7 @@ int session_actor_relay_requests_complete_with_bound_push ()
         actor_gateway_runtime_t gateway;
         gateway.bind_serializers (serializers);
         const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("local-node"),
-                                                     "player", "relay-push-actor", 7);
+                                                     "player", "relay-push-actor", 7, {});
         auto push_calls = std::make_shared<std::atomic_uint> (0);
         if (!gateway.bind_session_sink (
               actor,
@@ -470,8 +470,8 @@ int session_actor_relay_requests_complete_with_bound_push ()
                   return task_t<void> (result_t<void>::success ());
               })
             || !gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("local-node"),
-                                                    zlink::routing_id_t::from ("relay-client"), 11,
-                                                    13, 17, 19, 0, 0)
+                                                    {}, zlink::routing_id_t::from ("relay-client"),
+                                                    11, 13, 17, 19, 0, 0)
             || !gateway.record_session_relay_source (
               actor, zlink::routing_id_t::from ("relay-client"), 19))
             return 1;
@@ -642,8 +642,8 @@ int session_relay_other_path_observation ()
               push_calls->fetch_add (1, std::memory_order_relaxed);
               return task_t<void> (result_t<void>::success ());
           })
-        || !gateway.record_bound_session_route (local_actor_ref, owner_rid, client_rid, 11, 13, 19,
-                                                binding.binding_generation, 0, 0)
+        || !gateway.record_bound_session_route (local_actor_ref, owner_rid, {}, client_rid, 11, 13,
+                                                19, binding.binding_generation, 0, 0)
         || !gateway.record_session_relay_source (local_actor_ref, client_rid,
                                                  binding.binding_generation))
         return 3;
@@ -890,7 +890,7 @@ int client_observes_push_before_eof (bool ordered = true)
         state->serializers = &serializers;
         actor_gateway_runtime_t gateway (state);
         const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("wire-node"),
-                                                     "player", "wire-actor", 7);
+                                                     "player", "wire-actor", 7, {});
         auto entered = std::make_shared<std::promise<void>> ();
         auto started = entered->get_future ();
         auto release = std::make_shared<task_completion_source_t<void>> ();
@@ -913,7 +913,7 @@ int client_observes_push_before_eof (bool ordered = true)
                   }
               }))
             return 2;
-        if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("wire-node"),
+        if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("wire-node"), {},
                                                  rid, 11, 13, 17, 19, 0, 0))
             return 3;
         gateway.on_bound_session_close (
@@ -1282,9 +1282,9 @@ int client_observes_bound_push_reply_push_before_eof ()
             std::cerr << "reply_order stage=bind-actor\n";
             return 4;
         }
-        if (!gateway.record_bound_session_route (session_actor_ref,
-                                                 zlink::routing_id_t::from (owner_rid.to_string ()),
-                                                 rid, 11, 13, 19, binding.binding_generation, 0, 0))
+        if (!gateway.record_bound_session_route (
+              session_actor_ref, zlink::routing_id_t::from (owner_rid.to_string ()), {}, rid, 11,
+              13, 19, binding.binding_generation, 0, 0))
             return 4;
         if (!gateway.record_session_relay_source (session_actor_ref, rid,
                                                   binding.binding_generation)) {
@@ -1625,7 +1625,7 @@ int captured_delivery_owns_pending_sink ()
     using namespace zlink::framework::detail;
     actor_gateway_runtime_t gateway;
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("lifetime-node"),
-                                                 "player", "lifetime-actor", 7);
+                                                 "player", "lifetime-actor", 7, {});
     auto admitted = std::make_shared<task_completion_source_t<void>> ();
     auto alive = std::make_shared<std::atomic_bool> (true);
     auto resource = std::make_shared<sink_resource_t> (alive);

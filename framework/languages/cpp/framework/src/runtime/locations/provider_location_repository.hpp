@@ -96,11 +96,6 @@ class provider_location_repository_t final : public location_repository_t
         task_t<store_scan_result_t> scan (store_scan_request_t request,
                                           location_store_cancellation_t cancellation);
 
-        bool
-        wait_for_renewals_until (std::chrono::steady_clock::time_point deadline_at) const noexcept
-        {
-            return _provider.wait_for_renewals_until (deadline_at);
-        }
 
       private:
         task_t<store_write_result_t> submit (store_write_request_t request,
@@ -118,11 +113,6 @@ class provider_location_repository_t final : public location_repository_t
         return &_relocation_replies;
     }
 
-    bool
-    wait_for_renewals_until (std::chrono::steady_clock::time_point deadline_at) noexcept override
-    {
-        return _renewal_store.wait_for_renewals_until (deadline_at);
-    }
 
     explicit provider_location_repository_t (
       location_store_t &store,
@@ -151,6 +141,8 @@ class provider_location_repository_t final : public location_repository_t
     task_t<owner_lease_read_result_t>
     read_owner_lease (std::string owner_id,
                       location_store_cancellation_t cancellation = {}) override;
+
+    task_t<owner_lease_read_result_t> confirm_owner_lease (std::string owner_id) override;
 
     task_t<owner_lease_renew_result_t>
     renew_owner_lease (location_owner_token_t token, std::chrono::milliseconds lease_ttl) override;
@@ -227,6 +219,10 @@ class provider_location_repository_t final : public location_repository_t
                                      location_store_cancellation_t cancellation = {}) override;
 
   private:
+    task_t<owner_lease_read_result_t> read_lease_from (provider_boundary_t &store,
+                                                       std::string owner_id,
+                                                       location_store_cancellation_t cancellation);
+
     task_t<authority_compare_exchange_result_t>
     compare_exchange_authority_core (authority_key_t key,
                                      std::string expected_store_version,

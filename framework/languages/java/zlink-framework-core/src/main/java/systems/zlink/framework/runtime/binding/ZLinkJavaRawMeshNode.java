@@ -411,10 +411,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     private volatile Function<ZLinkServiceM6BWireCodec.ActorRouteFence, CompletionStage<Void>>
             actorDestroyHandler;
     private volatile ZLinkInternalMeshNode.ActorCreateOperationHandler actorCreateOperationHandler;
-    private volatile ZLinkInternalMeshNode.CanonicalActorJoinHandler canonicalActorJoinHandler;
+    private volatile ZLinkInternalMeshNode.CanonicalActorJoinReceiver canonicalActorJoinReceiver;
     private volatile ZLinkInternalMeshNode.PeerAuthorityResolver peerAuthorityResolver;
     private volatile ZLinkInternalMeshNode.PeerAuthorityFence localAuthorityFence;
     private volatile Consumer<RoutingId> peerReconcileRequester = peer -> {};
+    private volatile Set<RoutingId> liveDiscoveryPeers;
     private volatile ZLinkInternalMeshNode.CanonicalRelocationControlHandler
             canonicalRelocationControlHandler;
     private volatile ZLinkInternalMeshNode.ActorLeftHandler actorLeftHandler;
@@ -430,6 +431,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     private volatile ZLinkInternalMeshNode.SessionActorFenceHandler sessionActorFenceHandler;
     private volatile ZLinkInternalMeshNode.SessionRelocationSealHandler
             sessionRelocationSealHandler;
+    private volatile Function<Runnable, CompletionStage<Void>> boundSessionReplyHandler =
+            reply -> {
+                reply.run();
+                return CompletableFuture.completedFuture(null);
+            };
+
     private volatile ZLinkInternalMeshNode.BoundSessionSendHandler boundSessionSendHandler;
     private volatile ZLinkInternalMeshNode.BoundSessionReplacedHandler boundSessionReplacedHandler;
     private final Map<UserSpotOperationKey, UserSpotCreateSlot> userSpotCreates = new HashMap<>();
@@ -2301,6 +2308,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     @Override
+    public void updateLiveDiscoveryPeers(Set<RoutingId> liveNodeRids) {
+        Set<RoutingId> next = Set.copyOf(liveNodeRids);
+        Set<RoutingId> previous = this.liveDiscoveryPeers;
+        if (Objects.equals(previous, next)) return;
+        this.liveDiscoveryPeers = next;
+        signalStateChanged();
+    }
+
+    @Override
     public RouteMeshTopology readRouteMeshTopology(
             List<ZLinkMeshPeerSnapshot> previousPeers, List<String> channelNames) {
         // No lane: the observation root is a volatile immutable value, and the intent,
@@ -2309,6 +2325,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         // transport lane and caller threads. No single lane owns them, so this reads them the same
         // way peers() does.
         var topology = new RouteMeshTopology.Builder(previousPeers, channelNames.size());
+        Set<RoutingId> livePeers = this.liveDiscoveryPeers;
         visitPeers(
                 peerObservation,
                 (rid,
@@ -2318,6 +2335,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         ignoredIntent,
                         ignoredAutomatic,
                         ignoredHostState) -> {
+                    // Spec 01-runtime-monitoring §5·§11: an unadmitted peer whose live descriptor
+                    // has expired leaves the monitoring list immediately, independent of §10
+                    // connect-intent grace.
+                    if (descriptor == null && livePeers != null && !livePeers.contains(rid)) {
+                        return;
+                    }
                     // Spec 01-runtime-monitoring §5: a peer that lost its connection is not
                     // connected, whichever side connects it.
                     boolean lost =
@@ -4690,9 +4713,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     @Override
-    public void setCanonicalActorJoinHandler(
-            ZLinkInternalMeshNode.CanonicalActorJoinHandler handler) {
-        canonicalActorJoinHandler = Objects.requireNonNull(handler, "handler");
+    public void setCanonicalActorJoinReceiver(
+            ZLinkInternalMeshNode.CanonicalActorJoinReceiver receiver) {
+        canonicalActorJoinReceiver = Objects.requireNonNull(receiver, "receiver");
     }
 
     @Override
@@ -5379,6 +5402,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     public void setSessionRelocationSealHandler(
             ZLinkInternalMeshNode.SessionRelocationSealHandler handler) {
         sessionRelocationSealHandler = Objects.requireNonNull(handler, "handler");
+    }
+
+    @Override
+    public void setBoundSessionReplyHandler(Function<Runnable, CompletionStage<Void>> handler) {
+        boundSessionReplyHandler = Objects.requireNonNull(handler, "handler");
     }
 
     @Override
@@ -6201,20 +6229,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                 new IllegalStateException(
                                                         "encoded bound reply record is missing"));
                                     }
-                                    var stateLane = ((ZLinkJavaRawSpotNode) spotNode()).stateLane;
-                                    if (stateLane.isOnLane()) {
-                                        acceptBoundSessionReply(
-                                                operations, record.getBoundSessionReply(), payload);
-                                        return CompletableFuture.completedFuture(null);
-                                    }
-                                    return stateLane.runAsync(
-                                            () -> {
-                                                acceptBoundSessionReply(
-                                                        operations,
-                                                        record.getBoundSessionReply(),
-                                                        payload);
-                                                return null;
-                                            });
+                                    // A local push releases its binding turn after enqueue.
+                                    // Submit its reply to the same STREAM lane.
+                                    return boundSessionReplyHandler.apply(
+                                            () ->
+                                                    acceptBoundSessionReply(
+                                                            operations,
+                                                            record.getBoundSessionReply(),
+                                                            payload));
                                 }
                                 if (!sessionOwnerRouteReady(
                                         destination, binding.sessionOwnerNodeGeneration())) {
@@ -7332,8 +7354,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 return;
             }
             if (command == CommandCase.BOUND_SESSION_REPLY) {
-                acceptBoundSessionReply(
-                        operations, wireRecord.getBoundSessionReply(), inbound.payloadBuffer());
+                dispatchBoundSessionReply(inbound, wireRecord.getBoundSessionReply());
+                handedOff = true;
                 return;
             }
             if (command == CommandCase.BOUND_SESSION_SEND) {
@@ -9342,8 +9364,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND_VALUE);
             return;
         }
-        ZLinkInternalMeshNode.CanonicalActorJoinHandler handler = canonicalActorJoinHandler;
-        if (handler == null) {
+        var receiver = canonicalActorJoinReceiver;
+        if (receiver == null) {
             replyCanonicalActorJoinFailure(
                     inbound,
                     record.getCorrelation(),
@@ -9353,67 +9375,63 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         }
         try {
             byte[] payload = record.hasPayloadDescriptor() ? inbound.payloadBytes() : null;
-            handler.admit(inbound.source(), record, payload)
-                    .whenComplete(
-                            (response, failure) -> {
-                                if (failure != null || response == null) {
-                                    int[] terminal = relayedFailurePair(unwrap(failure));
-                                    replyCanonicalActorJoinFailure(
-                                            inbound,
+            receiver.receive(
+                    inbound.source(),
+                    record,
+                    payload,
+                    (response, failure) -> {
+                        if (failure != null || response == null) {
+                            int[] terminal = relayedFailurePair(unwrap(failure));
+                            replyCanonicalActorJoinFailure(
+                                    inbound, record.getCorrelation(), terminal[0], terminal[1]);
+                            return;
+                        }
+                        List<Message> applicationReply = response.applicationReply();
+                        try {
+                            var tail = ServiceWireV1.ActorJoinReplyTail.newBuilder();
+                            if (response.accepted()) {
+                                tail.setCase1(
+                                        ServiceWireV1.ActorJoinReplyTail.Case1.newBuilder()
+                                                .setSpotId(spot.getSpotId())
+                                                .setSpotObjectGeneration(
+                                                        spot.getSpotObjectGeneration())
+                                                .setMembershipEpoch(response.membershipEpoch())
+                                                .setReceiveChunkLimitBytes(
+                                                        ZLinkActorJoinAdvertisedChunkLimit
+                                                                .conservativeReceiveChunkLimitBytes()));
+                            } else {
+                                tail.setCase2(
+                                        ServiceWireV1.ActorJoinReplyTail.Case2
+                                                .getDefaultInstance());
+                            }
+                            var requestTail =
+                                    ServiceWireV1.RequestSpecificTail.newBuilder()
+                                            .setCase2(
+                                                    ServiceWireV1.RequestSpecificTail.Case2
+                                                            .newBuilder()
+                                                            .setJoin(tail))
+                                            .build();
+                            ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
+                            port.replyMessages(
+                                    requireStarted(),
+                                    inbound.source(),
+                                    inbound.requestSequence(),
+                                    ZLinkServiceM6AWireCodec.encodeReplyParts(
                                             record.getCorrelation(),
-                                            terminal[0],
-                                            terminal[1]);
-                                    return;
-                                }
-                                List<Message> applicationReply = response.applicationReply();
-                                try {
-                                    var tail = ServiceWireV1.ActorJoinReplyTail.newBuilder();
-                                    if (response.accepted()) {
-                                        tail.setCase1(
-                                                ServiceWireV1.ActorJoinReplyTail.Case1.newBuilder()
-                                                        .setSpotId(spot.getSpotId())
-                                                        .setSpotObjectGeneration(
-                                                                spot.getSpotObjectGeneration())
-                                                        .setMembershipEpoch(
-                                                                response.membershipEpoch())
-                                                        .setReceiveChunkLimitBytes(
-                                                                ZLinkActorJoinAdvertisedChunkLimit
-                                                                        .conservativeReceiveChunkLimitBytes()));
-                                    } else {
-                                        tail.setCase2(
-                                                ServiceWireV1.ActorJoinReplyTail.Case2
-                                                        .getDefaultInstance());
-                                    }
-                                    var requestTail =
-                                            ServiceWireV1.RequestSpecificTail.newBuilder()
-                                                    .setCase2(
-                                                            ServiceWireV1.RequestSpecificTail.Case2
-                                                                    .newBuilder()
-                                                                    .setJoin(tail))
-                                                    .build();
-                                    ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
-                                    port.replyMessages(
-                                            requireStarted(),
-                                            inbound.source(),
-                                            inbound.requestSequence(),
-                                            ZLinkServiceM6AWireCodec.encodeReplyParts(
-                                                    record.getCorrelation(),
-                                                    requestTail,
-                                                    ServiceWireV1.MeshOperationKind
-                                                            .MESH_OPERATION_KIND_ACTOR_JOIN_VALUE,
-                                                    applicationReply.isEmpty()
-                                                            ? null
-                                                            : applicationReply));
-                                } catch (RuntimeException invalidReply) {
-                                    replyCanonicalActorJoinFailure(
-                                            inbound,
-                                            record.getCorrelation(),
-                                            RequestResult.INTERNAL_ERROR.value(),
-                                            FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE);
-                                } finally {
-                                    applicationReply.forEach(Message::close);
-                                }
-                            });
+                                            requestTail,
+                                            ServiceWireV1.MeshOperationKind
+                                                    .MESH_OPERATION_KIND_ACTOR_JOIN_VALUE,
+                                            applicationReply.isEmpty() ? null : applicationReply));
+                        } catch (RuntimeException invalidReply) {
+                            replyCanonicalActorJoinFailure(
+                                    inbound,
+                                    record.getCorrelation(),
+                                    RequestResult.INTERNAL_ERROR.value(),
+                                    FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE);
+                        } finally {
+                            applicationReply.forEach(Message::close);
+                        }
+                    });
         } catch (RuntimeException failure) {
             int[] terminal = relayedFailurePair(failure);
             replyCanonicalActorJoinFailure(
@@ -9806,6 +9824,25 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     () -> "bound session replacement handler failed",
                     failure);
         }
+    }
+
+    private void dispatchBoundSessionReply(
+            ZLinkJavaRawServicePort.Inbound inbound, ServiceWireV1.BoundSessionReply body) {
+        // Keep the borrowed record alive through admission, including rejection at shutdown.
+        boundSessionReplyHandler
+                .apply(() -> acceptBoundSessionReply(operations, body, inbound.payloadBuffer()))
+                .whenComplete(
+                        (ignored, failure) -> {
+                            inbound.close();
+                            if (failure != null) {
+                                ZLinkTelemetryOwner.logParameters(
+                                        telemetryHost,
+                                        LOGGER,
+                                        Level.WARNING,
+                                        "Bound Session reply submission failed: {0}",
+                                        failure);
+                            }
+                        });
     }
 
     static void acceptBoundSessionReply(

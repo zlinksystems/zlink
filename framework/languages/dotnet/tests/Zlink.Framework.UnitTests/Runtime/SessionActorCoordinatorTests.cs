@@ -203,6 +203,7 @@ public sealed partial class SessionActorCoordinatorTests
         {
             await closed.Task;
             var response = await runtime.SealCanonicalSessionActorRouteAsync(
+                binding.MeshName,
                 seal,
                 CancellationToken.None
             );
@@ -2374,7 +2375,11 @@ public sealed partial class SessionActorCoordinatorTests
                     AuthorityOwnerGeneration = identity.AuthorityOwnerGeneration + 100,
                 },
             };
-        _ = await runtime.SealCanonicalSessionActorRouteAsync(seal, CancellationToken.None);
+        _ = await runtime.SealCanonicalSessionActorRouteAsync(
+            identity.MeshName,
+            seal,
+            CancellationToken.None
+        );
 
         var targetAuthority = targetAuthoritySnapshot.AuthorityOwnerGeneration;
         var targetOwnerLease = checked((ulong)targetOwner.LeaseGeneration);

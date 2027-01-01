@@ -44,8 +44,7 @@ for (const physical of [false, true]) {
     };
     await registry.bind(context, actor, actor.bindingToken);
     const newRef = { ...oldRef, nodeRid: 'current-owner' };
-    await registry.replace(
-      await registry.route(actor.actorId),
+    await registry.bind(
       context,
       actor,
       actor.bindingToken,
@@ -71,12 +70,9 @@ for (const physical of [false, true]) {
           }
         })
       }),
-      spotNodeRuntime: () => ({
-        primaryMeshNode: {
-          status: () => ({ routingId: binding.sessionOwnerNodeRid })
-        },
-        meshCompletionTable: () => ({ submit: (request) => new Promise(request) }),
-        meshNode: () => ({
+      spotNodeRuntime: () => {
+        const meshNode = {
+          status: () => ({ routingId: binding.sessionOwnerNodeRid }),
           requestToActor(target, parts, _options, complete) {
             const header = protocol.decodeStreamHeader(parts[0]);
             assert.equal(header.kind, protocol.ZLinkStreamMessageKind.Request);
@@ -89,8 +85,16 @@ for (const physical of [false, true]) {
               }, Buffer.alloc(0))
             )] });
           }
-        })
-      })
+        };
+        const completions = { submit: (request) => new Promise(request) };
+        return {
+          primaryMeshNode: meshNode,
+          meshCompletionTable: () => completions,
+          resolveMeshCompletionTable: () => completions,
+          meshNode: () => meshNode,
+          resolveMeshNode: () => meshNode
+        };
+      }
     });
     const sender = new ZLinkBoundActorRelaySender(
       registry,

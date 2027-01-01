@@ -86,6 +86,7 @@ interface ZLinkSpotActorJoinDispatchOptions {
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly providerResolver?: ZLinkProviderResolver;
   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
+  readonly admission?: import('../admission').ZLinkRuntimeAdmissionGate;
   readonly claimApplicationWork?: () => ZLinkApplicationWorkClaim;
   readonly detachedTaskRunner?: ZLinkDetachedTaskRunner;
 }
@@ -138,6 +139,7 @@ export class ZLinkSpotActorJoinDispatch {
       messageSerializers: options.messageSerializers,
       providerResolver: options.providerResolver,
       dispatchErrors: options.dispatchErrors,
+      admission: options.admission,
       claimApplicationWork: options.claimApplicationWork
     });
     this.subscriptions = new ZLinkSpotSubscriptionDispatch({

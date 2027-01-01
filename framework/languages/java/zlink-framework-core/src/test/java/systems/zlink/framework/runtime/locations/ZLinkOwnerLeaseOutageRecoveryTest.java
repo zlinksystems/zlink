@@ -19,6 +19,7 @@ import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
 import systems.zlink.framework.actors.ZLinkActorRelocationAdapter;
 import systems.zlink.framework.actors.ZLinkRelocationCancellation;
+import systems.zlink.framework.channels.ZLinkRouteMeshRuntimeOptions;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -318,16 +319,18 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     @Test
     void recoveryKeepsAnActorThatJoinedFromAnotherHost() throws Exception {
         var backing = RetainedHost.store();
-        try (var room = new RetainedHost("source", null, backing)) {
-            room.createRoom();
-            try (var origin = new RetainedHost("target", room.endpoint(), backing)) {
+        try (var origin = new RetainedHost("target", null, backing)) {
+            String mover = "mover-0";
+            origin.createActor(mover);
+            assertTrue(origin.isLocal(mover));
+            // Keep the Actor on its host while placing the new room on the peer.
+            ((ZLinkRouteMeshRuntimeOptions) origin.host.routeMeshRuntime())
+                    .mesh(OUTAGE_MESH)
+                    .setPlacementWeight(0);
+            try (var room = new RetainedHost("source", origin.endpoint(), backing)) {
                 for (var host : java.util.List.of(room, origin)) host.awaitPeer();
-                String mover = "mover-0";
-                for (int next = 0; !origin.isLocal(mover); next++) {
-                    assertTrue(next < 8, "no Actor was placed on the second host");
-                    mover = "mover-" + next;
-                    origin.createActor(mover);
-                }
+                room.createRoom();
+                assertTrue(room.isLocal(RetainedHost.ROOM));
                 int handled = origin.probe(mover).handled();
                 var joined = new CompletableFuture<ZLinkActorJoinCompletion>();
                 for (var host : java.util.List.of(room, origin))
@@ -564,7 +567,10 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 assertFalse(next.isDone());
                 registration.release().complete(null);
                 assertEquals(1, get(next).handled());
-                assertEquals(0, f.locations.localGenerationCount());
+                // The reply and removal are independent continuations of the same release.
+                RetainedHost.awaitCondition(
+                        "the preceding local generation remained after release",
+                        () -> f.locations.localGenerationCount() == 0);
             } finally {
                 registration.release().complete(null);
             }
@@ -1302,7 +1308,15 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                             .toCompletableFuture();
             try {
                 get(holderCommitting.started());
+                var actors = ZLinkFrameworkRuntimeTestAccess.actors(f.host);
+                var holder = get(actors.localActorAsync(holderId)).orElseThrow();
+                var move = actors.awaitMoveCompletion(holder).toCompletableFuture();
+                int waiters = move.getNumberOfDependents();
                 var discarded = discardOnlyUserSpot(f, roomId);
+                // Detachment can finish before the first member pass starts waiting on the holder.
+                RetainedHost.awaitCondition(
+                        "the first discard pass did not wait for the holder move",
+                        () -> move.getNumberOfDependents() > waiters);
                 committing.release().complete(null);
 
                 assertInstanceOf(ZLinkActorJoinCompletion.Failed.class, get(joined));
@@ -2737,9 +2751,18 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                                 && snapshot.allocation()
                                                         .descriptor()
                                                         .rid()
-                                                        .equals(rid));
+                                                        .equals(rid)
+                                                && (!id.equals(ROOM)
+                                                        || sameRoomVersion(key, snapshot)));
                 rethrowOutageFailure();
             }
+        }
+
+        // Confirm the room version after projecting aggregate membership (§8.2).
+        private boolean sameRoomVersion(String key, ZLinkAuthoritySnapshot observed) {
+            var next = provider.read(key, () -> false).toCompletableFuture().join();
+            return next instanceof ZLinkAuthoritySnapshot current
+                    && current.storeVersion().equals(observed.storeVersion());
         }
 
         private static void awaitCondition(

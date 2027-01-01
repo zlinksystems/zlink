@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
-#include "../support/owner_lease_options.hpp"
 
 #include <gtest/gtest.h>
 #include "../support/host_lifecycle_remote_create_spot.hpp"
@@ -222,9 +221,6 @@ struct creation_host_t
     {
         app.add_zlink_framework ([this, store, rid] (zlink_framework_options_t &options) {
             options.add_location_store (store);
-            options.configure_locations ().owner_lease_renew_interval = 10ms;
-            options.configure_locations ().owner_lease_fencing_margin =
-              zlink::framework::test::short_owner_lease_fencing_margin;
             options.configure_locations ().polling_interval = 10ms;
             auto mesh = options.add_route_mesh ("creation");
             mesh.set_object_role (object_role_t::server)

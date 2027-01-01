@@ -1366,12 +1366,11 @@ public sealed class RealHostCreationStoredResultTests
             Assert.IsNotType<TimeoutException>(callerError);
             Assert.True(createTask.IsCompleted);
             Assert.True(
-                callerError
-                    is OperationCanceledException
-                        or ZLinkFrameworkException
-                        {
-                            Kind: ZLinkFrameworkErrorKind.DeadlineExceeded,
-                        }
+                callerError is OperationCanceledException
+                    || (
+                        callerError is ZLinkFrameworkException error
+                        && error.Kind == ZLinkFrameworkErrorKind.DeadlineExceeded
+                    )
             );
             await Task.Delay(50);
 
@@ -1576,12 +1575,11 @@ public sealed class RealHostCreationStoredResultTests
             Assert.IsNotType<TimeoutException>(callerError);
             Assert.True(createTask.IsCompleted);
             Assert.True(
-                callerError
-                    is OperationCanceledException
-                        or ZLinkFrameworkException
-                        {
-                            Kind: ZLinkFrameworkErrorKind.DeadlineExceeded,
-                        }
+                callerError is OperationCanceledException
+                    || (
+                        callerError is ZLinkFrameworkException error
+                        && error.Kind == ZLinkFrameworkErrorKind.DeadlineExceeded
+                    )
             );
             await Task.Delay(50);
 
@@ -1734,8 +1732,12 @@ public sealed class RealHostCreationStoredResultTests
         }
     }
 
-    [Fact]
-    public async Task ShutdownWaitsForActorCommitAfterCallerDeadlineExpires()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ShutdownSettlesCreationAfterCallerDeadline(bool userSpot, bool expireDrain)
     {
         var rawStore = new ZLinkInMemoryProviderLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
@@ -1744,6 +1746,7 @@ public sealed class RealHostCreationStoredResultTests
             rawStore
         );
         LookupEntrySpot.Reset(true);
+        LookupUserSpot.Reset(true);
 
         var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
         var targetRuntimeNode = harness.TargetRuntime.GetSpotNodeRuntime(Mesh);
@@ -1753,7 +1756,9 @@ public sealed class RealHostCreationStoredResultTests
             .Encode(harness.SourceRuntime.Registration.Codecs);
         var actorId = $"actor-shutdown-deadline-{Guid.NewGuid():N}";
         var metaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
-            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+            userSpot
+                ? ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(actorId)
+                : ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
         );
         var readyEntered = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -1771,35 +1776,65 @@ public sealed class RealHostCreationStoredResultTests
                 9832
             );
             using var callerCancellation = new CancellationTokenSource(
-                TimeSpan.FromMilliseconds(3000)
+                TimeSpan.FromMilliseconds(1000)
             );
-            var create = sourceNode
-                .CreateActorRemoteAsync(
-                    harness.TargetRid,
-                    targetStatus.LifecycleGeneration,
-                    actorId,
-                    ActorType,
-                    operation,
-                    request.ContentType,
-                    request.Payload.Bytes,
-                    checked(
-                        (ulong)DateTimeOffset.UtcNow.AddMilliseconds(3000).ToUnixTimeMilliseconds()
-                    ),
-                    TimeSpan.FromMilliseconds(3000),
-                    callerCancellation.Token
-                )
-                .AsTask();
+            Task create = userSpot
+                ? sourceNode
+                    .CreateUserSpotAsync(
+                        harness.TargetRid,
+                        targetStatus.LifecycleGeneration,
+                        actorId,
+                        SpotType,
+                        operation,
+                        request.ContentType,
+                        request.Payload.Bytes,
+                        checked(
+                            (ulong)
+                                DateTimeOffset.UtcNow.AddMilliseconds(1000).ToUnixTimeMilliseconds()
+                        ),
+                        TimeSpan.FromMilliseconds(1000),
+                        callerCancellation.Token
+                    )
+                    .AsTask()
+                : sourceNode
+                    .CreateActorRemoteAsync(
+                        harness.TargetRid,
+                        targetStatus.LifecycleGeneration,
+                        actorId,
+                        ActorType,
+                        operation,
+                        request.ContentType,
+                        request.Payload.Bytes,
+                        checked(
+                            (ulong)
+                                DateTimeOffset.UtcNow.AddMilliseconds(1000).ToUnixTimeMilliseconds()
+                        ),
+                        TimeSpan.FromMilliseconds(1000),
+                        callerCancellation.Token
+                    )
+                    .AsTask();
 
             await readyEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await Assert.ThrowsAnyAsync<Exception>(() => create.WaitAsync(TimeSpan.FromSeconds(5)));
+            await Assert.ThrowsAnyAsync<Exception>(() => create).WaitAsync(TimeSpan.FromSeconds(5));
 
             var shutdown = harness
                 .TargetProvider.GetRequiredService<IZLinkFrameworkRuntime>()
-                .ShutdownAsync(TimeSpan.FromSeconds(5))
+                .ShutdownAsync(TimeSpan.FromSeconds(expireDrain ? 1 : 5))
                 .AsTask();
             using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            while (harness.TargetRuntime.DrainAdmission.DrainOwner != ZLinkDrainOwner.Shutdown)
+            while (
+                !harness.TargetRuntime.DrainAdmission.ShutdownStartedToken.IsCancellationRequested
+            )
                 await Task.Delay(5, wait.Token);
+            if (expireDrain)
+            {
+                var forced = await shutdown.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, forced.Outcome);
+                await targetStore.WriteCanceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                return;
+            }
+
+            Assert.False(targetStore.WriteCanceled.Task.IsCompleted);
             Assert.False(shutdown.IsCompleted);
             Assert.Equal(
                 1,
@@ -1807,6 +1842,7 @@ public sealed class RealHostCreationStoredResultTests
             );
 
             releaseReady.TrySetResult();
+            await targetStore.WriteCommitted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var result = await shutdown.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, result.Outcome);
         }
@@ -1814,6 +1850,7 @@ public sealed class RealHostCreationStoredResultTests
         {
             releaseReady.TrySetResult();
             LookupEntrySpot.Reset(true);
+            LookupUserSpot.Reset(true);
         }
     }
 
@@ -2843,6 +2880,10 @@ public sealed class RealHostCreationStoredResultTests
         private int _held;
         private TaskCompletionSource? _entered;
         private Task? _release;
+        internal TaskCompletionSource WriteCanceled { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource WriteCommitted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         private string? _failDeleteKey;
         private Exception? _failDeleteError;
 
@@ -2951,9 +2992,27 @@ public sealed class RealHostCreationStoredResultTests
             if (entered is not null && release is not null)
             {
                 entered.TrySetResult();
-                await release.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await release.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    WriteCanceled.TrySetResult();
+                    throw;
+                }
             }
-            return await inner.WriteAsync(request, cancellationToken).ConfigureAwait(false);
+            var result = await inner.WriteAsync(request, cancellationToken).ConfigureAwait(false);
+            // A concurrent metadata update can conflict with the held write. Observe its retry too.
+            if (
+                result is ZLinkStoreWriteResult.Applied
+                && Volatile.Read(ref _held) != 0
+                && request
+                    .Mutations.OfType<ZLinkStoreMutation.Put>()
+                    .Any(put => put.Key.Value == _holdKey)
+            )
+                WriteCommitted.TrySetResult();
+            return result;
         }
     }
 

@@ -3850,6 +3850,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         CancellationToken cancellationToken = default
     ) =>
         await runtime.ApplyBoundSessionBindAsync(
+            "entry",
             actorRef.NodeRid,
             sessionNode,
             61,
@@ -4385,6 +4386,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             node.SetLocalActorAuthorityFence(actorRef, 41, 51);
             var request = CanonicalBind(actorRef, "session-old", 1);
             await runtime.ApplyBoundSessionBindAsync(
+                "entry",
                 actorRef.NodeRid,
                 sessionNode,
                 61,
@@ -4411,6 +4413,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             newRequest.SessionRid = ByteString.CopyFromUtf8("session-new");
             newRequest.Binding.Case1.BindingGeneration = 2;
             await runtime.ApplyBoundSessionBindAsync(
+                "entry",
                 actorRef.NodeRid,
                 sessionNode,
                 61,
@@ -4472,6 +4475,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             var request = CanonicalBind(actorRef, "session-bind-publication", 1);
 
             await runtime.ApplyBoundSessionBindAsync(
+                "entry",
                 actorRef.NodeRid,
                 sessionNode,
                 61,
@@ -4529,6 +4533,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             );
             var request = CanonicalBind(actorRef, "session-terminal", 1);
             await runtime.ApplyBoundSessionBindAsync(
+                "entry",
                 actorRef.NodeRid,
                 sessionNode,
                 61,
@@ -4574,6 +4579,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 runtime
                     .ApplyBoundSessionBindAsync(
+                        "entry",
                         actorRef.NodeRid,
                         sessionNode,
                         61,
@@ -4637,6 +4643,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 runtime
                     .ApplyBoundSessionBindAsync(
+                        "entry",
                         actorRef.NodeRid,
                         sessionNode,
                         61,
@@ -5573,6 +5580,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 coordinatorLease: 17
             );
             _ = await runtime.SealCanonicalSessionActorRouteAsync(
+                sourceBinding.MeshName,
                 firstSeal,
                 CancellationToken.None
             );
@@ -5652,6 +5660,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             );
             Assert.Equal(101UL, secondSeal.Actor.OwnerLeaseGeneration);
             _ = await runtime.SealCanonicalSessionActorRouteAsync(
+                sourceBinding.MeshName,
                 secondSeal,
                 CancellationToken.None
             );
@@ -5746,6 +5755,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 coordinatorLease: 202
             );
             _ = await runtime.SealCanonicalSessionActorRouteAsync(
+                sourceBinding.MeshName,
                 thirdSeal,
                 CancellationToken.None
             );
@@ -5814,6 +5824,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 coordinatorLease: 303
             );
             _ = await runtime.SealCanonicalSessionActorRouteAsync(
+                sourceBinding.MeshName,
                 fourthSeal,
                 CancellationToken.None
             );
@@ -5953,6 +5964,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 coordinatorLease: 404
             );
             _ = await runtime.SealCanonicalSessionActorRouteAsync(
+                sourceBinding.MeshName,
                 fifthSeal,
                 CancellationToken.None
             );
@@ -6193,7 +6205,11 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 RoutingId.From("target"),
                 3
             );
-            _ = await runtime.SealCanonicalSessionActorRouteAsync(seal, CancellationToken.None);
+            _ = await runtime.SealCanonicalSessionActorRouteAsync(
+                "entry",
+                seal,
+                CancellationToken.None
+            );
 
             var sendBody = Encoding.UTF8.GetBytes("outbound-retained-body-async");
             var sendFrame = StreamActorFrame(sendBody);
@@ -8186,7 +8202,9 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         {
             var locations = runtime.Services.GetRequiredService<ZLinkLocationRuntime>();
             var activation = Assert.IsType<ZLinkEntrySpotActivation>(
-                runtime.GetSpotNodeRuntime(RoutingId.From("entry-node")).EntrySpotActivation
+                runtime
+                    .GetSpotNodeRuntime("entry", RoutingId.From("entry-node"))
+                    .EntrySpotActivation
             );
             var period = TimeSpan.FromSeconds(1);
             var timeout = TimeSpan.FromSeconds(5);
@@ -8801,8 +8819,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 RoutingId.From("target-node"),
                 2,
                 new ZLinkLocationOwnerToken("target-owner", 2),
-                3,
-                DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5)
+                3
             )
         );
         var shellSeal = await activation.TrySealPerActorShellRelocationAsync();
@@ -8886,8 +8903,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 RoutingId.From("target-node"),
                 2,
                 new ZLinkLocationOwnerToken("target-owner", 2),
-                3,
-                DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5)
+                3
             )
         );
         var candidateRef = new ZLinkBackendActorRef(
@@ -8955,8 +8971,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 RoutingId.From("target-node"),
                 2,
                 new ZLinkLocationOwnerToken("target-owner", 2),
-                3,
-                DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5)
+                3
             )
         );
         var messageFollow = new TaskCompletionSource(
@@ -9024,8 +9039,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 RoutingId.From("target-node"),
                 2,
                 new ZLinkLocationOwnerToken("target-owner", 2),
-                3,
-                DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5)
+                3
             )
         );
 
@@ -9391,8 +9405,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     spotNode.Node.RoutingId,
                     spotNode.Node.MeshStatus().LifecycleGeneration,
                     owner,
-                    1,
-                    DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5)
+                    1
                 )
             );
             var membersDrained = activation.WaitForPerActorMembersDrainedAsync(
@@ -12272,7 +12285,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     1,
                     entry.ObjectGeneration,
                     node.MeshStatus().LifecycleGeneration
-                )
+                ),
+                "entry"
             );
             var actorRef = new ZLinkBackendActorRef(node.RoutingId, actorId, actorGeneration);
             if (mode == 3)
@@ -14411,7 +14425,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         byte[]? goldenHead = null
     )
     {
-        var node = runtime.GetSpotNodeRuntime(targetNodeRid).Node;
+        var node = runtime.GetSpotNodeRuntime("entry", targetNodeRid).Node;
         var target = new ActorRef(actorId, actorGeneration, "entry", targetNodeRid);
         var actor = target.ToBackend();
         var bound = ZLinkActorBoundSessionHandoffMetadata.TryDecode(

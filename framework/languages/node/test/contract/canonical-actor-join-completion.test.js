@@ -76,6 +76,7 @@ function fixture({
   );
   const activation = {
     spot: { onJoinedActor: joined },
+    runJoinedActor: (_actorId, operation) => operation(),
     serial
   };
   const manager = {

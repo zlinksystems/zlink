@@ -58,7 +58,7 @@ The foreground server allows multiple active Dungeons per play node. Isolated E2
 
 Each run keeps effective node settings, node stdout and stderr, Framework message-flow logs (`*.flow.log`), and any failure details in `.logs/run-<id>/`. Local build output is in `.logs/build.log` and isolated Docker build and cleanup output is in `.logs/docker-*/`.
 
-Send `LeaveDungeonRequest` and wait for `DungeonLeft`. The Dungeon counts the players still inside after the leave and returns that count as `remainingPlayers`. At zero, the Session closes that Spot generation before replying and releases its capacity. A disconnect preserves Dungeon membership for reconnect.
+Send `LeaveDungeonRequest` and wait for `DungeonLeft`. Because membership leave completes on commit without waiting for the leave callback, the Dungeon removes the departing player from its joined set right after leave succeeds (and the leave callback removes the same ID idempotently) before returning `remainingPlayers`. At zero, the Session closes that Spot generation before replying and releases its capacity. A disconnect preserves Dungeon membership for reconnect.
 
 ## Client connection
 

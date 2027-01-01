@@ -12,9 +12,7 @@ const {
   ZLinkFrameworkInternalErrorKind
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
 const { testEtcdEndpoint, prepareEtcdNamespace } = require('./helpers/etcd-fixture');
-const { startChild, stopChild } = require('./helpers/native-process-harness')(
-  fixture
-);
+const { startChild, stopChildren } = require('./helpers/native-process-harness')(fixture);
 
 for (const scenario of [
   'cold',
@@ -45,7 +43,7 @@ for (const scenario of [
       let flowDirectory = externalFlowDirectory;
       t.after(async () => {
         try {
-          await Promise.all(children.map(stopChild));
+          await stopChildren(children);
         } finally {
           await etcd.dispose();
           if (externalFlowDirectory === undefined && flowDirectory !== undefined)

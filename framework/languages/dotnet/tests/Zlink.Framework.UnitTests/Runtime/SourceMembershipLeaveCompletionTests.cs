@@ -185,8 +185,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 notice.TargetNodeRid,
                 notice.TargetNodeGeneration,
                 new ZLinkLocationOwnerToken("target-owner", 2),
-                3,
-                runtime.Registration.TimeProvider.GetUtcNow() + TimeSpan.FromSeconds(5)
+                3
             )
         );
         if (closeReason == ZLinkSpotCloseReason.RelocationOut)
@@ -408,6 +407,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 runtime.Registration.Codecs
             );
             await runtime.SubmitCanonicalSourceMembershipLeaveAsync(
+                "entry",
                 notice.TargetNodeRid,
                 request,
                 null,

@@ -42,6 +42,10 @@ public final class DungeonRun {
         if (entered.size() == members.size() && phase == RunPhase.Entering) phase = RunPhase.Active;
     }
 
+    public void leave(String actorId) {
+        entered.remove(actorId);
+    }
+
     public ActionRejected advance() {
         if (phase != RunPhase.Active) return new ActionRejected(Rejection.RUN_NOT_ACTIVE);
         stage = Math.incrementExact(stage);

@@ -29,6 +29,7 @@ public sealed class ActorRelocationProtocolTests
             1,
             gate,
             new(),
+            "mesh",
             awaitTargetReady: (envelope, token) =>
             {
                 entered.Add(envelope.AggregateId);
@@ -205,6 +206,7 @@ public sealed class ActorRelocationProtocolTests
             1,
             new ZLinkDrainAdmissionGate(),
             new(),
+            "mesh",
             awaitTargetReady: (_, token) =>
                 token.IsCancellationRequested
                     ? ValueTask.FromCanceled(token)

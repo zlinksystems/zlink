@@ -82,7 +82,7 @@ class reliable_session_t final : public session_t
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
         if (context.packet_name == "BackpressureOther") {
             const auto other = actor_ref_access_t::make (node_rid_t::from_string ("node"), "player",
-                                                         "other-actor", 1);
+                                                         "other-actor", 1, {});
             co_await stream.actors ().bind (other).async ();
             co_await stream.reply_packet (message_t::from (std::string ("ok"))).async ();
             co_return;
@@ -121,7 +121,7 @@ class reliable_session_t final : public session_t
               .unreliable (7)
               .async ();
             const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("node"), "player",
-                                                         "wire-actor", 1);
+                                                         "wire-actor", 1, {});
             // A direct stream can have a writer without a Core receive hook.
             // Send through the accepted TCP peer to verify the resulting wire frame.
             auto direct = _runtime.open_session ("reliable");
@@ -139,7 +139,7 @@ class reliable_session_t final : public session_t
             co_return;
         }
         const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("node"), "player",
-                                                     "reliable-actor", 1);
+                                                     "reliable-actor", 1, {});
         if (context.packet_name == "UnreliablePushes") {
             const auto oversize = message_t::from (std::string (2048, 'x'));
             auto oversized_session =
@@ -176,7 +176,7 @@ class reliable_session_t final : public session_t
             using namespace zlink::framework::runtime::stateful;
             _registry = std::make_shared<stream_session_registry_t> (
               [] (const std::string &) { return std::optional<object_ref_t>{}; });
-            session_actor_manager_access_t::bind_disconnect (stream.actors (), {}, {}, _registry);
+            session_actor_manager_access_t::bind_disconnect (stream.actors (), {}, {});
         }
 #endif
         co_await stream.actors ().bind (actor).async ();
@@ -193,8 +193,8 @@ class reliable_session_t final : public session_t
             const auto [error, binding] = _registry->bind_remote (connection, ref, 1, 1, {}, token);
             require (error == stateful_error_t::none, "register bound STREAM for push");
             require (static_cast<bool> (_gateway.record_bound_session_route (
-                       actor, zlink::routing_id_t::from ("node"), rid, 1, 1, 1,
-                       binding.binding_generation)),
+                       actor, zlink::routing_id_t::from ("node"), _registry, rid, 1, 1, 1,
+                       binding.binding_generation, 0, 0, false, {}, 0)),
                      "publish bound STREAM route");
             using zlink::framework::runtime::stream_host_service_test_access_t;
             const auto arm_probe = [&] {
@@ -206,7 +206,7 @@ class reliable_session_t final : public session_t
             co_await target.send (std::string ("cleared probe")).unreliable (2).async ();
             const auto armed_probe = arm_probe ();
             const auto other = actor_ref_access_t::make (node_rid_t::from_string ("node"), "player",
-                                                         "other-actor", 1);
+                                                         "other-actor", 1, {});
             const auto other_result =
               co_await runtime::await_result (_gateway.actor_context (other)
                                                 .bound_session ()
@@ -328,7 +328,7 @@ void reliable_send (std::string_view scheme,
                 throw std::runtime_error ("factory failure");
             return session;
         }}},
-      1s, nullptr, {}, statuses, jobs);
+      1s, {}, {}, statuses, jobs);
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     session.backpressure_host = &host;
 #endif
@@ -807,7 +807,7 @@ void generation_dispatch ()
       });
 
     const auto actor =
-      actor_ref_access_t::make (node_rid_t::from_string ("node"), "player", "udp-actor", 1);
+      actor_ref_access_t::make (node_rid_t::from_string ("node"), "player", "udp-actor", 1, {});
     manager.bind (actor).async ().result ().value ();
     require (sent.size () == 2 && sent[0].first.packet_name () == "$zlink.actor.bound"
                && sent[1].first.packet_name () == "$zlink.actor.generation"
@@ -860,8 +860,8 @@ void slots_are_not_reused ()
     builder.stream ("udp").bind ("udp://127.0.0.1:44555");
     auto runtime = stream_runtime_t::from (builder);
     actor_gateway_runtime_t gateway;
-    const auto actor =
-      actor_ref_access_t::make (node_rid_t::from_string ("node"), "player", "udp-slot-actor", 1);
+    const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("node"), "player",
+                                                 "udp-slot-actor", 1, {});
     auto stream = runtime.open_session ("udp");
     auto manager = gateway.manager ();
     session_actor_manager_access_t::attach (manager, stream);
@@ -917,7 +917,7 @@ void reliable_generation_control ()
       });
 
     const auto actor =
-      actor_ref_access_t::make (node_rid_t::from_string ("node"), "player", "tcp-actor", 1);
+      actor_ref_access_t::make (node_rid_t::from_string ("node"), "player", "tcp-actor", 1, {});
     manager.bind (actor).async ().result ().value ();
     require (sent.size () == 2 && sent[0].first.packet_name () == "$zlink.actor.bound"
                && sent[1].first.packet_name () == "$zlink.actor.generation"
@@ -932,9 +932,9 @@ void remote_send ()
     actor_gateway_runtime_t gateway;
     gateway.bind_serializers (serializers);
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player",
-                                                 "remote-actor", 1);
+                                                 "remote-actor", 1, {});
     gateway
-      .record_bound_session_route (actor, zlink::routing_id_t::from ("owner-node"),
+      .record_bound_session_route (actor, zlink::routing_id_t::from ("owner-node"), {},
                                    zlink::routing_id_t::from ("session"), 1, 1, 1, 1)
       .value ();
     std::promise<bool> delivered;
