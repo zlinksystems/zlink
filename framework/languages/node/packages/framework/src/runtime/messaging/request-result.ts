@@ -212,6 +212,7 @@ export function createZLinkRequest<TReply>(
     pending = Promise.reject(error);
   }
   const reply = deliverReply?.(pending) ?? pending;
-  (reply as unknown as { [REQUEST_ADMISSION]?: ZLinkRequestAdmission })[REQUEST_ADMISSION] = admission;
+  (reply as unknown as { [REQUEST_ADMISSION]?: ZLinkRequestAdmission })[REQUEST_ADMISSION] =
+    admission;
   return Object.defineProperty(reply, 'admitted', ADMITTED_PROPERTY) as ZLinkRequest<TReply>;
 }

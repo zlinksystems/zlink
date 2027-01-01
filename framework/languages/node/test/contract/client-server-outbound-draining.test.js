@@ -124,6 +124,7 @@ function createOutbound(options = {}) {
   );
   return {
     admission,
+    requestSubmission,
     reply,
     acceptRetry,
     failRetry,
@@ -1031,5 +1032,91 @@ test('Backpressured request: lazy .admitted produces no unhandledRejection when 
     }
   } finally {
     process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('Backpressured request: signal aborted during submission withdraws submission and rejects immediately', async () => {
+  const spy = createSpySignal();
+  const abortReason = new Error('aborted during submitRequest');
+  let submitted = 0;
+  let defaultSubmit;
+  const h = createOutbound({
+    submitRequest: () => {
+      submitted += 1;
+      spy.abort(abortReason);
+      return defaultSubmit();
+    }
+  });
+  // Capture the default backpressured submission from a fresh harness helper.
+  const inner = createOutbound();
+  defaultSubmit = () => inner.requestSubmission;
+  try {
+    const req = createZLinkRequest(
+      (onAdmitted) =>
+        h.outbound.requestResult(
+          'orders',
+          'Ping',
+          Buffer.from('req'),
+          30_000,
+          spy.signal,
+          undefined,
+          onAdmitted
+        ),
+      undefined,
+      true
+    );
+    assert.equal(submitted, 1);
+    assert.equal(inner.withdrawals, 1);
+    assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    assert.equal(spy.added, 0);
+    assert.equal(spy.removed, 0);
+    await assert.rejects(req, (err) => err === abortReason);
+    await assert.rejects(req.admitted, (err) => err === abortReason);
+    await h.requests.registry.sentRequests.answered();
+  } finally {
+    h.close();
+    inner.close();
+  }
+
+  // Case B: abort during payload encoding (property getter; framework-json-v1 rejects custom toJSON)
+  {
+    const encSpy = createSpySignal();
+    const encReason = new Error('aborted during payload encoding');
+    let encSubmitted = 0;
+    const h2 = createOutbound({
+      submitRequest: () => {
+        encSubmitted += 1;
+        return inner.requestSubmission;
+      }
+    });
+    const payload = {
+      get ping() {
+        if (!encSpy.signal.aborted) encSpy.abort(encReason);
+        return 1;
+      }
+    };
+    try {
+      const req = createZLinkRequest(
+        (onAdmitted) =>
+          h2.outbound.requestResult(
+            'orders',
+            'Ping',
+            payload,
+            30_000,
+            encSpy.signal,
+            undefined,
+            onAdmitted
+          ),
+        undefined,
+        true
+      );
+      assert.equal(encSubmitted, 0);
+      assert.equal(h2.outbound.pendingRequestCount('orders'), 0);
+      assert.equal(encSpy.added, 0);
+      await assert.rejects(req, (err) => err === encReason);
+      await assert.rejects(req.admitted, (err) => err === encReason);
+    } finally {
+      h2.close();
+    }
   }
 });

@@ -1011,7 +1011,6 @@ export class ZLinkChannelOutboundOperations {
   }
 }
 
-
 const enum BackpressuredRequestState {
   WaitingAdmission = 0,
   DrainDeferred = 1,
@@ -1109,28 +1108,26 @@ class BackpressuredClientServerRequest<TReply>
     } else {
       this.operation.setObserver(this);
     }
-    if (attachSignal && this.signal !== undefined) {
-      this.signalAttached = true;
-      this.signal.addEventListener('abort', this, { once: true });
-    }
     void submission.reply.then(
       (replyParts) => this.handleReply(replyParts as unknown as readonly Message[]),
       (error) => this.handleReplyError(error)
     );
     if (submission.result === SubmitResult.Backpressured) {
       withdrawWithOperation(submission, this.operation);
+      void submission.admitted.then(
+        () => this.handleAdmitted(),
+        (error) => this.handleAdmittedError(error)
+      );
+      if (this.attachAbortSignal(attachSignal)) return;
       this.outbound.attachClientServerDrainWaiter(
         this.channelName,
         this.outbound.drainingSignal(),
         this
       );
       if (!this.operation.isPending()) this.outbound.disposeClientServerDrainWaiter(this);
-      void submission.admitted.then(
-        () => this.handleAdmitted(),
-        (error) => this.handleAdmittedError(error)
-      );
       return;
     }
+    if (this.attachAbortSignal(attachSignal)) return;
     this.state = BackpressuredRequestState.Admitted;
     try {
       this.onAdmitted?.();
@@ -1331,6 +1328,17 @@ class BackpressuredClientServerRequest<TReply>
   }
 
   // --- Role 4: EventListenerObject (caller AbortSignal) ---
+
+  private attachAbortSignal(attachSignal: boolean): boolean {
+    if (!attachSignal || this.signal === undefined) return false;
+    if (this.signal.aborted) {
+      this.handleEvent();
+      return true;
+    }
+    this.signalAttached = true;
+    this.signal.addEventListener('abort', this, { once: true });
+    return false;
+  }
 
   handleEvent(): void {
     this.signalAttached = false;
