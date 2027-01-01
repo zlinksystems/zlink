@@ -162,7 +162,7 @@ export class ZLinkSpotRoutePacketDispatch {
       envelope.header.kind === ZLinkChannelMessageKind.Request
         ? heldRequestDeadline(envelope.header.deadline, receivedAt)
         : undefined;
-    let expired = false;
+    const failure: { expiry?: ReturnType<typeof createInternalFrameworkException> } = {};
     let reply: ReturnType<typeof encodeChannelReplyParts> | undefined;
     try {
       const applicationClaim = this.options.claimApplicationWork?.();
@@ -170,11 +170,11 @@ export class ZLinkSpotRoutePacketDispatch {
         await runWithFlow(inboundFlow, () =>
           this.options.serial.execute(async () => {
             if (expiredWhileHeld(deadline, this.options.admission)) {
-              expired = true;
-              throw createInternalFrameworkException(
+              failure.expiry = createInternalFrameworkException(
                 ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
                 'Spot request expired while execution was paused.'
               );
+              throw failure.expiry;
             }
             const spot = this.options.getTarget();
             // Keep the wire payload raw until this Spot has acquired its
@@ -246,7 +246,8 @@ export class ZLinkSpotRoutePacketDispatch {
             encodeChannelErrorReplyParts(
               envelope.header,
               error,
-              expired || reason === ZLinkDispatchErrorReason.PayloadDecodeFailed
+              (failure.expiry !== undefined && error === failure.expiry) ||
+                reason === ZLinkDispatchErrorReason.PayloadDecodeFailed
                 ? FRAMEWORK_ORIGIN_REPLY_METADATA
                 : undefined
             )
@@ -303,17 +304,17 @@ export class ZLinkSpotRoutePacketDispatch {
       envelope.kind === ZLinkChannelMessageKind.Request
         ? heldRequestDeadline(envelope.deadline, receivedAt)
         : undefined;
-    let expired = false;
+    const failure: { expiry?: ReturnType<typeof createInternalFrameworkException> } = {};
     let reply: ReturnType<typeof encodeChannelReplyParts> | undefined;
     try {
       await runWithFlow(inboundFlow, () =>
         this.options.serial.execute(async () => {
           if (expiredWhileHeld(deadline, this.options.admission)) {
-            expired = true;
-            throw createInternalFrameworkException(
+            failure.expiry = createInternalFrameworkException(
               ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
               'Spot request expired while execution was paused.'
             );
+            throw failure.expiry;
           }
           const spot = this.options.getTarget();
           for (const [index, registration] of registrations.entries()) {
@@ -376,7 +377,9 @@ export class ZLinkSpotRoutePacketDispatch {
             encodeChannelErrorReplyParts(
               envelope,
               error,
-              expired ? FRAMEWORK_ORIGIN_REPLY_METADATA : undefined
+              failure.expiry !== undefined && error === failure.expiry
+                ? FRAMEWORK_ORIGIN_REPLY_METADATA
+                : undefined
             )
           )
         );
