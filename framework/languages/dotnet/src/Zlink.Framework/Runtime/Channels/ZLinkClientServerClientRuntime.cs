@@ -12,43 +12,90 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 {
     internal sealed class SubmissionCancellation : IDisposable
     {
+        // 32 slots per core covers steady-state concurrent in-flight requests across
+        // ThreadPool workers while bounding retained memory to at most 1024 entries
+        // (~180 KB) and disposing excess entries when the pool is full.
+        internal static readonly int MaxPooledSubmissions = Math.Clamp(
+            Environment.ProcessorCount * 32,
+            64,
+            1024
+        );
+
         [ThreadStatic]
-        private static CancellationTokenSource? _spareSubmissionSource;
+        private static SubmissionCancellation? _threadLocalSpare;
+
+        private static readonly object PoolGate = new();
+        private static readonly SubmissionCancellation?[] Pool = new SubmissionCancellation?[
+            MaxPooledSubmissions
+        ];
+        private static int _poolCount;
 
         private readonly CancellationTokenSource _source;
-        private readonly CancellationToken _callerCancellation;
-        private readonly CancellationTokenRegistration _callerRegistration;
+        private CancellationToken _callerCancellation;
+        private CancellationTokenRegistration _callerRegistration;
         private TaskCompletionSource? _drainCancellation;
         private Task? _admitted;
         private int _drainCancellationStarted;
         private int _drainCancellationIssued;
+        private int _backpressured;
         private int _disposed;
 
         internal SubmissionCancellation(CancellationToken callerCancellation)
-            : this(callerCancellation, new CancellationTokenSource()) { }
+            : this(new CancellationTokenSource()) => Initialize(callerCancellation);
 
         internal static SubmissionCancellation ForSubmission(CancellationToken callerCancellation)
         {
-            var source = _spareSubmissionSource;
-            _spareSubmissionSource = null;
-            return new SubmissionCancellation(
-                callerCancellation,
-                source ?? new CancellationTokenSource()
-            );
+            var entry = _threadLocalSpare;
+            if (entry is not null)
+            {
+                _threadLocalSpare = null;
+            }
+            else
+            {
+                lock (PoolGate)
+                {
+                    if (_poolCount > 0)
+                    {
+                        entry = Pool[--_poolCount];
+                        Pool[_poolCount] = null;
+                    }
+                }
+            }
+            entry ??= new SubmissionCancellation(new CancellationTokenSource());
+            entry.Initialize(callerCancellation);
+            return entry;
         }
 
-        private SubmissionCancellation(
-            CancellationToken callerCancellation,
-            CancellationTokenSource source
-        )
+        internal static void ClearPoolForTests()
         {
-            _source = source;
+            if (_threadLocalSpare is { } local)
+            {
+                _threadLocalSpare = null;
+                local._source.Dispose();
+            }
+            lock (PoolGate)
+            {
+                while (_poolCount > 0)
+                {
+                    var item = Pool[--_poolCount];
+                    Pool[_poolCount] = null;
+                    item?._source.Dispose();
+                }
+            }
+        }
+
+        private SubmissionCancellation(CancellationTokenSource source) => _source = source;
+
+        private void Initialize(CancellationToken callerCancellation)
+        {
+            Volatile.Write(ref _disposed, 0);
             _callerCancellation = callerCancellation;
-            if (callerCancellation.CanBeCanceled)
-                _callerRegistration = callerCancellation.UnsafeRegister(
+            _callerRegistration = callerCancellation.CanBeCanceled
+                ? callerCancellation.UnsafeRegister(
                     static state => ((SubmissionCancellation)state!).CancelForCaller(),
                     this
-                );
+                )
+                : default;
         }
 
         internal CancellationToken Token => _source.Token;
@@ -59,7 +106,13 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
         internal Task DrainCancellation => DrainCancellationCompletion.Task;
 
-        internal void SetAdmission(Task admitted) => Volatile.Write(ref _admitted, admitted);
+        internal void MarkBackpressured() => Interlocked.Exchange(ref _backpressured, 1);
+
+        internal void SetAdmission(Task admitted)
+        {
+            MarkBackpressured();
+            Volatile.Write(ref _admitted, admitted);
+        }
 
         internal void BeginDrainCancellation() =>
             Interlocked.Exchange(ref _drainCancellationStarted, 1);
@@ -133,18 +186,37 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             if (_callerCancellation.IsCancellationRequested)
                 CancelForCaller();
             _callerRegistration.Dispose();
-            // Recycling requires the binding registration to be unregistered first
-            // (CompletionOwner.Finish unregisters before settling Admitted/Reply) and
-            // no drain owner holding a snapshot that could still cancel this source.
+            _callerRegistration = default;
+            _callerCancellation = default;
+            // Only immediately accepted (SubmitResult.Ok) submissions may return to the pool.
+            // Any submission that entered backpressure is discarded even when it succeeds, so
+            // a drain snapshot can never cancel a later submission reusing this object.
+            // Recycling also requires the binding registration to be unregistered first
+            // (CompletionOwner.Finish unregisters before settling Admitted/Reply).
             if (
                 canRecycle
+                && Volatile.Read(ref _backpressured) == 0
                 && !DrainCancellationStarted
-                && _spareSubmissionSource is null
+                && _drainCancellation is null
+                && Volatile.Read(ref _admitted) is null
                 && _source.TryReset()
             )
-                _spareSubmissionSource = _source;
-            else
-                _source.Dispose();
+            {
+                if (_threadLocalSpare is null)
+                {
+                    _threadLocalSpare = this;
+                    return;
+                }
+                lock (PoolGate)
+                {
+                    if (_poolCount < Pool.Length)
+                    {
+                        Pool[_poolCount++] = this;
+                        return;
+                    }
+                }
+            }
+            _source.Dispose();
         }
 
         private TaskCompletionSource DrainCancellationCompletion =>
@@ -547,6 +619,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         SubmissionCancellation submissionCancellation
     )
     {
+        submissionCancellation.MarkBackpressured();
         try
         {
             if (!admitted.IsCompleted)
@@ -593,10 +666,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
         finally
         {
-            if (admitted.IsCompletedSuccessfully)
-                submissionCancellation.Complete();
-            else
-                submissionCancellation.Dispose();
+            submissionCancellation.Dispose();
         }
     }
 
@@ -796,47 +866,73 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             );
     }
 
-    internal ValueTask<IReadOnlyList<Message>> RequestRecordAsync(
+    internal enum RequestSubmitKind : byte
+    {
+        Immediate = 0,
+        Backpressured = 1,
+        Failed = 2,
+        Canceled = 3,
+    }
+
+    internal readonly struct RequestRecordSubmission
+    {
+        internal RequestSubmitKind Kind { get; init; }
+        internal Task<IReadOnlyList<Message>>? ReplyTask { get; init; }
+        internal Task? Admitted { get; init; }
+        internal SubmissionCancellation? SubmissionCancellation { get; init; }
+        internal Exception? Error { get; init; }
+        internal CancellationToken CanceledToken { get; init; }
+    }
+
+    internal RequestRecordSubmission TrySubmitRequestRecord(
         Message record,
         TimeSpan timeout,
-        CancellationToken cancellationToken,
-        ZLinkRequestAdmission? requestAdmission = null,
-        CancellationToken outboundDrainingToken = default
+        CancellationToken cancellationToken
     )
     {
         if (_stopToken.IsCancellationRequested)
         {
             record.Dispose();
-            return ValueTask.FromException<IReadOnlyList<Message>>(
-                ZLinkRequestFailureMapper.CreateShutdownRequestException(
+            return new RequestRecordSubmission
+            {
+                Kind = RequestSubmitKind.Failed,
+                Error = ZLinkRequestFailureMapper.CreateShutdownRequestException(
                     $"ClientServer channel '{_channelName}' is shutting down."
-                )
-            );
+                ),
+            };
         }
         if (cancellationToken.IsCancellationRequested)
         {
             record.Dispose();
-            return ValueTask.FromCanceled<IReadOnlyList<Message>>(cancellationToken);
+            return new RequestRecordSubmission
+            {
+                Kind = RequestSubmitKind.Canceled,
+                CanceledToken = cancellationToken,
+            };
         }
         if (timeout <= TimeSpan.Zero)
         {
             record.Dispose();
-            return ValueTask.FromException<IReadOnlyList<Message>>(
-                new ZLinkFrameworkException(
+            return new RequestRecordSubmission
+            {
+                Kind = RequestSubmitKind.Failed,
+                Error = new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.DeadlineExceeded,
                     $"ClientServer channel '{_channelName}' request timed out.",
                     ZLinkRetryAdvice.RetryAfterBackoff
-                )
-            );
+                ),
+            };
         }
         if (!TryEnterSubmit())
         {
             record.Dispose();
-            return ValueTask.FromException<IReadOnlyList<Message>>(
-                ZLinkRequestFailureMapper.CreateShutdownRequestException(
+            return new RequestRecordSubmission
+            {
+                Kind = RequestSubmitKind.Failed,
+                Error = ZLinkRequestFailureMapper.CreateShutdownRequestException(
                     $"ClientServer channel '{_channelName}' is shutting down."
-                )
-            );
+                ),
+            };
         }
 
         // Counted before the submit: a request is never out while shutdown sees none waiting.
@@ -872,20 +968,24 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
         catch (ZlinkSubmitException error)
         {
-            return ValueTask.FromException<IReadOnlyList<Message>>(
-                ZLinkRequestFailureMapper.CreateClientServerSubmitException(
+            return new RequestRecordSubmission
+            {
+                Kind = RequestSubmitKind.Failed,
+                Error = ZLinkRequestFailureMapper.CreateClientServerSubmitException(
                     error,
                     $"ClientServer request failed for '{_channelName}': {error.Result}."
-                )
-            );
+                ),
+            };
         }
         catch (ObjectDisposedException)
         {
-            return ValueTask.FromException<IReadOnlyList<Message>>(
-                ZLinkRequestFailureMapper.CreateShutdownRequestException(
+            return new RequestRecordSubmission
+            {
+                Kind = RequestSubmitKind.Failed,
+                Error = ZLinkRequestFailureMapper.CreateShutdownRequestException(
                     $"ClientServer channel '{_channelName}' is shutting down."
-                )
-            );
+                ),
+            };
         }
         finally
         {
@@ -897,27 +997,111 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 submissionCancellation.Dispose();
         }
 
-        // Spec 01 §10.1: immediately accepted requests register nothing in the Framework
-        // deadline index; Core owns the request timeout and completion.
         if (sent)
         {
-            requestAdmission?.Complete();
-            return AwaitImmediateReplyAsync(
-                submission.Reply,
-                cancellationToken,
-                submissionCancellation
-            );
+            return new RequestRecordSubmission
+            {
+                Kind = RequestSubmitKind.Immediate,
+                ReplyTask = submission.Reply,
+                SubmissionCancellation = submissionCancellation,
+            };
         }
 
-        return AwaitBackpressuredReplyAsync(
-            submission.Admitted,
-            submission.Reply,
-            timeout,
-            cancellationToken,
-            requestAdmission,
-            outboundDrainingToken,
-            submissionCancellation
-        );
+        return new RequestRecordSubmission
+        {
+            Kind = RequestSubmitKind.Backpressured,
+            Admitted = submission.Admitted,
+            ReplyTask = submission.Reply,
+            SubmissionCancellation = submissionCancellation,
+        };
+    }
+
+    internal void CompleteImmediateRequest(
+        Task<IReadOnlyList<Message>> replyTask,
+        SubmissionCancellation submissionCancellation
+    )
+    {
+        EndSentRequest();
+        // CompletionOwner.Finish unregisters the binding token callback before settling
+        // replyTask, so a successfully completed immediate reply can recycle its entry safely.
+        if (replyTask.IsCompletedSuccessfully)
+            submissionCancellation.Complete();
+        else
+            submissionCancellation.Dispose();
+    }
+
+    internal Exception MapImmediateReplyException(
+        Exception error,
+        CancellationToken cancellationToken
+    ) =>
+        error switch
+        {
+            ZlinkRequestException requestError =>
+                ZLinkRequestFailureMapper.CreateChannelCompletionException(
+                    (RequestResult)(int)requestError.Result,
+                    $"ClientServer channel '{_channelName}' request"
+                ),
+            ZlinkSubmitException submitError =>
+                ZLinkRequestFailureMapper.CreateClientServerSubmitException(
+                    submitError,
+                    $"ClientServer channel '{_channelName}' request"
+                ),
+            ObjectDisposedException => ZLinkRequestFailureMapper.CreateShutdownRequestException(
+                $"ClientServer channel '{_channelName}' request was interrupted by runtime shutdown."
+            ),
+            OperationCanceledException
+                when _stopToken.IsCancellationRequested
+                    && !cancellationToken.IsCancellationRequested =>
+                ZLinkRequestFailureMapper.CreateShutdownRequestException(
+                    $"ClientServer channel '{_channelName}' request was interrupted by runtime shutdown."
+                ),
+            _ => error,
+        };
+
+    internal ValueTask<IReadOnlyList<Message>> RequestRecordAsync(
+        Message record,
+        TimeSpan timeout,
+        CancellationToken cancellationToken,
+        ZLinkRequestAdmission? requestAdmission = null,
+        CancellationToken outboundDrainingToken = default
+    )
+    {
+        var submission = TrySubmitRequestRecord(record, timeout, cancellationToken);
+        return submission.Kind switch
+        {
+            // Spec 01 §10.1: immediately accepted requests register nothing in the Framework
+            // deadline index; Core owns the request timeout and completion.
+            RequestSubmitKind.Immediate => CompleteAndAwaitImmediate(
+                submission.ReplyTask!,
+                cancellationToken,
+                requestAdmission,
+                submission.SubmissionCancellation!
+            ),
+            RequestSubmitKind.Backpressured => AwaitBackpressuredReplyAsync(
+                submission.Admitted!,
+                submission.ReplyTask!,
+                timeout,
+                cancellationToken,
+                requestAdmission,
+                outboundDrainingToken,
+                submission.SubmissionCancellation!
+            ),
+            RequestSubmitKind.Canceled => ValueTask.FromCanceled<IReadOnlyList<Message>>(
+                submission.CanceledToken
+            ),
+            _ => ValueTask.FromException<IReadOnlyList<Message>>(submission.Error!),
+        };
+
+        ValueTask<IReadOnlyList<Message>> CompleteAndAwaitImmediate(
+            Task<IReadOnlyList<Message>> replyTask,
+            CancellationToken token,
+            ZLinkRequestAdmission? admission,
+            SubmissionCancellation cancellation
+        )
+        {
+            admission?.Complete();
+            return AwaitImmediateReplyAsync(replyTask, token, cancellation);
+        }
     }
 
     private async ValueTask<IReadOnlyList<Message>> AwaitImmediateReplyAsync(
@@ -930,42 +1114,16 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         {
             return await replyTask.ConfigureAwait(false);
         }
-        catch (ZlinkRequestException error)
+        catch (Exception error)
         {
-            throw ZLinkRequestFailureMapper.CreateChannelCompletionException(
-                (RequestResult)(int)error.Result,
-                $"ClientServer channel '{_channelName}' request"
-            );
-        }
-        catch (ZlinkSubmitException error)
-        {
-            throw ZLinkRequestFailureMapper.CreateClientServerSubmitException(
-                error,
-                $"ClientServer channel '{_channelName}' request"
-            );
-        }
-        catch (ObjectDisposedException)
-        {
-            throw ZLinkRequestFailureMapper.CreateShutdownRequestException(
-                $"ClientServer channel '{_channelName}' request was interrupted by runtime shutdown."
-            );
-        }
-        catch (OperationCanceledException)
-            when (_stopToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            throw ZLinkRequestFailureMapper.CreateShutdownRequestException(
-                $"ClientServer channel '{_channelName}' request was interrupted by runtime shutdown."
-            );
+            var mapped = MapImmediateReplyException(error, cancellationToken);
+            if (ReferenceEquals(mapped, error))
+                throw;
+            throw mapped;
         }
         finally
         {
-            EndSentRequest();
-            // CompletionOwner.Finish unregisters the binding token callback before settling
-            // replyTask, so a successfully completed reply can recycle its source safely.
-            if (replyTask.IsCompletedSuccessfully)
-                submissionCancellation.Complete();
-            else
-                submissionCancellation.Dispose();
+            CompleteImmediateRequest(replyTask, submissionCancellation);
         }
     }
 
@@ -979,6 +1137,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         SubmissionCancellation submissionCancellation
     )
     {
+        submissionCancellation.MarkBackpressured();
         ZLinkRequestDeadlineIndex.Entry entry;
         Task<IReadOnlyList<Message>> completion;
         try
@@ -1099,10 +1258,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             cancelRegistration.Dispose();
             if (sent)
                 EndSentRequest();
-            if (replyTask.IsCompletedSuccessfully)
-                submissionCancellation.Complete();
-            else
-                submissionCancellation.Dispose();
+            submissionCancellation.Dispose();
         }
     }
 

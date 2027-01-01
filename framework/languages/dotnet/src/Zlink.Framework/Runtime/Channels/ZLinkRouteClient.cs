@@ -233,10 +233,242 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
 
     public ZLinkRequest<TReply> Async<TReply>(CancellationToken cancellationToken = default)
     {
+        if (runtime.IsClientServerClientChannel(channelName))
+            return ExecuteClientServerAsync<TReply>(cancellationToken);
         return ZLinkRequestAdmission.Run(
             (Call: this, Token: cancellationToken),
             static (state, admission) => state.Call.ExecuteAsync<TReply>(state.Token, admission)
         );
+    }
+
+    private ZLinkRequest<TReply> ExecuteClientServerAsync<TReply>(
+        CancellationToken cancellationToken
+    )
+    {
+        ZLinkChannelRequestTerminalTrace? terminal = null;
+        try
+        {
+            _submission.ClaimRequest(runtime);
+            runtime.EnsureChannelOperationAdmitted();
+            var timeProvider = runtime.Registration.TimeProvider;
+            var startedTimestamp = timeProvider.GetTimestamp();
+            var packetName = ZLinkMessageNameResolver.ResolveFromMessage(request);
+            var timeout =
+                _timeout ?? runtime.Registration.ResolveChannelRequestTimeout(channelName);
+            terminal = runtime.Flow.CaptureEnabled
+                ? new ZLinkChannelRequestTerminalTrace(
+                    runtime.Flow,
+                    ZLinkDispatchErrorSurface.Channel,
+                    packetName,
+                    channelName
+                )
+                : null;
+            var (headerMetadata, _) = ZLinkCallMetadata.EncodeChannel(
+                _metadata,
+                clientServer: true
+            );
+            var header = ZLinkClientCallCodec.CreateEnvelope(
+                timeProvider,
+                ZLinkMessageKind.Request,
+                channelName,
+                packetName,
+                timeout,
+                metadata: headerMetadata,
+                encoding: prefix
+            );
+            terminal?.SetCorrelation(header.CorrelationId);
+            var record = runtime.EncodeClientServerChannelCall(header, request, terminal);
+            var remaining = timeout - timeProvider.GetElapsedTime(startedTimestamp);
+            if (remaining <= TimeSpan.Zero)
+            {
+                record.Dispose();
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    $"ClientServer channel '{channelName}' request timed out.",
+                    ZLinkRetryAdvice.RetryAfterBackoff
+                );
+            }
+            ZLinkClientServerClientRuntime clientRuntime;
+            try
+            {
+                clientRuntime = runtime.ResolveClientServerClientRuntime(channelName);
+            }
+            catch
+            {
+                record.Dispose();
+                throw;
+            }
+            var submission = clientRuntime.TrySubmitRequestRecord(
+                record,
+                remaining,
+                cancellationToken
+            );
+            if (submission.Kind == ZLinkClientServerClientRuntime.RequestSubmitKind.Immediate)
+            {
+                return new ZLinkRequest<TReply>(
+                    ValueTask.CompletedTask,
+                    AwaitImmediateClientServerReplyAsync<TReply>(
+                        clientRuntime,
+                        submission.ReplyTask!,
+                        submission.SubmissionCancellation!,
+                        cancellationToken,
+                        packetName,
+                        terminal
+                    )
+                );
+            }
+            if (submission.Kind == ZLinkClientServerClientRuntime.RequestSubmitKind.Backpressured)
+            {
+                return ZLinkRequestAdmission.Run(
+                    (
+                        Call: this,
+                        ClientRuntime: clientRuntime,
+                        Admitted: submission.Admitted!,
+                        ReplyTask: submission.ReplyTask!,
+                        Remaining: remaining,
+                        Token: cancellationToken,
+                        SubmissionCancellation: submission.SubmissionCancellation!,
+                        PacketName: packetName,
+                        Terminal: terminal
+                    ),
+                    static (state, admission) =>
+                        state.Call.AwaitBackpressuredClientServerReplyAsync<TReply>(
+                            state.ClientRuntime,
+                            state.Admitted,
+                            state.ReplyTask,
+                            state.Remaining,
+                            state.Token,
+                            admission,
+                            state.SubmissionCancellation,
+                            state.PacketName,
+                            state.Terminal
+                        )
+                );
+            }
+            if (submission.Kind == ZLinkClientServerClientRuntime.RequestSubmitKind.Canceled)
+                throw new OperationCanceledException(submission.CanceledToken);
+            throw submission.Error!;
+        }
+        catch (Exception failure)
+        {
+            terminal?.Failed(failure);
+            terminal?.Dispose();
+            return CreateFailedRequest<TReply>(failure);
+        }
+    }
+
+    private async ValueTask<TReply> AwaitImmediateClientServerReplyAsync<TReply>(
+        ZLinkClientServerClientRuntime clientRuntime,
+        Task<IReadOnlyList<Message>> replyTask,
+        ZLinkClientServerClientRuntime.SubmissionCancellation submissionCancellation,
+        CancellationToken cancellationToken,
+        string packetName,
+        ZLinkChannelRequestTerminalTrace? terminal
+    )
+    {
+        try
+        {
+            IReadOnlyList<Message> replyParts;
+            try
+            {
+                replyParts = await replyTask.ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                var mapped = clientRuntime.MapImmediateReplyException(error, cancellationToken);
+                if (ReferenceEquals(mapped, error))
+                    throw;
+                throw mapped;
+            }
+            finally
+            {
+                clientRuntime.CompleteImmediateRequest(replyTask, submissionCancellation);
+            }
+            var decoded = DecodeClientServerReply<TReply>(replyParts, packetName);
+            terminal?.Succeeded();
+            return decoded;
+        }
+        catch (Exception failure)
+        {
+            terminal?.Failed(failure);
+            throw;
+        }
+        finally
+        {
+            terminal?.Dispose();
+        }
+    }
+
+    private async ValueTask<TReply> AwaitBackpressuredClientServerReplyAsync<TReply>(
+        ZLinkClientServerClientRuntime clientRuntime,
+        Task admitted,
+        Task<IReadOnlyList<Message>> replyTask,
+        TimeSpan remaining,
+        CancellationToken cancellationToken,
+        ZLinkRequestAdmission requestAdmission,
+        ZLinkClientServerClientRuntime.SubmissionCancellation submissionCancellation,
+        string packetName,
+        ZLinkChannelRequestTerminalTrace? terminal
+    )
+    {
+        try
+        {
+            var replyParts = await clientRuntime
+                .AwaitBackpressuredReplyAsync(
+                    admitted,
+                    replyTask,
+                    remaining,
+                    cancellationToken,
+                    requestAdmission,
+                    runtime.OutboundDrainingToken,
+                    submissionCancellation
+                )
+                .ConfigureAwait(false);
+            var decoded = DecodeClientServerReply<TReply>(replyParts, packetName);
+            terminal?.Succeeded();
+            return decoded;
+        }
+        catch (Exception failure)
+        {
+            terminal?.Failed(failure);
+            throw;
+        }
+        finally
+        {
+            terminal?.Dispose();
+        }
+    }
+
+    private TReply DecodeClientServerReply<TReply>(
+        IReadOnlyList<Message> replyParts,
+        string packetName
+    ) =>
+        ZLinkClientCallCodec.DecodeChannelRecordReplyAndDispose<TReply>(
+            replyParts,
+            "Channel request reply is empty.",
+            "Channel request failed for '{0}'.",
+            runtime.Registration.Codecs,
+            runtime.Flow.CaptureEnabled,
+            packetName
+        );
+
+    private static ZLinkRequest<TReply> CreateFailedRequest<TReply>(Exception failure)
+    {
+        if (failure is OperationCanceledException canceled)
+        {
+            var failedAdmitted = Task.FromException(failure);
+            _ = failedAdmitted.Exception;
+            var token = canceled.CancellationToken.IsCancellationRequested
+                ? canceled.CancellationToken
+                : new CancellationToken(true);
+            return new ZLinkRequest<TReply>(
+                new ValueTask(failedAdmitted),
+                ValueTask.FromCanceled<TReply>(token)
+            );
+        }
+        var failed = Task.FromException<TReply>(failure);
+        _ = failed.Exception;
+        return new ZLinkRequest<TReply>(new ValueTask(failed), new ValueTask<TReply>(failed));
     }
 
     public ValueTask<TReply> Yield<TReply>(CancellationToken cancellationToken = default)
@@ -309,14 +541,7 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
                         requestAdmission: requestAdmission
                     )
                     .ConfigureAwait(false);
-                decoded = ZLinkClientCallCodec.DecodeChannelRecordReplyAndDispose<TReply>(
-                    replyParts,
-                    "Channel request reply is empty.",
-                    "Channel request failed for '{0}'.",
-                    runtime.Registration.Codecs,
-                    runtime.Flow.CaptureEnabled,
-                    packetName
-                );
+                decoded = DecodeClientServerReply<TReply>(replyParts, packetName);
             }
             else
             {
