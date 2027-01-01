@@ -104,6 +104,14 @@ internal sealed class ZLinkSessionSerialExecutor : IAsyncDisposable
         return _queue.TryPostNext(_ => work(), out _);
     }
 
+    // The terminal callback also uses the application FIFO and may await binding cleanup.
+    // Capture the accepted prefix before posting that callback.
+    internal Task SealAcceptedPackets()
+    {
+        _queue.CloseApplicationAdmission();
+        return _queue.ApplicationDrained;
+    }
+
     public void CloseApplicationAdmission() => _queue.CloseApplicationAdmission();
 
     public ZLinkSerialPostAdmission ExecuteApplication(Func<CancellationToken, ValueTask> work)

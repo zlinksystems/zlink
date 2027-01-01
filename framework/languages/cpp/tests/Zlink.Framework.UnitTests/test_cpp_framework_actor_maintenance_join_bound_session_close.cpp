@@ -182,7 +182,7 @@ class held_bound_session_t final : public fw::packet_stream_session_t
     std::shared_ptr<held_session_disconnect_probe_t> _probe;
 };
 
-void physical_disconnect_progresses_while_session_handler_waits (bool websocket)
+void physical_disconnect_respects_the_accepted_packet_deadline (bool websocket)
 {
     metric_test::provider_t metrics;
     const auto closed_connections = [&] {
@@ -217,6 +217,7 @@ void physical_disconnect_progresses_while_session_handler_waits (bool websocket)
       },
       fw::service_lifetime_t::scoped);
     owner.app.add_zlink_framework ()
+      .set_default_request_timeout (2s)
       .add_stream_node (stream_name)
       .bind (websocket ? "ws://127.0.0.1:0/disconnect" : "tcp://127.0.0.1:0")
       .register_session<held_bound_session_t> ();
@@ -258,6 +259,7 @@ void physical_disconnect_progresses_while_session_handler_waits (bool websocket)
     EXPECT_EQ (probe->final_callbacks.load (), 0);
     {
         std::unique_lock lock (evidence->mutex);
+        EXPECT_EQ (evidence->disconnect_callbacks, 0);
         const bool progressed = evidence->changed.wait_for (
           lock, wait_budget, [&] { return evidence->disconnect_callbacks == 1; });
         std::cout << "actor_disconnect_while_session_held=" << progressed << std::endl;
@@ -300,13 +302,13 @@ void physical_disconnect_progresses_while_session_handler_waits (bool websocket)
               << evidence->disconnect_callbacks << std::endl;
 }
 
-TEST (BoundSessionDisconnect, TcpCleanupProgressesWhileSessionHandlerWaits)
+TEST (BoundSessionDisconnect, TcpNotificationRespectsTheAcceptedPacketDeadline)
 {
-    physical_disconnect_progresses_while_session_handler_waits (false);
+    physical_disconnect_respects_the_accepted_packet_deadline (false);
 }
-TEST (BoundSessionDisconnect, WebSocketCleanupProgressesWhileSessionHandlerWaits)
+TEST (BoundSessionDisconnect, WebSocketNotificationRespectsTheAcceptedPacketDeadline)
 {
-    physical_disconnect_progresses_while_session_handler_waits (true);
+    physical_disconnect_respects_the_accepted_packet_deadline (true);
 }
 
 TEST (BoundSessionDisconnect, HostShutdownDeliversEntryActorNotification)

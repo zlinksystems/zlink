@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #pragma once
 
+#include "resident.hpp"
 #include "../../Shared/world_rules.hpp"
 
 #include <zlink/framework.hpp>
@@ -135,6 +136,7 @@ class player_actor_t final : public fw::actor_t
     }
 
     std::string player_id;
+    entry_id_t entry;
     int x = 25;
     int y = 25;
     std::string zone_id = "zone-nw";

@@ -101,6 +101,9 @@ final class ZLinkAcceptedSessionSendCloseTest {
         observations = observed;
         var backend = new DisconnectObserverBackend();
         var options = new DefaultZLinkFrameworkOptions();
+        if (expire) {
+            options.setDefaultRequestTimeout(Duration.ofSeconds(2));
+        }
         options.addLocationStore(new ZLinkInMemoryLocationStore());
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var mesh = options.addRouteMesh("game");

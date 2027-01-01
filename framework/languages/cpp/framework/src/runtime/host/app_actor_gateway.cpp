@@ -561,12 +561,14 @@ void configure_app_actor_gateway (
       });
     actor_gateway_runtime.offload_session_relay ();
     actor_gateway_runtime.on_disconnect (
-      [weak_mesh_nodes, request_timeout, draining = _state->draining] (
+      [weak_mesh_nodes,
+       disconnect_timeout = detail::stream_runtime_t::from (_state->zlink).disconnect_timeout (),
+       draining = _state->draining] (
         const actor_ref_t &actor,
         const std::optional<runtime::stateful::stream_binding_t> &binding) -> task_t<void> {
           if (!binding)
               co_return;
-          const auto timeout = request_timeout;
+          const auto timeout = disconnect_timeout;
           const bool is_draining = draining && draining->load (std::memory_order_acquire);
           const auto mesh = std::find_if (
             weak_mesh_nodes.begin (), weak_mesh_nodes.end (), [&] (const auto &candidate) {

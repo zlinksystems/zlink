@@ -327,7 +327,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         return ZLinkSerialExecutionQueue.yieldCurrent(bounded.execute(operationId, deadlineNanos));
     }
 
-    private CompletionStage<Void> executeDeferred(
+    CompletionStage<Void> executeDeferred(
             ZLinkActorJoinOperationId operationId,
             long deadlineNanos,
             ZLinkActorCallbackTurn barrierTurn,
@@ -350,27 +350,39 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                             (result, error) -> {
                                 if (error != null) {
                                     Throwable cause = unwrap(error);
-                                    return failedCompletion(
-                                            operationId, completionFailureKind(cause), cause);
+                                    var kind = completionFailureKind(cause);
+                                    var failed =
+                                            new ZLinkActorJoinCompletion.Failed(operationId, kind);
+                                    return barrierTurn.run(
+                                            () ->
+                                                    services.actors()
+                                                            .deliverActorJoinCompletion(
+                                                                    context,
+                                                                    failed,
+                                                                    () ->
+                                                                            traceJoinFailed(
+                                                                                    kind, cause)));
                                 }
-                                if (result instanceof ZLinkActorJoinOutcome.Relayed) return result;
+                                if (result instanceof ZLinkActorJoinOutcome.Relayed relayed) {
+                                    return finishRelayedCompletion(
+                                            operationId, relayed, barrierTurn);
+                                }
                                 if (result instanceof ZLinkActorJoinOutcome.Accepted accepted) {
-                                    return new ZLinkActorJoinCompletion.Accepted(
-                                            operationId, accepted.actor(), accepted.reply());
+                                    return notifyCompletion(
+                                            new ZLinkActorJoinCompletion.Accepted(
+                                                    operationId,
+                                                    accepted.actor(),
+                                                    accepted.reply()),
+                                            barrierTurn);
                                 }
                                 ZLinkActorJoinOutcome.Rejected rejected =
                                         (ZLinkActorJoinOutcome.Rejected) result;
-                                return new ZLinkActorJoinCompletion.Rejected(
-                                        operationId, rejected.reply());
+                                return notifyCompletion(
+                                        new ZLinkActorJoinCompletion.Rejected(
+                                                operationId, rejected.reply()),
+                                        barrierTurn);
                             })
-                    .thenCompose(
-                            terminal ->
-                                    terminal instanceof ZLinkActorJoinOutcome.Relayed relayed
-                                            ? finishRelayedCompletion(
-                                                    operationId, relayed, barrierTurn)
-                                            : notifyCompletion(
-                                                    (ZLinkActorJoinCompletion) terminal,
-                                                    barrierTurn));
+                    .thenCompose(stage -> stage);
         }
     }
 
@@ -391,12 +403,6 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                             }
                             return CompletableFuture.failedFuture(failure);
                         });
-    }
-
-    private ZLinkActorJoinCompletion.Failed failedCompletion(
-            ZLinkActorJoinOperationId operationId, ZLinkFrameworkErrorKind kind, Throwable cause) {
-        traceJoinFailed(kind, cause);
-        return new ZLinkActorJoinCompletion.Failed(operationId, kind);
     }
 
     static Duration remainingTimeout(long deadlineNanos) {
@@ -519,7 +525,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                             null,
                             null,
                             spotId == null ? null : spotId.toString(),
-                            context.actorRef().actorId(),
+                            context.actorId(),
                             ZLinkDispatchErrorReason.HANDLER_EXCEPTION,
                             ZLinkDispatchErrorAction.REPLY_ERROR,
                             kind.name(),

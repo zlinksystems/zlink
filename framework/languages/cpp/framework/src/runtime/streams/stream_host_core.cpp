@@ -1058,11 +1058,57 @@ void stream_host_service_t::listener_t::begin_core_session_close (
                 finalize (result_t<void>::success ());
             }
         };
-        if (current->transport_connection)
-            retire_actor_session_bindings_async (*current->transport_connection, *current->actors,
-                                                 stop_reason, std::move (after_retirement));
-        else
+        if (!current->transport_connection) {
             after_retirement ();
+        } else {
+            auto retire = [self = shared_from_this (), current, stop_reason,
+                           after_retirement = std::move (after_retirement)] () mutable {
+                self->retire_actor_session_bindings_async (*current->transport_connection,
+                                                           *current->actors, stop_reason,
+                                                           std::move (after_retirement));
+            };
+            const auto now = std::chrono::steady_clock::now ();
+            auto due = now + _runtime.disconnect_timeout ();
+            const auto shutdown =
+              _host.with_listeners ([this] (const auto &) { return _host._shutdown_deadline; });
+            if (shutdown)
+                due = std::min (due, *shutdown);
+            if (!detail::session_actor_manager_access_t::close_egress (*current->actors,
+                                                                       stop_reason, due)) {
+                retire ();
+            } else {
+                // The packet FIFO includes suspended turns. Its completion and host
+                // cancellation race to cancel one timer, whose handler alone retires.
+                auto timer = std::make_shared<asio::steady_timer> (asio::system_executor{}, due);
+                auto cancel = [weak = std::weak_ptr (timer),
+                               won = std::make_shared<std::atomic_flag> ()] {
+                    if (won->test_and_set ())
+                        return;
+                    if (auto pending = weak.lock ())
+                        pending->cancel ();
+                };
+                auto forced =
+                  std::make_shared<std::optional<std::stop_callback<decltype (cancel)>>> ();
+                timer->async_wait (
+                  [timer, current, forced, stop = _shutdown_cancellation,
+                   retire = std::move (retire)] (const boost::system::error_code &error) mutable {
+                      if (!error || stop.stop_requested ())
+                          detail::session_actor_manager_access_t::expire_relays (*current->actors);
+                      retire ();
+                  });
+                forced->emplace (_shutdown_cancellation, cancel);
+                const auto drained = [cancel, current] (const result_t<void> &outcome) {
+                    if (!outcome)
+                        detail::session_actor_manager_access_t::expire_relays (*current->actors);
+                    cancel ();
+                };
+                const auto posted = _runtime.dispatch_infrastructure_async (
+                  current->stream, [] { return task_t<void> (result_t<void>::success ()); },
+                  drained);
+                if (!posted)
+                    drained (posted);
+            }
+        }
         {
             const std::lock_guard lock (_core_sessions_mutex);
             ++_core_sessions_revision;
