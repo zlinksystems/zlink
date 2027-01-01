@@ -625,11 +625,43 @@ public sealed class EtcdConnectionTests
             var gap = (next.Start - stop).TotalSeconds;
             var startGap = (next.Start - previous.Start).TotalSeconds;
             Assert.True(duration >= 0 && duration <= 4, details);
-            Assert.True(gap >= 0 && gap <= 1.2, details);
+            // Socket events include scheduler latency. Check serialization here
+            // and the requested delay separately in Endpoint_retry_delay.
+            Assert.True(gap >= 0, details);
             if (requireMinimumStartInterval)
                 Assert.True(startGap >= 0.8, details);
         }
     }
+
+    [Fact]
+    public void Endpoint_retry_delay()
+    {
+        var refused = new SocketException((int)SocketError.ConnectionRefused);
+        var canceled = new OperationCanceledException();
+        var second = Stopwatch.Frequency;
+        var started = second;
+        for (int i = 0; i < 4; i++)
+        {
+            var failed = started + second / 4;
+            var refusal = EtcdConnector.RetryOrigin(refused, started, failed);
+            Assert.Equal(TimeSpan.FromMilliseconds(750), EtcdConnector.RetryDelay(refusal, failed));
+            Assert.Equal(TimeSpan.Zero, EtcdConnector.RetryDelay(refusal, started + second));
+            Assert.Equal(TimeSpan.Zero, EtcdConnector.RetryDelay(refusal, started + 2 * second));
+
+            var timedOut = started + 3 * second;
+            var cancellation = EtcdConnector.RetryOrigin(canceled, started, timedOut);
+            Assert.Equal(TimeSpan.FromSeconds(1), EtcdConnector.RetryDelay(cancellation, timedOut));
+            Assert.Equal(
+                TimeSpan.FromMilliseconds(750),
+                EtcdConnector.RetryDelay(cancellation, timedOut + second / 4)
+            );
+            started = timedOut + second;
+        }
+    }
+
+    [Fact]
+    public void Endpoint_connect_timeout() =>
+        Assert.Equal(TimeSpan.FromSeconds(3), EtcdConnector.ConnectTimeout);
 
     [Fact]
     public async Task Endpoint_schedule()
