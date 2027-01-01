@@ -422,11 +422,18 @@ final class ZLinkClientServerReplyWaitTest {
     @Test
     void lateRepliesOfAClientThatDoesNotReadKeepLittleMemoryAndOthersAreServed() throws Exception {
         long limit = 8L * REPLY_BYTES;
-        try (var server = new Server(limit);
+        try (var server = new Server(limit, 0, 0, true);
                 var slow = new Client(server.endpoint(), "slow");
                 var other = new Client(server.endpoint(), "other")) {
             other.read();
-            slow.requestBurst(Instant.now().plusMillis(500).toString());
+            Instant deadline = Instant.now().plusSeconds(3);
+            slow.requestBurst(deadline.toString());
+            // Admit every burst request before any reply waits, so none arrives after its deadline.
+            await(() -> server.handled.get() == BURST, "the handlers did not start");
+            assertTrue(
+                    Instant.now().isBefore(deadline),
+                    "burst admission exceeded its deadline before gate release");
+            server.gate.complete(null);
             await(() -> server.jobs().jobMemoryBytes() >= limit, "the limit was not reached");
 
             // Only the replacement returns this memory, because the Client never reads.
