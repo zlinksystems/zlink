@@ -781,8 +781,9 @@ internal sealed class ZLinkSpotRetireScheduler(
             )
             {
                 var preservedReason =
-                    MapFailureReason(trigger, committed: false)
-                    == ZLinkFrameworkRelocationReason.DeadlineExceeded
+                    !relayReadyAccepted
+                    && MapFailureReason(trigger, committed: false)
+                        == ZLinkFrameworkRelocationReason.DeadlineExceeded
                         ? ZLinkFrameworkRelocationReason.DeadlineExceeded
                         : ZLinkFrameworkRelocationReason.RelocationFailed;
                 if (!relayReadyAccepted && published is not null)
