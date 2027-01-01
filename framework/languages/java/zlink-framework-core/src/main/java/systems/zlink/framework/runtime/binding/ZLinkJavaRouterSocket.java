@@ -172,6 +172,11 @@ final class ZLinkJavaRouterSocket implements ZLinkBackendRouterSocket, ZLinkJava
     }
 
     @Override
+    public boolean monitorReady() {
+        return receivePoller.monitorReady();
+    }
+
+    @Override
     public void wakeReceiveOwner() {
         receivePoller.signal();
     }
