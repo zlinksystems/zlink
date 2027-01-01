@@ -201,7 +201,7 @@ async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
   const sent = [];
   const transfer = new ZLinkActorTransferRuntime({
     currentOwner: () => ({ ownerId: 'actor-owner', leaseGeneration: 13n }),
-    primaryMeshNode: () => ({ status: () => ({ routingId: ids.source, lifecycleGeneration: 2n }) }),
+    requireMeshNode: () => ({ status: () => ({ routingId: ids.source, lifecycleGeneration: 2n }) }),
     authorityStore: () => ({ readAuthority: async () => currentAuthority }),
     sessionRelocationWire: () => ({
       requestSessionRelocationSeal: (mesh, target, request, signal) => {
@@ -979,7 +979,7 @@ test('successor Actor capture carries the same Session to the next target after 
     };
     const transfer = new ZLinkActorTransferRuntime({
       currentOwner: () => ({ ownerId: 'actor-owner', leaseGeneration: 14n }),
-      primaryMeshNode: () => ({ status: () => ({ routingId: 'target', lifecycleGeneration: 3n }) }),
+      requireMeshNode: () => ({ status: () => ({ routingId: 'target', lifecycleGeneration: 3n }) }),
       authorityStore: () => ({ readAuthority: async () => authority }),
       actorHandoff: { isActive: () => true, sealConnectionBoundIngress() {}, snapshot: () => [] },
       sessionRelocationWire: () => ({

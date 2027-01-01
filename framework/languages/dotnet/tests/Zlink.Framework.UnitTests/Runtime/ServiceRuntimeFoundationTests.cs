@@ -3549,6 +3549,12 @@ public sealed class ServiceRuntimeFoundationTests
             await receivePoller.ReceivePaused.Task.WaitAsync(TimeSpan.FromSeconds(5));
             using (var payload = Message.From(new byte[] { 9 }))
                 source.EntrySpot().Publish("events", "created", [payload]);
+            // Publish schedules the send. Admit it to the socket before the queued
+            // routes can pause the peer, so this exercises records already in transit.
+            var submissions = await source._inboundOperationLane.RunAsync(() =>
+                source._inboundOperations.ToArray()
+            );
+            await Task.WhenAll(submissions).WaitAsync(TimeSpan.FromSeconds(5));
             receivePoller.ResumeReceive();
 
             await other.Task.WaitAsync(TimeSpan.FromSeconds(5));

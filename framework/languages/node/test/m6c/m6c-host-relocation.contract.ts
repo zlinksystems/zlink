@@ -372,7 +372,7 @@ test('pre-cutover rollback restores the source queue and state before one-way Se
       }
     }),
     actorManager: () => undefined,
-    primaryMeshNode: () => ({
+    requireMeshNode: () => ({
       status: () => ({ routingId: 'source-node', lifecycleGeneration: 2n })
     }),
     async notifyEntrySpotActorLeft() {},
@@ -4324,7 +4324,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     actorManager: () => sourceActorManager,
     authorityStore: () => location,
     currentOwner: () => ({ ownerId: 'source-owner', leaseGeneration: 3n }),
-    primaryMeshNode: () => sourceNode,
+    requireMeshNode: () => sourceNode,
     routeTransport: {},
     notifyEntrySpotActorLeft: async () => {},
     locationLifecycle: () => undefined,
@@ -5052,6 +5052,15 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   targetRuntime = new ZLinkHostServiceRelocationRuntime({
     requests: fixtureRequestRuntime(),
     ...common,
+    locationStore: () => ({
+      ...location,
+      compareExchangeAuthority: (
+        key: unknown,
+        expected: any,
+        mutation: any,
+        signal?: AbortSignal
+      ) => location.compareExchangeAuthority(key, expected, mutation, signal, 'target')
+    }),
     requestPeerReconcile: options.requestPeerReconcile,
     activationAdmission: options.activationAdmission,
     currentOwner: () => ({ ownerId: 'target-owner', leaseGeneration: 14n }),
@@ -5605,7 +5614,13 @@ function actorJoinLocationStore(
       aborts += 1;
       return { kind: 'aborted' };
     },
-    async compareExchangeAuthority(_key: unknown, expected: any, mutation: any) {
+    async compareExchangeAuthority(
+      _key: unknown,
+      expected: any,
+      mutation: any,
+      _signal?: AbortSignal,
+      writer: 'source' | 'target' = 'source'
+    ) {
       if (removed || expected.value !== current.storeVersion.value)
         return { kind: 'conflict', current: await this.readAuthority() };
       if (mutation.kind === 'newOwner') {
@@ -5677,7 +5692,7 @@ function actorJoinLocationStore(
       if (mutation.relocation !== undefined) recordProgress(mutation.relocation ?? undefined);
       const settlesOwner =
         mutation.relocation === undefined ||
-        (settlingSource && mutation.relocation?.phase === 'aborted') ||
+        (writer === 'source' && settlingSource && mutation.relocation?.phase === 'aborted') ||
         (mutation.relocation === null &&
           (current.ownerId !== initial.ownerId ||
             current.ownerLeaseGeneration !== initial.ownerLeaseGeneration));
@@ -5793,8 +5808,7 @@ test('a retired Session relocation cannot disconnect a successor Session route',
     ref: { actorId: 'actor-successor', objectGeneration: 1n, bindingGeneration }
   });
   await registry.bind(firstContext, actor(1n), 'old-token', undefined, 'session-old');
-  const first = (await registry.route('actor-successor'))!;
-  await registry.replace(first, successorContext, actor(2n), 'new-token', undefined, 'session-new');
+  await registry.bind(successorContext, actor(2n), 'new-token', undefined, 'session-new');
   const transport = {
     send: async () => {
       throw new Error('unused');
@@ -6309,8 +6323,11 @@ for (const mode of ['explicit-failed', 'never-started', 'preserve', 'target'] as
           await harness.waitForReadyAttempt(1);
           if (waitsForFollow) await followWindow;
           harness.reachRestoreDeadline(t);
-          if (waitsForFollow)
+          if (waitsForFollow) {
             t.mock.timers.tick(zlinkRuntimeDefaultLocationOptions.messageFollowDurationMs);
+            // After the follow window closes, let a competing Preserve retry on the real clock.
+            t.mock.timers.reset();
+          }
         }
         if (diagnostics !== undefined) {
           const result = await relocation;

@@ -1875,7 +1875,7 @@ test('framework host dispatches a MeshNode channel record through registered han
 
   try {
     await host.start();
-    const node = host.requirePrimaryMeshNode();
+    const node = host.requireMeshNode(undefined);
     sender.setBind(ANY_LOOPBACK_PORT);
     sender.start();
     senderPump = new backend.ZLinkMeshDispatchPump(sender, {
@@ -2060,7 +2060,7 @@ test('framework host dispatches MeshNode node-direct send and request records', 
 
   try {
     await host.start();
-    const node = host.requirePrimaryMeshNode();
+    const node = host.requireMeshNode(undefined);
     const target = node.status().routingId;
     const sendParts = ownParts(channelEnvelope.encodeChannelEnvelopeParts(
       3,

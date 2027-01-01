@@ -575,7 +575,7 @@ TEST (RelocationMissingAuthority, ObserveTargetActorLeaveValidatesAllFenceFields
     auto node = test::runtime_failure_fixture<spot_node_builder_state_t> ("source");
     spot_node_runtime_t spots (node);
     const auto actor =
-      actor_ref_access_t::make (node_rid_t::from_string ("source"), "member", "actor-1", 5);
+      actor_ref_access_t::make (node_rid_t::from_string ("source"), "member", "actor-1", 5, {});
     const auto target_rid = zlink::routing_id_t::from ("target").to_bytes ();
     const auto other_rid = zlink::routing_id_t::from ("other").to_bytes ();
     node->lane

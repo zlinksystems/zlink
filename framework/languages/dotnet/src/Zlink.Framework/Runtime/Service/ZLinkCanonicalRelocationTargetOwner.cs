@@ -14,6 +14,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     ulong localNodeGeneration,
     ZLinkDrainAdmissionGate drainAdmission,
     ZLinkTargetPreparationRegistry preparations,
+    string localMeshName,
     ZLinkSpotRetireTargetRuntime? targetRuntime = null,
     ZLinkStandaloneActorRelocationRuntime? standaloneActorRuntime = null,
     Func<ZLinkRelocationEnvelope, CancellationToken, ValueTask>? awaitTargetReady = null,
@@ -172,7 +173,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
                 waiting.Token.ThrowIfCancellationRequested();
                 if (kind != ZLinkPlacementObjectKind.Actor && targetRuntime is not null)
                     context = await targetRuntime
-                        .ReadStageContextAsync(prepare, envelope, waiting.Token)
+                        .ReadStageContextAsync(localMeshName, prepare, envelope, waiting.Token)
                         .ConfigureAwait(false);
                 waiting.Token.ThrowIfCancellationRequested();
                 ZLinkAuthorityKey[] keys = context is null

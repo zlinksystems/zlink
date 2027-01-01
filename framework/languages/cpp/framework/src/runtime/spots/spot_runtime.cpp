@@ -1576,6 +1576,7 @@ bool spot_context_state_t::idle_close_ready (std::uint64_t reservation)
             || close_reservation_kind != close_reservation_kind_t::idle
             || node.get () != owner.get () || closed || actor_count != 0
             || !lifecycle_domain.allows_idle_eviction () || callback_depth != 0 || !admission_sealed
+            || (worker_scheduler && worker_scheduler->has_running ())
             || !idle_age_allows_close_core (*owner))
             return false;
         begin_closing_decision_core ();
@@ -1660,9 +1661,11 @@ void spot_context_state_t::detach_application_instance_reserved (
         .get ();
 
     std::exception_ptr callback_error;
-    if (notify_closing && work.on_closing && work.instance) {
+    if ((notify_closing && work.on_closing && work.instance)
+        || (worker_scheduler && worker_scheduler->has_running ())) {
         try {
-            invoke_spot_closing (work.on_closing, work.instance.get (),
+            invoke_spot_closing (notify_closing ? work.on_closing : decltype (work.on_closing){},
+                                 notify_closing ? work.instance.get () : nullptr,
                                  spot_closing_context_t{close_reason, deadline},
                                  cleanup_cancellation)
               .result ()
@@ -1811,7 +1814,8 @@ task_t<void> spot_node_runtime_t::track_reserved_actor (actor_ref_t actor)
                 const auto type = std::string (actor_ref_access_t::actor_type (actor));
                 const auto id = std::string (actor.actor_id ().value ());
                 const auto retired =
-                  actor_ref_access_t::make (context->_state->node_rid, type, id, previous->second);
+                  actor_ref_access_t::make (context->_state->node_rid, type, id, previous->second,
+                                            context->_state->mesh_name);
                 spot_node_runtime_t (state).erase_local_actor_on_lane (
                   retired, framework_error_kind_t::unavailable);
                 state->actor_types_by_id.insert_or_assign (id, type);

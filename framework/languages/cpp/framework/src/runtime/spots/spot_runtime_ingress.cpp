@@ -958,7 +958,8 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
         plan.current_actor_ref = ::zlink::framework::detail::actor_ref_access_t::make (
           node_rid_t::from_string (current_actor_node_rid),
           std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref)),
-          std::string (actor_ref.actor_id ().value ()), plan.current_generation);
+          std::string (actor_ref.actor_id ().value ()), plan.current_generation,
+          _state->snapshot.name);
         const auto context = _state->spot_contexts_by_id.find (std::string (plan.current_spot_id));
         if (context == _state->spot_contexts_by_id.end () || !context->second._state
             || !context->second._state->spot_instance) {
@@ -1014,7 +1015,8 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
             dispatch.current_actor_ref = ::zlink::framework::detail::actor_ref_access_t::make (
               node_rid_t::from_string (current_actor_node_rid),
               std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref)),
-              std::string (actor_ref.actor_id ().value ()), dispatch.current_generation);
+              std::string (actor_ref.actor_id ().value ()), dispatch.current_generation,
+              warm.mesh_name);
             dispatch.context_state = std::move (warm.context_state);
             dispatch.spot_instance = std::move (warm.spot_instance);
             dispatch.mesh_name = std::move (warm.mesh_name);

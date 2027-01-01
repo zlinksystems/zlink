@@ -116,6 +116,10 @@ struct actor_bound_session_route_t
     //  commands 42, 51 and 54. Empty when the route has no binding identity.
     std::string session_owner_id;
     std::uint64_t session_owner_lease_generation = 0;
+    //  Session-Actor binding §3: MeshName and MeshNode resolved once at bind.
+    std::string mesh_name;
+    std::weak_ptr<mesh_node_runtime_t> mesh_node;
+    std::weak_ptr<runtime::stateful::stream_session_registry_t> session_registry;
 
     bool is_same_physical_session (const actor_bound_session_route_t &other) const
     {
@@ -128,8 +132,22 @@ struct actor_bound_session_route_t
         return is_same_physical_session (other) && binding_generation == other.binding_generation;
     }
 
-    friend bool operator== (const actor_bound_session_route_t &,
-                            const actor_bound_session_route_t &) = default;
+    friend bool operator== (const actor_bound_session_route_t &lhs,
+                            const actor_bound_session_route_t &rhs)
+    {
+        return lhs.node_rid == rhs.node_rid && lhs.session_rid == rhs.session_rid
+               && lhs.object_generation == rhs.object_generation
+               && lhs.node_generation == rhs.node_generation
+               && lhs.authority_owner_generation == rhs.authority_owner_generation
+               && lhs.owner_lease_generation == rhs.owner_lease_generation
+               && lhs.binding_generation == rhs.binding_generation
+               && lhs.binding_token == rhs.binding_token
+               && lhs.session_sequence == rhs.session_sequence
+               && lhs.session_sequence_baseline_unknown == rhs.session_sequence_baseline_unknown
+               && lhs.session_owner_id == rhs.session_owner_id
+               && lhs.session_owner_lease_generation == rhs.session_owner_lease_generation
+               && lhs.mesh_name == rhs.mesh_name;
+    }
 };
 
 struct actor_bound_session_transition_t
@@ -178,7 +196,7 @@ class bound_session_sink_t
 };
 
 using bound_session_replacement_handler_t =
-  std::function<bool (const runtime::protocol::bound_session_replaced_t &)>;
+  std::function<bool (const runtime::protocol::bound_session_replaced_t &, std::string_view)>;
 
 struct actor_record_t
 {
@@ -293,8 +311,7 @@ class session_actor_manager_access_t
       session_actor_manager_t &manager,
       std::function<std::optional<runtime::stateful::stream_binding_t> (const actor_ref_t &,
                                                                         std::uint64_t)> snapshot,
-      std::function<task_t<void> (runtime::stateful::stream_binding_t)> cleanup,
-      std::weak_ptr<runtime::stateful::stream_session_registry_t> registry = {});
+      std::function<task_t<void> (runtime::stateful::stream_binding_t)> cleanup);
 
   private:
     static std::optional<session_actor_t> find_slot_on_lane (session_actor_manager_t &manager,
@@ -594,19 +611,20 @@ class actor_gateway_runtime_t
       actor_bound_session_route_t route,
       stream_codec_t codec,
       std::function<bool (const actor_bound_session_route_t &)> before_publish);
-    result_t<void>
-    record_bound_session_route (const actor_ref_t &actor_ref,
-                                zlink::routing_id_t node_rid,
-                                std::optional<zlink::routing_id_t> session_rid = std::nullopt,
-                                std::uint64_t node_generation = 0,
-                                std::uint64_t authority_owner_generation = 0,
-                                std::uint64_t owner_lease_generation = 0,
-                                std::uint64_t binding_generation = 0,
-                                std::uint64_t binding_token = 0,
-                                std::uint64_t session_sequence = 0,
-                                bool session_sequence_baseline_unknown = false,
-                                std::string session_owner_id = {},
-                                std::uint64_t session_owner_lease_generation = 0);
+    result_t<void> record_bound_session_route (
+      const actor_ref_t &actor_ref,
+      zlink::routing_id_t node_rid,
+      std::weak_ptr<runtime::stateful::stream_session_registry_t> session_registry,
+      std::optional<zlink::routing_id_t> session_rid = std::nullopt,
+      std::uint64_t node_generation = 0,
+      std::uint64_t authority_owner_generation = 0,
+      std::uint64_t owner_lease_generation = 0,
+      std::uint64_t binding_generation = 0,
+      std::uint64_t binding_token = 0,
+      std::uint64_t session_sequence = 0,
+      bool session_sequence_baseline_unknown = false,
+      std::string session_owner_id = {},
+      std::uint64_t session_owner_lease_generation = 0);
     result_t<actor_bound_session_transition_t>
     record_bound_session_route_transition (const actor_ref_t &actor_ref,
                                            actor_bound_session_route_t route,
@@ -658,7 +676,9 @@ class actor_gateway_runtime_t
                                      const runtime::stateful::stream_binding_t &target);
     bool prepare_session_relocation_target_route (
       const runtime::protocol::session_relocation_route_t &route,
-      std::uint64_t target_owner_lease_generation);
+      std::uint64_t target_owner_lease_generation,
+      std::string mesh_name,
+      std::weak_ptr<mesh_node_runtime_t> mesh_node);
     void stop_bound_session_sends ();
     void unbind_session_stream (
       std::string actor_id,
@@ -690,8 +710,9 @@ class actor_gateway_runtime_t
     void unregister_bound_session_replacement_handler (
       const zlink::routing_id_t &session_rid,
       const std::shared_ptr<bound_session_replacement_handler_t> &handler);
-    bool dispatch_bound_session_replaced (
-      const runtime::protocol::bound_session_replaced_t &replacement) const;
+    bool
+    dispatch_bound_session_replaced (const runtime::protocol::bound_session_replaced_t &replacement,
+                                     std::string_view receiving_mesh_name) const;
     void on_join_spot (actor_gateway_state_t::join_spot_dispatcher_t dispatcher);
     void on_create (actor_gateway_state_t::create_dispatcher_t dispatcher);
     void on_join_entry_spot (actor_gateway_state_t::join_entry_spot_dispatcher_t dispatcher);

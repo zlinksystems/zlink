@@ -125,10 +125,10 @@ placement_candidates (live_location_reader_t &discovery,
                     continue;
                 }
                 if (descriptor.rid == local.routing_id ()
-                          ? descriptor.lifecycle_generation == local.lifecycle_generation ()
-                          : detail::mesh_node_runtime_t::admitted_peer_epoch (
-                              *source, descriptor.rid, descriptor.lifecycle_generation)
-                              .has_value ())
+                      ? descriptor.lifecycle_generation == local.lifecycle_generation ()
+                      : detail::mesh_node_runtime_t::admitted_peer_epoch (
+                          *source, descriptor.rid, descriptor.lifecycle_generation)
+                          .has_value ())
                     serving.push_back (descriptor);
                 else
                     wait_for_refresh = true;
@@ -150,8 +150,8 @@ placement_candidates (live_location_reader_t &discovery,
                   changed, "Placement discovery wait failed");
         } else if (refresh_available) {
             refresh_available = false;
-            const auto refreshed = co_await await_result (
-              discovery.poll_mesh_sources (mesh_name, deadline));
+            const auto refreshed =
+              co_await await_result (discovery.poll_mesh_sources (mesh_name, deadline));
             if (!refreshed && rejected
                 && refreshed.error_kind () == framework_error_kind_t::deadline_exceeded)
                 co_return serving;
@@ -169,23 +169,30 @@ placement_candidates (live_location_reader_t &discovery,
 }
 } // namespace mesh_node_host_service_detail
 
-task_t<mesh_node_descriptor_t>
-mesh_node_host_service_t::select_actor_entry_spot (actor_ref_t actor,
-                                                   std::chrono::steady_clock::time_point deadline)
+task_t<mesh_node_descriptor_t> mesh_node_host_service_t::select_actor_entry_spot (
+  std::shared_ptr<detail::mesh_node_runtime_t> source,
+  std::shared_ptr<live_location_reader_t> discovery,
+  actor_ref_t actor,
+  std::chrono::steady_clock::time_point deadline)
 {
-    const auto source = co_await find_local_actor_node_async (actor.node_rid ());
-    if (!source)
+    if (!source || !discovery)
         co_return result_t<mesh_node_descriptor_t>::failure (
           framework_error_kind_t::unavailable, "Actor source MeshNode is unavailable");
     const auto native = source->pin_creation_node ();
     if (!native)
         co_return result_t<mesh_node_descriptor_t>::failure (framework_error_kind_t::shutting_down,
                                                              "Actor source is stopping");
+    if (!actor.node_rid ().empty ()) {
+        const auto local_rid = co_await source->routing_id_async ();
+        if (!local_rid || local_rid->to_string () != actor.node_rid ().value ())
+            co_return result_t<mesh_node_descriptor_t>::failure (
+              framework_error_kind_t::unavailable, "Actor source MeshNode is unavailable");
+    }
     bool refresh_available = true;
     const auto candidates = co_await mesh_node_host_service_detail::placement_candidates (
-      _services->get_required<live_location_reader_t> (), source->mesh_name (),
-      placement_object_kind_t::actor, std::string (detail::actor_ref_access_t::actor_type (actor)),
-      native, current_location_owner (), deadline,
+      *discovery, source->mesh_name (), placement_object_kind_t::actor,
+      std::string (detail::actor_ref_access_t::actor_type (actor)), native,
+      source->session_route_owner (), deadline,
       [] (const mesh_node_descriptor_t &) { return false; }, refresh_available);
     if (candidates.empty ())
         co_return result_t<mesh_node_descriptor_t>::failure (

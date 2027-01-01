@@ -172,13 +172,15 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
   async [ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY](
     nodeRid: RoutingId | undefined,
     request: unknown,
-    ensureSource: () => void
+    ensureSource: () => void,
+    insideJoin?: () => boolean
   ): Promise<boolean> {
     return new Promise<boolean>((resolve, reject) => {
-      this.returnToEntry(nodeRid, request, { ensureSource, committed: () => resolve(true) }).then(
-        resolve,
-        reject
-      );
+      this.returnToEntry(nodeRid, request, {
+        ensureSource,
+        committed: () => resolve(true),
+        insideJoin
+      }).then(resolve, reject);
     });
   }
 

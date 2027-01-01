@@ -102,7 +102,6 @@ class stream_state_t
     mutable std::mutex state_mutex;
     mutable std::mutex dispatch_mutex;
     std::shared_ptr<zlink::framework::runtime::session_serial_executor_t> session_serial_executor;
-    std::weak_ptr<runtime::stateful::stream_session_registry_t> session_registry;
     std::mutex transport_writer_mutex;
     std::shared_ptr<transport_writer_t> transport_writer;
     serializer_registry_t *serializers = nullptr;

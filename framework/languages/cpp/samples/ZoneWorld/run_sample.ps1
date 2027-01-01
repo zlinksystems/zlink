@@ -413,13 +413,17 @@ try {
         $transitionText = Get-Text ([string]$RoleStdout["client-transition"])
         if ($transitionText -match 'scenario ZW-B4-C3 armed node=([^ ]+)') { $transitionNode = $Matches[1].Trim() }
         if ($transitionNode -eq "zone-node-1" -or $transitionNode -eq "zone-node-2") {
+            $oldRid = Get-RoutingId $transitionNode
+            if (-not $oldRid) { throw "Ops has no routing ID for $transitionNode before replacement." }
             Stop-Role $transitionNode
             $transitionClientStatus = Wait-RoleExit "client-transition" 180000
             $transitionStatus = $transitionClientStatus -eq 0 -and
                 (Test-LogsContain @("client-transition-*.stdout.log") "scenario ZW-B4 passed") -and
                 (Test-LogsContain @("client-transition-*.stdout.log") "scenario ZW-C3 passed")
             Start-ZoneNode $transitionNode "$transitionNode-replacement"
-            Start-Sleep -Seconds 2
+            if (-not (Wait-NewRoutingId $transitionNode $oldRid)) {
+                throw "Ops did not register the replacement for $transitionNode."
+            }
         }
     }
 
@@ -459,16 +463,21 @@ try {
     $g2Node2Rid = Get-RoutingId "zone-node-2"
     $g2Status = $g2Node1Rid -match '^zn-[0-9a-f-]{36}$' -and $g2Node2Rid -match '^zn-[0-9a-f-]{36}$' -and $g2Node1Rid -ne $g2Node2Rid
 
+    $c2Status = "not-armed"
     [void](Start-Role "client-c2" $ClientBin @(
         "--game-endpoint", $GameStream, "--ops-endpoint", $OpsStream,
         "--scenario", "C2", "--target-node-id", "zone-node-2"))
     if (Wait-RoleLog "client-c2" "scenario ZW-C2 armed node=" 60) {
         Stop-Role "zone-node-2" "TERM"
-        [void](Wait-RoleExit "client-c2" 180000)
+        $c2Status = Wait-RoleExit "client-c2" 180000
         Start-ZoneNode "zone-node-2" "zone-node-2-replacement"
     }
 
     foreach ($id in $ExpectedIds) {
+        if ($id -eq "ZW-C2" -and $c2Status -ne 0) {
+            Record-Verdict $id "FAIL" "C2 client did not complete successfully (exit=$c2Status)"
+            continue
+        }
         if (Test-LogsContain @("client-*.stdout.log") "scenario $id passed" -ExactLine) {
             Record-Verdict $id "PASS" "typed client assertion"
         }

@@ -564,7 +564,10 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 assertFalse(next.isDone());
                 registration.release().complete(null);
                 assertEquals(1, get(next).handled());
-                assertEquals(0, f.locations.localGenerationCount());
+                // The reply and removal are independent continuations of the same release.
+                RetainedHost.awaitCondition(
+                        "the preceding local generation remained after release",
+                        () -> f.locations.localGenerationCount() == 0);
             } finally {
                 registration.release().complete(null);
             }
@@ -1302,7 +1305,15 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                             .toCompletableFuture();
             try {
                 get(holderCommitting.started());
+                var actors = ZLinkFrameworkRuntimeTestAccess.actors(f.host);
+                var holder = get(actors.localActorAsync(holderId)).orElseThrow();
+                var move = actors.awaitMoveCompletion(holder).toCompletableFuture();
+                int waiters = move.getNumberOfDependents();
                 var discarded = discardOnlyUserSpot(f, roomId);
+                // Detachment can finish before the first member pass starts waiting on the holder.
+                RetainedHost.awaitCondition(
+                        "the first discard pass did not wait for the holder move",
+                        () -> move.getNumberOfDependents() > waiters);
                 committing.release().complete(null);
 
                 assertInstanceOf(ZLinkActorJoinCompletion.Failed.class, get(joined));

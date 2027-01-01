@@ -17,9 +17,11 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPut;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
+import systems.zlink.framework.spots.ZLinkSpotCloseReason;
 import systems.zlink.framework.testsupport.ZLinkProgressClearGate;
 import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
@@ -124,6 +126,7 @@ final class InstanceSpotHostRelocationIntegrationTest extends InstanceSpotHostRe
     @Test
     void closeQueuedDuringRestoreDoesNotCloseTheRelocatedInstance() throws Exception {
         Room.releaseRestore = new CompletableFuture<>();
+        Room.releaseClose = new CompletableFuture<>();
         try (var source = start(SOURCE);
                 var caller = start(CLIENT)) {
             var client = activateFrom(caller);
@@ -151,16 +154,24 @@ final class InstanceSpotHostRelocationIntegrationTest extends InstanceSpotHostRe
                 } finally {
                     Room.releaseRestore.complete(null);
                 }
-                var result = await(move);
-                assertEquals(
-                        ZLinkFrameworkRelocationOutcome.RELOCATED,
-                        result.outcome(),
-                        result::toString);
-                assertFalse(Room.closingEntered.isDone());
-                var moved = awaitReadyAuthority();
-                assertEquals(TARGET, moved.allocation().descriptor().rid());
-                assertEquals(original.objectGeneration(), moved.objectGeneration());
-                assertEquals("room:state-before-move", readState(client));
+                try {
+                    var result = await(move);
+                    assertEquals(
+                            ZLinkFrameworkRelocationOutcome.RELOCATED,
+                            result.outcome(),
+                            result::toString);
+                    await(Room.closingEntered);
+                    assertEquals(
+                            List.of(ZLinkSpotCloseReason.RELOCATION_OUT),
+                            Room.sourceClosingReasons);
+                    assertEquals(0, Room.targetClosings.get());
+                    var moved = awaitReadyAuthority();
+                    assertEquals(TARGET, moved.allocation().descriptor().rid());
+                    assertEquals(original.objectGeneration(), moved.objectGeneration());
+                    assertEquals("room:state-before-move", readState(client));
+                } finally {
+                    Room.releaseClose.complete(null);
+                }
             }
         }
     }

@@ -143,6 +143,7 @@ async function publisher() {
     {
       setServiceIngress() {},
       reserveLocalIngress: async () => ({ acquire: async () => ({ close() {} }), close() {} }),
+      takeResidentIngress: () => ({ acquire: () => ({ close() {} }), close() {} }),
       mailbox: {
         tryEnqueue(record) {
           local.push(record);
@@ -163,7 +164,8 @@ async function publisher() {
     'publisher',
     1n
   );
-  stateful.setSubscription(stateful.createSpot('room'), 'events', 'topic/a');
+  const spot = stateful.createSpot('room');
+  stateful.setSubscription(spot, 'events', 'topic/a');
   let calls = 0;
   const publish = (channelName, topic, parts, options) => {
     calls += 1;
@@ -186,7 +188,7 @@ async function publisher() {
     { publish, publishAsync: publish },
     { detachedTaskRunner, dispatchErrors: { flow: { flowCreationEnabled: () => false } } }
   );
-  return { frames, local, runtime, calls: () => calls };
+  return { frames, local, runtime, stateful, spot, calls: () => calls };
 }
 
 const operations = {
@@ -195,6 +197,32 @@ const operations = {
   tryPublish: async (runtime, metadata) =>
     runtime.tryPublish('play', 'events', 'topic/a', 'Evt', { v: 1 }, metadata)
 };
+
+test('SpotMulticast follows Location runtime §5', async () => {
+  const { stateful, local, runtime, spot } = await publisher();
+  const events = [];
+  stateful.setDispatchErrorReporter({
+    captureEnabled: () => true,
+    report: (event) => events.push(event)
+  }, 'play');
+  const seal = stateful.sealSpotMessageFollowIngress({
+    spot: spot.ref,
+    targetNodeRid: 'publisher',
+    targetNodeGeneration: 1n,
+    authorityOwnerGeneration: 1n,
+    ownerLeaseGeneration: 1n,
+    storeVersion: 'version'
+  });
+  assert.ok(seal);
+  await operations.publish(runtime);
+  assert.equal(local.length, 0);
+  stateful.objectIngressOpen = () => false;
+  assert.equal(stateful.abortSpotMessageFollowIngress(seal), true);
+  assert.equal(local.length, 1);
+  await operations.publish(runtime);
+  assert.equal(local.length, 1);
+  assert.deepEqual(events.map(({ reason, action }) => [reason, action]), [['handler_exception', 'drop']]);
+});
 
 for (const [name, submit] of Object.entries(operations)) {
   test(`Spot ${name} carries metadata only in the command 23 MetadataFrame`, async () => {

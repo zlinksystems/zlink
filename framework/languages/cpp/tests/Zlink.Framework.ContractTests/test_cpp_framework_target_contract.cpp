@@ -977,7 +977,7 @@ int main ()
                   "E2E-CP-57", "actor bridge still emits environment-gated stderr handoff markers");
     const auto stream_bind_begin = stream_host_session.find ("bind_actor_session (");
     const auto stream_remote_bind =
-      stream_host_session.find ("_mesh_node->bind_application_actor_session", stream_bind_begin);
+      stream_host_session.find ("mesh_node->bind_application_actor_session", stream_bind_begin);
     gate.require (stream_bind_begin != std::string::npos && stream_remote_bind != std::string::npos
                     && stream_host_session.find ("request_to_node", stream_bind_begin)
                          == std::string::npos,

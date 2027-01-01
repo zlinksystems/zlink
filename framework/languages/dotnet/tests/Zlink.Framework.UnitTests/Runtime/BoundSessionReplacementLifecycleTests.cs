@@ -842,7 +842,12 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         };
         ActivitySource.AddActivityListener(listener);
         Assert.False(
-            retired.Runtime.TryHandleBoundSessionReplacedNotification(nodeRid, nodeRid, record)
+            retired.Runtime.TryHandleBoundSessionReplacedNotification(
+                "actors",
+                nodeRid,
+                nodeRid,
+                record
+            )
         );
         global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
         var drop = Assert.Single(
@@ -903,7 +908,12 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         if (notificationFirst)
         {
             Assert.True(
-                retired.Runtime.TryHandleBoundSessionReplacedNotification(nodeRid, nodeRid, record)
+                retired.Runtime.TryHandleBoundSessionReplacedNotification(
+                    "actors",
+                    nodeRid,
+                    nodeRid,
+                    record
+                )
             );
             await retired.Time.TimerScheduled.Task;
         }
@@ -930,7 +940,12 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         if (!notificationFirst)
         {
             Assert.True(
-                retired.Runtime.TryHandleBoundSessionReplacedNotification(nodeRid, nodeRid, record)
+                retired.Runtime.TryHandleBoundSessionReplacedNotification(
+                    "actors",
+                    nodeRid,
+                    nodeRid,
+                    record
+                )
             );
             await retired.Time.TimerScheduled.Task;
         }
@@ -1922,7 +1937,9 @@ public sealed partial class BoundSessionReplacementLifecycleTests
             SessionOwnerNodeRid = node.RoutingId;
             SessionOwnerNodeGeneration = node.MeshStatus().LifecycleGeneration;
             // Session-Actor binding §4: the identity is this host's descriptor value.
-            var sessionOwner = runtime.GetSpotNodeRuntime(node.RoutingId).LocalSessionOwner;
+            var sessionOwner = runtime
+                .GetSpotNodeRuntime("actors", node.RoutingId)
+                .LocalSessionOwner;
             SessionOwnerId = sessionOwner?.OwnerId ?? "";
             SessionOwnerLeaseGeneration = sessionOwner?.LeaseGeneration ?? 0;
         }
@@ -2015,7 +2032,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
             );
             await runtime.StartAsync(CancellationToken.None);
 
-            var node = runtime.GetSpotNodeRuntime(nodeRid).Node;
+            var node = runtime.GetSpotNodeRuntime("actors", nodeRid).Node;
             var time = new ReplacementTimeProvider();
             var socket = new ReplacementStreamSocket();
             var sessionRid = RoutingId.From($"retired-session-{nodeRid.ToHex()}");

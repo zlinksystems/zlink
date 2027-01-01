@@ -353,18 +353,26 @@ export class ZLinkEntrySpotActivation {
 
   notifyClosing(deadline?: SpotClosingDeadline): Promise<void> {
     if (!this.initialized) return Promise.resolve();
-    return (this.closing ??= this.spotSerialExecutor.waitForApplication().then(() =>
-      this.spotSerialExecutor.executeLifecycle(async () => {
-        await this.serial.workers.drain();
-        const close = (closingDeadline: SpotClosingDeadline) =>
-          invokeSpotClosing(
-            this.entrySpot.onClosing?.bind(this.entrySpot),
-            ZLinkSpotCloseReason.HostShutdown,
-            closingDeadline
-          );
-        return deadline === undefined ? withLocalSpotClosingDeadline(close) : close(deadline);
-      })
-    ));
+    return (this.closing ??= (async () => {
+      await this.spotSerialExecutor.waitForApplication();
+      let completed = false;
+      while (!completed) {
+        while (this.serial.workers.hasRunning) {
+          await this.serial.workers.drain();
+        }
+        completed = await this.spotSerialExecutor.executeLifecycle(async () => {
+          if (this.serial.workers.hasRunning) return false;
+          const close = (closingDeadline: SpotClosingDeadline) =>
+            invokeSpotClosing(
+              this.entrySpot.onClosing?.bind(this.entrySpot),
+              ZLinkSpotCloseReason.HostShutdown,
+              closingDeadline
+            );
+          await (deadline === undefined ? withLocalSpotClosingDeadline(close) : close(deadline));
+          return true;
+        });
+      }
+    })());
   }
 
   async dispose(deadline?: SpotClosingDeadline): Promise<void> {
@@ -419,14 +427,16 @@ export class ZLinkEntrySpotActivation {
     onCallbackFailure?: (error: unknown) => void
   ): Promise<void> {
     throwIfAborted(signal);
-    const joined = this.serial.execute(async () => {
-      try {
-        await notifyEntryActorJoined(this.entrySpot, actor);
-      } catch (error) {
-        if (onCallbackFailure === undefined) throw error;
-        onCallbackFailure(error);
-      }
-    });
+    const joined = this.serial.executeLifecycleOperation(() =>
+      this.serial.execute(async () => {
+        try {
+          await notifyEntryActorJoined(this.entrySpot, actor);
+        } catch (error) {
+          if (onCallbackFailure === undefined) throw error;
+          onCallbackFailure(error);
+        }
+      })
+    );
     // The Entry Spot and its Actor have separate gates. Put the same callback
     // ahead of the Actor's next dispatch and teardown without taking its gate
     // from the Join that is still running.
@@ -527,7 +537,7 @@ export class ZLinkEntrySpotActivation {
     _membershipEpoch?: bigint
   ): Promise<void> {
     throwIfAborted(signal);
-    return this.serial.execute(() => this.entrySpot.onLeaveActor(actor));
+    return this.serial.executeDeparture(() => this.entrySpot.onLeaveActor(actor));
   }
 
   notifyDisconnectActor(actor: ZLinkActor, signal?: AbortSignal): Promise<void> {

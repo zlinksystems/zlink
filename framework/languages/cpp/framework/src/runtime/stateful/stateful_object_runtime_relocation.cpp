@@ -893,6 +893,20 @@ stateful_error_t stateful_object_runtime_t::commit_restored_objects (
     });
 }
 
+task_t<bool>
+stateful_object_runtime_t::has_hidden_restore (const std::vector<object_ref_t> &targets,
+                                               const relocation_restore_identity_t &identity)
+{
+    co_return co_await _lane.run_task ([&] {
+        return std::any_of (targets.begin (), targets.end (), [&] (const auto &target) {
+            const auto found = _objects.find (key_for (target));
+            return found != _objects.end () && found->second.state == object_state_t::recovering
+                   && (found->second.restore_identity == identity
+                       || found->second.committed_restore_identity == identity);
+        });
+    });
+}
+
 task_t<stateful_error_t>
 stateful_object_runtime_t::abort_relocation_restore_async (object_ref_t target,
                                                            relocation_restore_identity_t identity)

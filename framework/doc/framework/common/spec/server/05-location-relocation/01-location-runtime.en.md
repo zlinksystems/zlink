@@ -876,15 +876,25 @@ Store outage alone does not change the state.
 every new callback.
 
 - Unstarted work already accepted into the local queue, and timer ticks already in the queue, are held.
-  When the gate opens again they run once and are not recreated or resent.
+  When the gate opens again they run once, except the work that the rules below say does not run, and are not recreated or resent.
 - An operation that arrives while closed is not accepted into the queue and ends with `ShuttingDown`.
   While closed, if this host starts to find a target whose location is unknown or to create an object, that
   also ends with `ShuttingDown`. `Unavailable` in the table above is the result while open.
 - A timer tick not yet queued is not queued. It is kept and delivered after the gate opens again, under
   the [Spot timer](../03-spot-actor/10-spot-timer.en.md) rules.
-- Holding does not extend an operation's deadline or delay its cancellation. If the deadline passes or the
-  operation is cancelled while held, it ends once with that result and does not run when the gate
-  opens again.
+- **Holding does not extend an operation's deadline or delay its cancellation.** The caller ends at its own deadline or
+  cancellation without waiting for the gate. When the gate opens again, this host decides for each held piece of work whether to run it.
+  Work whose deadline has already passed, or which is known to be cancelled, does not run and its permit is returned. It does not matter
+  whether the deadline passed before or while the gate was closed. The caller may have requested the same work again after it ended, so
+  running a request held for a long time easily runs it twice.
+  - A Spot or Actor request sent by another host is judged by `ChannelHeader.deadline`. The source writes the time at which the timeout
+    actually applied to that request ends, and the target reads it on receipt. The format and the reading rules of
+    [Spot address messaging §5](../03-spot-actor/06-spot-address-messaging.en.md#5-direct-call-to-an-existing-owner-and-the-completion-boundary) apply to both kinds of request. If the
+    value is absent, unreadable, or already past on receipt, the request has no deadline and therefore runs.
+  - A cancellation that was not delivered is unknown to this host and is not used.
+  - One-way sends and timer ticks have no deadline and run under the rules above.
+  - A request whose deadline passes after the gate opens runs in its existing order under
+    [Submit and completion §9](../01-execution/01-submit-and-completion.en.md#9-request-completion--the-completion-race-and-timeout-budget).
 - Processing and cleanup of results from work that already started can proceed within a separate
   deadline. No new Store change is made with owner eligibility that has become invalid.
 
@@ -1638,7 +1648,40 @@ the one that succeeds runs the factory.
 **The first message isn't stored.** When the factory and initialization finish, the target records `Ready` with that
 message at the head of a queue that isn't open yet. It puts the messages that arrived meanwhile behind the first message
 in arrival order, and then opens the queue. Even if the first message's call ends early through cancellation or its
-deadline, no other message runs before `Ready`. The source doesn't resend the first message.
+deadline, no other message runs before `Ready`. The source doesn't resend the first message, except for a request that the target
+answered as not started in the table below.
+
+<a id="instance-first-request-refusal"></a>
+**A target that couldn't start the first request answers why, and the source resends it only when it certainly wasn't
+started.** The target answers with one of the first two rows below only after it removed the request from the queue and the
+activation so that it can't run later either. When the activation ends before the queue opens, each request that joined it gets
+the same answer. After the queue opened, each request is answered with its own result. A request held in the closed queue before
+`Ready` isn't admitted yet.
+
+| What the target confirmed | Answer | What the source does |
+|---|---|---|
+| This node can't create it: no room left, not `Serving`, the type isn't registered on this node, a different run generation, or the release of an invalid owner wasn't committed. | `Unavailable`, `routeNotConnected` | Excludes that host run generation and reads the authority again. If it is `Missing`, or `Ready` with an invalid owner lease, it sends to a remaining candidate. In any other state it follows [Spot address messaging §9](../03-spot-actor/06-spot-address-messaging.en.md#9-failure-and-observability). |
+| There is an authority record of an Instance Spot of the same type that isn't its own reservation, or it reserved and could no longer continue that reservation, and the handler wasn't started. | `Unavailable`, `spotMoving` | Excludes no candidate and reads the authority again through the same §9 procedure. |
+| The factory, initialization, or handler failed. | A channel-envelope error reply with the `ErrorKind` and message of that failure | Ends. |
+
+- When both rows apply, the target answers with the first one. A record of an invalid owner that wasn't released is such a case.
+- `routeNotConnected` is used only when the target read the authority and found no reservation of this activation. If a
+  `Reserve` with an unknown result remains, the target first puts its `reservationId` into the late-reservation cleanup below
+  and then answers. It doesn't continue this activation even if that reservation takes effect later.
+- A host run generation that was excluded once isn't picked again until the call ends. With no candidate left, the call ends with
+  the last `Unavailable` it received.
+- When the `StoreVersion` of the authority read again and the selected target are the same as at the refusal, the source doesn't
+  send right away. It waits for a notification that the authority changed or for the next location refresh, and reads again.
+- A resend keeps the operation ID, payload, original deadline, and reply correlation. Once the deadline passes, the call ends
+  with the existing timeout result.
+- When the request certainly wasn't submitted to the connection, the source picks another candidate as in the first row. When it
+  can't tell whether the request was submitted, the answer didn't arrive, or the call was canceled, it doesn't resend, because
+  the handler may already have started.
+- A one-way send isn't resent. The result of a send that was already submitted doesn't change, and the failure is recorded in
+  the existing diagnostics.
+- **A failure the application returned is no reason to resend.** The source resends only when the command 20 refusal of the request
+  it sent carries a failure code of the first two rows. The answer in the third row isn't such a refusal even when its `ErrorKind`
+  is `Unavailable`. The same holds for an answer to a failed handler of a Spot that is already `Ready`.
 
 **The same operation arriving again during activation runs only once.** Until the queue opens or the
 activation ends in failure, the target keeps in memory the source node RID, the source's execution generation, and the
@@ -1657,8 +1700,8 @@ has passed, it doesn't submit again or start the factory.
 - If the record is another reservation or another owner's, it follows the losing-`Reserve` result below.
 - A read failure and the deadline follow the existing error and completion rules.
 
-**A reservation that takes effect after the deadline is deleted by the target that submitted it.** A write already submitted can
-still take effect after the deadline, so reading `Missing` once doesn't settle it. The target keeps the `reservationId` whose
+**A reservation that takes effect after the deadline, or after an answer from the table above, is deleted by the target that
+submitted it.** A write already submitted can still take effect afterwards, so reading `Missing` once doesn't settle it. The target keeps the `reservationId` whose
 result it doesn't know in memory and reads that authority again each time it renews its owner lease. If its own reservation is
 there, it deletes it on the condition of its fence. It stops once it confirmed the deletion, or once every write it submitted
 is known not to have taken effect. If that reservation's owner lease or target lifecycle ends first, the
@@ -1675,8 +1718,8 @@ In no case is the first message run again. Its handler may not have run, may hav
 have finished. A request that didn't get a result ends through the existing completion contract.
 
 A steady `Ready` authority with an invalid owner lease first requests the [§6.1](#61-read-and-cas) release, and
-after the release commits, `Reserve`s from `Missing`. If an existing `Ready` authority points to
-another valid owner, is `Creating`, or wasn't released, the receiving target follows the losing-`Reserve` result in
+after the release commits, `Reserve`s from `Missing`. If it wasn't released, the target answers with the first row of
+the table above. If an existing `Ready` authority points to another valid owner or is `Creating`, the receiving target follows the losing-`Reserve` result in
 [Spot address messaging §4.2](../03-spot-actor/06-spot-address-messaging.en.md#42-when-several-nodes-receive-the-first-message-at-once). A message isn't run on an in-process
 instance of a previous generation. If it's a User Spot or a different type, it's
 `TypeMismatch`. No separate owner change is allowed between location confirmation and
@@ -2616,6 +2659,13 @@ store record golden fixture. Each item maps to one test.
   time, and raises it if it is larger than the current value.
 - When a renewal of the same token succeeds, execution continues without reading object authorities one by one.
   When every reason for closing is gone, held work runs once.
+- When the deadline of a request already accepted into the queue passes before the gate closes or while it is temporarily closed, its
+  handler never runs after the gate opens again and the permit it held is returned. The caller ends at its own deadline before the gate
+  opens. Requests with time left, one-way sends and timer ticks of the same Spot or Actor each run once in the order they entered the queue.
+  This holds for requests sent by the same host and for Spot and Actor requests sent by another host.
+- A request that another host sent with a timeout longer than the default request timeout runs once if its own deadline has time left, even
+  when the gate opens after the default timeout. A request whose deadline value is absent or already past on receipt also runs once.
+- A request whose deadline passes after the gate opens, while it waits for an earlier handler to finish, runs once in its existing order.
 - When a host resumes from a pause, one contact keeps its connection, the host is not paused again by the measure of rule 4 during the
   confirmation, and no other reason for closing exists, held
   work runs once at the earlier of two times, and has run 0 times before then. The first time is when the renewal has
@@ -2791,6 +2841,16 @@ store record golden fixture. Each item maps to one test.
   object generation. Command 20's result is returned exactly once.
 - The `Creating` record and securing/using/returning space are each handled as one Store
   request, and the same space info isn't duplicated in Framework-internal bytes.
+- When a host with no room left or with closed admission receives the first request of an Instance Spot, another candidate runs
+  that request once and the call succeeds. With no candidate that can take it, the call ends with `Unavailable`. Even if the
+  refusing target's `Reserve` takes effect late, nothing runs on that target and the reservation is deleted.
+- When a target keeps answering `spotMoving` for the same authority, the source doesn't resend without a pause, and the call ends
+  at its deadline with the existing timeout result.
+- When the factory, initialization, or handler throws a Framework exception on the first request of an Instance Spot, on a request
+  that joined the activation, or on a request to a Spot that is already `Ready`, the call ends with that kind and message. Even
+  when the kind is `Unavailable` or the cause is `spotMoving`, no host runs that request again.
+- When the connection ends before the answer to the first request arrives, the request isn't resent and the call ends through the
+  existing completion contract.
 - During the initial creation of an Instance Spot, the source doesn't pre-create an owner, only
   one target runs the factory. The first message isn't written to the store and runs first in the new Spot (§7.1).
 - A message that arrives after the first request was cancelled or passed its deadline also doesn't run before `Ready` (§7.1).

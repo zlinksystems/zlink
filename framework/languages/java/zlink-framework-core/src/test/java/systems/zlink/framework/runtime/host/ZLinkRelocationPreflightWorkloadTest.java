@@ -35,6 +35,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
@@ -1180,16 +1181,13 @@ final class ZLinkRelocationPreflightWorkloadTest {
 
         boolean placementClosed() {
             var admission = ZLinkFrameworkRuntimeTestAccess.spots(source).activationAdmission(MESH);
-            try (var permit = admission.acquire("probe")) {
-                return false;
-            } catch (systems.zlink.framework.errors.ZLinkFrameworkException closed) {
-                return true;
-            }
+            return isClosed(admission);
         }
 
         private static boolean isClosed(
                 systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission admission) {
-            try (var permit = admission.acquire("probe")) {
+            try {
+                admission.requireOpen("probe");
                 return false;
             } catch (systems.zlink.framework.errors.ZLinkFrameworkException closed) {
                 return true;
@@ -1239,7 +1237,7 @@ final class ZLinkRelocationPreflightWorkloadTest {
                                         .isPrewarmEmpty(
                                                 ZLinkFrameworkRuntimeTestAccess.spotRetire(source));
                         obs.membershipSettled =
-                                actors.awaitMembershipSettled().toCompletableFuture().isDone();
+                                ZLinkActorRuntimeTestAccess.membershipSettled(actors);
                         obs.ownerAtRead =
                                 observedActorId == null ? null : owner(actorKind, observedActorId);
                         obs.entered.complete(null);

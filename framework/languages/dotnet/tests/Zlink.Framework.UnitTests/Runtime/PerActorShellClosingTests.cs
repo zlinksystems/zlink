@@ -34,7 +34,7 @@ public sealed partial class EntrySpotActorDispatchTests
         ValueTask CloseAsync() =>
             activation.CloseAsync(
                 ZLinkSpotCloseReason.HostShutdown,
-                ZLinkSpotClosingDeadline.FromWallTime(plan.ClosingDeadline, TimeProvider.System),
+                ZLinkSpotClosingDeadline.After(TimeSpan.FromSeconds(5), TimeProvider.System),
                 timeout.Token
             );
 
@@ -168,12 +168,5 @@ public sealed partial class EntrySpotActorDispatchTests
 
     private static ZLinkPerActorShellRelocationPlan CreateShellClosingPlan(
         ZLinkFrameworkRuntime runtime
-    ) =>
-        new(
-            RoutingId.From("target-node"),
-            2,
-            new ZLinkLocationOwnerToken("target-owner", 2),
-            3,
-            runtime.Registration.TimeProvider.GetUtcNow() + TimeSpan.FromSeconds(5)
-        );
+    ) => new(RoutingId.From("target-node"), 2, new ZLinkLocationOwnerToken("target-owner", 2), 3);
 }

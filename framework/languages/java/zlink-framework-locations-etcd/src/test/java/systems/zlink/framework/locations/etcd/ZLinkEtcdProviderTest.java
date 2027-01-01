@@ -98,7 +98,7 @@ class ZLinkEtcdProviderTest {
             var worker = new CompletableFuture<Thread>();
             var releaseFirstRead = new CountDownLatch(1);
             var firstRead = new AtomicBoolean(true);
-            backend.rangeFault =
+            backend.txnFault =
                     (request, out) -> {
                         if (firstRead.compareAndSet(true, false)) {
                             try {
@@ -109,7 +109,7 @@ class ZLinkEtcdProviderTest {
                                 return;
                             }
                         }
-                        backend.respondRange(request, out);
+                        backend.transact(request, out);
                     };
             try (store) {
                 ZLinkStoreCancellation cancellation =

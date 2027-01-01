@@ -217,7 +217,7 @@ internal sealed class ZLinkFrameworkActorFacade(
                 ZLinkFrameworkErrorKind.NotFound,
                 $"Actor '{actor.Context.ActorId}' does not have a current node identity."
             );
-        var source = runtime.GetSpotNodeRuntime(actorRef.NodeRid).Node;
+        var source = runtime.GetSpotNodeRuntime(actor.Context.MeshName, actorRef.NodeRid).Node;
         var effectiveDeadline =
             absoluteDeadline
             ?? registration.TimeProvider.GetUtcNow() + registration.DefaultRequestTimeout;

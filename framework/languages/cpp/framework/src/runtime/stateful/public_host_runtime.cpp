@@ -2226,7 +2226,8 @@ public_host_runtime_t::dispatch_application_claim (
                 });
                 owner.actor = ::zlink::framework::detail::actor_ref_access_t::make (
                   node_rid_t::from_string (status ().routing_id ().to_string ()),
-                  std::move (actor_type), actor.target.actor_id, actor.target.object_generation);
+                  std::move (actor_type), actor.target.actor_id, actor.target.object_generation,
+                  _options.mesh.descriptor.mesh_name);
             } else {
                 owner.owner_kind = owner_kind_t::node;
             }

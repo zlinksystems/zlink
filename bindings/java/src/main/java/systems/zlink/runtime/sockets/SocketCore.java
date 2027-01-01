@@ -56,7 +56,7 @@ final class SocketCore {
     private static final int CLOSED = -2;
     private static final int CLEANED = -3;
     private final AtomicInteger lifetime = new AtomicInteger();
-    private Arena sendScratchArena = Arena.ofShared();
+    private Arena sendScratchArena;
     private MemorySegment sendScratch = MemorySegment.NULL;
     private int sendScratchCapacity = NativeSocketRuntime.DEFAULT_IO_BUFFER_SIZE;
     private final CompletionOwner completionOwner;
@@ -70,6 +70,7 @@ final class SocketCore {
             || type == SocketType.ROUTER
             || type == SocketType.STREAM
             ? new CompletionOwner(socket, this) : null;
+        sendScratchArena = Arena.ofShared();
         unsubscribe = context != null && completionOwner != null
             ? InternalAccess.onContextShutdown(context, completionOwner::shutdown) : null;
     }

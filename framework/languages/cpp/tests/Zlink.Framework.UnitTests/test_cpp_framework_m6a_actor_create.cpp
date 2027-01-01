@@ -98,7 +98,7 @@ void verify_actor_create_command_49_roundtrip ()
     assert (failed->reply.header.failure_code == wire_pb::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED);
     assert (!failed->application_reply);
     const auto actor = ::zlink::framework::detail::actor_ref_access_t::make (
-      node_rid_t::from_string ("target"), request.stable_type, request.actor_id, 23);
+      node_rid_t::from_string ("target"), request.stable_type, request.actor_id, 23, "m6a-mesh");
     const protocol::application_payload_t application{
       request.stable_type, "application/octet-stream", {0x41, 0x42}};
     for (const auto outcome :

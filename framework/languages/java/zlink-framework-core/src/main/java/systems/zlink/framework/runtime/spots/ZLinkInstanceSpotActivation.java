@@ -33,7 +33,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
     private boolean resourcesClosed;
     private ScheduledFuture<?> idleCheck;
     private long idleTimeoutNanos;
-    private long lastActivityNanos = System.nanoTime();
+    private volatile long lastActivityNanos = System.nanoTime();
     private InstanceRouteFence authorityFence;
     private String sealedStoreVersion;
 
@@ -45,6 +45,9 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
             DefaultInstanceSpotContext context) {
         super(host, handlerInvoker, spot, backendSpot, context);
         this.spot = spot;
+        if (context != null) {
+            context.workers.onFinish(() -> lastActivityNanos = System.nanoTime());
+        }
     }
 
     @Override
@@ -76,7 +79,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
             ZLinkUserSpotRelocationBarrier barrier,
             long generation,
             Instant deadline) {
-        return host.discardInstanceSpotActivation(this);
+        return host.detachRelocatedInstanceSpotActivation(this);
     }
 
     ZLinkInstanceSpot spot() {
@@ -273,7 +276,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                                                 }
                                                 closeWithReason(
                                                         ZLinkSpotCloseReason.IDLE_EVICTED,
-                                                        Instant::now);
+                                                        () -> null);
                                             });
                         });
     }
@@ -283,6 +286,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
         return timeout > 0
                 && !host.isClosing()
                 && !host.isRelocating()
+                && !context.workers.hasRunning()
                 && System.nanoTime() - lastActivityNanos >= timeout
                 && !context.hasActiveTimers();
     }
@@ -472,22 +476,23 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
     }
 
     CompletionStage<Void> closingStage(ZLinkSpotCloseReason reason, Instant deadline) {
-        Supplier<CompletionStage<Void>> callback =
-                () ->
-                        closingCallback(
-                                () ->
-                                        spot.onClosing(
-                                                new ZLinkSpotClosingContext(reason, deadline)));
         return context.runClosing(
-                reason == ZLinkSpotCloseReason.HOST_SHUTDOWN
-                        ? () -> context.workers.beforeClosing(callback)
-                        : callback);
+                () ->
+                        context.workers.beforeClosing(
+                                waited -> {
+                                    Instant effectiveDeadline =
+                                            host.resolveClosingDeadline(reason, deadline, waited);
+                                    return closingCallback(
+                                            () ->
+                                                    spot.onClosing(
+                                                            new ZLinkSpotClosingContext(
+                                                                    reason, effectiveDeadline)));
+                                }));
     }
 
     CompletionStage<Boolean> closeExplicit() {
-        Instant startedAt = Instant.now();
-        return closeWithReason(
-                ZLinkSpotCloseReason.EXPLICIT_CLOSE, () -> host.defaultCloseDeadline(startedAt));
+        Instant queuedDeadline = host.defaultCloseDeadline(Instant.now());
+        return closeWithReason(ZLinkSpotCloseReason.EXPLICIT_CLOSE, () -> queuedDeadline);
     }
 
     private CompletionStage<Boolean> closeWithReason(

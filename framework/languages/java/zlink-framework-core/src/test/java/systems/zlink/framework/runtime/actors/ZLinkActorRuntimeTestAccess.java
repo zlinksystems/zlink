@@ -123,6 +123,12 @@ public final class ZLinkActorRuntimeTestAccess {
         return runtime.dispatches.awaitTeardown(actorId);
     }
 
+    // A fresh destroy-decision query can queue even when every Join and move has ended.
+    public static boolean membershipSettled(ZLinkActorRuntime runtime) {
+        return runtime.actorRegistry.contexts().stream()
+                .allMatch(context -> context.membershipSettled().isDone());
+    }
+
     public static ZLinkStateLane dispatchLane(ZLinkActorRuntime runtime) {
         return runtime.dispatches.stateLane;
     }

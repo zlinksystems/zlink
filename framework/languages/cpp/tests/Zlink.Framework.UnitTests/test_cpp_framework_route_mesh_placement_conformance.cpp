@@ -576,6 +576,68 @@ class placement_projection_store_t final : public fw::location_store_t
     fw::runtime::in_memory_location_store_t _store;
 };
 
+bool first_publication_placement ()
+{
+    using namespace std::chrono_literals;
+    const nlohmann::json lease{{"renewIntervalMs", 10000},
+                               {"renewTimeoutMs", 1000},
+                               {"ttlMs", 30000},
+                               {"fencingMarginMs", 200}};
+    const auto nodes = nlohmann::json::array ({{{"meshName", "first-placement"},
+                                                {"endpoint", "tcp://127.0.0.1:0"},
+                                                {"actorLimit", 0},
+                                                {"spotLimit", 0},
+                                                {"activationConcurrency", 4},
+                                                {"actorFactory", true},
+                                                {"instanceSpotFactory", false}}});
+    host_t existing;
+    host_t joining;
+    auto store = std::make_shared<placement_projection_store_t> ();
+    joining.store = existing.store = store;
+    const auto stop = [] (host_t *host) { stop_host (*host); };
+    const std::unique_ptr<host_t, decltype (stop)> stop_existing (&existing, stop);
+    const std::unique_ptr<host_t, decltype (stop)> stop_joining (&joining, stop);
+    configure_host (existing, lease, nodes, "existing", 0, 30s, true);
+    start_host (existing);
+    if (!wait_for_host_ready (existing, operation_timeout))
+        return false;
+    configure_host (joining, lease, nodes, "joining", 100, 30s, true);
+    start_host (joining);
+    if (!wait_for_host_ready (joining, operation_timeout))
+        return false;
+    auto services = joining.app.advanced ().services ().build_provider ();
+    auto &actors = services.get_required<fw::actor_manager_t> ();
+    auto &spots = services.get_required<fw::spot_manager_t> ();
+    // Check the discovery snapshot before either request can run its fallback scan.
+    auto &reader = services.get_required<fw::runtime::live_location_reader_t> ();
+    const auto observed_both = [&] {
+        const auto view = reader.mesh_observation ("first-placement");
+        return view && view->sources.size () == 2
+               && std::ranges::all_of (view->sources, [] (const auto &item) {
+                      return item.available ()
+                             && item.descriptor.state == fw::framework_runtime_state_t::serving;
+                  });
+    };
+    const auto deadline = std::chrono::steady_clock::now () + operation_timeout;
+    while (!observed_both () && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::yield ();
+    if (!observed_both ())
+        return false;
+    auto actor = actors.get_or_create (fw::actor_id_t ("initial-actor"), "placement-actor")
+                   .in_mesh ("first-placement")
+                   .timeout (5s)
+                   .async ();
+    auto spot = spots.get_or_create (fw::spot_id_t ("initial-spot"), spot_type ("first-placement"))
+                  .in_mesh ("first-placement")
+                  .timeout (5s)
+                  .async ();
+    const auto created_actor = actor.result ();
+    const auto created_spot = spot.result ();
+    return created_actor && created_spot
+           && std::holds_alternative<fw::actor_create_created_t> (created_actor.value ())
+           && created_spot.value ().state == fw::spot_create_state_t::created;
+}
+
 bool discovery_transitions (const nlohmann::json &scenarios)
 {
     using namespace std::chrono_literals;
@@ -609,16 +671,21 @@ bool discovery_transitions (const nlohmann::json &scenarios)
                   << static_cast<int> (state) << ", exit=" << host.exit_code << '\n';
         return false;
     }
-    const auto initial_scan_deadline = std::chrono::steady_clock::now () + operation_timeout;
-    while (store->scans.load () == 0 && std::chrono::steady_clock::now () < initial_scan_deadline)
-        std::this_thread::yield ();
-    if (store->scans.load () == 0) {
-        stop_host (host);
-        std::cerr << "[placement discovery] initial background discovery scan did not complete\n";
-        return false;
-    }
     auto services = host.app.advanced ().services ().build_provider ();
     auto &reader = services.get_required<fw::runtime::live_location_reader_t> ();
+    // Finish the coordinator's publication scan before projecting the first scenario.
+    const auto initialized = [&] {
+        const auto view = reader.mesh_observation ("discovery");
+        return view && view->generation >= 2;
+    };
+    const auto initial_scan_deadline = std::chrono::steady_clock::now () + operation_timeout;
+    while (!initialized () && std::chrono::steady_clock::now () < initial_scan_deadline)
+        std::this_thread::yield ();
+    if (!initialized ()) {
+        stop_host (host);
+        std::cerr << "[placement discovery] initial observation did not complete\n";
+        return false;
+    }
     auto &actors = services.get_required<fw::actor_manager_t> ();
     auto &spots = services.get_required<fw::spot_manager_t> ();
     const auto refresh = [&] { reader.poll_mesh_sources ("discovery").result ().value (); };
@@ -1593,6 +1660,8 @@ int main (int argc, char **argv)
     }
     std::cout << "[placement] " << scenarios - failures << "/" << scenarios
               << " scenarios passed\n";
+    if (!first_publication_placement ())
+        ++failures;
     if (!discovery_transitions (fixture.at ("discoveryTransitions")))
         ++failures;
     if (!zero_weight_at_startup (fixture.at ("ownerLease")))

@@ -267,6 +267,7 @@ interface ActiveRelocationOperation {
 }
 
 interface HostShutdownDeadline {
+  readonly signal: AbortSignal;
   readonly controller: AbortController;
   readonly at: number;
   readonly wallTime: Date;
@@ -557,8 +558,10 @@ export class ZLinkFrameworkRuntimeHost
       metrics: this.metrics,
       flowCreationEnabled: () => this.flowCreationEnabled(),
       errorSink: () => this.errorSink ?? this.preStartErrorSink,
-      nativeActorNodeProvider: () => this.spotNodeRuntime?.primaryMeshNode,
-      nativeActorMeshNameProvider: () => this.meshRouters.primaryMeshName(),
+      nativeActorMeshNameProvider: () =>
+        this.options.registration.spotNodes.size === 1
+          ? this.meshRouters.primaryMeshName()
+          : undefined,
       actorAuthorityFenceResolver: async (actorId, signal, bindTarget) => {
         const resolver = this.createActorLocationResolver();
         if (resolver === undefined) return undefined;
@@ -580,7 +583,7 @@ export class ZLinkFrameworkRuntimeHost
         };
       },
       confirmRemoteActorSessionBinding: (actor, signal, options) => {
-        const sessionNode = this.spotNodeRuntime?.primaryMeshNode;
+        const sessionNode = this.spotNodeRuntime?.resolveMeshNode(actor.meshName);
         return sessionNode === undefined
           ? Promise.resolve()
           : this.boundSessionRelay.actorPackets.confirmRemoteSessionBinding(actor, signal, options);
@@ -813,18 +816,10 @@ export class ZLinkFrameworkRuntimeHost
             ? undefined
             : this.meshRouters.actorMeshName(state.actorType));
         const runtime = this.spotNodeRuntime;
-        const node =
-          meshName === undefined || typeof runtime?.meshNode !== 'function'
-            ? runtime?.primaryMeshNode
-            : runtime.meshNode(meshName);
+        const node = runtime?.resolveMeshNode(meshName);
         return node === undefined
           ? undefined
-          : meshActorSessionNodeAdapter(
-              node,
-              meshName === undefined || typeof runtime?.meshCompletionTable !== 'function'
-                ? runtime?.primaryMeshCompletions
-                : runtime.meshCompletionTable(meshName)
-            );
+          : meshActorSessionNodeAdapter(node, runtime?.resolveMeshCompletionTable(meshName));
       },
       authorityStore: () => this.locationOwner.currentStores?.locationStore,
       destroyedActorRefs: this.destroyedActorRefs,
@@ -850,9 +845,9 @@ export class ZLinkFrameworkRuntimeHost
       messageSerializers: options.registration.messageSerializers,
       spotManager: () => this.spotManager,
       actorManager: () => this.actorManager,
-      primaryMeshNode: () => this.requirePrimaryMeshNode(),
+      requireMeshNode: (meshName) => this.requireMeshNode(meshName),
       notifyEntrySpotActorLeft: (actor, signal) =>
-        this.spotNodeRuntime?.notifyPrimaryEntrySpotActorLeft(actor, signal) ?? Promise.resolve(),
+        this.spotNodeRuntime?.notifyEntrySpotActorLeft(actor, signal) ?? Promise.resolve(),
       locationLifecycle: () => this.locationOwner.currentLifecycle,
       spotRouteResolver: () => this.createLocationSpotRouteResolver(),
       actorHandoff: this.actorHandoff,
@@ -1004,6 +999,11 @@ export class ZLinkFrameworkRuntimeHost
         this.performMeshDrain(meshName, signal, stopStartingSignal),
       awaitSentRequests: (signal) =>
         awaitWithDrainSignal(this.requests.registry.sentRequests.answered(), signal),
+      drainUnscopedStreams: (signal, deadline) =>
+        this.streamRuntime?.notifyUnscopedServerDrain(signal, {
+          wallTime: deadline,
+          signal
+        }) ?? Promise.resolve(),
       shutdownResources: (meshName, signal) => this.performMeshShutdown(meshName, signal),
       cleanupHostResources: (signal) => this.cleanupOwnerForDrain(signal),
       forceStopResources: (meshName, reason, signal) =>
@@ -1544,20 +1544,9 @@ export class ZLinkFrameworkRuntimeHost
               // Seal application admission before the public status reports that the
               // host no longer accepts work. This prevents status polling from racing
               // with the coordinator's synchronous seal step.
-              const streams = this.streamRuntime;
-              const unscopedStreamDrain =
-                streams === undefined
-                  ? undefined
-                  : step('host.unscoped_stream_drain', () =>
-                      streams.notifyUnscopedServerDrain(shutdownSignal, {
-                        wallTime: deadline,
-                        signal: shutdownSignal
-                      })
-                    );
               drain = await step('host.route_mesh_drain', () =>
                 this.routeMeshCoordinator.shutdownHost(deadline, shutdownSignal)
               );
-              await unscopedStreamDrain;
               if (drain.kind === 'forceStopped') {
                 this.shutdownForced = true;
                 if (drain.error !== undefined) {
@@ -1703,7 +1692,13 @@ export class ZLinkFrameworkRuntimeHost
         new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ShuttingDown, 'Host stopped.')
       );
     }, at);
-    const owned: HostShutdownDeadline = { controller: deadline, at, wallTime, timer };
+    const owned: HostShutdownDeadline = {
+      controller: deadline,
+      signal: deadline.signal,
+      at,
+      wallTime,
+      timer
+    };
     this.shutdownDeadline = owned;
     try {
       return await operation(owned);
@@ -2112,8 +2107,6 @@ export class ZLinkFrameworkRuntimeHost
         acceptNewSession: (meshName) =>
           meshName === undefined ? this.admission.acceptsNewWork : this.admission.accepts(meshName),
         primaryMeshName: this.meshRouters.primaryMeshName(),
-        nativeMeshNode: spotNodeRuntime.primaryMeshNode,
-        meshCompletions: spotNodeRuntime.primaryMeshCompletions,
         nativeMeshNodeForName: (meshName) => spotNodeRuntime?.meshNode(meshName),
         meshCompletionsForName: (meshName) => spotNodeRuntime?.meshCompletionTable(meshName)
       });
@@ -2282,10 +2275,6 @@ export class ZLinkFrameworkRuntimeHost
       return;
     }
     const activeDeadline = this.shutdownDeadline ?? shutdownDeadline!;
-    const closingDeadline = {
-      wallTime: activeDeadline.wallTime,
-      signal: activeDeadline.controller.signal
-    };
     this.shutdownRequested.abort(new Error('Shutdown requested.'));
     this.channelRuntime?.markClientServerStopped();
     state.abortController.abort();
@@ -2300,7 +2289,7 @@ export class ZLinkFrameworkRuntimeHost
     await stopRuntimeParts({
       state,
       locationSnapshot,
-      cleanupDeadline: closingDeadline,
+      cleanupDeadline: activeDeadline,
       listenerLingerDeadline: this.shutdownForced
         ? undefined
         : this.streamLingerDeadline(activeDeadline),
@@ -2308,7 +2297,7 @@ export class ZLinkFrameworkRuntimeHost
         this.shutdownOperation !== undefined &&
         !this.shutdownForced &&
         !activeDeadline.controller.signal.aborted
-          ? closingDeadline
+          ? activeDeadline
           : undefined,
       shutdownSignal: activeDeadline.controller.signal,
       streamRuntime,
@@ -2645,20 +2634,13 @@ export class ZLinkFrameworkRuntimeHost
       );
     }
     const shutdownDeadline = this.shutdownDeadline;
-    const closingDeadline =
-      shutdownDeadline === undefined
-        ? undefined
-        : {
-            wallTime: shutdownDeadline.wallTime,
-            signal: shutdownDeadline.controller.signal
-          };
     const closeSpots = () =>
       traceShutdownStep(
         'owner_cleanup.spots',
         async () => {
           const closed = await Promise.allSettled([
-            this.spotManager?.drainForShutdown(meshName, signal, closingDeadline),
-            this.spotNodeRuntime?.entryActivations.get(meshName)?.notifyClosing(closingDeadline)
+            this.spotManager?.drainForShutdown(meshName, signal, shutdownDeadline),
+            this.spotNodeRuntime?.entryActivations.get(meshName)?.notifyClosing(shutdownDeadline)
           ]);
           for (const result of closed) if (result.status === 'rejected') throw result.reason;
         },
@@ -2667,7 +2649,7 @@ export class ZLinkFrameworkRuntimeHost
     const notify = () =>
       traceShutdownStep(
         'session_barrier.notify',
-        async () => this.streamRuntime?.notifyServerDrain(meshName, closingDeadline),
+        async () => this.streamRuntime?.notifyServerDrain(meshName, shutdownDeadline),
         meshName
       );
     if (forceReason !== undefined) {
@@ -3112,7 +3094,8 @@ export class ZLinkFrameworkRuntimeHost
           hostState: () => this.runtimeState
         }
       }).create(this.actorTransferRuntime),
-      activationAdmission: this.activationAdmission
+      activationAdmission: this.activationAdmission,
+      getHostShutdownDeadline: () => this.shutdownDeadline
     };
   }
 
@@ -3733,13 +3716,12 @@ export class ZLinkFrameworkRuntimeHost
       streamBindingRuntime: this.streamBindingRuntime,
       spotManager: () => this.spotManager,
       actorManager: () => this.actorManager,
-      primaryMeshNode: () => this.requirePrimaryMeshNode(),
-      primaryMeshNodeOrUndefined: () => this.spotNodeRuntime?.primaryMeshNode,
-      primaryMeshCompletions: () => this.spotNodeRuntime?.primaryMeshCompletions,
-      meshNode: (meshName) => this.spotNodeRuntime?.meshNode(meshName),
+      resolveMeshNode: (meshName) => this.spotNodeRuntime?.resolveMeshNode(meshName),
+      requireMeshNode: (meshName) => this.requireMeshNode(meshName),
       boundSessionRoute: (sessionNodeRid, previousRoute) =>
         this.meshRouters.remoteBoundSessionTargetForSource(sessionNodeRid, previousRoute),
-      meshCompletions: (meshName) => this.spotNodeRuntime?.meshCompletionTable(meshName),
+      resolveMeshCompletions: (meshName) =>
+        this.spotNodeRuntime?.resolveMeshCompletionTable(meshName),
       notifyEntrySpotActorCreated: (meshName, nodeRid, actor, createRequest, signal) =>
         this.spotNodeRuntime?.notifyEntrySpotActorCreated(
           meshName,
@@ -3749,9 +3731,9 @@ export class ZLinkFrameworkRuntimeHost
           signal
         ) ?? Promise.resolve(undefined),
       notifyEntrySpotActorJoined: (actor, signal) =>
-        this.spotNodeRuntime?.notifyPrimaryEntrySpotActorJoined(actor, signal) ?? Promise.resolve(),
+        this.spotNodeRuntime?.notifyEntrySpotActorJoined(actor, signal) ?? Promise.resolve(),
       notifyEntrySpotActorLeft: (actor, signal) =>
-        this.spotNodeRuntime?.notifyPrimaryEntrySpotActorLeft(actor, signal) ?? Promise.resolve(),
+        this.spotNodeRuntime?.notifyEntrySpotActorLeft(actor, signal) ?? Promise.resolve(),
       locationLifecycle: () => this.locationOwner.currentLifecycle,
       primaryMeshName: () => this.meshRouters.primaryMeshName(),
       actorMeshName: (actorType) => this.meshRouters.actorMeshName(actorType),
@@ -4139,7 +4121,8 @@ export class ZLinkFrameworkRuntimeHost
       record.kind,
       onRejected,
       receiver,
-      context
+      context,
+      record.acceptedObjectWork
     );
   }
 
@@ -4503,12 +4486,11 @@ export class ZLinkFrameworkRuntimeHost
     return runWithFlow(flow, operation);
   }
 
-  requirePrimaryMeshNode() {
-    const node = this.spotNodeRuntime?.primaryMeshNode;
-    if (node === undefined) {
-      throw new Error('Primary Entry Spot node is not started.');
+  requireMeshNode(meshName: string | undefined) {
+    if (this.spotNodeRuntime === undefined) {
+      throw new Error('SPOT node runtime is not started.');
     }
-    return node;
+    return this.spotNodeRuntime.requireMeshNode(meshName);
   }
 
   private ensureLocationRuntime(): ZLinkLocationRuntime | undefined {

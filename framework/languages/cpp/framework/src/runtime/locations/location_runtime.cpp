@@ -2,6 +2,7 @@
 
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/aggregate_inventory.hpp"
+#include "runtime/locations/renewal_gate.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
@@ -191,7 +192,7 @@ task_t<void> location_runtime_t::heartbeat_publish (std::shared_ptr<heartbeat_at
           auto pending =
             runtime->republish_descriptors (location_write_intent_t::renew, cancellation, deadline);
           return detail::project_task_terminal<location_write_result_t> (
-            pending, [] (const result_t<bool> &result) {
+            pending, [] (const result_t<std::optional<location_owner_token_t>> &result) {
                 if (!result && result.error ()
                     && result.error_kind () == framework_error_kind_t::not_configured)
                     return result_t<location_write_result_t>::success (
@@ -228,7 +229,7 @@ location_runtime_t::heartbeat_confirm (std::shared_ptr<heartbeat_attempt_t> atte
                  <= std::chrono::milliseconds::zero ())
             co_return std::nullopt;
         auto response = co_await await_heartbeat_store (
-          runtime->_store->read_owner_lease (runtime->owner_id ()), attempt);
+          runtime->_store->confirm_owner_lease (runtime->owner_id ()), attempt);
         if (!response)
             co_return std::nullopt;
         if (response->has_value ())
@@ -1228,14 +1229,14 @@ task_t<void> location_runtime_t::set_descriptor_publisher (descriptor_publisher_
     });
 }
 
-task_t<bool>
+task_t<std::optional<location_owner_token_t>>
 location_runtime_t::republish_descriptors (location_write_intent_t intent,
                                            std::stop_token cancellation,
                                            std::chrono::steady_clock::time_point deadline)
 {
     const auto heartbeat = std::atomic_load (&_heartbeat_state);
     if (heartbeat && heartbeat->stop.load (std::memory_order_acquire))
-        co_return false;
+        co_return std::optional<location_owner_token_t>{};
     // The lane owns registration; this copy retains only the current invocation. A publisher that
     // reads a newer token leaves that one to the next publication.
     const auto [publish, activate, owner] = co_await _lane->run_task ([this] {
@@ -1245,7 +1246,7 @@ location_runtime_t::republish_descriptors (location_write_intent_t intent,
     if (publish) {
         const bool published = co_await publish (intent, cancellation, deadline);
         if (!published)
-            co_return false;
+            co_return std::optional<location_owner_token_t>{};
     }
     if (owner) {
         co_await _lane->run_task ([this, owner] { descriptors_published_on_lane (*owner); });
@@ -1253,21 +1254,24 @@ location_runtime_t::republish_descriptors (location_write_intent_t intent,
             const auto current = current_owner_token ();
             if (!current || current->owner_id != owner->owner_id
                 || current->lease_generation != owner->lease_generation)
-                co_return false;
+                co_return std::optional<location_owner_token_t>{};
             if (!co_await activate (intent, cancellation, deadline))
-                co_return draining ();
-            co_return co_await _lane->run_task ([this, owner] {
+                co_return draining () ? owner : std::optional<location_owner_token_t>{};
+            const bool activated = co_await _lane->run_task ([this, owner] {
                 const auto lease = owner_lease ();
                 if (!lease->token || lease->token->owner_id != owner->owner_id
                     || lease->token->lease_generation != owner->lease_generation)
                     return false;
                 if (lease->activation_pending)
-                    update_owner_lease_on_lane ([] (auto &next) { next.activation_pending = false; });
+                    update_owner_lease_on_lane (
+                      [] (auto &next) { next.activation_pending = false; });
                 return true;
             });
+            if (!activated)
+                co_return std::optional<location_owner_token_t>{};
         }
     }
-    co_return true;
+    co_return owner;
 }
 
 std::shared_ptr<const location_owner_token_t> location_runtime_t::current_owner_observation () const
@@ -1358,15 +1362,17 @@ void location_runtime_t::stop () noexcept
 }
 
 bool location_runtime_t::cleanup_owner (
-  std::optional<std::chrono::steady_clock::time_point> requested_deadline_at) noexcept
+  std::optional<std::chrono::steady_clock::time_point> requested_deadline_at,
+  renewal_gate_t *renewals,
+  std::stop_token cleanup_deadline) noexcept
 {
     const auto deadline_at = requested_deadline_at.value_or (std::chrono::steady_clock::now ()
                                                              + _options.owner_lease_renew_timeout);
     auto started = lifecycle_t::started;
     _lifecycle.compare_exchange_strong (started, lifecycle_t::needs_drain);
     stop_heartbeat ();
-    if (!_store->wait_for_renewals_until (deadline_at))
-        return false;
+    if (renewals)
+        renewals->close (cleanup_deadline);
     return cleanup_owner_records (deadline_at);
 }
 

@@ -37,6 +37,10 @@ data class DungeonRun(
         if (entered.size == members.size && phase == RunPhase.Entering) phase = RunPhase.Active
     }
 
+    fun leave(actorId: String) {
+        entered.remove(actorId)
+    }
+
     fun advance(): ActionRejected? {
         if (phase != RunPhase.Active) return ActionRejected(Rejection.RUN_NOT_ACTIVE)
         stage = Math.incrementExact(stage)

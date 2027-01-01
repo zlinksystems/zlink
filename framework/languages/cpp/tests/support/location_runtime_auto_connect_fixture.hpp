@@ -166,16 +166,15 @@ inline void check_stop_between_targets (location_auto_connect_host_service_t &se
                                         int operation)
 {
     auto completion = std::make_shared<task_completion_source_t<void>> ();
-    unsigned calls = 0;
+    unsigned connects = 0;
     std::map<std::string, unsigned> disconnects;
     auto_connect_access_t::add_loop (
       service,
       [&] (auto) {
-          ++calls;
+          ++connects;
           return completion->task ();
       },
       [&] (auto target) {
-          ++calls;
           ++disconnects[target.endpoint];
           return completion->task ();
       },
@@ -209,7 +208,8 @@ inline void check_stop_between_targets (location_auto_connect_host_service_t &se
     auto pending = auto_connect_access_t::finish_loop (
       service, auto_connect_access_t::reconcile (service, loop, sources));
     ASSERT_FALSE (pending.await_ready ());
-    ASSERT_EQ (1u, calls);
+    ASSERT_EQ (operation == 0 ? 1u : 0u, connects);
+    ASSERT_EQ (operation == 0 ? 0u : 1u, disconnects.size ());
     auto_connect_access_t::stop_source (service).request_stop ();
     // Stop waits for the loop before cleaning active targets. Finish the
     // owner operation first, then model that cleanup after its effect is recorded.
@@ -217,7 +217,7 @@ inline void check_stop_between_targets (location_auto_connect_host_service_t &se
     const auto result = pending.result_for (std::chrono::seconds (5));
     ASSERT_TRUE (result);
     EXPECT_TRUE (*result);
-    EXPECT_EQ (1u, calls);
+    EXPECT_EQ (operation == 0 ? 1u : 0u, connects);
     EXPECT_TRUE (loop.active.empty ());
     EXPECT_EQ (operation == 0 ? 1u : 2u, disconnects.size ());
     for (const auto &[endpoint, count] : disconnects) {
@@ -232,18 +232,20 @@ inline void check_stop_after_pending_connect (location_auto_connect_host_service
 {
     auto finished = auto_connect_access_t::hold_loop_completion (service, runtime);
     unsigned disconnects = 0;
+    unsigned sync_disconnects = 0;
     auto_connect_access_t::add_loop (
       service,
       [&service, &route] (auto target) {
           return auto_connect_access_t::update_route_target (service, route, std::move (target),
                                                              false);
       },
-      [&service, &route] (auto target) {
+      [&service, &route, &disconnects] (auto target) {
+          ++disconnects;
           return auto_connect_access_t::update_route_target (service, route, std::move (target),
                                                              true);
       },
-      [&service, &route, &disconnects] (const auto &target) {
-          ++disconnects;
+      [&service, &route, &sync_disconnects] (const auto &target) {
+          ++sync_disconnects;
           auto_connect_access_t::disconnect_route_target (service, route, target);
       });
 
@@ -305,6 +307,7 @@ inline void check_stop_after_pending_connect (location_auto_connect_host_service
     EXPECT_EQ (std::future_status::ready, stopping.wait_for (auto_connect_wait));
     stopping.get ();
     EXPECT_EQ (1u, disconnects);
+    EXPECT_EQ (0u, sync_disconnects);
     EXPECT_TRUE (route.list_connections ().empty ());
 }
 

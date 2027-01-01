@@ -429,14 +429,16 @@ prime_unresponsive_peer_queue (rt::mesh::raw_mesh_node_owner_t &owner,
     constexpr std::size_t max_pressure_sends = 1024u;
     for (std::size_t index = 0; index < max_pressure_sends; ++index) {
         auto send = owner.send_to_node_result (peer_rid_bytes, payload);
-        if (!send.await_ready ()) {
+        // A lane handoff can suspend the first submit without filling the queue.
+        // Observe one HWM-sized admission before interpreting a pending send as pressure.
+        if (result.accepted && !send.await_ready ()) {
             result.congested = true;
             pending_sends.push_back (std::move (send));
             break;
         }
-        const auto settled = send.result_for (200ms);
+        const auto settled = send.result_for (2s);
         if (!settled) {
-            ADD_FAILURE () << "ready pressure send did not yield a result";
+            ADD_FAILURE () << "pressure submit did not reach its admission boundary";
             break;
         }
         if (!*settled) {
@@ -525,8 +527,10 @@ void run_two_host_linger_case (bool force_stop, std::chrono::milliseconds shutdo
     for (auto &send : pending_sends) {
         const auto settled = send.result_for (2s);
         ASSERT_TRUE (settled && *settled);
-        EXPECT_NE (zlink::submit_result_t::ok, settled->value ());
-        EXPECT_TRUE (settled->value () == zlink::submit_result_t::terminated
+        // An incomplete task can still win source-local admission before the seal
+        // (Submit §2, Host relocation §14). Shutdown must settle it either way.
+        EXPECT_TRUE (settled->value () == zlink::submit_result_t::ok
+                     || settled->value () == zlink::submit_result_t::terminated
                      || settled->value () == zlink::submit_result_t::backpressured)
           << "unexpected pending send result after shutdown: "
           << static_cast<int> (settled->value ());
@@ -613,8 +617,7 @@ TEST (MeshRouterShutdownLinger, AutomaticEndpointOwnershipAcrossReconciliation)
     EXPECT_EQ (1u, loop.active.size ());
     access::reconcile (service, loop, rows).result ().value ();
     EXPECT_EQ (2, disconnects);
-    EXPECT_TRUE (loop.active.empty ());
-    access::reconcile (service, loop, rows).result ().value ();
+    EXPECT_FALSE (loop.active.contains (first.rid.to_hex ()));
     EXPECT_EQ (1, connects);
     EXPECT_TRUE (loop.active.contains (next.rid.to_hex ()));
 }

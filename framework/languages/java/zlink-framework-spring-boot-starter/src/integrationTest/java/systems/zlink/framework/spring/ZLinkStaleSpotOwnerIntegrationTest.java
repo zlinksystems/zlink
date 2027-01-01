@@ -70,7 +70,7 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
                 if (spotFirst) {
                     // Location runtime §6.1: the Spot's only member also lost its owner, so the
                     // Spot is re-created and the member is released with it (Missing).
-                    afterAuthorityReleaseWait(() -> getUserSpot(restarted), true);
+                    afterAuthorityReleaseWait(restarted, () -> getUserSpot(restarted), true);
                     assertTrue(
                             fixture.authority(ZLinkAuthorityKeyCodec.spot(USER_SPOT_ID))
                                             .objectGeneration()
@@ -83,11 +83,11 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
                                     .toCompletableFuture()
                                     .get());
                 }
-                afterAuthorityReleaseWait(() -> getActor(restarted), !spotFirst);
+                afterAuthorityReleaseWait(restarted, () -> getActor(restarted), !spotFirst);
                 assertTrue(
                         fixture.authority(ZLinkAuthorityKeyCodec.actor(ACTOR_ID)).objectGeneration()
                                 > actorGeneration);
-                afterAuthorityReleaseWait(() -> getUserSpot(restarted), false);
+                afterAuthorityReleaseWait(restarted, () -> getUserSpot(restarted), false);
                 assertTrue(
                         fixture.authority(ZLinkAuthorityKeyCodec.spot(USER_SPOT_ID))
                                         .objectGeneration()
@@ -141,6 +141,7 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
                 // the factory (Spot address messaging §4.1 step 4). A one-way send cannot
                 // report that, so an instance intent request observes the end of the wait.
                 afterAuthorityReleaseWait(
+                        restarted,
                         () ->
                                 restarted
                                         .runtime()
@@ -260,11 +261,24 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
     // each attempt that reports it is repeated at the renew interval, and any other failure
     // fails the case.
     private static void afterAuthorityReleaseWait(
-            ThrowingOperation operation, boolean firstMustWait) throws Exception {
+            Session session, ThrowingOperation operation, boolean firstMustWait) throws Exception {
         for (int attempt = 0; ; attempt++) {
             try {
                 operation.run();
             } catch (ExecutionException failure) {
+                if (failure.getCause() instanceof ZLinkFrameworkException error
+                        && error.kind() == ZLinkFrameworkErrorKind.SHUTTING_DOWN) {
+                    failure.addSuppressed(
+                            new AssertionError(
+                                    "attempt="
+                                            + attempt
+                                            + ", location status="
+                                            + session.runtime()
+                                                    .monitoringLocationRuntimeQuery()
+                                                    .getStatus()
+                                                    .toCompletableFuture()
+                                                    .getNow(null)));
+                }
                 if (!(failure.getCause() instanceof ZLinkFrameworkException cause)
                         || cause.kind() != ZLinkFrameworkErrorKind.UNAVAILABLE
                         || !String.valueOf(cause.getMessage()).contains("authority release wait"))

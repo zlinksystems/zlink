@@ -782,8 +782,14 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 if (failed)
                     reply_relocation_assembly_failure (
                       *failed, protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST);
-                if (completed)
-                    complete_relocation_assembly (key, std::move (completed));
+                if (completed) {
+                    auto assembly = complete_relocation_assembly (key, std::move (completed));
+                    detail::observe_task_terminal (
+                      assembly, [self = shared_from_this ()] (const auto &result) {
+                          if (!result)
+                              self->_options.mesh.runtime_failures->report (result.exception ());
+                      });
+                }
                 continue;
             }
             if (wire.kind == protocol::service_command_t::kRelocationCutover) {
@@ -1813,7 +1819,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     const auto spot_identity =
                       ::zlink::framework::detail::actor_ref_access_t::make (
                         fence.target.node_rid, fence.target.mesh_name, key.global_id,
-                        fence.object_generation);
+                        fence.object_generation, fence.target.mesh_name);
                     // 01-location-runtime §7: check reply encoding AND serialized terminal result <=
                     // 1,048,576 bytes before submitting. Either failure (approval OR rejection) is
                     // treated identically to a callback exception: delete Creating, return capacity,

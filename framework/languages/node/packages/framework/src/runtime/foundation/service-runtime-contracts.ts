@@ -233,6 +233,8 @@ export interface ReceiveRecord {
   ) => boolean | Promise<boolean>;
   readonly spotTargetAdmission?: import('./service-stateful-runtime').ServiceSpotTargetAdmission;
   readonly publishTurn?: import('./service-stateful-runtime').ServiceSpotPublishTurn;
+  /** Location runtime §5. A mailbox admission survives a temporary closure. */
+  readonly acceptedObjectWork?: boolean;
   readonly statefulMailboxRecord?: import('./service-mailbox').ServiceMailboxRecord;
   readonly requestSource?: import('../locations/request-source-resolver').ZLinkRequestSourceFence;
   readonly kind: number;
