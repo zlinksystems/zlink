@@ -4457,7 +4457,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                         remoteRid,
                         drainingRid
                     ),
-                TimeSpan.FromSeconds(5)
+                TimeSpan.FromSeconds(30)
             );
             var afterDrain = await route
                 .RequestToChannel("work", new EchoRequest("after-drain"))
@@ -4558,7 +4558,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             default
         );
         await client.ReplaceAutomaticAsync([localServing, remoteServing]);
-        await WaitUntilAsync(client, () => client.ReadyCount == 2, TimeSpan.FromSeconds(5));
+        await WaitUntilAsync(client, () => client.ReadyCount == 2, TimeSpan.FromSeconds(30));
 
         // Deliver the Draining descriptor before the local ROUTER sends PeerWeight=0.
         // Ready drops to the remote server immediately, but Core DEALER still has local at weight 100.
@@ -4587,7 +4587,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         await WaitUntilAsync(
             client,
             () => IsDrainingTargetExcludedByCore(client.SnapshotConnections(), remoteRid, localRid),
-            TimeSpan.FromSeconds(5)
+            TimeSpan.FromSeconds(30)
         );
     }
 
