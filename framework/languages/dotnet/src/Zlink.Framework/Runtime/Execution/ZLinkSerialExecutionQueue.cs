@@ -2641,14 +2641,6 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         CancellationToken executionToken
     )
     {
-        var queueStatus = _executionAllowed?.Invoke() ?? ZLinkObjectExecutionStatus.Allowed;
-        var recordStatus = turn.Item.ExecutionStatus;
-        if (
-            queueStatus == ZLinkObjectExecutionStatus.OwnershipLost
-            || recordStatus == ZLinkObjectExecutionStatus.OwnershipLost
-        )
-            return ZLinkSerialPostAdmission.OwnershipLost;
-
         if (Volatile.Read(ref _completed) != 0)
             return CompletedAdmission;
         if (
@@ -2664,6 +2656,13 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         if (turn.LifecycleOwner is { } owner && !ReferenceEquals(_activeLifecycle, owner))
             return ZLinkSerialPostAdmission.Closed;
 
+        var queueStatus = _executionAllowed?.Invoke() ?? ZLinkObjectExecutionStatus.Allowed;
+        var recordStatus = turn.Item.ExecutionStatus;
+        if (
+            queueStatus == ZLinkObjectExecutionStatus.OwnershipLost
+            || recordStatus == ZLinkObjectExecutionStatus.OwnershipLost
+        )
+            return ZLinkSerialPostAdmission.OwnershipLost;
         if (queueStatus == ZLinkObjectExecutionStatus.Stopped)
             return ZLinkSerialPostAdmission.Closed;
         if (
