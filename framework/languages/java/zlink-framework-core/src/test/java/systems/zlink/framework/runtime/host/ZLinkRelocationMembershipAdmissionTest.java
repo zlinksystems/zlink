@@ -1325,9 +1325,22 @@ final class ZLinkRelocationMembershipAdmissionTest {
                                 WAIT.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS),
                         "all continuous Join senders must start");
 
-                relocation = beginRelocationAndAwaitAdmissionsClosed(hosts);
-                admissionsClosed.countDown();
-                awaitCondition(() -> unavailableCount.get() > 0);
+                try {
+                    relocation = beginRelocationAndAwaitAdmissionsClosed(hosts);
+                    admissionsClosed.countDown();
+                    awaitCondition(() -> unavailableCount.get() > 0);
+                } catch (AssertionError timeout) {
+                    throw new AssertionError(
+                            "source admissions closed="
+                                    + hosts.allAdmissionsClosed()
+                                    + ", relocation="
+                                    + (relocation == null ? null : relocation.toCompletableFuture())
+                                    + ", unavailable="
+                                    + unavailableCount.get()
+                                    + ", unexpected="
+                                    + unexpectedCompletion.get(),
+                            senderFailure.get() == null ? timeout : senderFailure.get());
+                }
                 unavailableBeforeRelease = unavailableCount.get();
                 inventoryDoneBeforeRelease = inventory.entered.isDone();
                 assertTrue(

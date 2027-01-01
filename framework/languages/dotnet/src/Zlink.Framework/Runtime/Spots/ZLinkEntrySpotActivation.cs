@@ -392,15 +392,20 @@ internal sealed partial class ZLinkEntrySpotActivation
                         activation._runtime.Flow.CaptureEnabled,
                         ZLinkFlowOrigin.Lifecycle
                     );
-                    await activation._workers.DrainAsync().ConfigureAwait(false);
-                    await deadline
+                    await activation
+                        ._workers.DrainBeforeClosingAsync(() =>
+                            activation._runtime.ShutdownClosingDeadline.HasValue
+                        )
+                        .ConfigureAwait(false);
+                    var closing = activation._runtime.ShutdownClosingDeadline ?? deadline;
+                    await closing
                         .RunAsync(
                             activation._runtime.Registration.TimeProvider,
                             signal =>
                                 ZLinkSpotClosingInvocation.InvokeAsync(
                                     activation.EntrySpot.OnClosingAsync,
                                     ZLinkSpotCloseReason.HostShutdown,
-                                    deadline.WallTime,
+                                    closing.WallTime,
                                     signal
                                 )
                         )
@@ -518,7 +523,7 @@ internal sealed partial class ZLinkEntrySpotActivation
     {
         if (!TryResolveActorLeft(actor.GetType(), out var descriptor) || descriptor is null)
             return;
-        var admission = QueueSerialized(
+        var admission = QueueLifecycle(
             (activation, ct) =>
                 migrated
                     ? activation._invoker.InvokeActorLifecycleAsync(
@@ -549,7 +554,7 @@ internal sealed partial class ZLinkEntrySpotActivation
     )
     {
         var actorState = _runtime.GetOrCreateActorState(actor.Context.ActorId);
-        await ExecuteAsync(
+        await ExecuteLifecycleAsync(
                 static async (activation, state, ct) =>
                 {
                     using var flow = ZLinkFlowContext.Enter(
@@ -598,7 +603,7 @@ internal sealed partial class ZLinkEntrySpotActivation
     )
     {
         var actorState = _runtime.GetOrCreateActorState(actor.Context.ActorId);
-        await ExecuteAsync(
+        await ExecuteLifecycleAsync(
                 static async (activation, state, ct) =>
                 {
                     using var flow = ZLinkFlowContext.Enter(

@@ -180,7 +180,7 @@ void verify_route_internal_packets_precede_application_dispatch ()
     actor_factory.configure_instance = [] (void *, const actor_ref_t &, void *) {};
     registration->spot_state->actor_factories.emplace ("vertical.actor", std::move (actor_factory));
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("internal-route-owner"),
-                                                 "vertical.actor", "internal-route-actor", 1);
+                                                 "vertical.actor", "internal-route-actor", 1, {});
     registration->spot_state->lane
       .run ([&] {
           registration->spot_state->set_actor_instance ("vertical.actor:internal-route-actor",

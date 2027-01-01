@@ -262,7 +262,9 @@ export class ZLinkSpotRouteDispatchStrategy {
       spotRouteTarget,
       packetName,
       request,
-      timeoutMs,
+      requestOperation?.deadlineMs === undefined
+        ? (timeoutMs ?? this.options.registration.requestTimeoutMs)
+        : Math.max(0, Math.ceil(requestOperation.deadlineMs - performance.now())),
       metadata,
       requestOperation
     );

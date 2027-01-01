@@ -421,7 +421,7 @@ TEST (ActorMaintenanceJoin, SpotDrainLogsUnfinishedJoinDelivery)
     auto node =
       fw::test::runtime_failure_fixture<fw::detail::spot_node_builder_state_t> (mesh_name);
     const auto actor = fw::detail::actor_ref_access_t::make (
-      fw::node_rid_t::from_string (first_rid), actor_type, actor_id, 1);
+      fw::node_rid_t::from_string (first_rid), actor_type, actor_id, 1, {});
     node->actor_instances.emplace (std::string (actor_type) + ":" + actor_id,
                                    std::make_shared<int> (0));
     fw::task_completion_source_t<void> callback;
@@ -728,7 +728,7 @@ TEST (ActorMaintenanceJoin, CompletionCallbackPreservesStandardException)
       fw::test::runtime_failure_fixture<fw::detail::spot_node_builder_state_t> (first_rid);
     fw::detail::spot_node_runtime_t runtime (node);
     const auto actor = fw::detail::actor_ref_access_t::make (
-      fw::node_rid_t::from_string (first_rid), actor_type, actor_id, 1);
+      fw::node_rid_t::from_string (first_rid), actor_type, actor_id, 1, {});
     node->actor_instances.emplace (std::string (actor_type) + ":" + actor_id,
                                    std::make_shared<int> (0));
     fw::detail::spot_node_builder_state_t::actor_factory_registration_t factory;

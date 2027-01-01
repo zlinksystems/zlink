@@ -426,7 +426,7 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
 {
     const auto actor_node = zlink::routing_id_t::from ("seal-actor-owner");
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string (actor_node.to_string ()),
-                                                 "player", "seal-actor", 7);
+                                                 "player", "seal-actor", 7, {});
     constexpr std::uint64_t actor_authority_generation = 11;
     constexpr std::uint64_t actor_node_generation = 1;
     constexpr std::uint64_t session_owner_lease_generation = 17;
@@ -513,7 +513,7 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
       });
 
     ASSERT_TRUE (actor_owner.record_bound_session_route (
-      actor, session_owner->status ().routing_id (),
+      actor, session_owner->status ().routing_id (), {},
       zlink::routing_id_t::from (connection.connection_id),
       session_owner->status ().lifecycle_generation (), actor_authority_generation,
       session_owner_lease_generation, binding.binding_generation));
@@ -537,7 +537,7 @@ TEST (FrameworkRelocationSealContract, failed_publication_keeps_owner_binding_an
           std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()}});
     const auto actor_node = zlink::routing_id_t::from ("publication-actor");
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string (actor_node.to_string ()),
-                                                 "player", "publication-actor", 7);
+                                                 "player", "publication-actor", 7, {});
     const stateful::object_ref_t object{
       stateful::object_kind_t::actor, "publication-actor", 7, 11, "mesh", actor_node.to_string ()};
     const auto old_connection = owner->sessions ().open ("old-publication-session");
@@ -546,7 +546,7 @@ TEST (FrameworkRelocationSealContract, failed_publication_keeps_owner_binding_an
     ASSERT_EQ (bound, stateful::stateful_error_t::none);
     actor_gateway_runtime_t gateway (std::make_shared<actor_gateway_state_t> ());
     ASSERT_TRUE (gateway.record_bound_session_route (
-      actor, owner->status ().routing_id (),
+      actor, owner->status ().routing_id (), {},
       zlink::routing_id_t::from (old_connection.connection_id), 1, 11, 17, 19));
     ASSERT_TRUE (gateway.record_session_relay_source (
       actor, zlink::routing_id_t::from (old_connection.connection_id), 19));
@@ -593,7 +593,7 @@ TEST (FrameworkRelocationSealContract, failed_publication_keeps_owner_binding_an
         return transition ? stateful::stateful_error_t::none : stateful::stateful_error_t::conflict;
     };
     ASSERT_TRUE (gateway.record_bound_session_route (
-      actor, owner->status ().routing_id (),
+      actor, owner->status ().routing_id (), {},
       zlink::routing_id_t::from (old_connection.connection_id), 1, 11, 17, 29));
     auto authoritative =
       owner->sessions ().bind_remote (next_connection, object, 1, 17, publish_current, 23);
@@ -610,7 +610,7 @@ TEST (FrameworkRelocationSealContract, failed_publication_keeps_owner_binding_an
                31u);
     EXPECT_EQ (bound_frames, 1);
     ASSERT_TRUE (gateway.record_bound_session_route (
-      actor, owner->status ().routing_id (),
+      actor, owner->status ().routing_id (), {},
       zlink::routing_id_t::from (next_connection.connection_id), 1, 11, 17, 45));
     authoritative =
       owner->sessions ().bind_remote (next_connection, object, 1, 17, publish_current, 37);

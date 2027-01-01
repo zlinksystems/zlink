@@ -40,6 +40,7 @@ export interface IZLinkAutoConnectExecutor {
     targets: readonly ZLinkAutoConnectTarget[],
     previous: readonly ZLinkAutoConnectTarget[]
   ): void;
+  updateLiveDiscoveryPeers?(liveNodeRids: ReadonlySet<string>): void;
 }
 
 export interface IZLinkAutoConnectPeerPublisher {

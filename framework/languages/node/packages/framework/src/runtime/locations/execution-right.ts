@@ -107,6 +107,8 @@ interface Stall {
 export class ZLinkExecutionRight {
   private readonly clock: ZLinkElapsedClock;
   private readonly stallLimitMs: number;
+  private reopenedAt = Number.NEGATIVE_INFINITY;
+
   private current: ZLinkExecutionRightState = { open: false, term: 0 };
   private term = 0;
   private storeId?: string;
@@ -142,6 +144,10 @@ export class ZLinkExecutionRight {
   }
 
   /** The decision now, judged again if its `validUntil` has passed. */
+  get lastReopenedAtMs(): number {
+    return this.reopenedAt;
+  }
+
   state(): ZLinkExecutionRightState {
     if (this.isOutdated()) this.apply();
     return this.current;
@@ -341,6 +347,7 @@ export class ZLinkExecutionRight {
       this.judge(now);
     }
     this.current = { open: !this.isClosed(), term: this.term, validUntil: this.nextDeadline() };
+    if (!before.open && this.current.open) this.reopenedAt = now.wallMs;
     if (
       this.current.open !== before.open ||
       this.current.term !== before.term ||

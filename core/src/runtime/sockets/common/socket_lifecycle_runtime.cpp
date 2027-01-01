@@ -484,7 +484,10 @@ void zlink::socket_lifecycle_coordinator_t::lock_public_api_sync ()
             continue;
         }
 
-        public_api_sync_backoff (attempt);
+        //  Recheck short socket turns immediately. Close still backs off
+        //  from its first attempt while waiting for admissions to drain.
+        if (attempt >= public_api_sync_spin_limit)
+            public_api_sync_backoff (attempt);
         if (attempt < public_api_sync_yield_limit)
             ++attempt;
         old = public_api_state.load (std::memory_order_acquire);

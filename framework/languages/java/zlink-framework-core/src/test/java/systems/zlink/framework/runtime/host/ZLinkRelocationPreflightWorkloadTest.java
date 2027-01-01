@@ -1181,16 +1181,13 @@ final class ZLinkRelocationPreflightWorkloadTest {
 
         boolean placementClosed() {
             var admission = ZLinkFrameworkRuntimeTestAccess.spots(source).activationAdmission(MESH);
-            try (var permit = admission.acquire("probe")) {
-                return false;
-            } catch (systems.zlink.framework.errors.ZLinkFrameworkException closed) {
-                return true;
-            }
+            return isClosed(admission);
         }
 
         private static boolean isClosed(
                 systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission admission) {
-            try (var permit = admission.acquire("probe")) {
+            try {
+                admission.requireOpen("probe");
                 return false;
             } catch (systems.zlink.framework.errors.ZLinkFrameworkException closed) {
                 return true;

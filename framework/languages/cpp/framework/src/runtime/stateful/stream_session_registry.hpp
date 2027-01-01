@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
+#include "runtime/stateful/outbound_turn.hpp"
 
 #include <zlink/framework/contracts/dispatch/execution.hpp>
 #include "runtime/execution/state_lane.hpp"
@@ -277,6 +278,10 @@ class stream_session_registry_t
     reserve_outbound_slot (const std::string &actor_id,
                            std::uint64_t object_generation,
                            std::uint64_t binding_generation);
+    std::pair<bool, outbound_turn_t> reserve_reply_turn (const std::string &actor_id,
+                                                         std::uint64_t object_generation,
+                                                         std::uint64_t binding_generation,
+                                                         const deferred_reply_t &defer);
     std::pair<bool, std::shared_ptr<void>> reserve_outbound_turn (const std::string &actor_id,
                                                                   std::uint64_t object_generation,
                                                                   std::uint64_t binding_generation,
@@ -394,6 +399,10 @@ class stream_session_registry_t
                                 std::uint64_t object_generation,
                                 std::uint64_t expected_owner_lease_generation);
     task_t<void> drain_held_relays (std::string actor_id, std::uint64_t barrier_token);
+    std::shared_ptr<stream_outbound_order_state_t>
+    outbound_state (const std::string &actor_id,
+                    std::uint64_t object_generation,
+                    std::uint64_t binding_generation);
     struct outbound_reservation_t
     {
         bool immediate = true;

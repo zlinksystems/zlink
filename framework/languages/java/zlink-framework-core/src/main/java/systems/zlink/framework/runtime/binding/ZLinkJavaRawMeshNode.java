@@ -415,6 +415,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     private volatile ZLinkInternalMeshNode.PeerAuthorityResolver peerAuthorityResolver;
     private volatile ZLinkInternalMeshNode.PeerAuthorityFence localAuthorityFence;
     private volatile Consumer<RoutingId> peerReconcileRequester = peer -> {};
+    private volatile Set<RoutingId> liveDiscoveryPeers;
     private volatile ZLinkInternalMeshNode.CanonicalRelocationControlHandler
             canonicalRelocationControlHandler;
     private volatile ZLinkInternalMeshNode.ActorLeftHandler actorLeftHandler;
@@ -430,6 +431,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     private volatile ZLinkInternalMeshNode.SessionActorFenceHandler sessionActorFenceHandler;
     private volatile ZLinkInternalMeshNode.SessionRelocationSealHandler
             sessionRelocationSealHandler;
+    private volatile Function<Runnable, CompletionStage<Void>> boundSessionReplyHandler =
+            reply -> {
+                reply.run();
+                return CompletableFuture.completedFuture(null);
+            };
+
     private volatile ZLinkInternalMeshNode.BoundSessionSendHandler boundSessionSendHandler;
     private volatile ZLinkInternalMeshNode.BoundSessionReplacedHandler boundSessionReplacedHandler;
     private final Map<UserSpotOperationKey, UserSpotCreateSlot> userSpotCreates = new HashMap<>();
@@ -2301,6 +2308,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     @Override
+    public void updateLiveDiscoveryPeers(Set<RoutingId> liveNodeRids) {
+        Set<RoutingId> next = Set.copyOf(liveNodeRids);
+        Set<RoutingId> previous = this.liveDiscoveryPeers;
+        if (Objects.equals(previous, next)) return;
+        this.liveDiscoveryPeers = next;
+        signalStateChanged();
+    }
+
+    @Override
     public RouteMeshTopology readRouteMeshTopology(
             List<ZLinkMeshPeerSnapshot> previousPeers, List<String> channelNames) {
         // No lane: the observation root is a volatile immutable value, and the intent,
@@ -2309,6 +2325,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         // transport lane and caller threads. No single lane owns them, so this reads them the same
         // way peers() does.
         var topology = new RouteMeshTopology.Builder(previousPeers, channelNames.size());
+        Set<RoutingId> livePeers = this.liveDiscoveryPeers;
         visitPeers(
                 peerObservation,
                 (rid,
@@ -2318,6 +2335,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         ignoredIntent,
                         ignoredAutomatic,
                         ignoredHostState) -> {
+                    // Spec 01-runtime-monitoring §5·§11: an unadmitted peer whose live descriptor
+                    // has expired leaves the monitoring list immediately, independent of §10
+                    // connect-intent grace.
+                    if (descriptor == null && livePeers != null && !livePeers.contains(rid)) {
+                        return;
+                    }
                     // Spec 01-runtime-monitoring §5: a peer that lost its connection is not
                     // connected, whichever side connects it.
                     boolean lost =
@@ -5382,6 +5405,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     @Override
+    public void setBoundSessionReplyHandler(Function<Runnable, CompletionStage<Void>> handler) {
+        boundSessionReplyHandler = Objects.requireNonNull(handler, "handler");
+    }
+
+    @Override
     public void setBoundSessionSendHandler(ZLinkInternalMeshNode.BoundSessionSendHandler handler) {
         boundSessionSendHandler = Objects.requireNonNull(handler, "handler");
     }
@@ -6201,20 +6229,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                 new IllegalStateException(
                                                         "encoded bound reply record is missing"));
                                     }
-                                    var stateLane = ((ZLinkJavaRawSpotNode) spotNode()).stateLane;
-                                    if (stateLane.isOnLane()) {
-                                        acceptBoundSessionReply(
-                                                operations, record.getBoundSessionReply(), payload);
-                                        return CompletableFuture.completedFuture(null);
-                                    }
-                                    return stateLane.runAsync(
-                                            () -> {
-                                                acceptBoundSessionReply(
-                                                        operations,
-                                                        record.getBoundSessionReply(),
-                                                        payload);
-                                                return null;
-                                            });
+                                    // A local push releases its binding turn after enqueue.
+                                    // Submit its reply to the same STREAM lane.
+                                    return boundSessionReplyHandler.apply(
+                                            () ->
+                                                    acceptBoundSessionReply(
+                                                            operations,
+                                                            record.getBoundSessionReply(),
+                                                            payload));
                                 }
                                 if (!sessionOwnerRouteReady(
                                         destination, binding.sessionOwnerNodeGeneration())) {
@@ -7332,8 +7354,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 return;
             }
             if (command == CommandCase.BOUND_SESSION_REPLY) {
-                acceptBoundSessionReply(
-                        operations, wireRecord.getBoundSessionReply(), inbound.payloadBuffer());
+                dispatchBoundSessionReply(inbound, wireRecord.getBoundSessionReply());
+                handedOff = true;
                 return;
             }
             if (command == CommandCase.BOUND_SESSION_SEND) {
@@ -9806,6 +9828,25 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     () -> "bound session replacement handler failed",
                     failure);
         }
+    }
+
+    private void dispatchBoundSessionReply(
+            ZLinkJavaRawServicePort.Inbound inbound, ServiceWireV1.BoundSessionReply body) {
+        // Keep the borrowed record alive through admission, including rejection at shutdown.
+        boundSessionReplyHandler
+                .apply(() -> acceptBoundSessionReply(operations, body, inbound.payloadBuffer()))
+                .whenComplete(
+                        (ignored, failure) -> {
+                            inbound.close();
+                            if (failure != null) {
+                                ZLinkTelemetryOwner.logParameters(
+                                        telemetryHost,
+                                        LOGGER,
+                                        Level.WARNING,
+                                        "Bound Session reply submission failed: {0}",
+                                        failure);
+                            }
+                        });
     }
 
     static void acceptBoundSessionReply(

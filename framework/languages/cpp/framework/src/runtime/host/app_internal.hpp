@@ -7,6 +7,7 @@
 #include "runtime/diagnostics/dispatch_events.hpp"
 #include "runtime/diagnostics/host_state_metric.hpp"
 #include "runtime/host/host_teardown.hpp"
+#include "runtime/locations/renewal_gate.hpp"
 #include "runtime/timers/async_delay.hpp"
 #include <atomic>
 #include <chrono>
@@ -166,7 +167,8 @@ class app_state_t
         std::vector<std::shared_ptr<termination_waiter_t>> waiters;
         std::thread worker;
         std::stop_source cleanup_cancellation;
-        std::stop_source renewal_cancellation;
+        std::shared_ptr<runtime::renewal_gate_t> renewals =
+          std::make_shared<runtime::renewal_gate_t> ();
         std::shared_ptr<std::atomic_bool> store_calls_handed_off =
           std::make_shared<std::atomic_bool> (false);
 
@@ -265,11 +267,9 @@ void configure_app_actor_gateway (
   zlink_framework_options_t &options,
   actor_gateway_runtime_t &actor_gateway_runtime,
   runtime::mesh_node_host_service_t *mesh_node_service,
-  const std::shared_ptr<mesh_node_runtime_t> &application_mesh,
-  std::vector<std::weak_ptr<mesh_node_runtime_t>> &weak_mesh_nodes,
-  const std::chrono::seconds request_timeout,
-  const std::vector<std::shared_ptr<mesh_node_builder_state_t>>::iterator
-    &application_mesh_registration);
+  const std::vector<std::shared_ptr<mesh_node_runtime_t>> &mesh_nodes,
+  const std::vector<std::shared_ptr<mesh_node_builder_state_t>> &mesh_node_registrations,
+  const std::chrono::seconds request_timeout);
 
 void configure_app_instance_spot (
   app_state_t *_state,

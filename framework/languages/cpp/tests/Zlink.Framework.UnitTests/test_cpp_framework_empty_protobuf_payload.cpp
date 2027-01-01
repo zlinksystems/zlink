@@ -871,7 +871,7 @@ TEST (EmptyProtobufAdmissionCodec, RelocationRecoveryPreservesEmptyReplyAndLegac
         const protocol::relocation_coordinator_fence_t coordinator{"owner-a", 17, source_rid, 13,
                                                                    "store-v1"};
         const auto source_actor = fw::detail::actor_ref_access_t::make (
-          fw::node_rid_t::from_string (std::string (first_rid)), member_type, actor_id, 1);
+          fw::node_rid_t::from_string (std::string (first_rid)), member_type, actor_id, 1, {});
         const auto reserved_bytes = protocol::actor_join_reserved_payload_bytes (
           0, protocol::actor_join_recreate_content_type);
 

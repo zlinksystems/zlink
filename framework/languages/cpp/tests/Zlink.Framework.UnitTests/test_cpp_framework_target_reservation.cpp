@@ -676,7 +676,7 @@ TEST (CreationTerminalSizeTest, ExactOneMiBSucceedsAndOneByteOverFailsForApprova
     for (const auto kind : {placement_object_kind_t::actor, placement_object_kind_t::user_spot}) {
         const auto id = kind == placement_object_kind_t::actor ? "actor-size" : "spot-size";
         const auto ref = zlink::framework::detail::actor_ref_access_t::make (
-          node_rid_t::from_string ("node-1"), "type-a", id, 1);
+          node_rid_t::from_string ("node-1"), "type-a", id, 1, "mesh");
         for (const auto result_kind : {protocol::actor_create_result_t::created,
                                        protocol::actor_create_result_t::rejected}) {
             const auto exact_payload_bytes =
@@ -2115,8 +2115,8 @@ TEST (TargetReservationTest, CancellationSectionFive)
                              : registration->spot_state->lane;
         auto release = lane_access::hold_lane (lane);
         const auto rid = node_rid_t::from_string ("entry-target");
-        const auto actor =
-          zlink::framework::detail::actor_ref_access_t::make (rid, "worker", "entry-worker", 1);
+        const auto actor = zlink::framework::detail::actor_ref_access_t::make (
+          rid, "worker", "entry-worker", 1, "entry-mesh");
         runtime::host::pending_operation_t op;
         std::atomic_int callbacks{0};
         const auto wait_for_shutdown = [&] {
@@ -2504,7 +2504,7 @@ TEST (TargetReservationTest, MembershipFollowsHostRelocationSectionFourteen)
     zlink::framework::detail::spot_context_state_t::discarded_membership_t retired;
     for (const auto *id : {"first", "second", "third"})
         retired.members.push_back ({zlink::framework::detail::actor_ref_access_t::make (
-                                      node_rid_t::from_string ("node-1"), "player", id, 1),
+                                      node_rid_t::from_string ("node-1"), "player", id, 1, "mesh"),
                                     {},
                                     {}});
     std::vector<std::string> calls;
@@ -2792,7 +2792,7 @@ void check_remote_actor_creation (actor_recovery_t stage)
         ASSERT_GT (reply.object_generation, 0u);
         const auto actor = zlink::framework::detail::actor_ref_access_t::make (
           node_rid_t::from_string (actual_rid.to_string ()), req.stable_type, reply.actor_id,
-          reply.object_generation);
+          reply.object_generation, desc.mesh_name);
         runtime::host::pending_operation_t op;
         std::vector<zlink::message_t> parts{zlink::message_t::from (std::string ("ping"))};
         ASSERT_EQ (node->native_node ().request_to_actor (actor, parts, op, 5s).result ().value (),

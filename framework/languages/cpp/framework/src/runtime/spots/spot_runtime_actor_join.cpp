@@ -343,7 +343,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
     const auto committed = ::zlink::framework::detail::actor_ref_access_t::make (
       node_rid_t::from_string (join_snapshot.node_rid),
       std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref)),
-      std::string (actor_ref.actor_id ().value ()), actor_ref.object_generation ());
+      std::string (actor_ref.actor_id ().value ()), actor_ref.object_generation (),
+      context._state->mesh_name);
     /* Registration is double-checked: an already-registered actor is taken
      * in one node state turn without touching the factory, and only a first
      * registration constructs outside the lane because the factory is user
@@ -535,7 +536,8 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_remote_actor_to_spot_erased
     const auto committed = ::zlink::framework::detail::actor_ref_access_t::make (
       node_rid_t::from_string (join_snapshot.node_rid),
       std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref)),
-      std::string (actor_ref.actor_id ().value ()), actor_ref.object_generation ());
+      std::string (actor_ref.actor_id ().value ()), actor_ref.object_generation (),
+      context._state->mesh_name);
     /* Registration is double-checked: an already-registered actor is taken
      * in one node state turn without touching the factory, and only a first
      * registration constructs outside the lane because the factory is user

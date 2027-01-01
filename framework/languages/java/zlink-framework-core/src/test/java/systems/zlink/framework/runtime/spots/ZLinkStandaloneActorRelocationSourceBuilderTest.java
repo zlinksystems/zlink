@@ -121,6 +121,9 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             .toCompletableFuture()
                             .get();
 
+            // Creation can publish its result before the Actor turn releases the queue.
+            queue.awaitQuiescence().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
             // 1) Other failure: an already-sealed queue causes empty seal without deadline or
             // closing.
             var heldSeal = queue.trySealRelocation().toCompletableFuture().get(5, TimeUnit.SECONDS);

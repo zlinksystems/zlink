@@ -341,7 +341,7 @@ task_t<std::size_t> spot_node_runtime_t::cleanup_expired_actor_admissions_at_asy
                     removed_route_markers.emplace_back (
                       ::zlink::framework::detail::actor_ref_access_t::make (
                         local_node_rid, key.substr (0, separator), key.substr (separator + 1),
-                        entry.source_fence.object_generation),
+                        entry.source_fence.object_generation, _state->snapshot.name),
                       entry.transfer_id.empty () ? key : entry.transfer_id);
                 }
                 ++removed;
@@ -374,7 +374,8 @@ task_t<std::size_t> spot_node_runtime_t::cleanup_expired_actor_admissions_at_asy
               value, node_rid_t::from_string (detail::effective_spot_node_rid (_state->snapshot)));
         });
         const auto actor_ref = ::zlink::framework::detail::actor_ref_access_t::make (
-          local_node_rid, key.substr (0, separator), key.substr (separator + 1), generation);
+          local_node_rid, key.substr (0, separator), key.substr (separator + 1), generation,
+          mesh_name ());
 
         if (!expired.context) {
             // No target identity was captured for this reconcile (a call

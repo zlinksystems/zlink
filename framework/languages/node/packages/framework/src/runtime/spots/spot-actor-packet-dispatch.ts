@@ -1,3 +1,4 @@
+import { expiredWhileHeld } from './held-request-deadline';
 import {
   resolveActorIngress,
   type ZLinkRouteToActorJoinPrewarm,
@@ -202,8 +203,9 @@ export class ZLinkSpotActorPacketDispatch {
     let requestDeadlineUnixMs: number | undefined;
     try {
       header = decodeStreamHeader(messageToBytes(parts[0]), flowEnabled);
-      requestDeadlineUnixMs =
-        header.kind === ZLinkStreamMessageKind.Request
+      requestDeadlineUnixMs = returnResponse
+        ? delivery.messageFollowOrigin?.localRequestDeadline
+        : header.kind === ZLinkStreamMessageKind.Request
           ? decodeActorRequestDeadlineUnixMs(messageToBytes(parts[0]))
           : undefined;
     } catch (error) {
@@ -416,13 +418,14 @@ export class ZLinkSpotActorPacketDispatch {
             ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
             'Actor handler was rejected because Location owner admission is closed.'
           );
-        // A transferred backlog is returned to the Actor queue as one FIFO
-        // prefix. Check the request deadline when its owner turn actually
-        // starts, not when that prefix is admitted.
+        // Bound session replies still obey the Stream budget. Direct Actor calls
+        // use only a local operation; a remote actorRequest has no ChannelHeader.
         if (
           messageKind === ZLinkDispatchMessageKind.ActorRequest &&
           requestDeadlineUnixMs !== undefined &&
-          Date.now() >= requestDeadlineUnixMs
+          (returnResponse
+            ? expiredWhileHeld(requestDeadlineUnixMs, this.options.admission)
+            : Date.now() >= requestDeadlineUnixMs)
         ) {
           throw createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.DeadlineExceeded,

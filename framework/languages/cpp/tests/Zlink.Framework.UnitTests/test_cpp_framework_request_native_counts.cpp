@@ -441,7 +441,7 @@ TEST (RequestNativeCounts, AppRelayMovesItsOwnedPayloadIntoDelivery)
     ASSERT_TRUE (app.is_ready ());
     ASSERT_TRUE (service->relay);
     const auto actor = fw::detail::actor_ref_access_t::make (
-      fw::node_rid_t::from_string ("missing-copy-target"), "count-actor", "a", 1);
+      fw::node_rid_t::from_string ("missing-copy-target"), "count-actor", "a", 1, {});
     fw::detail::stream_header_t header;
     auto payload = zlink::message_t::from (std::string (128, 'r'));
     native_call_scope_t calls (service_control_message);

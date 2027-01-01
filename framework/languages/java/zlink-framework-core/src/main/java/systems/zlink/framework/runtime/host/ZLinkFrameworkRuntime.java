@@ -593,6 +593,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             : null;
             if (this.locationRuntime != null) {
                 var meshPeerAuthorityResolver = peerAuthorityResolver;
+                this.locationRuntime.setStoreHealthSignal(routeMeshRuntime::signalAll);
                 this.locationRuntime.setStoreReplacedListener(
                         () -> {
                             this.storeLocationResolvers.invalidateAllRoutes();
@@ -778,9 +779,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         .nodesByName()
                         .values()
                         .forEach(
-                                node ->
-                                        node.setBoundSessionSendHandler(
-                                                this.streams::handleBoundSessionSend));
+                                node -> {
+                                    node.setBoundSessionSendHandler(
+                                            this.streams::handleBoundSessionSend);
+                                    node.setBoundSessionReplyHandler(
+                                            this.streams::handleBoundSessionReply);
+                                });
                 this.meshNodes
                         .nodesByName()
                         .forEach(

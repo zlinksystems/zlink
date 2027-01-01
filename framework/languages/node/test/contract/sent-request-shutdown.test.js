@@ -153,8 +153,8 @@ async function startHosts(t, route, { connect = true, ownHost = false } = {}) {
   if (connect) await waitUntil(ready);
   else {
     // A peer that is known but not connected yet is what keeps a request waiting to be sent.
-    const node = asking.host.requirePrimaryMeshNode();
-    const { lifecycleGeneration } = answering.host.requirePrimaryMeshNode().status();
+    const node = asking.host.requireMeshNode(undefined);
+    const { lifecycleGeneration } = answering.host.requireMeshNode(undefined).status();
     const securityIdentity = 'default';
     node.expectPeer({ endpoint, nodeRoutingId: SERVER_RID, securityIdentity, lifecycleGeneration });
     hosts.connect = () =>
@@ -220,7 +220,7 @@ for (const route of ROUTES) {
           socket.lingerMs = 0;
           socket.close();
         } else {
-          await hosts.answering.host.requirePrimaryMeshNode().close();
+          await hosts.answering.host.requireMeshNode(undefined).close();
         }
       }
 

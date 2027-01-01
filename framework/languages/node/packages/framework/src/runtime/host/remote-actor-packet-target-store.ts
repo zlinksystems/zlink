@@ -8,7 +8,7 @@ import type { MeshRouterResolver } from './mesh-router-resolver';
 export interface ZLinkRemoteActorPacketTargetStoreOptions {
   readonly actorManager: () => DefaultZLinkActorManager | undefined;
   readonly meshRouters: MeshRouterResolver;
-  readonly primaryNodeRid: () => RoutingId | undefined;
+  readonly nodeRidForMesh: (meshName: string) => RoutingId | undefined;
   readonly spotRouterChannelIdForMesh: (meshName: string) => string;
 }
 
@@ -61,7 +61,7 @@ export class ZLinkRemoteActorPacketTargetStore {
   }
 
   isLocalActorRef(actorRef: ActorRef): boolean {
-    const localNodeRid = this.options.primaryNodeRid();
+    const localNodeRid = this.options.nodeRidForMesh(actorRef.meshName);
     return localNodeRid !== undefined && routingIdsEqual(localNodeRid, actorRef.nodeRid);
   }
 }

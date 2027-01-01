@@ -519,7 +519,13 @@ internal sealed class ZLinkCanonicalRelocationPreparationLease(TimeProvider? clo
 
     internal bool IsPrepared => Volatile.Read(ref _prepared) != 0;
 
-    internal void MarkPrepared() => Volatile.Write(ref _prepared, 1);
+    internal Task? StageTerminal { get; private set; }
+
+    internal void MarkPrepared(Task? stageTerminal = null)
+    {
+        StageTerminal = stageTerminal;
+        Volatile.Write(ref _prepared, 1);
+    }
 }
 
 internal readonly record struct ObservedAuthority(
@@ -1279,7 +1285,8 @@ internal interface IMeshNode : IDisposable, IAsyncDisposable
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationTransferPayload payload,
         TimeSpan timeout,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkRequestAdmission? requestAdmission = null
     );
     ValueTask SendCanonicalActorLeftAsync(
         RoutingId targetNodeRid,

@@ -1143,8 +1143,31 @@ TEST (ActorLeaveAfterARemoteJoin, JoinedCallbackMembership)
         ->spot_state;
     const auto entry = fw::detail::spot_node_runtime_t (node).resolve_entry_spot_id ();
     ASSERT_TRUE (entry);
-    evidence->joined_view = [&accepted, weak = std::weak_ptr (node)] (fw::actor_id_t id) {
-        return leave_joined_view (weak, accepted, std::move (id), actor_type, local_spot);
+    std::vector<std::string> timeline;
+    auto push_event = [&] (std::string event) {
+        {
+            std::lock_guard lock (evidence->mutex);
+            timeline.push_back (std::move (event));
+        }
+        evidence->changed.notify_all ();
+    };
+    evidence->on_room_leave = [&] (std::string_view spot) {
+        if (spot == local_spot)
+            push_event ("room:left");
+    };
+    fw::task_completion_source_t<void> joined_delay;
+    std::jthread release_joined_delay;
+    evidence->joined_view = [&] (fw::actor_id_t id) -> fw::task_t<void> {
+        push_event ("room:joined-start");
+        co_await leave_joined_view (std::weak_ptr (node), accepted, std::move (id), actor_type,
+                                    local_spot);
+        push_event ("room:leave-ended");
+        release_joined_delay = std::jthread ([&joined_delay] {
+            std::this_thread::sleep_for (std::chrono::milliseconds (50));
+            joined_delay.complete (fw::result_t<void>::success ());
+        });
+        co_await joined_delay.task ();
+        push_event ("room:joined-end");
     };
     ASSERT_TRUE (services.get_required<fw::actor_client_t> ()
                    .send (fw::actor_id_t (actor_id), move_t{local_spot})
@@ -1156,7 +1179,8 @@ TEST (ActorLeaveAfterARemoteJoin, JoinedCallbackMembership)
     ASSERT_TRUE (host_lifecycle::wait_until (
       [&] {
           std::lock_guard lock (evidence->mutex);
-          return evidence->entry_joined != 0;
+          return evidence->entry_joined != 0
+                 && std::find (timeline.begin (), timeline.end (), "room:left") != timeline.end ();
       },
       signal_limit));
     const auto reply = destination.get_required<fw::actor_client_t> ()
@@ -1172,6 +1196,9 @@ TEST (ActorLeaveAfterARemoteJoin, JoinedCallbackMembership)
     EXPECT_EQ (second_rid, found->value ()->node_rid ().value ());
     std::lock_guard lock (evidence->mutex);
     EXPECT_EQ (1, evidence->entry_joined);
+    EXPECT_EQ ((std::vector<std::string>{"room:joined-start", "room:leave-ended", "room:joined-end",
+                                         "room:left"}),
+               timeline);
     ASSERT_EQ (1u, evidence->completions.size ());
     EXPECT_TRUE (
       std::holds_alternative<fw::actor_join_accepted_t> (evidence->completions.front ()));

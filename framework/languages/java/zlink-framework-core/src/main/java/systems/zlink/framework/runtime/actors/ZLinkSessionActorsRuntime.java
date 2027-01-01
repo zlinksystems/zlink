@@ -114,6 +114,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     // node lifecycle (Session-Actor binding §4). The node owns the counter.
     private final LongSupplier bindingGenerations;
     private final LongSupplier nanoTime;
+    private Duration bindingTimeout = RELAY_SUBMIT_TIMEOUT;
     final java.util.HashMap<String, IngressGate> ingressGates = new java.util.HashMap<>();
     private long nextFallbackIngressSequence = 1;
     int nextActorSlot = 1;
@@ -121,6 +122,11 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     private volatile ZLinkShutdownDrainSignal drainSignal;
     private boolean relocationStopped;
     private final java.util.Set<SealRecordKey> failedRelocations = new java.util.HashSet<>();
+
+    public ZLinkSessionActorsRuntime bindingTimeout(Duration timeout) {
+        bindingTimeout = Objects.requireNonNull(timeout, "timeout");
+        return this;
+    }
 
     public ZLinkSessionActorsRuntime drainSignal(ZLinkShutdownDrainSignal drainSignal) {
         this.drainSignal = drainSignal;
@@ -601,7 +607,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                         current.stream()
                                                 .map(
                                                         actor ->
-                                                                notifyDisconnectedSafely(
+                                                                notifyDisconnectedIfNotSuperseded(
                                                                         actor,
                                                                         timeout,
                                                                         deadline,
@@ -672,6 +678,21 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                     : failedRoute.command().relocation();
                     failedRelocations.add(new SealRecordKey(relocation, actorId));
                     List<HeldIngress> held = new ArrayList<>();
+                    if (timeoutTerminal != null) {
+                        // §8.1: once a seal deadline expires, this Session stops admitting
+                        // new relays and pushes immediately while keeping physical bindings
+                        // intact until physical close sends disconnect once.
+                        CompletionStage<Void> closed = pushRoutes.closeAdmission();
+                        ingressGates.values().forEach(gate -> held.addAll(gate.detachHeld()));
+                        ingressGates.clear();
+                        bindingTransitions.clear();
+                        List<SealTerminal> seals = List.copyOf(sealTerminals.values());
+                        List<RouteFlight> routes = List.copyOf(routeFlights.values());
+                        routeFlights.clear();
+                        sealTerminals.clear();
+                        routeTerminals.clear();
+                        return new StopRelocationState(held, seals, routes, List.of(), closed);
+                    }
                     IngressGate gate = ingressGates.get(actorId);
                     if (gate != null && relocation.equals(gate.seal)) {
                         held.addAll(gate.detachHeld());
@@ -734,6 +755,25 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         return pushRoutes.retireAll();
     }
 
+    private CompletableFuture<Void> notifyDisconnectedIfNotSuperseded(
+            ZLinkSessionActor actor,
+            Duration timeout,
+            CompletableFuture<Void> deadline,
+            CompletableFuture<Void> forcedStop) {
+        if (!(actor instanceof ZLinkBoundActor boundActor)) {
+            return notifyDisconnectedSafely(actor, timeout, deadline, forcedStop);
+        }
+        return pushRoutes
+                .isSupersededByAnotherSession(actor.actorId(), boundActor.bindingGeneration())
+                .thenCompose(
+                        superseded ->
+                                Boolean.TRUE.equals(superseded)
+                                        ? CompletableFuture.completedFuture(null)
+                                        : notifyDisconnectedSafely(
+                                                actor, timeout, deadline, forcedStop))
+                .toCompletableFuture();
+    }
+
     private static CompletableFuture<Void> notifyDisconnectedSafely(
             ZLinkSessionActor actor,
             Duration timeout,
@@ -784,7 +824,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                 allocatedActorSlot,
                                                 targetSpotNode,
                                                 ZLinkRequestCalls.remainingTimeout(
-                                                        RELAY_SUBMIT_TIMEOUT, started, nanoTime))
+                                                        bindingTimeout, started, nanoTime))
                                         .thenApply(
                                                 bindIgnored -> {
                                                     AtomicReference<ZLinkBoundActor> binding =
@@ -938,7 +978,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                             actorSlot,
                                             actorSpotNode,
                                             ZLinkRequestCalls.remainingTimeout(
-                                                    RELAY_SUBMIT_TIMEOUT, started, nanoTime))
+                                                    bindingTimeout, started, nanoTime))
                                     : CompletableFuture.completedFuture(null);
                     return nativeBinding.thenCompose(
                             ignored -> {
@@ -1176,7 +1216,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             ZLinkBoundActor actor, Throwable failure) {
         // Physical close retires egress before accepted packets drain. The disconnect snapshot
         // owns notification and unbind for actors already installed when egress closed (§7).
-        if (pushRoutes.retired() && actor.ownedByDisconnect()) {
+        if ((pushRoutes.retired() || pushRoutes.admissionClosed()) && actor.ownedByDisconnect()) {
             return CompletableFuture.failedFuture(failure);
         }
         return removeBinding(actor)

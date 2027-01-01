@@ -1814,6 +1814,13 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
             try {
                 gateHeld.get(5, TimeUnit.SECONDS);
                 var resuming = scenario.prepared().resumePreserved().toCompletableFuture();
+                // Keep the queue gated while the state lane clears the Actor route.
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (scenario.actors().hasMessageFollowSource(ACTOR_ID)
+                        && !resuming.isDone()
+                        && System.nanoTime() - deadline < 0) {
+                    Thread.sleep(1);
+                }
                 assertFalse(resuming.isDone());
                 assertFalse(scenario.actors().hasMessageFollowSource(ACTOR_ID));
                 assertThrows(

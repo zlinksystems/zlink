@@ -80,28 +80,6 @@ task_t<void> public_host_runtime_t::finish_relocation_assembly (
             co_await _relocation_authority->verify_target_restore_source (primary,
                                                                           pending->prepare);
         }
-        if (replacing) {
-            std::vector<relocation_target_attempt_t> discarded;
-            const auto can_stage = co_await _relocation_session_terminal_lane.run_task ([&] {
-                const auto previous = _relocation_target_attempts.find (
-                  {std::get<0> (key), std::get<1> (key),
-                   pending->prepare.target_attempt_generation - 1});
-                if (previous == _relocation_target_attempts.end ()
-                    || relocation_target_terminal (previous->second))
-                    return true;
-                if (previous->second.phase != relocation_target_phase_t::waiting_cutover)
-                    return false;
-                if (auto attempt = take_relocation_target_discard (previous->second)) {
-                    discarded.push_back (std::move (*attempt));
-                    return true;
-                }
-                return false;
-            });
-            if (!can_stage)
-                throw framework_exception_t (framework_error_kind_t::unavailable,
-                                             "Previous relocation attempt is settling");
-            co_await discard_relocation_target_attempts (std::move (discarded));
-        }
         for (std::size_t index = 0; index != staging->targets.size (); ++index) {
             if (register_relocation_target_queue (pending->prepare, staging->targets[index],
                                                   staging->wire_objects[index], index + 1))
@@ -138,10 +116,9 @@ task_t<void> public_host_runtime_t::finish_relocation_assembly (
                     staging->spot_restore = co_await gate->hold_relocation_restore ();
             }
             co_await await_relocation_session_routes (pending, staging->session_routes);
-            if (co_await activate_relocation_assembly (key, pending, staging))
-                co_return;
-            failure.emplace (framework_error_kind_t::unavailable,
-                             "Relocation readiness reply could not be submitted");
+            // A failed reply submission leaves the stage under authority observation (§4.4).
+            (void) co_await activate_relocation_assembly (key, pending, staging);
+            co_return;
         }
     }
     catch (const framework_exception_t &error) {

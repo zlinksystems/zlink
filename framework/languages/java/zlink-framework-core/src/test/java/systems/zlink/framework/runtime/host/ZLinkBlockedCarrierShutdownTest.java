@@ -42,6 +42,7 @@ final class ZLinkBlockedCarrierShutdownTest {
     private static Future<Map<String, String>> drained;
     private static Future<Map<String, String>> blocked;
     private static Future<Map<String, String>> blockedWithStore;
+    private static Future<Map<String, String>> blockedWithRenewal;
     private static Future<Map<String, String>> blockedWithOperationTurn;
     private static Future<Map<String, String>> blockedDirectClose;
     private static Future<String> blockedSpring;
@@ -57,6 +58,7 @@ final class ZLinkBlockedCarrierShutdownTest {
                                         ZLinkBlockedCarriers.jvmOptions()));
         blocked = start(BLOCKED, "blocked", "request");
         blockedWithStore = start(BLOCKED, "blocked", "request", "store");
+        blockedWithRenewal = start(BLOCKED, "blocked", "request", "store", "renewal");
         blockedWithOperationTurn = start(BLOCKED, "blocked", "request", "operation-turn");
         blockedDirectClose = start(BLOCKED, "blocked", "store", "direct");
         free = start(FREE, "request");
@@ -88,6 +90,11 @@ final class ZLinkBlockedCarrierShutdownTest {
     @Test
     void shutdownReturnsByTheDeadlineWhileALaneWaitsForACarrier() throws Exception {
         assertForcedWhileHeld(blockedWithStore.get());
+    }
+
+    @Test
+    void shutdownReportsStoreHandoffWhileCarriersAreHeld() throws Exception {
+        assertForcedWhileHeld(blockedWithRenewal.get(), "FORCE_STOPPED/TEARDOWN_FAILED");
     }
 
     @Test
@@ -177,23 +184,27 @@ final class ZLinkBlockedCarrierShutdownTest {
 
     private static void assertForcedAtDeadline(Map<String, String> report) {
         assertBetween(report, "ELAPSED_MS", DEADLINE_MS, DEADLINE_MS + 5_000);
-        assertForcedResult(report);
+        assertForcedResult(report, FORCED_AT_DEADLINE);
     }
 
     /** The forced stop is observed while the carriers are held, not inferred from the result. */
     private static void assertForcedWhileHeld(Map<String, String> report) {
+        assertForcedWhileHeld(report, FORCED_AT_DEADLINE);
+    }
+
+    private static void assertForcedWhileHeld(Map<String, String> report, String expected) {
         long released = millis(report, "RELEASED_MS");
         assertBetween(report, "REPLY_WAIT_ENDED_MS", DEADLINE_MS, released);
         assertBetween(report, "STORES_EXPIRED_MS", DEADLINE_MS, released);
         assertBetween(report, "RETURNED_MS", 0, DEADLINE_MS + 1_000);
         assertBetween(report, "ELAPSED_MS", released, released + 10_000);
-        assertForcedResult(report);
+        assertForcedResult(report, expected);
     }
 
-    private static void assertForcedResult(Map<String, String> report) {
+    private static void assertForcedResult(Map<String, String> report, String expected) {
         assertEquals("true", report.get("HANDLER_AT_FORCE"), report::toString);
         assertEquals("STOPPED", report.get("STATE"), report::toString);
-        assertEquals(FORCED_AT_DEADLINE, report.get("RESULT"), report::toString);
+        assertEquals(expected, report.get("RESULT"), report::toString);
         assertEquals("true", report.get("REPEATED_RESULT_SAME"), report::toString);
         assertEquals("0", report.get("THREADS_LEFT"), report::toString);
     }

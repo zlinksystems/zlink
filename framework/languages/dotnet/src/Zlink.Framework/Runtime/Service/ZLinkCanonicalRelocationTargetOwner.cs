@@ -14,6 +14,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     ulong localNodeGeneration,
     ZLinkDrainAdmissionGate drainAdmission,
     ZLinkTargetPreparationRegistry preparations,
+    string localMeshName,
     ZLinkSpotRetireTargetRuntime? targetRuntime = null,
     ZLinkStandaloneActorRelocationRuntime? standaloneActorRuntime = null,
     Func<ZLinkRelocationEnvelope, CancellationToken, ValueTask>? awaitTargetReady = null,
@@ -130,7 +131,11 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
                 preparations.FinishPreparation(claim);
         }
 
-        lease.MarkPrepared();
+        lease.MarkPrepared(
+            ObjectKind(prepare.Object.Kind) == ZLinkPlacementObjectKind.Actor
+                ? claim?.Terminal
+                : null
+        );
 
         return new ZLinkServiceWireCodec.RelocationReadyRecord(
             prepare.RelocationId,
@@ -168,7 +173,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
                 waiting.Token.ThrowIfCancellationRequested();
                 if (kind != ZLinkPlacementObjectKind.Actor && targetRuntime is not null)
                     context = await targetRuntime
-                        .ReadStageContextAsync(prepare, envelope, waiting.Token)
+                        .ReadStageContextAsync(localMeshName, prepare, envelope, waiting.Token)
                         .ConfigureAwait(false);
                 waiting.Token.ThrowIfCancellationRequested();
                 ZLinkAuthorityKey[] keys = context is null
@@ -255,11 +260,12 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
         if (
             ObjectKind(prepare.Object.Kind) == ZLinkPlacementObjectKind.Actor
             && standaloneActorRuntime is not null
-        )
-            _ = standaloneActorRuntime.MarkTargetReadySubmissionFailed(
+            && standaloneActorRuntime.MarkTargetReadySubmissionFailed(
                 prepare,
                 authenticatedSourceNodeRid
-            );
+            )
+        )
+            standaloneActorRuntime.ScheduleTargetCutoverWarning(prepare);
     }
 
     public ValueTask AbortPreparedAsync(

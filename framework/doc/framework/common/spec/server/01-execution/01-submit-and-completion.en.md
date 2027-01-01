@@ -300,7 +300,7 @@ relocation PREPARE) do the same. Each language decides this in one logical reque
 - Once a binding operation starts, neither an application request nor a lifecycle request resubmits the same
   operation. Connection loss, handover, a selected-route change, and a lost reply end with the binding's typed
   result. Relocation relay and cutover batches and Store authority settlement follow their own transaction
-  contracts and aren't implemented as request restarts. The authority-following procedure after a pre-admission stale-route refusal of an Instance-intent request follows [Spot address messaging §9](../03-spot-actor/06-spot-address-messaging.en.md#9-failure-and-observability), retaining the same terminal entry.
+  contracts and aren't implemented as request restarts. The authority-following procedure after a pre-admission stale-route refusal of an Instance-intent request follows [Spot address messaging §9](../03-spot-actor/06-spot-address-messaging.en.md#9-failure-and-observability), retaining the same terminal entry. Picking again after an answer that the first request couldn't be started follows [Location runtime §7.1](../05-location-relocation/01-location-runtime.en.md#instance-first-request-refusal).
 - The wait of a one-way send is defined by [§7](#7-one-way-send-wait-termination-and-classic-fanout-send-timeout), and
   this rule doesn't apply to it.
 
@@ -449,6 +449,8 @@ invalidating any stale route. When the caller observes the result, this cleanup 
 A request that the target queue already accepted but whose handler has not started still runs at its existing FIFO
 position regardless of the caller's cancellation or deadline. A request that returned its permit while it was held acquires one
 again, without waiting, when it can run ([Application job queue §3](04-application-job-queue-and-backpressure.en.md#3-ordinary-ingress-permit-order)). This matches the rule that a remote handler's work is not rolled back.
+The only exception is a request held while the host confirms its execution right. If its deadline has already passed when the gate opens again, it does
+not run, as [Location runtime §5](../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage) defines.
 
 ## 10. Operation Identity and Where Completion Happens (Implementation)
 

@@ -3,8 +3,10 @@ using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord
 
 namespace Zlink.Framework.Runtime.Service;
 
-internal sealed class ZLinkSessionRelocationBarrierOwner(ZLinkFrameworkRuntime runtime)
-    : ISessionRelocationBarrierTarget
+internal sealed class ZLinkSessionRelocationBarrierOwner(
+    ZLinkFrameworkRuntime runtime,
+    string meshName
+) : ISessionRelocationBarrierTarget
 {
     public ValueTask<ZLinkServiceWireCodec.SessionRelocationSealedRecord?> SealAsync(
         ZLinkServiceWireCodec.SessionRelocationSealRecord seal,
@@ -16,7 +18,7 @@ internal sealed class ZLinkSessionRelocationBarrierOwner(ZLinkFrameworkRuntime r
             throw new InvalidDataException(
                 $"Command {(byte)WireCommand.SessionRelocationSeal} coordinator does not match the authenticated source."
             );
-        return runtime.SealCanonicalSessionActorRouteAsync(seal, cancellationToken);
+        return runtime.SealCanonicalSessionActorRouteAsync(meshName, seal, cancellationToken);
     }
 
     public ValueTask RouteAsync(

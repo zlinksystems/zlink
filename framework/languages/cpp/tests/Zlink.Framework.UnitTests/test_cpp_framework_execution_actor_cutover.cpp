@@ -1266,9 +1266,9 @@ bool verify_remote_actor_completion_keeps_session_ref_until_route_ack ()
     auto session = gateway.manager ();
     session_actor_manager_access_t::attach (session, stream_t{});
     const auto source = actor_ref_access_t::make (node_rid_t::from_string ("source-node"), "player",
-                                                  "remote-source-actor", 7);
+                                                  "remote-source-actor", 7, {});
     const auto target = actor_ref_access_t::make (node_rid_t::from_string ("target-node"), "player",
-                                                  "remote-source-actor", 7);
+                                                  "remote-source-actor", 7, {});
     if (!session.bind (source).async ().result ())
         return false;
 

@@ -222,7 +222,16 @@ struct scenario_t
       std::make_shared<fw::test::paused_aggregate_commit_store_t> (store);
     executions_t executions;
     std::atomic_int accepted_joins{0};
+    signal_t source_closing, source_closed;
+    std::optional<signal_t> allow_source_close;
+    std::atomic_int source_close_count{0};
     std::atomic_bool source_closed_after_commit{false};
+
+    void expect_source_close ()
+    {
+        ASSERT_TRUE (observe ([&] { return source_closed.task ().await_ready (); }));
+        EXPECT_TRUE (source_closed_after_commit.load ());
+    }
     std::atomic_int source_leaves{0};
     std::optional<fw::test::relocated_spot_initialization_t> initialization;
     signal_t ready_entered, ready_release;
@@ -337,8 +346,15 @@ class room_t final : public fw::spot_t<member_t>
     fw::task_t<void> on_closing (const fw::spot_closing_context_t &context,
                                  std::stop_token) override
     {
-        if (node == node_t::source && context.reason == fw::spot_close_reason_t::relocation_out)
-            scenario.source_closed_after_commit = scenario.committed ();
+        if (node == node_t::source && context.reason == fw::spot_close_reason_t::relocation_out) {
+            const bool committed = scenario.committed ();
+            ++scenario.source_close_count;
+            scenario_t::raise (scenario.source_closing);
+            if (scenario.allow_source_close)
+                co_await scenario.allow_source_close->task ();
+            scenario.source_closed_after_commit = committed;
+            scenario_t::raise (scenario.source_closed);
+        }
         co_return;
     }
     fw::task_t<fw::spot_actor_join_result_t> on_actor_join (std::string_view,
@@ -514,6 +530,8 @@ class two_hosts_t
 // Ends every wait of the scenario, so that a failed assertion leaves no host behind.
 void release_steps_of (scenario_t &scenario)
 {
+    if (scenario.allow_source_close)
+        scenario_t::raise (*scenario.allow_source_close);
     scenario_t::raise (scenario.ready_release);
     scenario_t::raise (scenario.capture_release);
     scenario_t::raise (scenario.locations->release);
@@ -618,6 +636,10 @@ enum class admission_time_t
 void verify_prepared_source_admission (bool requested, admission_time_t timing)
 {
     scenario_t scenario;
+    // Verify the final count after both hosts have drained detached relocation work.
+    fw::test::scope_exit_t verify_close_count (
+      [&] { EXPECT_EQ (scenario.source_close_count.load (), 1); });
+    scenario.allow_source_close.emplace ();
     two_hosts_t hosts (scenario, coordination_t::framework_managed);
     auto prepared = std::make_shared<scenario_t::signal_t> ();
     auto release = std::make_shared<scenario_t::signal_t> ();
@@ -701,12 +723,21 @@ void verify_prepared_source_admission (bool requested, admission_time_t timing)
     }
     ASSERT_TRUE (observe ([&] { return scenario.executions.total (3) != 0; }));
     scenario_t::raise (*cleanup);
+    const bool close_first = timing == admission_time_t::before_commit;
+    if (close_first) {
+        scenario_t::raise (*scenario.allow_source_close);
+        ASSERT_NO_FATAL_FAILURE (scenario.expect_source_close ());
+    }
+    ASSERT_TRUE (observe ([&] { return moving.await_ready (); }));
     const auto moved = moving.result ();
     ASSERT_TRUE (moved);
     ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated);
     // Host relocation §10.5 moves the Spot without changing membership.
     EXPECT_EQ (scenario.source_leaves.load (), 0);
-    EXPECT_TRUE (scenario.source_closed_after_commit.load ());
+    if (!close_first) {
+        scenario_t::raise (*scenario.allow_source_close);
+        ASSERT_NO_FATAL_FAILURE (scenario.expect_source_close ());
+    }
     EXPECT_EQ (scenario.executions.on_target (3), 1) << scenario.executions.describe ();
     EXPECT_EQ (scenario.executions.target_order (), (std::vector<int>{1, 2, 3}));
     for (int item : {1, 2, 3})
@@ -797,6 +828,10 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
     const bool signaled = coordination == coordination_t::application_signaled;
     const bool requested = kind == kind_t::spot_request;
     scenario_t scenario;
+    // Verify the final count after both hosts have drained detached relocation work.
+    fw::test::scope_exit_t verify_close_count (
+      [&] { EXPECT_EQ (scenario.source_close_count.load (), 1); });
+    scenario.allow_source_close.emplace ();
     two_hosts_t hosts (scenario, coordination);
     fw::test::scope_exit_t release_steps ([&] { release_steps_of (scenario); });
     ASSERT_NO_FATAL_FAILURE (hosts.start ());
@@ -899,7 +934,7 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
     if (!signaled) {
         ASSERT_TRUE (observe ([&] { return hosts.source_knows_commit (); }))
           << "the source must observe the target's commit";
-        ASSERT_FALSE (scenario.source_closed_after_commit.load ());
+        ASSERT_FALSE (scenario.source_closing.task ().await_ready ());
         ASSERT_FALSE (gate->closed ());
     }
     if (!requested)
@@ -914,8 +949,8 @@ TEST_P (SpotRelocationSingleExecution, AcceptedItemsRunOnceInOrderOnTheTarget)
     ASSERT_TRUE (moved);
     ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated)
       << "reason=" << static_cast<int> (moved.value ().reason);
-    ASSERT_TRUE (scenario.source_closed_after_commit.load ())
-      << "the source Spot must close after the commit";
+    scenario_t::raise (*scenario.allow_source_close);
+    ASSERT_NO_FATAL_FAILURE (scenario.expect_source_close ());
 
     // The source Spot is closed, so only the target can still run an item. The fence follows
     // the items in the target's queue; a second execution there precedes it.

@@ -19,6 +19,8 @@ internal sealed class ZLinkProcessExecutionPool
     [ThreadStatic]
     private static ApplicationTurn? _currentTurn;
 
+    internal static ApplicationSource? CurrentApplicationSource => _currentTurn?.Source;
+
     internal static void NameHandler(string name)
     {
         if (_currentTurn is { Source: not null } turn)
@@ -127,7 +129,7 @@ internal sealed class ZLinkProcessExecutionPool
                 }
                 catch (Exception failure)
                 {
-                    failedContinuations = FailReceiveUnderLock(failure);
+                    failedContinuations = FailPoolUnderLock(failure, receiverExited: true);
                 }
             }
             NotifyFailedSources(failedContinuations);
@@ -161,11 +163,11 @@ internal sealed class ZLinkProcessExecutionPool
             _joined.TrySetResult();
     }
 
-    private void FailReceive(Exception failure)
+    private void FailPool(Exception failure, bool receiverExited = false)
     {
         List<(Action<object?> Callback, object? State)>? continuations;
         lock (_gate)
-            continuations = FailReceiveUnderLock(failure);
+            continuations = FailPoolUnderLock(failure, receiverExited);
         NotifyFailedSources(continuations);
     }
 
@@ -179,13 +181,31 @@ internal sealed class ZLinkProcessExecutionPool
             callback(state);
     }
 
-    private List<(Action<object?> Callback, object? State)>? FailReceiveUnderLock(Exception failure)
+    private HashSet<IZLinkRuntimeFailureReporter>? _reportedOwners;
+
+    private List<(Action<object?> Callback, object? State)>? FailPoolUnderLock(
+        Exception failure,
+        bool receiverExited
+    )
     {
         List<(Action<object?> Callback, object? State)> continuations = [];
         if (_stopping && _failure is not null && _poller is null)
             return null;
         _failure ??= failure;
         _stopping = true;
+        foreach (var application in _applications)
+            if (application.ReserveFailureReportUnderLock())
+                continuations.Add(
+                    (static state => ((ApplicationSource)state!).ReportPoolFailure(), application)
+                );
+        DispatchApplicationsUnderLock();
+        NotifyAllUnderLock();
+        if (!receiverExited)
+        {
+            // Only the receiver can tear down a poller that is currently in Wait.
+            WakeUnderLock();
+            return continuations;
+        }
         var failures = new ZLinkFailureCollector(_failure);
         if (_poller is not null)
             failures.Capture(_poller.Clear);
@@ -208,8 +228,6 @@ internal sealed class ZLinkProcessExecutionPool
             source.Waiting = false;
         }
         _sources.Clear();
-        foreach (var application in _applications)
-            application.FailUnderLock();
         _registrations.Clear();
         _dirty.Clear();
         _resuming.Clear();
@@ -217,8 +235,6 @@ internal sealed class ZLinkProcessExecutionPool
         foreach (var source in _deadlines)
             source.DeadlineIndex = -1;
         _deadlines.Clear();
-        _ready.Clear();
-        NotifyAllUnderLock();
         return continuations;
     }
 
@@ -309,8 +325,12 @@ internal sealed class ZLinkProcessExecutionPool
                 name
             );
             pool._applications.Add(source);
-            if (pool._failure is not null)
-                source.FailUnderLock();
+            if (source.ReserveFailureReportUnderLock())
+                ThreadPool.UnsafeQueueUserWorkItem(
+                    static app => app.ReportPoolFailure(),
+                    source,
+                    false
+                );
             return source;
         }
     }
@@ -357,6 +377,14 @@ internal sealed class ZLinkProcessExecutionPool
 
     private void DispatchApplicationsUnderLock(Worker? currentWorker = null)
     {
+        // A failed generation no longer owns dedicated workers. Keep its source
+        // reservations and concurrency accounting until their owners dispose them.
+        if (_stopping && _failure is not null)
+        {
+            while (TakeApplicationUnderLock() is { } source)
+                source.QueueFallback();
+            return;
+        }
         while (!_stopping && _idle.First is { } entry)
         {
             var application = TakeApplicationUnderLock();
@@ -377,7 +405,11 @@ internal sealed class ZLinkProcessExecutionPool
         if (worker.Application is { } reserved)
         {
             worker.Application = null;
-            reserved.CompleteUnderLock();
+            // TakeApplicationUnderLock already charged this turn to Running.
+            if (_failure is not null)
+                reserved.QueueFallback();
+            else
+                reserved.CompleteUnderLock();
         }
     }
 
@@ -430,6 +462,7 @@ internal sealed class ZLinkProcessExecutionPool
                                 _applicationWakes++;
                         }
                     }
+                    worker.Application?.BeforeClaim?.Invoke();
 #else
                     worker.Wake.WaitOne();
 #endif
@@ -453,16 +486,7 @@ internal sealed class ZLinkProcessExecutionPool
         }
         catch (Exception failure)
         {
-            if (worker.Receiving)
-                FailReceive(failure);
-            else
-                lock (_gate)
-                {
-                    _failure ??= failure;
-                    _stopping = true;
-                    WakeUnderLock();
-                    NotifyAllUnderLock();
-                }
+            FailPool(failure, worker.Receiving);
         }
         finally
         {
@@ -475,13 +499,7 @@ internal sealed class ZLinkProcessExecutionPool
             }
             catch (Exception failure)
             {
-                lock (_gate)
-                {
-                    _failure ??= failure;
-                    _stopping = true;
-                    WakeUnderLock();
-                    NotifyAllUnderLock();
-                }
+                FailPool(failure);
             }
             finally
             {
@@ -529,7 +547,7 @@ internal sealed class ZLinkProcessExecutionPool
                 if (_stopping)
                 {
                     if (_failure is { } failure)
-                        failedContinuations = FailReceiveUnderLock(failure);
+                        failedContinuations = FailPoolUnderLock(failure, receiverExited: true);
                     else
                     {
                         ResolveAllRegistrationWaitersUnderLock();
@@ -1256,16 +1274,43 @@ internal sealed class ZLinkProcessExecutionPool
             }
             catch (Exception error)
             {
-                Report(error);
+                if (!ReferenceEquals(error, PoolFailure))
+                    Report(error);
             }
         }
 
-        internal void FailUnderLock()
+#if DEBUG
+        internal Action? BeforeClaim { get; set; }
+#endif
+
+        internal bool ReserveFailureReportUnderLock() =>
+            pool._failure is not null
+            && owner is not null
+            && (pool._reportedOwners ??= new(ReferenceEqualityComparer.Instance)).Add(owner);
+
+        internal void ReportPoolFailure()
         {
-            _closing = true;
-            if (ReadyEntry.List is not null)
-                pool._ready.Remove(ReadyEntry);
-            CompleteDrainedUnderLock();
+            if (PoolFailure is { } failure)
+                Report(failure);
+        }
+
+        internal Exception? PoolFailure => Volatile.Read(ref pool._failure);
+
+        internal void QueueFallback() =>
+            ThreadPool.UnsafeQueueUserWorkItem(static app => app.RunFallback(), this, false);
+
+        private void RunFallback()
+        {
+            using var worker = new ApplicationTurn { Source = this };
+            _currentTurn = worker;
+            try
+            {
+                Run(worker);
+            }
+            finally
+            {
+                _currentTurn = null;
+            }
         }
 
         internal void Signal()

@@ -48,6 +48,7 @@ interface ZLinkSpotRoutedFrameDispatchOptions {
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly providerResolver?: ZLinkProviderResolver;
   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
+  readonly admission?: import('../admission').ZLinkRuntimeAdmissionGate;
   readonly claimApplicationWork?: () => ZLinkApplicationWorkClaim;
 }
 
@@ -73,6 +74,7 @@ export class ZLinkSpotRoutedFrameDispatch {
       providerResolver: options.providerResolver,
       messageSerializers: options.messageSerializers,
       dispatchErrors: options.dispatchErrors,
+      admission: options.admission,
       claimApplicationWork: options.claimApplicationWork
     });
     this.routedActorAdmission = new ZLinkSpotRoutedActorAdmission({
