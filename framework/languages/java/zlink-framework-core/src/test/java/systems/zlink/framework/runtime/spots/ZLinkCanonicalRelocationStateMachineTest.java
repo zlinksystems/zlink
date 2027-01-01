@@ -3900,6 +3900,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                         yield ZLinkCanonicalRelocationProtocolTest.deliverControl(
                                                 peer.get(), localRid, frames);
                                     }
+                                    case "awaitPendingCanonicalPrepareReplies" ->
+                                            CompletableFuture.completedFuture(null);
                                     default ->
                                             throw new UnsupportedOperationException(
                                                     method.getName());
@@ -3991,6 +3993,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                         yield ZLinkCanonicalRelocationProtocolTest.deliverControl(
                                                 peer.get(), localRid, frames);
                                     }
+                                    case "awaitPendingCanonicalPrepareReplies" ->
+                                            CompletableFuture.completedFuture(null);
                                     default ->
                                             throw new UnsupportedOperationException(
                                                     method.getName());
@@ -4206,5 +4210,63 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         } finally {
             readGate.complete(null);
         }
+    }
+
+    @Test
+    void sealAcceptedTargetRelocationsWaitsForPendingPrepareReplySnapshot() throws Exception {
+        var pendingReply = new CompletableFuture<Void>();
+        var snapshotCalls = new java.util.concurrent.atomic.AtomicInteger();
+        var locations = markerlessLocations(new CopyOnWriteArrayList<>());
+        var coordinator = new ZLinkAggregateRelocationCoordinator(locations, owner -> true);
+        var targetRid = RoutingId.from("seal-target");
+        var targetRef = new AtomicReference<ZLinkCanonicalRelocationStateMachine>();
+        var targetCommands = new CopyOnWriteArrayList<Integer>();
+        var baseTargetNode =
+                node(
+                        targetRid,
+                        12,
+                        targetRef,
+                        targetCommands,
+                        new AtomicReference<>(MeshNodeState.READY),
+                        CompletableFuture.completedFuture(null),
+                        new CopyOnWriteArrayList<>());
+        var targetNode =
+                (ZLinkInternalMeshNode)
+                        Proxy.newProxyInstance(
+                                ZLinkInternalMeshNode.class.getClassLoader(),
+                                new Class<?>[] {ZLinkInternalMeshNode.class},
+                                (proxy, method, args) -> {
+                                    if ("awaitPendingCanonicalPrepareReplies"
+                                            .equals(method.getName())) {
+                                        snapshotCalls.incrementAndGet();
+                                        return pendingReply;
+                                    }
+                                    try {
+                                        return method.invoke(baseTargetNode, args);
+                                    } catch (InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+        var target =
+                new ZLinkCanonicalRelocationStateMachine(
+                        targetNode,
+                        "mesh",
+                        "target-entry",
+                        locations,
+                        coordinator,
+                        new CountingEndpoint(),
+                        (deadline, cleanup) -> {},
+                        ZLinkRelocationPayloadTransfer.Options.defaults(),
+                        () -> 1L,
+                        (duration, work) -> {});
+        targetRef.set(target);
+
+        var sealed = target.sealAcceptedTargetRelocations().toCompletableFuture();
+        assertEquals(1, snapshotCalls.get());
+        assertFalse(
+                sealed.isDone(),
+                "sealAcceptedTargetRelocations must wait for the pending prepare reply snapshot");
+        pendingReply.complete(null);
+        sealed.get(2, java.util.concurrent.TimeUnit.SECONDS);
     }
 }

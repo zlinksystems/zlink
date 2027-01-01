@@ -444,6 +444,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     private final ZLinkBindingSubmissions sessionSubmissions = new ZLinkBindingSubmissions();
     private final Map<ReplyRelayPendingKey, ReplyRelayPending> pendingReplyRelays =
             new ConcurrentHashMap<>();
+    private final Set<CompletableFuture<Void>> pendingCanonicalPrepareReplies =
+            ConcurrentHashMap.newKeySet();
     private volatile ZLinkInternalMeshNode.SessionRelocationRouteHandler
             sessionRelocationRouteHandler;
     private volatile ZLinkInternalMeshNode.SessionActorFenceHandler sessionActorFenceHandler;
@@ -4852,6 +4854,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     @Override
+    public CompletionStage<Void> awaitPendingCanonicalPrepareReplies() {
+        var snapshot = List.copyOf(pendingCanonicalPrepareReplies);
+        if (snapshot.isEmpty()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return CompletableFuture.allOf(snapshot.toArray(CompletableFuture[]::new));
+    }
+
+    @Override
     public void setActorLeftHandler(ZLinkInternalMeshNode.ActorLeftHandler handler) {
         actorLeftHandler = Objects.requireNonNull(handler, "handler");
     }
@@ -6665,6 +6676,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                             new IllegalStateException("MeshNode is closed"));
                                 });
                 pendingReplyRelays.clear();
+                pendingCanonicalPrepareReplies.forEach(pending -> pending.complete(null));
+                pendingCanonicalPrepareReplies.clear();
                 sessionSubmissions.disconnect(
                         null, new IllegalStateException("MeshNode is closed"));
                 knownPeerChannels.clear();
@@ -7145,13 +7158,30 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                             || command == CommandCase.REJECT) {
                         afterCommit = dispatchAdmission(inbound, command, wireRecord, violation);
                     } else if (command == CommandCase.RELOCATION_PREPARE && handler != null) {
-                        var claimed =
-                                handler.claimPrepare(
-                                        sourceRid,
-                                        1L,
-                                        wireRecord.getRelocationPrepare(),
-                                        arrivedAt);
-                        afterCommit = () -> replyToCanonicalPrepare(inbound, claimed);
+                        CompletableFuture<Void> replySubmitted =
+                                inbound.requestSequence() == null
+                                        ? null
+                                        : new CompletableFuture<>();
+                        if (replySubmitted != null) {
+                            pendingCanonicalPrepareReplies.add(replySubmitted);
+                        }
+                        CompletionStage<ServiceWireV1.ServiceRecord> claimed;
+                        try {
+                            claimed =
+                                    handler.claimPrepare(
+                                            sourceRid,
+                                            1L,
+                                            wireRecord.getRelocationPrepare(),
+                                            arrivedAt);
+                        } catch (RuntimeException failure) {
+                            if (replySubmitted != null) {
+                                pendingCanonicalPrepareReplies.remove(replySubmitted);
+                                replySubmitted.complete(null);
+                            }
+                            throw failure;
+                        }
+                        afterCommit =
+                                () -> replyToCanonicalPrepare(inbound, claimed, replySubmitted);
                     }
                 }
             }
@@ -7764,14 +7794,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
 
     private void replyToCanonicalPrepare(
             ZLinkJavaRawServicePort.Inbound inbound,
-            CompletionStage<ServiceWireV1.ServiceRecord> completion) {
+            CompletionStage<ServiceWireV1.ServiceRecord> completion,
+            CompletableFuture<Void> replySubmitted) {
         var sequence = inbound.requestSequence();
         if (sequence == null) return;
         var source = inbound.source();
         completion.whenComplete(
                 (reply, failure) -> {
-                    if (failure != null) return;
                     try {
+                        if (failure != null) return;
                         ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
                         port.reply(
                                 requireStarted(),
@@ -7781,6 +7812,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                         ZLinkServiceM6AWireCodec.encodeRecord(
                                                 canonicalPrepareReply(reply))));
                     } catch (RuntimeException rejected) {
+                    } finally {
+                        if (replySubmitted != null) {
+                            pendingCanonicalPrepareReplies.remove(replySubmitted);
+                            replySubmitted.complete(null);
+                        }
                     }
                 });
     }

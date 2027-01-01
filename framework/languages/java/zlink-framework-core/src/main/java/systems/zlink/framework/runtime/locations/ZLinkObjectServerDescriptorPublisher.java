@@ -505,7 +505,7 @@ public final class ZLinkObjectServerDescriptorPublisher {
      */
     public static final class UnconfirmedPublicationException extends IllegalStateException
             implements ZLinkLocationStoreFailure {
-        UnconfirmedPublicationException(Throwable cause) {
+        public UnconfirmedPublicationException(Throwable cause) {
             super("MeshNode descriptor publication is not confirmed: " + cause.getMessage(), cause);
         }
 

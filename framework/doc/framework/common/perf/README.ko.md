@@ -1201,7 +1201,11 @@ perf-results/<run-id>/
                 `-- message-flow-<role>-<instance>.log
 ```
 
-`<process>-hang.txt`는 종료 신호를 받고 5초 안에 끝나지 않은 process에만 생긴다. 강제로 끄기 전의 스레드 상태와,
+Runner는 server process에 종료 신호를 보내고 35초까지 기다린다. Framework의 기본 `Shutdown` 기한
+30초([Host 이전 흐름 §2](../spec/server/05-location-relocation/05-host-relocation-flow.ko.md))에 process가 끝날 여유
+5초를 더한 값이다. 기한 안에 끝나지 않으면 강제로 끄고 그 cell을 `invalid`로 판정한다. 종료에 걸린 시간은
+`cleanup.json`, `result.json`, `summary.json`의 process마다 `shutdownDurationMs`로 적는다.
+`<process>-hang.txt`는 그 기한 안에 끝나지 않은 process에만 생긴다. 강제로 끄기 전의 스레드 상태와,
 gdb를 쓸 수 있으면 native stack을 적는다. JVM server의 Java stack은 그 process의 log에 남는다.
 Sequence 파일은 PS만 생성한다. 일반 measured에서는 message-flow 파일을 만들기 위해 tracing을
 추가로 켜지 않는다. 진단 실행은 §21에 따라 표준 성능 결과와 분리한다.

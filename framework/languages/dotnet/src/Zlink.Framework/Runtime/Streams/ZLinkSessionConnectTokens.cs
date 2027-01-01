@@ -42,8 +42,9 @@ internal sealed class ZLinkSessionConnectTokens(
     private int _errorReply;
 
     internal bool Enabled => verification is not null;
+    internal bool IsClosed => Volatile.Read(ref _closed) != 0;
     internal bool CanBind =>
-        Volatile.Read(ref _closed) == 0
+        !IsClosed
         && (Volatile.Read(ref _reservation) is not null || Volatile.Read(ref _bound) != 0);
 
     public bool TryVerify(
@@ -157,9 +158,11 @@ internal sealed class ZLinkSessionConnectTokens(
         Volatile.Write(ref _errorReply, 0);
     }
 
+    internal void MarkClosing() => Volatile.Write(ref _closed, 1);
+
     internal void Close()
     {
-        Volatile.Write(ref _closed, 1);
+        MarkClosing();
         var reservation = Interlocked.Exchange(ref _reservation, null);
         if (reservation is not null)
             verification!.Registry.Release(reservation);

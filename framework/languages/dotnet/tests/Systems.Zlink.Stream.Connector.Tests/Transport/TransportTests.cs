@@ -189,7 +189,6 @@ public sealed partial class StreamConnectorTests
     [InlineData(true)]
     public async Task TcpRoundTripsLargePayload(bool compress)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var endpoint = (IPEndPoint)listener.LocalEndpoint;
@@ -217,6 +216,7 @@ public sealed partial class StreamConnectorTests
                 return ValueTask.CompletedTask;
             }
         );
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await connector.Connect.Async(deadline.Token);
         using var tcp = await listener.AcceptTcpClientAsync(deadline.Token);
         await using var stream = tcp.GetStream();
@@ -338,7 +338,7 @@ public sealed partial class StreamConnectorTests
     [InlineData(true)]
     public async Task WebSocketRoundTripsLargeBinaryFrame(bool compress)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var deadline = new CancellationTokenSource();
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         await using var app = builder.Build();
@@ -377,8 +377,9 @@ public sealed partial class StreamConnectorTests
                 }
             }
         );
-        await app.StartAsync(deadline.Token);
+        await app.StartAsync();
         var address = new Uri(app.Urls.Single());
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
 
         await using var connector = ZlinkStreamConnectorFactory.Create(
             new ZlinkStreamConnectorOptions
@@ -464,7 +465,6 @@ public sealed partial class StreamConnectorTests
     [Fact]
     public async Task TlsRoundTripsLargePayload()
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var certificate = CreateSelfSignedCertificate();
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -476,6 +476,7 @@ public sealed partial class StreamConnectorTests
         var received = new TaskCompletionSource<byte[]>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var server = Task.Run(async () =>
         {
             using var tcp = await listener.AcceptTcpClientAsync(deadline.Token);

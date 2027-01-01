@@ -203,7 +203,7 @@ public final class ZLinkStreamBindingIndex {
         }
 
         public void requireActive() {
-            if (failure.isDone()) throw unavailable();
+            if (failure.isDone() || session.retired || session.admissionClosed) throw unavailable();
         }
 
         public <T> CompletionStage<T> track(CompletionStage<T> installation) {
