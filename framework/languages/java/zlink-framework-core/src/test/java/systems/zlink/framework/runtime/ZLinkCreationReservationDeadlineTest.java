@@ -41,12 +41,15 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkCreationReservationDeadlineTest {
+    // Allow cold node placement and lease checks to finish before the selected read or write.
+    private static final Duration CALLER_TIMEOUT = Duration.ofSeconds(3);
+
     @ParameterizedTest
     @ValueSource(strings = {"actor", "spot"})
     void callerDeadlineDuringAuthorityReadPreventsReservation(String kind) throws Exception {
         var store = new ReservationStore(kind, Gate.READ);
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options(store))) {
-            var call = submitGetOrCreate(runtime, kind, Duration.ofSeconds(1));
+            var call = submitGetOrCreate(runtime, kind, CALLER_TIMEOUT);
             assertEntered(store, call);
             assertDeadline(call);
             assertEquals(0, store.writeAttempts.get());
@@ -60,8 +63,7 @@ final class ZLinkCreationReservationDeadlineTest {
     void callerDeadlineWhileStoreWriteIsPending(String kind, Gate gate) throws Exception {
         var store = new ReservationStore(kind, gate);
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options(store))) {
-            // Allow cold node placement and lease checks to finish before the selected write.
-            var call = submitGetOrCreate(runtime, kind, Duration.ofSeconds(3));
+            var call = submitGetOrCreate(runtime, kind, CALLER_TIMEOUT);
             assertEntered(store, call);
             assertDeadline(call);
             assertTrue(store.writeAttempts.get() >= (gate == Gate.RESERVE ? 1 : 2));
