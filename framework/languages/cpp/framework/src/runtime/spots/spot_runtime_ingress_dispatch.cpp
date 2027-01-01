@@ -78,6 +78,8 @@ spot_node_runtime_t::notify_actor_disconnected_erased (void *instance,
         });
         co_return zlink::message_t{};
     }
+    // Binding §7 carries three identity fields through Message Follow. The Session RID
+    // for exact retirement comes from the matching route, never the transport peer.
     const auto current = co_await gateway.bound_session_route_async (plan.actor);
     if (current
         && (current->node_rid.to_bytes () != identity.session_owner_node_rid
