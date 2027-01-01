@@ -364,8 +364,11 @@ RID가 더 작은 쪽만 connect를 시작하는 규칙도 그대로다. 이 요
   다시 끝낸다.
 - **Descriptor가 사라졌다는 이유만으로 admitted peer의 연결을 끊지 않는다.** 그 연결이 언제 끝나는지는 상대의
   종료와 [Transport liveness](../02-channel-transport/05-transport-liveness.ko.md)가 정한다. Auto-connect 소유자는
-  reconcile마다 descriptor가 없는 peer를 보고, 그 peer가 admitted가 아닐 때만 intent를 제거한다. Admitted이면 다음
-  reconcile에서 다시 판정한다. Connect를 시작한 쪽과 시작하지 않은 쪽의 결과는 같다. 이를 위한 timer나 상태를 두지
+  reconcile마다 descriptor가 없는 peer를 보고, 그 peer가 admitted가 아니고 그 RID의 종료된 admitted
+  generation([Transport liveness §5](../02-channel-transport/05-transport-liveness.ko.md#ended-admitted-generation))도 남아 있지
+  않을 때만 intent를 제거한다. 둘 중 하나라도 있으면 다음 reconcile에서 다시 판정한다. 종료된 admitted generation은
+  Core가 그 peer에게서 이미 받은 record를 모두 전달한 뒤에 지워지므로, intent를 제거하며 연결을 닫기 전에 그 record를
+  모두 전달한다. Connect를 시작한 쪽과 시작하지 않은 쪽의 결과는 같다. 이를 위한 timer나 상태를 두지
   않고, 남은 request도 세지 않는다. Descriptor가 없다는 것은 다시 읽은 전체 목록에 없거나 owner lease가 만료된
   것이다([Location runtime §4.1](../05-location-relocation/01-location-runtime.ko.md#41-대상-descriptor의-owner-lease-검증)).
   Store 장애 중과 복구 직후에 이를 언제 확정하는지는
@@ -373,7 +376,8 @@ RID가 더 작은 쪽만 connect를 시작하는 규칙도 그대로다. 이 요
 - **연결을 유지해도 새 작업의 target이 될 자격은 늘어나지 않는다.** Descriptor가 없는 peer는 연결이 남아 있어도 새
   target 후보에서 뺀다. 이미 보낸 request와 정해진 owner로 가는 message는 그 연결을 계속 쓴다.
 - **다음 때에는 admitted인지 보지 않고 바로 제거한다.** 같은 peer의 endpoint가 바뀌었을 때, 다른 RID의
-  새 descriptor가 같은 endpoint를 쓸 때, application이 연결을 제거할 때다. 이 host의 정상 종료는
+  새 descriptor가 같은 endpoint를 쓸 때, application이 연결을 제거할 때다. 그 peer에게서 받았지만 아직 전달하지 않은
+  record를 기다리지 않으며, 그 record는 연결과 함께 버려질 수 있다. 이 host의 정상 종료는
   [Transport liveness §7](../02-channel-transport/05-transport-liveness.ko.md#mesh-close-linger)의 socket 닫기를 따른다.
 - **제거된 intent는 terminal이다.** 같은 endpoint·RID의 늦은 READY는 이전 attempt의 잔여
   관찰이지 새 연결 의도가 아니므로, 제거된 intent를 다시 활성화하지 않고 새 intent만 활성화한다.
