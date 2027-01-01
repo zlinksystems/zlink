@@ -247,7 +247,7 @@ connection close and doesn't receive a wire error code.
 
 `stream_error_t` exposes a provider-neutral error kind and description.
 Only in the error of a session that ended with Core's `DISCONNECTED` does `disconnect_reason()` hold
-Core's `zlink_disconnect_reason_t` value; otherwise it's `std::nullopt`
+a value; otherwise it's `std::nullopt`. The common spec defines how Core's `zlink_disconnect_reason_t` value is carried over
 ([STREAM session §7](../../../04-session/01-stream-session.en.md#7-error-boundary)). The native
 transport error code (errno) is runtime-internal diagnostic information and isn't included in the
 public contract.
