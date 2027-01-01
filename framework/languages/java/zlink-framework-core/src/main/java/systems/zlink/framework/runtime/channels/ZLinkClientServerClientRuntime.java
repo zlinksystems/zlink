@@ -19,7 +19,6 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendConnectableSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
@@ -650,6 +649,123 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         }
     }
 
+    private static final VarHandle BACKPRESSURED_RECORD_CLOSED;
+
+    static {
+        try {
+            BACKPRESSURED_RECORD_CLOSED =
+                    MethodHandles.lookup()
+                            .findVarHandle(BackpressuredObserver.class, "recordClosed", int.class);
+        } catch (ReflectiveOperationException failure) {
+            throw new ExceptionInInitializerError(failure);
+        }
+    }
+
+    /**
+     * Single per-request observer combining record close, admission tracking, drain handling, and
+     * reply forwarding for a backpressured ClientServer request.
+     */
+    private final class BackpressuredObserver<TReply>
+            implements Runnable,
+                    BiConsumer<Void, Throwable>,
+                    Function<BiConsumer<List<Message>, Throwable>, CompletionStage<?>> {
+        private final Message record;
+        private final CompletionStage<Void> bindingAdmitted;
+        private final CompletionStage<List<Message>> bindingReply;
+        private final CompletableFuture<Void> requestAdmission;
+        private final ZLinkRequestMetrics.Series metric;
+        private final long startedNanos;
+        private final ZLinkFlowContext.State ambientFlow;
+        private final BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook;
+        private ZLinkServiceOperationRegistry.Operation<TReply> operation;
+
+        @SuppressWarnings("unused")
+        private volatile int recordClosed;
+
+        private volatile boolean admittedDone;
+
+        BackpressuredObserver(
+                Message record,
+                CompletionStage<Void> bindingAdmitted,
+                CompletionStage<List<Message>> bindingReply,
+                CompletableFuture<Void> requestAdmission,
+                ZLinkRequestMetrics.Series metric,
+                long startedNanos,
+                ZLinkFlowContext.State ambientFlow,
+                BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
+            this.record = record;
+            this.bindingAdmitted = bindingAdmitted;
+            this.bindingReply = bindingReply;
+            this.requestAdmission = requestAdmission;
+            this.metric = metric;
+            this.startedNanos = startedNanos;
+            this.ambientFlow = ambientFlow;
+            this.terminalHook = terminalHook;
+        }
+
+        void bindOperation(ZLinkServiceOperationRegistry.Operation<TReply> operation) {
+            this.operation = operation;
+        }
+
+        void closeRecordOnce() {
+            if (BACKPRESSURED_RECORD_CLOSED.compareAndSet(this, 0, 1)) {
+                record.close();
+            }
+        }
+
+        void onTerminal(CompletableFuture<TReply> value, Throwable error) {
+            if (error != null) {
+                bindingAdmitted.toCompletableFuture().cancel(false);
+                bindingReply.toCompletableFuture().cancel(false);
+                closeRecordOnce();
+            }
+            recordRequestMetric(metric, startedNanos, error);
+            if (terminalHook != null) {
+                try (var ignored =
+                        ambientFlow == null
+                                ? ZLinkFlowContext.suppress()
+                                : ZLinkFlowContext.enter(ambientFlow)) {
+                    terminalHook.accept(value, error);
+                }
+            }
+        }
+
+        @Override
+        public void run() {
+            if (operation.failBeforeSent(shuttingDownFailure())) {
+                bindingAdmitted.toCompletableFuture().cancel(false);
+            }
+        }
+
+        @Override
+        public void accept(Void ignored, Throwable failure) {
+            closeRecordOnce();
+            if (failure == null) {
+                // The request is out from here. It is counted before the caller hears so.
+                operation.beginSent(sentRequests);
+                requestAdmission.complete(null);
+            }
+            admittedDone = true;
+            drainWaiters.remove(this);
+        }
+
+        @Override
+        public CompletionStage<?> apply(BiConsumer<List<Message>, Throwable> terminal) {
+            bindingReply.whenComplete(
+                    (parts, failure) -> {
+                        if (failure != null) {
+                            if (parts != null) {
+                                ZLinkFrameworkMultipartView.closeAll(parts);
+                            }
+                            terminal.accept(null, mapClientServerFailure(failure));
+                        } else {
+                            terminal.accept(parts, null);
+                        }
+                    });
+            return null;
+        }
+    }
+
     private <TReply> ZLinkRequestStage<TReply> observeBackpressuredRequest(
             Message record,
             RequestSubmission submission,
@@ -661,97 +777,34 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook,
             boolean manage) {
         backpressuredRegistrations.incrementAndGet();
-        AtomicBoolean recordClosed = new AtomicBoolean();
-        Runnable closeRecord =
-                () -> {
-                    if (recordClosed.compareAndSet(false, true)) {
-                        record.close();
-                    }
-                };
         CompletableFuture<Void> requestAdmission = ZLinkCompletionBridge.newCancellationFuture();
         CompletionStage<Void> bindingAdmitted = submission.admitted();
         CompletionStage<List<Message>> bindingReply = submission.reply();
         UUID operationId = ZLinkServiceOperationIds.next();
+        BackpressuredObserver<TReply> observer =
+                new BackpressuredObserver<>(
+                        record,
+                        bindingAdmitted,
+                        bindingReply,
+                        requestAdmission,
+                        metric,
+                        startedNanos,
+                        ambientFlow,
+                        terminalHook);
         // Single terminal cleanup owner (Operation.beforeCompletion): handles normal completion,
         // cancellation, deadline expiry, and shutdown before completion becomes visible.
         ZLinkServiceOperationRegistry.Operation<TReply> operation =
-                ZLinkServiceOperationRegistry.<ZLinkBackendReceived, TReply>prepareOperation(
+                ZLinkServiceOperationRegistry.<List<Message>, TReply>prepareOperation(
                         operationId,
-                        received -> {
-                            if (received.result()
-                                    != systems.zlink.framework.runtime.internal.backend
-                                            .ZLinkBackendRequestResult.OK) {
-                                throw ZLinkFrameworkErrorOrigin.framework(
-                                        received.result()
-                                                .toFrameworkErrorKind(received.failureCode()),
-                                        "channel request failed: " + received.result(),
-                                        received.failureCode());
-                            }
-                            return decoder.apply(received.parts());
-                        },
+                        decoder,
                         null,
                         ZLinkClientServerClientRuntime::mapClientServerFailure,
-                        (value, error) -> {
-                            if (error != null) {
-                                bindingAdmitted.toCompletableFuture().cancel(false);
-                                bindingReply.toCompletableFuture().cancel(false);
-                                closeRecord.run();
-                            }
-                            recordRequestMetric(metric, startedNanos, error);
-                            if (terminalHook != null) {
-                                try (var ignored =
-                                        ambientFlow == null
-                                                ? ZLinkFlowContext.suppress()
-                                                : ZLinkFlowContext.enter(ambientFlow)) {
-                                    terminalHook.accept(value, error);
-                                }
-                            }
-                        });
-        Runnable drain =
-                () -> {
-                    if (operation.failBeforeSent(shuttingDownFailure())) {
-                        bindingAdmitted.toCompletableFuture().cancel(false);
-                    }
-                };
-        bindingAdmitted.whenComplete(
-                (ignored, failure) -> {
-                    closeRecord.run();
-                    if (failure == null) {
-                        // The request is out from here. It is counted before the caller hears so.
-                        operation.beginSent(sentRequests);
-                        requestAdmission.complete(null);
-                    }
-                });
-        CompletableFuture<Void> cancelHandle = new CompletableFuture<>();
-        backpressuredDeadlines.<ZLinkBackendReceived>submitTerminal(
-                operationId,
-                timeout,
-                terminal -> {
-                    bindingReply.whenComplete(
-                            (parts, failure) -> {
-                                if (failure != null) {
-                                    if (parts != null) {
-                                        ZLinkFrameworkMultipartView.closeAll(parts);
-                                    }
-                                    terminal.accept(null, mapClientServerFailure(failure));
-                                } else {
-                                    terminal.accept(
-                                            new ZLinkBackendReceived(
-                                                    systems.zlink.framework.runtime.internal.backend
-                                                            .ZLinkBackendRequestResult.OK,
-                                                    java.util.Optional.empty(),
-                                                    java.util.Optional.empty(),
-                                                    java.util.Optional.empty(),
-                                                    parts),
-                                            null);
-                                }
-                            });
-                    return cancelHandle;
-                },
-                ZLinkBackendReceived::close,
-                operation);
-        watchDrainWaiter(drain);
-        bindingAdmitted.whenComplete((ignored, failure) -> drainWaiters.remove(drain));
+                        observer::onTerminal);
+        observer.bindOperation(operation);
+        bindingAdmitted.whenComplete(observer);
+        backpressuredDeadlines.<List<Message>>submitTerminal(
+                operationId, timeout, observer, ZLinkFrameworkMultipartView::closeAll, operation);
+        watchDrainWaiter(observer);
         return ZLinkRequestStages.observe(
                 manage ? ZLinkSerialExecutionQueue.manageCurrent(operation) : operation,
                 requestAdmission);
@@ -768,6 +821,16 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
 
     private void watchDrainWaiter(Runnable waiter) {
         drainWaiters.add(waiter);
+        checkDrainWaiters();
+    }
+
+    private void watchDrainWaiter(BackpressuredObserver<?> waiter) {
+        if (waiter.admittedDone) return;
+        drainWaiters.add(waiter);
+        if (waiter.admittedDone) {
+            drainWaiters.remove(waiter);
+            return;
+        }
         checkDrainWaiters();
     }
 
