@@ -38,6 +38,7 @@ import systems.zlink.framework.streams.ZLinkStreamCodec;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -388,33 +389,24 @@ final class ZLinkFrameworkActorSubsystem {
         // the S3 Location Store fence/type resolution with routed joins.
         meshNodes.forEach(
                 (meshName, node) ->
-                        node.setCanonicalActorJoinReceiver(
-                                (sourceNodeRid, join, payload, reply) -> {
+                        node.setCanonicalActorJoinHandler(
+                                (sourceNodeRid, join, payload) -> {
                                     var claim = meshDrains.tryClaim(meshName);
                                     if (claim == null) {
-                                        reply.accept(
-                                                null,
+                                        return CompletableFuture.failedFuture(
                                                 new ZLinkFrameworkException(
                                                         ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                                                         "Actor join admission is sealed while the"
                                                                 + " host is draining"));
-                                        return;
                                     }
-                                    // Host §14 includes reply submission in the mesh drain.
-                                    try {
-                                        ZLinkHandlerStages.fromStageSupplier(
-                                                        () ->
-                                                                spots
-                                                                        .admitCanonicalActorJoinForServiceWire(
-                                                                                join,
-                                                                                sourceNodeRid,
-                                                                                payload))
-                                                .whenComplete(reply)
-                                                .whenComplete((ignored, failure) -> claim.close());
-                                    } catch (RuntimeException | Error failure) {
-                                        claim.close();
-                                        throw failure;
-                                    }
+                                    return ZLinkHandlerStages.fromStageSupplier(
+                                                    () ->
+                                                            spots
+                                                                    .admitCanonicalActorJoinForServiceWire(
+                                                                            join,
+                                                                            sourceNodeRid,
+                                                                            payload))
+                                            .whenComplete((ignored, failure) -> claim.close());
                                 }));
         channels.registerRouteInternalRequestHandler(
                 ZLinkActorEntrySpotRoutePackets.JOIN_ENTRY_SPOT_PACKET_NAME,
