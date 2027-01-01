@@ -26,7 +26,7 @@ public sealed class LocationStoreOnlyRelocationTests
     {
         var locationStore = new ZLinkInMemoryProviderLocationStore();
         var probe = new Probe();
-        await using var source = await StartHostAsync("source", locationStore, probe, peer: null);
+        await using var source = await StartHostAsync("source", locationStore, probe);
         var actor = await CreateActorAsync(source);
         var spot = await CreateSpotAsync(source);
 
@@ -51,7 +51,6 @@ public sealed class LocationStoreOnlyRelocationTests
             "target",
             locationStore,
             probe,
-            peer: source,
             registerRoom: true
         );
         await WaitForPeerAsync(source, target);
@@ -90,7 +89,7 @@ public sealed class LocationStoreOnlyRelocationTests
     {
         var locationStore = new ZLinkInMemoryProviderLocationStore();
         var probe = new Probe();
-        await using var source = await StartHostAsync("source", locationStore, probe, peer: null);
+        await using var source = await StartHostAsync("source", locationStore, probe);
         var actor = await CreateActorAsync(source);
 
         await source
@@ -103,7 +102,6 @@ public sealed class LocationStoreOnlyRelocationTests
             "target",
             locationStore,
             probe,
-            peer: source,
             registerRoom: true
         );
         await WaitForPeerAsync(source, target);
@@ -147,7 +145,6 @@ public sealed class LocationStoreOnlyRelocationTests
             "source",
             locationStore,
             probe,
-            peer: null,
             registerRoom: false
         );
         var actor = await CreateActorAsync(source);
@@ -162,7 +159,6 @@ public sealed class LocationStoreOnlyRelocationTests
             "target",
             locationStore,
             probe,
-            peer: source,
             registerRoom: true
         );
         await WaitForPeerAsync(source, target);
@@ -221,7 +217,6 @@ public sealed class LocationStoreOnlyRelocationTests
         string name,
         ZLinkInMemoryProviderLocationStore locationStore,
         Probe probe,
-        HostHandle? peer,
         bool registerRoom = true
     )
     {
@@ -234,12 +229,6 @@ public sealed class LocationStoreOnlyRelocationTests
             options.AddLocationStore(locationStore);
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
             var mesh = options.AddRouteMesh(Mesh).Listen("tcp://127.0.0.1:0");
-            if (peer is not null)
-                mesh.PeerConnections.Connect(
-                    peer.Services.GetRequiredService<IZLinkFrameworkRuntime>()
-                        .GetListenerStatus(ZLinkListenerKind.RouteMesh, Mesh)
-                        .Endpoint
-                );
             var objects = mesh.Objects().Server();
             objects.AddEntrySpot<EntrySpot>();
             objects.AddActorFactory<MovingActor, MovingActorFactory>(

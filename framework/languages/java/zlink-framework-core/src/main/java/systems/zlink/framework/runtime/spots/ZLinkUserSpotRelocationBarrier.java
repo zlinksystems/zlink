@@ -7,6 +7,7 @@ import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkCompositeRelocationBarrier;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkPendingRelocationBoundaries;
 import systems.zlink.framework.spots.ZLinkSpotRelocationReadyOutcome;
 
 import java.util.Collections;
@@ -313,6 +314,13 @@ final class ZLinkUserSpotRelocationBarrier {
 
     CompletionStage<Optional<Seal>> sealAtTurnBoundary(
             Predicate<Preview> admission, BooleanSupplier cancelled) {
+        return sealAtTurnBoundary(admission, cancelled, null);
+    }
+
+    CompletionStage<Optional<Seal>> sealAtTurnBoundary(
+            Predicate<Preview> admission,
+            BooleanSupplier cancelled,
+            ZLinkPendingRelocationBoundaries pendingBoundaries) {
         Objects.requireNonNull(admission, "admission");
         Objects.requireNonNull(cancelled, "cancelled");
         return inStateLane(
@@ -331,7 +339,9 @@ final class ZLinkUserSpotRelocationBarrier {
                             return participant
                                     .lanes(participantActorIds)
                                     .thenCompose(
-                                            lanes -> barrier.sealAtTurnBoundary(lanes, cancelled))
+                                            lanes ->
+                                                    barrier.sealAtTurnBoundary(
+                                                            lanes, cancelled, pendingBoundaries))
                                     .thenCompose(
                                             sealedResult ->
                                                     sealedResult.isEmpty()
@@ -341,7 +351,8 @@ final class ZLinkUserSpotRelocationBarrier {
                                                                     sealedResult.orElseThrow(),
                                                                     participantActorIds,
                                                                     admission,
-                                                                    cancelled));
+                                                                    cancelled,
+                                                                    pendingBoundaries));
                         });
     }
 
@@ -353,7 +364,8 @@ final class ZLinkUserSpotRelocationBarrier {
             ZLinkCompositeRelocationBarrier.Seal composite,
             List<String> participantActorIds,
             Predicate<Preview> admission,
-            BooleanSupplier cancelled) {
+            BooleanSupplier cancelled,
+            ZLinkPendingRelocationBoundaries pendingBoundaries) {
         return participant
                 .timerTurns()
                 .thenCompose(
@@ -369,16 +381,26 @@ final class ZLinkUserSpotRelocationBarrier {
                                                 .thenCompose(
                                                         ignored ->
                                                                 sealAtTurnBoundary(
-                                                                        admission, cancelled)));
+                                                                        admission,
+                                                                        cancelled,
+                                                                        pendingBoundaries)));
     }
 
     CompletionStage<Optional<Seal>> sealForRelocation(
             Predicate<Preview> admission,
             BooleanSupplier cancelled,
             CompletionStage<?> cancellationSignal) {
+        return sealForRelocation(admission, cancelled, cancellationSignal, null);
+    }
+
+    CompletionStage<Optional<Seal>> sealForRelocation(
+            Predicate<Preview> admission,
+            BooleanSupplier cancelled,
+            CompletionStage<?> cancellationSignal,
+            ZLinkPendingRelocationBoundaries pendingBoundaries) {
         if (participant.coordinationMode()
                 != ZLinkSpotRelocationCoordinationMode.APPLICATION_SIGNALED) {
-            return sealAtTurnBoundary(admission, cancelled);
+            return sealAtTurnBoundary(admission, cancelled, pendingBoundaries);
         }
         return participant
                 .awaitReady(() -> trySeal(admission), cancellationSignal)
