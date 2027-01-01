@@ -84,7 +84,7 @@ public final class MeshNodeRegistration implements ZLinkMeshNodeBuilder {
     private Integer listenPort;
     // The lazy routing ID and its prefix invalidation form one C2 state group.
     private final ZLinkStateLane routingIdStateLane = new ZLinkStateLane();
-    private RoutingId routingId;
+    private volatile RoutingId routingId;
     private boolean hasExplicitRoutingId;
     private String routingIdPrefix;
     private String entrySpotId;
@@ -121,7 +121,8 @@ public final class MeshNodeRegistration implements ZLinkMeshNodeBuilder {
     }
 
     public RoutingId routingId() {
-        return inRoutingIdStateLane(this::routingIdCore);
+        RoutingId current = routingId;
+        return current != null ? current : inRoutingIdStateLane(this::routingIdCore);
     }
 
     public boolean hasExplicitRoutingId() {
@@ -135,7 +136,7 @@ public final class MeshNodeRegistration implements ZLinkMeshNodeBuilder {
         return routingId;
     }
 
-    private <T> T inRoutingIdStateLane(Supplier<T> work) {
+    <T> T inRoutingIdStateLane(Supplier<T> work) {
         return routingIdStateLane.awaitResult(work);
     }
 
