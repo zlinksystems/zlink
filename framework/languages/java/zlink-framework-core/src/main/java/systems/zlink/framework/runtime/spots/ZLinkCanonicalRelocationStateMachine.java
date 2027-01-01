@@ -180,21 +180,32 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     CompletionStage<Void> sealAcceptedTargetRelocations() {
-        var accepted =
+        record SealedTargets(
+                List<Map.Entry<Fence, TargetAttempt>> accepted,
+                CompletionStage<Void> pendingReplies) {}
+        var sealed =
                 inStateLane(
                         () -> {
                             targetAdmissionSealed = true;
-                            return targets.entrySet().stream()
-                                    .map(entry -> Map.entry(entry.getKey(), entry.getValue()))
-                                    .toList();
+                            return new SealedTargets(
+                                    targets.entrySet().stream()
+                                            .map(
+                                                    entry ->
+                                                            Map.entry(
+                                                                    entry.getKey(),
+                                                                    entry.getValue()))
+                                            .toList(),
+                                    node.awaitPendingCanonicalPrepareReplies());
                         });
-        for (var entry : accepted) {
+        for (var entry : sealed.accepted()) {
             discardTarget(entry.getKey(), entry.getValue(), targetShuttingDown());
         }
-        return CompletableFuture.allOf(
-                accepted.stream()
-                        .map(entry -> entry.getValue().terminal())
-                        .toArray(CompletableFuture[]::new));
+        var terminals =
+                CompletableFuture.allOf(
+                        sealed.accepted().stream()
+                                .map(entry -> entry.getValue().terminal())
+                                .toArray(CompletableFuture[]::new));
+        return CompletableFuture.allOf(terminals, sealed.pendingReplies().toCompletableFuture());
     }
 
     ZLinkCanonicalRelocationStateMachine(

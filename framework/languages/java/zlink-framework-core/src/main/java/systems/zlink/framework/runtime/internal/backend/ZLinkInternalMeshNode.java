@@ -608,6 +608,15 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                         "Canonical relocation prepare request is unavailable"));
     }
 
+    /**
+     * Snapshots canonical {@code RELOCATION_PREPARE} replies already admitted on this node and
+     * completes once each of those replies has been submitted to Core or failed locally. Prepares
+     * admitted after the snapshot is taken are not waited on.
+     */
+    default CompletionStage<Void> awaitPendingCanonicalPrepareReplies() {
+        return CompletableFuture.completedFuture(null);
+    }
+
     default void setActorLeftHandler(ActorLeftHandler handler) {
         // Alternate backends may not yet support command 29 dispatch.
     }
