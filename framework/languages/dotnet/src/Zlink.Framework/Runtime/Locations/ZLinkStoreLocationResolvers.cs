@@ -107,10 +107,21 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             );
     }
 
+    private sealed class JoinableSpotRead(RouteRead<ZLinkSpotLocationKey> read)
+    {
+        internal RouteRead<ZLinkSpotLocationKey> Read { get; } = read;
+        internal TaskCompletionSource<(
+            ZLinkResolvedSpotLocation? Row,
+            ZLinkLocationResolutionKind Kind,
+            ZLinkAuthoritySnapshot? Authority
+        )> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
     private readonly Dictionary<
         ZLinkSpotLocationKey,
         CachedRoute<ZLinkResolvedSpotLocation>
     > _spotRoutes = [];
+    private readonly Dictionary<ZLinkSpotLocationKey, JoinableSpotRead> _joinableSpotReads = [];
     private readonly Dictionary<
         ZLinkActorLocationKey,
         CachedRoute<ZLinkResolvedActorLocation>
@@ -145,6 +156,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         _ = _lane.RunAsync(() =>
         {
             _spotRoutes.Clear();
+            _joinableSpotReads.Clear();
             _actorRoutes.Clear();
             _spotRouteReads.Clear();
             _actorRouteReads.Clear();
@@ -492,7 +504,79 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         ZLinkAuthoritySnapshot? Authority
     )> ReadSpotRowWithStatusAsync(ZLinkSpotLocationKey key, CancellationToken cancellationToken)
     {
-        var read = await BeginRouteReadAsync(_spotRouteReads, key).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_options.RouteCacheMaxAge <= TimeSpan.Zero)
+        {
+            var directRead = await BeginRouteReadAsync(_spotRouteReads, key).ConfigureAwait(false);
+            try
+            {
+                return await ExecuteSpotReadAsync(key, directRead, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                await EndRouteReadAsync(_spotRouteReads, directRead).ConfigureAwait(false);
+            }
+        }
+
+        var retrying = false;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (joinable, isInitiator, cachedRow) = await BeginOrJoinSpotReadAsync(
+                    key,
+                    allowCacheHit: retrying
+                )
+                .ConfigureAwait(false);
+            if (cachedRow is not null)
+                return (cachedRow, ZLinkLocationResolutionKind.Ready, null);
+
+            if (isInitiator)
+                _ = RunSharedSpotReadAsync(key, joinable!);
+
+            var result = await joinable!
+                .Completion.Task.WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+            if (isInitiator || IsShareableSpotOutcome(result))
+                return result;
+            retrying = true;
+        }
+    }
+
+    private static bool IsShareableSpotOutcome(
+        (
+            ZLinkResolvedSpotLocation? Row,
+            ZLinkLocationResolutionKind Kind,
+            ZLinkAuthoritySnapshot? Authority
+        ) result
+    ) => result.Kind == ZLinkLocationResolutionKind.Ready && result.Row is not null;
+
+    private async Task RunSharedSpotReadAsync(ZLinkSpotLocationKey key, JoinableSpotRead joinable)
+    {
+        try
+        {
+            var result = await ExecuteSpotReadAsync(key, joinable.Read, CancellationToken.None)
+                .ConfigureAwait(false);
+            await EndSpotReadAsync(joinable).ConfigureAwait(false);
+            joinable.Completion.TrySetResult(result);
+        }
+        catch (Exception error)
+        {
+            await EndSpotReadAsync(joinable).ConfigureAwait(false);
+            joinable.Completion.TrySetException(error);
+        }
+    }
+
+    private async ValueTask<(
+        ZLinkResolvedSpotLocation? Row,
+        ZLinkLocationResolutionKind Kind,
+        ZLinkAuthoritySnapshot? Authority
+    )> ExecuteSpotReadAsync(
+        ZLinkSpotLocationKey key,
+        RouteRead<ZLinkSpotLocationKey> read,
+        CancellationToken cancellationToken
+    )
+    {
         var readSequence = Interlocked.Increment(ref _lastAuthorityReadSequence);
         var readEpoch = _runtime?.ExecutionRight.CurrentStoreEpoch ?? 0;
         try
@@ -638,10 +722,6 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         {
             await RecordAuthorityFailureAsync(readSequence, readEpoch).ConfigureAwait(false);
             throw;
-        }
-        finally
-        {
-            await EndRouteReadAsync(_spotRouteReads, read).ConfigureAwait(false);
         }
     }
 
@@ -916,14 +996,24 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             return ValueTask.CompletedTask;
         var spotKey = new ZLinkSpotLocationKey(spotId);
         return _lane.RunAsync(() =>
+        {
+            var sameCachedVersion =
+                _spotRoutes.TryGetValue(spotKey, out var cached)
+                && string.Equals(cached.StoreVersion, storeVersion, StringComparison.Ordinal);
+            var sameInFlightVersion =
+                _joinableSpotReads.TryGetValue(spotKey, out var joinable)
+                && joinable.Read.HasReadVersion
+                && string.Equals(joinable.Read.ReadVersion, storeVersion, StringComparison.Ordinal);
             ObserveRouteAuthorityLocked(
                 _spotRouteReads,
                 _spotRoutes,
                 spotKey,
                 sourceRead: null,
                 storeVersion
-            )
-        );
+            );
+            if (!sameCachedVersion && !sameInFlightVersion)
+                _joinableSpotReads.Remove(spotKey);
+        });
     }
 
     internal ValueTask InvalidateAuthorityAsync(ZLinkAuthorityKey key)
@@ -939,6 +1029,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         _lane.RunAsync(() =>
         {
             InvalidateReadsLocked(_spotRouteReads, key);
+            _joinableSpotReads.Remove(key);
             _spotRoutes.Remove(key);
         });
 
@@ -969,6 +1060,59 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             .ConfigureAwait(false);
         return read;
     }
+
+    private ValueTask<(
+        JoinableSpotRead? Read,
+        bool IsInitiator,
+        ZLinkResolvedSpotLocation? CachedRow
+    )> BeginOrJoinSpotReadAsync(ZLinkSpotLocationKey key, bool allowCacheHit) =>
+        _lane.RunAsync(() =>
+        {
+            if (allowCacheHit)
+            {
+                var cached = TryGetCachedLocked(_spotRoutes, key);
+                if (cached.Found)
+                    return ((JoinableSpotRead?)null, false, cached.Row);
+            }
+            if (_joinableSpotReads.TryGetValue(key, out var existing))
+                return ((JoinableSpotRead?)existing, false, (ZLinkResolvedSpotLocation?)null);
+
+            var read = new RouteRead<ZLinkSpotLocationKey>(key);
+            if (!_spotRouteReads.TryGetValue(key, out var activeReads))
+            {
+                activeReads = [];
+                _spotRouteReads[key] = activeReads;
+            }
+            activeReads.Add(read);
+
+            var joinable = new JoinableSpotRead(read);
+            _ = joinable.Completion.Task.ContinueWith(
+                static completed => _ = completed.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted
+                    | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
+            _joinableSpotReads[key] = joinable;
+            return ((JoinableSpotRead?)joinable, true, (ZLinkResolvedSpotLocation?)null);
+        });
+
+    private ValueTask EndSpotReadAsync(JoinableSpotRead joinable) =>
+        _lane.RunAsync(() =>
+        {
+            var key = joinable.Read.Key;
+            if (
+                _joinableSpotReads.TryGetValue(key, out var current)
+                && ReferenceEquals(current, joinable)
+            )
+                _joinableSpotReads.Remove(key);
+            if (_spotRouteReads.TryGetValue(key, out var activeReads))
+            {
+                activeReads.Remove(joinable.Read);
+                if (activeReads.Count == 0)
+                    _spotRouteReads.Remove(key);
+            }
+        });
 
     private ValueTask EndRouteReadAsync<TKey>(
         Dictionary<TKey, HashSet<RouteRead<TKey>>> reads,
@@ -1011,9 +1155,11 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                     read.ObserveVersion(storeVersion);
             }
         }
-        // StoreVersion is opaque: a different observation (including Missing) evicts the cache.
+        // StoreVersion is opaque: a different observation (including Missing) evicts the cache,
+        // unless this read already observed another version and is therefore stale.
         if (
-            routes.TryGetValue(key, out var cached)
+            (sourceRead is null || sourceRead.CanCache(storeVersion))
+            && routes.TryGetValue(key, out var cached)
             && !string.Equals(cached.StoreVersion, storeVersion, StringComparison.Ordinal)
         )
             routes.Remove(key);
@@ -1050,7 +1196,8 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             if (GetInvalidationKindLocked(reads, read, readEpoch) is { } invalidated)
                 return (ZLinkLocationResolutionKind?)invalidated;
             ObserveRouteAuthorityLocked(reads, routes, read.Key, read, storeVersion);
-            routes.Remove(read.Key);
+            if (read.CanCache(storeVersion))
+                routes.Remove(read.Key);
             return null;
         });
 
@@ -1159,7 +1306,10 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                     || (ulong)spot.LeaseGeneration != source.OwnerLeaseGeneration
                 )
                     return false;
-                return _spotRoutes.Remove(spotKey);
+                if (!_spotRoutes.Remove(spotKey))
+                    return false;
+                _joinableSpotReads.Remove(spotKey);
+                return true;
             })
         );
     }
@@ -1174,9 +1324,15 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         TRow
     >(Dictionary<TKey, CachedRoute<TRow>> routes, TKey key)
         where TKey : notnull
+        where TRow : class => _lane.RunAsync(() => TryGetCachedLocked(routes, key));
+
+    private (bool Found, TRow? Row, CachedRoute<TRow>? AgedFallback) TryGetCachedLocked<TKey, TRow>(
+        Dictionary<TKey, CachedRoute<TRow>> routes,
+        TKey key
+    )
+        where TKey : notnull
         where TRow : class
     {
-        return _lane.RunAsync(() =>
         {
             if (!routes.TryGetValue(key, out var route))
                 return (false, (TRow?)null, (CachedRoute<TRow>?)null);
@@ -1215,7 +1371,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             }
 
             return (true, route.Row, (CachedRoute<TRow>?)null);
-        });
+        }
     }
 
     private ValueTask<TRow?> TryUseAgedFallbackAsync<TKey, TRow>(
