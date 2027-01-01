@@ -3995,16 +3995,20 @@ public final class ZLinkSerialExecutionQueue {
         /** Withdrawal and dispatch compete for the same lifecycle entry. */
         public CompletionStage<Boolean> withdrawBeforeTurn() {
             return owner.underSharedSpotGateAsync(() -> {
+                List<CompletableFuture<Void>> quiescent;
                 synchronized (owner) {
                     if (!owner.lifecyclePending.remove(entry)
-                            && (owner.sharedSpotGate == null || !owner.publishedLifecycle.remove(entry))) {
+                            && (owner.sharedSpotGate == null
+                                    || !owner.publishedLifecycle.remove(entry))) {
                         return false;
                     }
                     owner.decrementOutstanding();
+                    quiescent = owner.takeQuiescenceWaitersIfReady();
                 }
                 release();
                 entry.result.complete(null);
                 finished.complete(null);
+                quiescent.forEach(waiter -> waiter.complete(null));
                 return true;
             });
         }
