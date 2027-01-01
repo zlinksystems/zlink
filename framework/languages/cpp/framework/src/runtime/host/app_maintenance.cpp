@@ -157,9 +157,10 @@ using shutdown_progress_t = std::variant<shutdown_completed_t, shutdown_forced_t
 
 termination_result_t resolve_shutdown_termination (const shutdown_progress_t &progress,
                                                    bool store_release_failed,
-                                                   bool store_calls_handed_off) noexcept
+                                                   bool store_calls_handed_off,
+                                                   bool force_teardown_failed) noexcept
 {
-    if (store_release_failed || store_calls_handed_off) {
+    if (store_release_failed || store_calls_handed_off || force_teardown_failed) {
         return {termination_outcome_t::force_stopped, termination_reason_t::teardown_failed};
     }
     if (const auto *forced = std::get_if<shutdown_forced_t> (&progress)) {
@@ -169,6 +170,76 @@ termination_result_t resolve_shutdown_termination (const shutdown_progress_t &pr
                   : termination_reason_t::teardown_failed};
     }
     return {termination_outcome_t::stopped, termination_reason_t::none};
+}
+
+task_t<termination_result_t>
+start_host_shutdown (detail::app_state_t &state,
+                     std::chrono::milliseconds deadline,
+                     std::stop_token wait_cancellation,
+                     bool force_teardown_failed,
+                     void (*run_shutdown) (detail::app_state_t &) noexcept)
+{
+    if (deadline <= std::chrono::milliseconds::zero ())
+        throw std::invalid_argument ("shutdown deadline must be greater than zero");
+    {
+        std::lock_guard relocation_lock (state.relocation_operation.mutex);
+        if (state.relocation_operation.started && !state.relocation_operation.terminal) {
+            state.relocation_operation.shutdown_requested = true;
+        }
+    }
+    auto &operation = state.termination_operation;
+    std::shared_ptr<detail::app_state_t::termination_waiter_t> waiter;
+    task_t<termination_result_t> task (result_t<termination_result_t>::success ({}));
+    bool first_shutdown = false;
+    std::chrono::steady_clock::time_point deadline_at;
+    {
+        std::lock_guard lock (operation.mutex);
+        if (operation.terminal) {
+            return task_t<termination_result_t> (
+              result_t<termination_result_t>::success (operation.result));
+        }
+        if (force_teardown_failed) {
+            operation.force_teardown_failed = true;
+        }
+        if (!operation.started) {
+            operation.metric_started = std::chrono::steady_clock::now ();
+            deadline_at = operation.metric_started + deadline;
+            state.delays.request_stop (deadline_at, operation.cleanup_cancellation);
+            operation.started = true;
+            operation.deadline = deadline;
+            operation.deadline_at = std::chrono::system_clock::now () + deadline;
+            state.runtime_state.store (framework_runtime_state_t::draining,
+                                       std::memory_order_release);
+            state.draining->store (true, std::memory_order_release);
+            first_shutdown = true;
+        }
+        waiter = std::make_shared<detail::app_state_t::termination_waiter_t> ();
+        task = waiter->task ();
+        operation.waiters.push_back (waiter);
+    }
+    if (first_shutdown) {
+        for (const auto &service : state.hosted_services) {
+            if (auto *lifecycle = detail::lifecycle_of (service.get ()))
+                lifecycle->begin_drain (deadline_at);
+        }
+        try {
+            std::lock_guard lock (operation.mutex);
+            auto *raw_state = &state;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            if (runtime::before_shutdown_worker_start)
+                runtime::before_shutdown_worker_start ();
+#endif
+            operation.worker =
+              std::thread ([raw_state, run_shutdown] { run_shutdown (*raw_state); });
+        }
+        catch (...) {
+            // A running host completes the operation after teardown.
+            if (!state.signal_host_stop ())
+                (void) state.finish_host_termination (true);
+        }
+    }
+    waiter->arm (wait_cancellation);
+    return task;
 }
 
 struct relocation_preflight_t
@@ -791,8 +862,16 @@ task_t<relocation_result_t> app_t::relocate_async (relocation_options_t options,
               preflight.effective_target_application_version;
             auto *state = _state.get ();
             try {
-                operation.start_worker_locked (
-                  [state] { (void) run_shared_relocation (*state).result (); });
+                operation.start_worker_locked ([state] {
+                    (void) run_shared_relocation (*state).result ();
+                    std::function<void ()> finish;
+                    {
+                        std::lock_guard lock (state->relocation_operation.mutex);
+                        finish = std::move (state->relocation_operation.post_finish);
+                    }
+                    if (finish)
+                        finish ();
+                });
             }
             catch (...) {
                 operation.started = false;
@@ -827,26 +906,20 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
     };
     std::map<std::string, std::vector<spot_id_t>> relocated_ready_spots;
     std::size_t committed_units = 0;
+    bool relocating_publish_attempted = false;
 
     auto shutdown_requested = [&] {
         std::lock_guard lock (operation.mutex);
         return operation.shutdown_requested;
     };
     auto complete = [&] (relocation_result_t result, bool authority_lost = false) {
-        for (const auto &mesh_name : readiness_meshes) {
-            auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh_name);
-            if (runtime) {
-                const auto found = relocated_ready_spots.find (mesh_name);
-                runtime->end_relocation_readiness (
-                  found != relocated_ready_spots.end () ? found->second : std::vector<spot_id_t>{});
-            }
-        }
         std::unique_lock lock (operation.mutex);
         const bool interrupted = operation.shutdown_requested;
         if (interrupted) {
             result.outcome = relocation_outcome_t::blocked;
             result.reason = relocation_reason_t::shutdown_requested;
         }
+        bool rollback_failed = false;
         if (!interrupted) {
             if (result.outcome == relocation_outcome_t::relocated) {
                 if (!publish_mesh_descriptor_state (state, framework_runtime_state_t::relocated)) {
@@ -860,12 +933,32 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             } else if (committed_units != 0 || authority_lost) {
                 state.runtime_state.store (framework_runtime_state_t::error,
                                            std::memory_order_release);
+            } else if (relocating_publish_attempted) {
+                // Spec 30 §13: source admission stays closed until Serving is confirmed.
+                if (publish_mesh_descriptor_state (state, framework_runtime_state_t::serving)) {
+                    state.runtime_state.store (framework_runtime_state_t::serving,
+                                               std::memory_order_release);
+                } else {
+                    rollback_failed = true;
+                    state.runtime_state.store (framework_runtime_state_t::draining,
+                                               std::memory_order_release);
+                }
             } else {
-                (void) publish_mesh_descriptor_state (state, framework_runtime_state_t::serving);
                 state.runtime_state.store (framework_runtime_state_t::serving,
                                            std::memory_order_release);
             }
         }
+
+        lock.unlock ();
+        for (const auto &mesh_name : readiness_meshes) {
+            auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh_name);
+            if (runtime) {
+                const auto found = relocated_ready_spots.find (mesh_name);
+                runtime->end_relocation_readiness (
+                  found != relocated_ready_spots.end () ? found->second : std::vector<spot_id_t>{});
+            }
+        }
+        lock.lock ();
 
         std::vector<std::shared_ptr<detail::app_state_t::relocation_waiter_t>> waiters;
         operation.terminal = result.outcome == relocation_outcome_t::relocated;
@@ -878,6 +971,19 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
         operation.result = result;
         waiters = std::move (operation.waiters);
         operation.waiters.clear ();
+        if (rollback_failed) {
+            auto *owner_state = &state;
+            operation.post_finish = [owner_state, waiters = std::move (waiters),
+                                     result] () mutable {
+                (void) start_host_shutdown (*owner_state, std::chrono::seconds (2), {}, true,
+                                            &app_t::run_shared_shutdown)
+                  .result ();
+                for (auto &waiter : waiters)
+                    waiter->complete (result);
+            };
+            lock.unlock ();
+            return;
+        }
         lock.unlock ();
         for (auto &waiter : waiters)
             waiter->complete (result);
@@ -994,6 +1100,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             complete (terminal);
             co_return;
         }
+        relocating_publish_attempted = true;
         if (!publish_mesh_descriptor_state (state, framework_runtime_state_t::relocating)) {
             co_await release_inventory_seals (state, sealed_meshes);
             terminal.reason = relocation_reason_t::store_unavailable;
@@ -1254,63 +1361,8 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
 task_t<termination_result_t> app_t::shutdown (std::chrono::milliseconds deadline,
                                               std::stop_token wait_cancellation)
 {
-    if (deadline <= std::chrono::milliseconds::zero ())
-        throw std::invalid_argument ("shutdown deadline must be greater than zero");
-    {
-        std::lock_guard relocation_lock (_state->relocation_operation.mutex);
-        if (_state->relocation_operation.started && !_state->relocation_operation.terminal) {
-            _state->relocation_operation.shutdown_requested = true;
-        }
-    }
-    auto &operation = _state->termination_operation;
-    std::shared_ptr<detail::app_state_t::termination_waiter_t> waiter;
-    task_t<termination_result_t> task (result_t<termination_result_t>::success ({}));
-    bool first_shutdown = false;
-    std::chrono::steady_clock::time_point deadline_at;
-    {
-        std::lock_guard lock (operation.mutex);
-        if (operation.terminal) {
-            return task_t<termination_result_t> (
-              result_t<termination_result_t>::success (operation.result));
-        }
-        if (!operation.started) {
-            operation.metric_started = std::chrono::steady_clock::now ();
-            deadline_at = operation.metric_started + deadline;
-            _state->delays.request_stop (deadline_at, operation.cleanup_cancellation);
-            operation.started = true;
-            operation.deadline = deadline;
-            operation.deadline_at = std::chrono::system_clock::now () + deadline;
-            _state->runtime_state.store (framework_runtime_state_t::draining,
-                                         std::memory_order_release);
-            _state->draining->store (true, std::memory_order_release);
-            first_shutdown = true;
-        }
-        waiter = std::make_shared<detail::app_state_t::termination_waiter_t> ();
-        task = waiter->task ();
-        operation.waiters.push_back (waiter);
-    }
-    if (first_shutdown) {
-        for (const auto &service : _state->hosted_services) {
-            if (auto *lifecycle = detail::lifecycle_of (service.get ()))
-                lifecycle->begin_drain (deadline_at);
-        }
-        try {
-            std::lock_guard lock (operation.mutex);
-            auto *state = _state.get ();
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-            if (runtime::before_shutdown_worker_start)
-                runtime::before_shutdown_worker_start ();
-#endif
-            operation.worker = std::thread ([state] { run_shared_shutdown (*state); });
-        }
-        catch (...) {
-            // A running host completes the operation after teardown.
-            if (!_state->signal_host_stop ())
-                (void) _state->finish_host_termination (true);
-        }
-    }
-    waiter->arm (wait_cancellation);
-    return task;
+    return start_host_shutdown (*_state, deadline, wait_cancellation, false,
+                                &app_t::run_shared_shutdown);
 }
 
 void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
@@ -1341,6 +1393,12 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
                || std::chrono::steady_clock::now () >= deadline_at;
     };
     shutdown_progress_t result = shutdown_completed_t{};
+    {
+        std::lock_guard lock (state.termination_operation.mutex);
+        if (state.termination_operation.force_teardown_failed) {
+            result = shutdown_forced_t{shutdown_force_reason_t::teardown_failed};
+        }
+    }
     auto force = [&] {
         if (!std::holds_alternative<shutdown_completed_t> (result))
             return;
@@ -1580,9 +1638,14 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
     state.delays.finish_shutdown_deadline ();
     const auto store_release_failure = state.release_termination_stores ();
 
-    const auto terminal =
-      resolve_shutdown_termination (result, static_cast<bool> (store_release_failure),
-                                    state.termination_operation.store_calls_handed_off->load ());
+    bool force_teardown_failed = false;
+    {
+        std::lock_guard lock (state.termination_operation.mutex);
+        force_teardown_failed = state.termination_operation.force_teardown_failed;
+    }
+    const auto terminal = resolve_shutdown_termination (
+      result, static_cast<bool> (store_release_failure),
+      state.termination_operation.store_calls_handed_off->load (), force_teardown_failed);
     if (store_release_failure)
         state.monitoring->runtime_failures->report_diagnostic (store_release_failure);
     runtime::runtime_metrics_t metrics (state.monitoring);

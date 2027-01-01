@@ -12,6 +12,8 @@ const {
   ZLinkFrameworkRelocationOutcome,
   ZLinkFrameworkRelocationReason,
   ZLinkFrameworkRuntimeState,
+  ZLinkFrameworkTerminationOutcome,
+  ZLinkFrameworkTerminationReason,
   ZLinkMessage,
   ZLinkUserSpotExecutionMode
 } = require('../../packages/framework/dist/contracts');
@@ -21,6 +23,9 @@ const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const { createFakeRelocationHost } = require('./helpers/fake-relocation-host');
+const {
+  ZLinkRetiringRollbackError
+} = require('../../packages/framework/dist/runtime/host/route-mesh-runtime');
 
 class Join {
   constructor(spotId) {
@@ -1680,3 +1685,40 @@ test('automatic peer readiness checks every object-hosting mesh and skips non-ob
   assert.equal(moved.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
   assert.deepEqual([...new Set(queried)], ['object-a', 'object-b']);
 });
+
+
+for (const failurePath of ['relocateHost', 'rollbackRetiring']) {
+  test(`Host relocation keeps admission closed and terminates ForceStopped/TeardownFailed when Serving rollback fails (${failurePath})`, async (t) => {
+    const harness = await createPreflightLoopHost(t, {
+      initialCommittedWork: true,
+      initialTargetReady: true
+    });
+    if (failurePath === 'relocateHost') {
+      harness.host.routeMeshCoordinator.relocateHost = async () => {
+        throw new ZLinkRetiringRollbackError();
+      };
+    } else {
+      harness.host.routeMeshCoordinator.relocateHost = async () => {
+        throw new Error('injected relocation drain failure');
+      };
+      harness.host.routeMeshCoordinator.rollbackHostRetire = async () => {
+        throw new ZLinkRetiringRollbackError();
+      };
+    }
+
+    const result = await harness.host.relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 1_000
+    });
+
+    assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+    assert.equal(result.reason, ZLinkFrameworkRelocationReason.RelocationFailed);
+    assert.equal(harness.admission.isMembershipAdmissionOpen, false);
+    assert.equal(harness.host.status.state, ZLinkFrameworkRuntimeState.Stopped);
+    assert.equal(harness.host.status.acceptingWork, false);
+    assert.deepEqual(harness.host.status.terminationResult, {
+      outcome: ZLinkFrameworkTerminationOutcome.ForceStopped,
+      reason: ZLinkFrameworkTerminationReason.TeardownFailed
+    });
+  });
+}

@@ -24,6 +24,7 @@ bool verify_application_signaled_relocation (bool shutdown_during_move = false,
                                              bool order_cutover = false,
                                              bool hold_callback = false);
 bool verify_relocation_closed_admission_is_store_unavailable ();
+bool verify_relocation_serving_rollback_failure_force_stops_host ();
 bool verify_relocated_actor_follow_and_shutdown (bool aggregate = false,
                                                  bool missing_source = false);
 }

@@ -20,6 +20,9 @@ int main (int argc, char **argv)
     if (argc == 2 && std::string_view (argv[1]) == "relocation-closed-admission")
         return verify_relocation_closed_admission_is_store_unavailable () ? EXIT_SUCCESS
                                                                           : EXIT_FAILURE;
+    if (argc == 2 && std::string_view (argv[1]) == "relocation-serving-rollback-failure")
+        return verify_relocation_serving_rollback_failure_force_stops_host () ? EXIT_SUCCESS
+                                                                              : EXIT_FAILURE;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     if (argc == 2 && std::string_view (argv[1]) == "host-relocation-section-fourteen-cleanup")
         return verify_application_signaled_relocation (true, true, true) ? EXIT_SUCCESS
@@ -111,6 +114,9 @@ int main (int argc, char **argv)
         return EXIT_FAILURE;
     if (!run_stage ("relocation_closed_admission_is_store_unavailable",
                     verify_relocation_closed_admission_is_store_unavailable ()))
+        return EXIT_FAILURE;
+    if (!run_stage ("relocation_serving_rollback_failure_force_stops_host",
+                    verify_relocation_serving_rollback_failure_force_stops_host ()))
         return EXIT_FAILURE;
     if (!run_stage ("application_signaled_relocation",
                     verify_application_signaled_relocation (true)))
