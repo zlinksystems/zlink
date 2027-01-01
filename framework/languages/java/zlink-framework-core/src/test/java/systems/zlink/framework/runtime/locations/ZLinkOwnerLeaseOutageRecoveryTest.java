@@ -19,6 +19,7 @@ import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
 import systems.zlink.framework.actors.ZLinkActorRelocationAdapter;
 import systems.zlink.framework.actors.ZLinkRelocationCancellation;
+import systems.zlink.framework.channels.ZLinkRouteMeshRuntimeOptions;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -318,16 +319,18 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     @Test
     void recoveryKeepsAnActorThatJoinedFromAnotherHost() throws Exception {
         var backing = RetainedHost.store();
-        try (var room = new RetainedHost("source", null, backing)) {
-            room.createRoom();
-            try (var origin = new RetainedHost("target", room.endpoint(), backing)) {
+        try (var origin = new RetainedHost("target", null, backing)) {
+            String mover = "mover-0";
+            origin.createActor(mover);
+            assertTrue(origin.isLocal(mover));
+            // Keep the Actor on its host while placing the new room on the peer.
+            ((ZLinkRouteMeshRuntimeOptions) origin.host.routeMeshRuntime())
+                    .mesh(OUTAGE_MESH)
+                    .setPlacementWeight(0);
+            try (var room = new RetainedHost("source", origin.endpoint(), backing)) {
                 for (var host : java.util.List.of(room, origin)) host.awaitPeer();
-                String mover = "mover-0";
-                for (int next = 0; !origin.isLocal(mover); next++) {
-                    assertTrue(next < 8, "no Actor was placed on the second host");
-                    mover = "mover-" + next;
-                    origin.createActor(mover);
-                }
+                room.createRoom();
+                assertTrue(room.isLocal(RetainedHost.ROOM));
                 int handled = origin.probe(mover).handled();
                 var joined = new CompletableFuture<ZLinkActorJoinCompletion>();
                 for (var host : java.util.List.of(room, origin))
