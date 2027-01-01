@@ -22,6 +22,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
@@ -153,6 +154,12 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
 
     public static ZLinkServiceOperationRegistry operationRegistry(ZLinkInternalMeshNode node) {
         return ((ZLinkJavaRawMeshNode) node).operationRegistry();
+    }
+
+    public static CompletionStage<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>>
+            resolveSourceAuthority(ZLinkInternalMeshNode receiver, ZLinkInternalMeshNode sender) {
+        return ((ZLinkJavaRawMeshNode) receiver)
+                .resolveSourceAuthority(sender.routingId(), sender.lifecycleGeneration());
     }
 
     public static boolean observesPeer(ZLinkInternalMeshNode node, RoutingId target) {
