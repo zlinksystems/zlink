@@ -272,9 +272,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private CancellationToken _outboundDrainingSignal;
     private CancellationTokenRegistration _outboundDrainingRegistration;
     private bool _hasOutboundDrainingSignal;
-    private bool _hasOutboundDrainingRegistration;
+    private bool _outboundDrainDisposed;
     private bool _observingOutboundDrain;
     private bool _checkingOutboundDrain;
+    private long _outboundDrainSignalGeneration;
     private long _outboundDrainRevision;
 
     // Monitoring subscribers use this edge notification to request a fresh snapshot.
@@ -680,36 +681,68 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     )
     {
         submissionCancellation.SetAdmission(admitted);
+        CancellationTokenRegistration previousRegistration = default;
         var register = false;
+        long registrationGeneration = 0;
         var check = false;
         lock (_outboundDrainGate)
         {
-            if (!_hasOutboundDrainingSignal || !_outboundDrainingSignal.CanBeCanceled)
+            if (!_hasOutboundDrainingSignal)
             {
                 _outboundDrainingSignal = outboundDrainingToken;
                 _hasOutboundDrainingSignal = true;
+                if (outboundDrainingToken.CanBeCanceled && !_outboundDrainDisposed)
+                {
+                    registrationGeneration = ++_outboundDrainSignalGeneration;
+                    register = !outboundDrainingToken.IsCancellationRequested;
+                }
             }
+            else if (
+                outboundDrainingToken.CanBeCanceled
+                && !_outboundDrainingSignal.Equals(outboundDrainingToken)
+            )
+            {
+                previousRegistration = _outboundDrainingRegistration;
+                _outboundDrainingRegistration = default;
+                _outboundDrainingSignal = outboundDrainingToken;
+                registrationGeneration = ++_outboundDrainSignalGeneration;
+                _outboundDrainRevision++;
+                if (!outboundDrainingToken.IsCancellationRequested)
+                    StopOutboundDrainObservationUnderLock();
+                if (!_outboundDrainDisposed)
+                    register = !outboundDrainingToken.IsCancellationRequested;
+            }
+
             _backpressuredSubmissions.Add(submissionCancellation);
             if (_checkingOutboundDrain)
                 _outboundDrainRevision++;
-            if (!_hasOutboundDrainingRegistration && outboundDrainingToken.CanBeCanceled)
-            {
-                _outboundDrainingSignal = outboundDrainingToken;
-                _hasOutboundDrainingSignal = true;
-                _hasOutboundDrainingRegistration = true;
-                register = true;
-            }
             if (outboundDrainingToken.IsCancellationRequested)
             {
                 StartOutboundDrainObservationUnderLock();
                 check = true;
             }
         }
+        previousRegistration.Dispose();
         if (register)
-            _outboundDrainingRegistration = outboundDrainingToken.UnsafeRegister(
+        {
+            var registration = outboundDrainingToken.UnsafeRegister(
                 static state => ((ZLinkClientServerClientRuntime)state!).OnOutboundDraining(),
                 this
             );
+            var disposeStale = false;
+            lock (_outboundDrainGate)
+            {
+                if (
+                    !_outboundDrainDisposed
+                    && _outboundDrainSignalGeneration == registrationGeneration
+                )
+                    _outboundDrainingRegistration = registration;
+                else
+                    disposeStale = true;
+            }
+            if (disposeStale)
+                registration.Dispose();
+        }
         if (check)
             CheckOutboundDrainWaiters();
     }
@@ -730,7 +763,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     {
         lock (_outboundDrainGate)
         {
-            if (_backpressuredSubmissions.Count == 0)
+            if (
+                _backpressuredSubmissions.Count == 0
+                || !_hasOutboundDrainingSignal
+                || !_outboundDrainingSignal.IsCancellationRequested
+            )
                 return;
             StartOutboundDrainObservationUnderLock();
         }
@@ -751,6 +788,21 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             return;
         _observingOutboundDrain = false;
         StateChanged -= OnClientServerStateChanged;
+    }
+
+    private void DisposeOutboundDrainTracking()
+    {
+        CancellationTokenRegistration registration;
+        lock (_outboundDrainGate)
+        {
+            _outboundDrainDisposed = true;
+            _outboundDrainSignalGeneration++;
+            _outboundDrainRevision++;
+            registration = _outboundDrainingRegistration;
+            _outboundDrainingRegistration = default;
+            StopOutboundDrainObservationUnderLock();
+        }
+        registration.Dispose();
     }
 
     private void OnClientServerStateChanged() => CheckOutboundDrainWaiters();
@@ -781,7 +833,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 long seen;
                 lock (_outboundDrainGate)
                 {
-                    if (_backpressuredSubmissions.Count == 0)
+                    if (
+                        _backpressuredSubmissions.Count == 0
+                        || !_hasOutboundDrainingSignal
+                        || !_outboundDrainingSignal.IsCancellationRequested
+                    )
                     {
                         _checkingOutboundDrain = false;
                         finished = true;
@@ -1562,6 +1618,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                     await _receiveStop.CancelAsync().ConfigureAwait(false);
             })
             .ConfigureAwait(false);
+        failures.Capture(DisposeOutboundDrainTracking);
         await failures.CaptureAsync(_receiveOwner.CloseAsync).ConfigureAwait(false);
         await failures.CaptureAsync(_requestDeadlines.DisposeAsync).ConfigureAwait(false);
         failures.ThrowIfAny();
