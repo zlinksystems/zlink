@@ -90,6 +90,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -120,6 +121,7 @@ final class SessionRouteOrderGateIntegrationTest {
     private static volatile CompletableFuture<Void> joinedEntered;
     private static volatile CompletableFuture<Void> joinedGate;
     private static volatile CompletableFuture<Void> joinCompEntered;
+    private static volatile CompletableFuture<ZLinkActorJoinCompletion> joinFailed;
     private static volatile CompletableFuture<Void> joinCompGate;
     private static volatile CompletableFuture<Void> entryJoined;
     private static volatile CompletableFuture<Void> sourceLeaveEntered;
@@ -158,6 +160,7 @@ final class SessionRouteOrderGateIntegrationTest {
         joinedEntered = new CompletableFuture<>();
         joinedGate = CompletableFuture.completedFuture(null);
         joinCompEntered = new CompletableFuture<>();
+        joinFailed = new CompletableFuture<>();
         joinCompGate = CompletableFuture.completedFuture(null);
         entryJoined = new CompletableFuture<>();
         sourceLeaveEntered = new CompletableFuture<>();
@@ -320,7 +323,30 @@ final class SessionRouteOrderGateIntegrationTest {
     void onJoinedActorLongerThanDefaultThreeSecondsKeepsSessionConnected() throws Exception {
         resetState();
         joinedGate = new CompletableFuture<>();
+        var flowMessages = new CopyOnWriteArrayList<String>();
+        Logger flowLogger =
+                Logger.getLogger(
+                        "systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer");
+        Handler flowHandler =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        String message = record.getMessage();
+                        Throwable thrown = record.getThrown();
+                        flowMessages.add(
+                                thrown == null
+                                        ? String.valueOf(message)
+                                        : message + " | " + thrown);
+                    }
 
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        ZLinkTelemetryTestFence.awaitIdle();
+        flowLogger.addHandler(flowHandler);
         try (var hostA = startHostA(store);
                 var bound = bindActor(hostA);
                 var hostB = startHostB(store, meshEndpoint(hostA))) {
@@ -333,7 +359,7 @@ final class SessionRouteOrderGateIntegrationTest {
                             .requestToActor(ACTOR_ID, new JoinRoom(roomId))
                             .timeout(TIMEOUT)
                             .submit(String.class));
-            await(joinedEntered);
+            awaitJoinedEntered(flowMessages);
 
             // Hold OnJoinedActor for 3.5 seconds — longer than the default 3,000 ms seal timeout.
             CompletableFuture.delayedExecutor(3500, TimeUnit.MILLISECONDS)
@@ -348,6 +374,9 @@ final class SessionRouteOrderGateIntegrationTest {
             String pong =
                     await(bound.actor().request(new PingReq("after-slow")).submit(String.class));
             assertEquals("room:after-slow", pong);
+        } finally {
+            ZLinkTelemetryTestFence.awaitIdle();
+            flowLogger.removeHandler(flowHandler);
         }
     }
 
@@ -1010,6 +1039,44 @@ final class SessionRouteOrderGateIntegrationTest {
         return stage.toCompletableFuture().get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
     }
 
+    private static void awaitJoinedEntered(List<String> flowMessages) throws Exception {
+        try {
+            CompletableFuture.anyOf(joinedEntered, joinFailed)
+                    .get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException timeout) {
+            ZLinkTelemetryTestFence.awaitIdle();
+            throw new AssertionError(
+                    "Timed out waiting for OnJoinedActor: " + joinProgressSummary(flowMessages),
+                    timeout);
+        }
+        if (!joinedEntered.isDone() && joinFailed.isDone()) {
+            ZLinkTelemetryTestFence.awaitIdle();
+            throw new AssertionError(
+                    "Join ended without entering OnJoinedActor: "
+                            + joinProgressSummary(flowMessages));
+        }
+        await(joinedEntered);
+    }
+
+    private static String joinProgressSummary(List<String> flowMessages) {
+        return "lastJoinCompletion="
+                + LAST_JOIN_COMPLETION.get()
+                + ", events="
+                + List.copyOf(events)
+                + ", onActorJoinEntered="
+                + onActorJoinEntered.isDone()
+                + ", sealInstalled="
+                + sealInstalled.isDone()
+                + ", route44Entered="
+                + route44Entered.isDone()
+                + ", route44Applied="
+                + route44Applied.isDone()
+                + ", joinCompEntered="
+                + joinCompEntered.isDone()
+                + ", flowMessages="
+                + List.copyOf(flowMessages);
+    }
+
     public record Enter(String actorId) {}
 
     public record JoinRoom(String roomId) {}
@@ -1107,6 +1174,9 @@ final class SessionRouteOrderGateIntegrationTest {
         public CompletionStage<Void> onJoinCompleted(ZLinkActorJoinCompletion result) {
             LAST_JOIN_COMPLETION.set(result);
             events.add("onJoinCompleted:enter");
+            if (!(result instanceof ZLinkActorJoinCompletion.Accepted)) {
+                joinFailed.complete(result);
+            }
             joinCompEntered.complete(null);
             CompletionStage<Void> push =
                     pushInCallbacks
