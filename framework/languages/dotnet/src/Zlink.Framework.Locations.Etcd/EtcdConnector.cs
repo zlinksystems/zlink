@@ -7,6 +7,19 @@ namespace Zlink.Framework.Locations.Etcd;
 internal sealed class EtcdConnector(TimeProvider? clock = null) : DelegatingHandler
 {
     internal static readonly TimeSpan Interval = TimeSpan.FromSeconds(1);
+    internal static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(3);
+
+    // A refusal counts the dial toward the interval. Cancellation and closure
+    // start a fresh interval when the endpoint schedules its next attempt.
+    internal static long RetryOrigin(Exception? failure, long started, long now) =>
+        failure is SocketException ? started : now;
+
+    internal static TimeSpan RetryDelay(long origin, long now)
+    {
+        var elapsed = Stopwatch.GetElapsedTime(origin, now);
+        return elapsed >= Interval ? TimeSpan.Zero : Interval - elapsed;
+    }
+
     private static readonly HttpRequestOptionsKey<EtcdConnection> Connection = new(
         nameof(EtcdConnection)
     );
@@ -115,7 +128,7 @@ internal sealed class EtcdConnector(TimeProvider? clock = null) : DelegatingHand
         {
             if (retryFrom is long previous)
             {
-                var remaining = Interval - Stopwatch.GetElapsedTime(previous);
+                var remaining = RetryDelay(previous, Stopwatch.GetTimestamp());
                 if (remaining > TimeSpan.Zero)
                     await Task.Delay(remaining, token).ConfigureAwait(false);
             }
@@ -124,7 +137,7 @@ internal sealed class EtcdConnector(TimeProvider? clock = null) : DelegatingHand
             if (retryFrom is null)
                 attempt.Dialing = timeout;
             started = Stopwatch.GetTimestamp();
-            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            timeout.CancelAfter(ConnectTimeout);
             var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
             try
             {
@@ -149,11 +162,11 @@ internal sealed class EtcdConnector(TimeProvider? clock = null) : DelegatingHand
         }
         catch (Exception error) when (error is SocketException or OperationCanceledException)
         {
-            // A refusal may arrive late. Count the dial itself toward the interval.
             Reconnect(
                 address,
                 attempt,
-                error is SocketException ? started : null,
+                error,
+                started,
                 error is OperationCanceledException && retryFrom is null
             );
             return null;
@@ -163,7 +176,8 @@ internal sealed class EtcdConnector(TimeProvider? clock = null) : DelegatingHand
     private void Reconnect(
         DnsEndPoint address,
         Attempt attempt,
-        long? started = null,
+        Exception? failure = null,
+        long started = 0,
         bool canceled = false,
         bool closed = false
     )
@@ -178,7 +192,7 @@ internal sealed class EtcdConnector(TimeProvider? clock = null) : DelegatingHand
             if ((canceled || (closed && unclaimed)) && attempt.Waiters == 0)
                 pending.Remove(address);
             else
-                Start(address, started ?? Stopwatch.GetTimestamp());
+                Start(address, RetryOrigin(failure, started, Stopwatch.GetTimestamp()));
         }
     }
 
