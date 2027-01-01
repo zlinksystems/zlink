@@ -598,10 +598,12 @@ public sealed partial class ClientServerChannelRuntimeTests(
     public void CompletedSendDisconnectsItsCallerBeforeTheNextSend()
     {
         using var caller = new CancellationTokenSource();
-        var first = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(caller.Token);
+        var first = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            caller.Token
+        );
         var token = first.Token;
-        first.CompleteSend();
-        using var next = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(
+        first.Complete();
+        using var next = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
             CancellationToken.None
         );
         Assert.Equal(token, next.Token);
@@ -613,11 +615,13 @@ public sealed partial class ClientServerChannelRuntimeTests(
     public void CanceledSendCannotPassCancellationToTheNextSend()
     {
         using var caller = new CancellationTokenSource();
-        var first = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(caller.Token);
+        var first = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            caller.Token
+        );
         var token = first.Token;
         caller.Cancel();
-        first.CompleteSend();
-        using var next = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(
+        first.Complete();
+        using var next = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
             CancellationToken.None
         );
         Assert.True(token.IsCancellationRequested);
@@ -628,7 +632,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [Fact]
     public void DrainSnapshotCannotCancelTheNextSend()
     {
-        var first = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(
+        var first = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
             CancellationToken.None
         );
         var admission = new TaskCompletionSource(
@@ -638,8 +642,8 @@ public sealed partial class ClientServerChannelRuntimeTests(
         first.BeginDrainCancellation();
         admission.SetResult();
         var token = first.Token;
-        first.CompleteSend();
-        using var next = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSend(
+        first.Complete();
+        using var next = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
             CancellationToken.None
         );
         Assert.NotEqual(token, next.Token);
@@ -674,10 +678,10 @@ public sealed partial class ClientServerChannelRuntimeTests(
             errors,
             new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
         );
-        using var first = new ZLinkClientServerClientRuntime.SubmissionCancellation(
+        using var first = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
             CancellationToken.None
         );
-        using var second = new ZLinkClientServerClientRuntime.SubmissionCancellation(
+        using var second = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
             CancellationToken.None
         );
         var firstAdmission = new TaskCompletionSource(
@@ -686,20 +690,24 @@ public sealed partial class ClientServerChannelRuntimeTests(
         var secondAdmission = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        first.SetAdmission(firstAdmission.Task);
-        second.SetAdmission(secondAdmission.Task);
-        var firstWait = client.AwaitBackpressuredSubmissionAsync(
-            firstAdmission.Task,
-            first,
-            CancellationToken.None,
-            draining.Token
-        );
-        var secondWait = client.AwaitBackpressuredSubmissionAsync(
-            secondAdmission.Task,
-            second,
-            CancellationToken.None,
-            draining.Token
-        );
+        var firstWait = client
+            .AwaitBackpressuredSendAsync(
+                firstAdmission.Task,
+                null,
+                CancellationToken.None,
+                draining.Token,
+                first
+            )
+            .AsTask();
+        var secondWait = client
+            .AwaitBackpressuredSendAsync(
+                secondAdmission.Task,
+                null,
+                CancellationToken.None,
+                draining.Token,
+                second
+            )
+            .AsTask();
         using var acceptSecond = first.Token.Register(
             static state =>
             {
@@ -713,8 +721,8 @@ public sealed partial class ClientServerChannelRuntimeTests(
 
         draining.Cancel();
 
-        Assert.True(await firstWait);
-        Assert.False(await secondWait);
+        Assert.Equal(ZLinkOneWaySubmitStatus.Shutdown, (await firstWait).Status);
+        Assert.Equal(ZLinkOneWaySubmitStatus.Submitted, (await secondWait).Status);
         Assert.True(secondAdmission.Task.IsCompletedSuccessfully);
     }
 
@@ -733,20 +741,28 @@ public sealed partial class ClientServerChannelRuntimeTests(
             errors,
             new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
         );
-        using var submission = new ZLinkClientServerClientRuntime.SubmissionCancellation(
+        using var submission = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
             CancellationToken.None
         );
         var admitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<IReadOnlyList<Message>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var cancellationStarted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var expected = new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected);
-        var waiting = client.AwaitBackpressuredSubmissionAsync(
-            admitted.Task,
-            submission,
-            CancellationToken.None,
-            draining.Token
-        );
+        var waiting = client
+            .AwaitBackpressuredReplyAsync(
+                admitted.Task,
+                reply.Task,
+                TimeSpan.FromSeconds(5),
+                CancellationToken.None,
+                null,
+                draining.Token,
+                submission
+            )
+            .AsTask();
         using var observeCancellation = submission.Token.Register(
             static state => ((TaskCompletionSource)state!).TrySetResult(),
             cancellationStarted
@@ -758,12 +774,466 @@ public sealed partial class ClientServerChannelRuntimeTests(
         Assert.False(waiting.IsCompleted);
 
         admitted.SetException(expected);
+        reply.SetException(expected);
 
-        Assert.False(await waiting);
-        var observed = await Assert.ThrowsAsync<ZlinkSubmitException>(async () =>
-            await admitted.Task
+        var observed = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => waiting);
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, observed.Kind);
+        Assert.Same(expected, observed.InnerException);
+    }
+
+    [Fact]
+    public async Task BackpressuredRequestExpiresBeforeAdmissionWithoutRecyclingCancellationSource()
+    {
+        var time = new ReadinessTimeProvider();
+        using var errors = new ZLinkRuntimeErrorSink();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            backendContext,
+            new ZLinkSocketConfig(),
+            CancellationToken.None,
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None),
+            timeProvider: time
         );
-        Assert.Same(expected, observed);
+        var submission = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            CancellationToken.None
+        );
+        var token = submission.Token;
+        var admitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<IReadOnlyList<Message>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        var waiting = client
+            .AwaitBackpressuredReplyAsync(
+                admitted.Task,
+                reply.Task,
+                TimeSpan.FromMilliseconds(50),
+                CancellationToken.None,
+                null,
+                CancellationToken.None,
+                submission
+            )
+            .AsTask();
+        time.AdvanceMonotonic(TimeSpan.FromMilliseconds(50));
+
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            waiting.WaitAsync(TimeSpan.FromSeconds(2))
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, error.Kind);
+        using var next = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            CancellationToken.None
+        );
+        Assert.NotEqual(token, next.Token);
+    }
+
+    [Fact]
+    public async Task BackpressuredRequestCanceledByCallerBeforeAdmissionDoesNotRecycleSource()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        using var caller = new CancellationTokenSource();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            backendContext,
+            new ZLinkSocketConfig(),
+            CancellationToken.None,
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
+        );
+        var submission = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            caller.Token
+        );
+        var token = submission.Token;
+        var admitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<IReadOnlyList<Message>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        var waiting = client
+            .AwaitBackpressuredReplyAsync(
+                admitted.Task,
+                reply.Task,
+                TimeSpan.FromSeconds(5),
+                caller.Token,
+                null,
+                CancellationToken.None,
+                submission
+            )
+            .AsTask();
+        caller.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            waiting.WaitAsync(TimeSpan.FromSeconds(2))
+        );
+        Assert.True(token.IsCancellationRequested);
+        using var next = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            CancellationToken.None
+        );
+        Assert.NotEqual(token, next.Token);
+        Assert.False(next.Token.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task BackpressuredRequestTakenByDrainFailsWithShutdownWithoutRecyclingSource()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        using var draining = new CancellationTokenSource();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            backendContext,
+            new ZLinkSocketConfig(),
+            CancellationToken.None,
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
+        );
+        var submission = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            CancellationToken.None
+        );
+        var token = submission.Token;
+        var admitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<IReadOnlyList<Message>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var cancelAdmitted = token.Register(
+            static state => ((TaskCompletionSource)state!).TrySetCanceled(),
+            admitted
+        );
+
+        var waiting = client
+            .AwaitBackpressuredReplyAsync(
+                admitted.Task,
+                reply.Task,
+                TimeSpan.FromSeconds(5),
+                CancellationToken.None,
+                null,
+                draining.Token,
+                submission
+            )
+            .AsTask();
+        draining.Cancel();
+
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            waiting.WaitAsync(TimeSpan.FromSeconds(2))
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
+        using var next = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            CancellationToken.None
+        );
+        Assert.NotEqual(token, next.Token);
+        Assert.False(next.Token.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task CompletedBackpressuredRequestDisconnectsCallerBeforeNextSubmission()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        using var caller = new CancellationTokenSource();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            backendContext,
+            new ZLinkSocketConfig(),
+            CancellationToken.None,
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
+        );
+        var submission = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            caller.Token
+        );
+        var admitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<IReadOnlyList<Message>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        var waiting = client
+            .AwaitBackpressuredReplyAsync(
+                admitted.Task,
+                reply.Task,
+                TimeSpan.FromSeconds(5),
+                caller.Token,
+                null,
+                CancellationToken.None,
+                submission
+            )
+            .AsTask();
+        admitted.SetResult();
+        reply.SetResult(Array.Empty<Message>());
+
+        var result = await waiting.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Empty(result);
+        using var next = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            CancellationToken.None
+        );
+        Assert.NotSame(submission, next);
+        caller.Cancel();
+        Assert.False(next.Token.IsCancellationRequested);
+    }
+
+    [Fact]
+    public void ImmediateSubmissionCancellation_RecyclesAcrossThreadsAndDiscardsOverflow()
+    {
+        ZLinkClientServerClientRuntime.SubmissionCancellation.ClearPoolForTests();
+        using var caller = new CancellationTokenSource();
+        var a = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(caller.Token);
+        var b = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(caller.Token);
+        var tokenB = b.Token;
+
+        // Return two entries on one fresh worker thread: the first fills its thread-local
+        // slot and the second enters the shared bounded pool.
+        var completer = new Thread(() =>
+        {
+            a.Complete();
+            b.Complete();
+        });
+        completer.Start();
+        completer.Join();
+
+        // Rent on a different fresh worker thread (empty thread-local slot) to prove
+        // cross-thread reuse from the shared pool and caller cancellation detachment.
+        ZLinkClientServerClientRuntime.SubmissionCancellation? rented = null;
+        var renter = new Thread(() =>
+        {
+            rented = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+                CancellationToken.None
+            );
+        });
+        renter.Start();
+        renter.Join();
+
+        using (rented!)
+        {
+            Assert.Same(b, rented);
+            Assert.Equal(tokenB, rented.Token);
+            caller.Cancel();
+            Assert.False(rented.Token.IsCancellationRequested);
+        }
+
+        // Verify bounded pool capacity on a fresh thread: excess completed entries are
+        // disposed rather than retained.
+        var cap = ZLinkClientServerClientRuntime.SubmissionCancellation.MaxPooledSubmissions;
+        var recycledCount = 0;
+        var capCheck = new Thread(() =>
+        {
+            ZLinkClientServerClientRuntime.SubmissionCancellation.ClearPoolForTests();
+            var total = cap + 5;
+            var rentedAll = new ZLinkClientServerClientRuntime.SubmissionCancellation[total];
+            var originals = new HashSet<ZLinkClientServerClientRuntime.SubmissionCancellation>(
+                ReferenceEqualityComparer.Instance
+            );
+            for (var i = 0; i < total; i++)
+            {
+                rentedAll[i] = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+                    CancellationToken.None
+                );
+                originals.Add(rentedAll[i]);
+            }
+            for (var i = 0; i < total; i++)
+                rentedAll[i].Complete();
+
+            var reRented = new ZLinkClientServerClientRuntime.SubmissionCancellation[total];
+            for (var i = 0; i < total; i++)
+            {
+                reRented[i] = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+                    CancellationToken.None
+                );
+                if (originals.Contains(reRented[i]))
+                    recycledCount++;
+            }
+            for (var i = 0; i < total; i++)
+                reRented[i].Dispose();
+        });
+        capCheck.Start();
+        capCheck.Join();
+
+        // 1 thread-local spare + MaxPooledSubmissions in the shared pool.
+        Assert.Equal(cap + 1, recycledCount);
+    }
+
+    [Fact]
+    public async Task CompletedBackpressuredSubmission_DoesNotReturnToPool()
+    {
+        ZLinkClientServerClientRuntime.SubmissionCancellation.ClearPoolForTests();
+        using var errors = new ZLinkRuntimeErrorSink();
+        using var draining = new CancellationTokenSource();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            backendContext,
+            new ZLinkSocketConfig(),
+            CancellationToken.None,
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
+        );
+
+        // 1. Backpressured request that succeeds must NOT return its SubmissionCancellation to the pool.
+        var reqSubmission = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            CancellationToken.None
+        );
+        var reqToken = reqSubmission.Token;
+        var reqAdmitted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var reqReply = new TaskCompletionSource<IReadOnlyList<Message>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var reqWaiting = client
+            .AwaitBackpressuredReplyAsync(
+                reqAdmitted.Task,
+                reqReply.Task,
+                TimeSpan.FromSeconds(5),
+                CancellationToken.None,
+                null,
+                draining.Token,
+                reqSubmission
+            )
+            .AsTask();
+        reqAdmitted.SetResult();
+        reqReply.SetResult(Array.Empty<Message>());
+        Assert.Empty(await reqWaiting.WaitAsync(TimeSpan.FromSeconds(2)));
+
+        using var afterReq = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            CancellationToken.None
+        );
+        Assert.NotSame(reqSubmission, afterReq);
+        Assert.NotEqual(reqToken, afterReq.Token);
+
+        // 2. Backpressured send that succeeds must NOT return its SubmissionCancellation to the pool.
+        var sendSubmission = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            CancellationToken.None
+        );
+        var sendToken = sendSubmission.Token;
+        var sendAdmitted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var sendWaiting = client
+            .AwaitBackpressuredSendAsync(
+                sendAdmitted.Task,
+                "notice",
+                CancellationToken.None,
+                draining.Token,
+                sendSubmission
+            )
+            .AsTask();
+        sendAdmitted.SetResult();
+        var sendResult = await sendWaiting.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(ZLinkOneWaySubmitStatus.Submitted, sendResult.Status);
+
+        using var afterSend = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
+            CancellationToken.None
+        );
+        Assert.NotSame(sendSubmission, afterSend);
+        Assert.NotEqual(sendToken, afterSend.Token);
+    }
+
+    [Fact]
+    public async Task ClientServerRequestAsync_PlacesErrorsOnAdmittedAndReplyWithoutThrowingSynchronously()
+    {
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(options =>
+            options.AddClientServerChannel("work").Client().Connect("tcp://127.0.0.1:1")
+        );
+        await using var provider = services.BuildServiceProvider();
+        var registration = provider.GetRequiredService<ZLinkFrameworkRegistration>();
+        registration.Codecs.AddSerializer(
+            "application/x-throw",
+            new ThrowingRequestSerializer(),
+            static type => type == typeof(UnserializableRequest)
+        );
+        var clientRuntime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        await clientRuntime.StartAsync(CancellationToken.None);
+        var route = provider.GetRequiredService<IZLinkRouteClient>();
+
+        try
+        {
+            // 1. No ready server: Async() does not throw synchronously; both Admitted and Reply fail.
+            var noServerRequest = route
+                .RequestToChannel("work", new EchoRequest("no-server"))
+                .Timeout(TimeSpan.FromMilliseconds(50))
+                .Async<EchoReply>();
+            var noServerAdmittedError = await Assert.ThrowsAsync<ZLinkFrameworkException>(
+                async () =>
+                    await noServerRequest.Admitted
+            );
+            var noServerReplyError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await noServerRequest
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, noServerAdmittedError.Kind);
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, noServerReplyError.Kind);
+
+            // 2. Serialization failure: Async() does not throw synchronously; both Admitted and Reply fail.
+            var serializeRequest = route
+                .RequestToChannel("work", new UnserializableRequest())
+                .Timeout(TimeSpan.FromSeconds(5))
+                .Async<EchoReply>();
+            var serializeAdmittedError = await Assert.ThrowsAsync<InvalidOperationException>(
+                async () =>
+                    await serializeRequest.Admitted
+            );
+            var serializeReplyError = await Assert.ThrowsAsync<InvalidOperationException>(
+                async () =>
+                    await serializeRequest
+            );
+            Assert.Contains("boom-serialize", serializeAdmittedError.Message);
+            Assert.Contains("boom-serialize", serializeReplyError.Message);
+
+            // 3. Pre-canceled token: Async() does not throw synchronously; both Admitted and Reply cancel.
+            using var canceled = new CancellationTokenSource();
+            canceled.Cancel();
+            var canceledRequest = route
+                .RequestToChannel("work", new EchoRequest("canceled"))
+                .Timeout(TimeSpan.FromSeconds(5))
+                .Async<EchoReply>(canceled.Token);
+            var canceledReplyTask = canceledRequest.AsTask();
+            Assert.True(canceledReplyTask.IsCanceled);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                await canceledRequest.Admitted
+            );
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                await canceledReplyTask
+            );
+        }
+        finally
+        {
+            await clientRuntime.StopAsync(CancellationToken.None);
+        }
+
+        // 4. Shutting down / stopped runtime: Async() does not throw synchronously; both Admitted and Reply fail with ShuttingDown.
+        var shutdownRequest = route
+            .RequestToChannel("work", new EchoRequest("stopped"))
+            .Timeout(TimeSpan.FromSeconds(5))
+            .Async<EchoReply>();
+        var shutdownAdmittedError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await shutdownRequest.Admitted
+        );
+        var shutdownReplyError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await shutdownRequest
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, shutdownAdmittedError.Kind);
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, shutdownReplyError.Kind);
+    }
+
+    private sealed record UnserializableRequest;
+
+    private sealed class ThrowingRequestSerializer
+        : Zlink.Framework.Contracts.Codecs.IZLinkMessageSerializer
+    {
+        public Zlink.Framework.Contracts.Codecs.ZLinkEncodedPayload Serialize(
+            object value,
+            Type type
+        ) => throw new InvalidOperationException("boom-serialize");
+
+        public object? Deserialize(
+            Zlink.Framework.Contracts.Codecs.ZLinkEncodedPayload payload,
+            Type type
+        ) => throw new NotSupportedException();
     }
 
     [Fact]

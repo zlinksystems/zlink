@@ -383,6 +383,7 @@ final class ZLinkPausedExecutionContractTest {
             execution.beforeCheck = null;
             execution.reopen();
             CompletableFuture.allOf(first, second).get(5, TimeUnit.SECONDS);
+            queue.awaitQuiescence().toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertEquals(List.of("A", "B"), order);
             assertEquals(1, admissionCompletions.get());
             assertEquals(0, jobs.snapshot().permitsInUse());
@@ -657,6 +658,7 @@ final class ZLinkPausedExecutionContractTest {
             execution.beforeCheck = null;
             execution.reopen();
             CompletableFuture.allOf(first, second).get(5, TimeUnit.SECONDS);
+            actorQueue.awaitQuiescence().toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertEquals(List.of("A", "B"), order);
             assertEquals(1, admissionCompletions.get());
             assertEquals(0, jobs.snapshot().permitsInUse());

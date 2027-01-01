@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Zlink.Framework.UnitTests;
 
 internal sealed class ControllableTimeProvider : TimeProvider
@@ -135,6 +137,53 @@ internal sealed class ControllableTimeProvider : TimeProvider
     }
 
     internal void Advance(TimeSpan delta) => Advance(delta, advanceUtc: true);
+
+    internal async Task RunWithRealTimeAdvanceAsync(
+        Func<Task> action,
+        TimeSpan? tickInterval = null
+    )
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        var interval = tickInterval ?? TimeSpan.FromMilliseconds(25);
+        if (interval <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(tickInterval));
+
+        var task = action();
+        if (task.IsCompleted)
+        {
+            await task.ConfigureAwait(false);
+            return;
+        }
+
+        var lastTimestamp = Stopwatch.GetTimestamp();
+        using var cancelAdvance = new CancellationTokenSource();
+        var advanceTask = Task.Run(async () =>
+        {
+            using var timer = new PeriodicTimer(interval);
+            try
+            {
+                while (await timer.WaitForNextTickAsync(cancelAdvance.Token).ConfigureAwait(false))
+                {
+                    var now = Stopwatch.GetTimestamp();
+                    var elapsed = Stopwatch.GetElapsedTime(lastTimestamp, now);
+                    lastTimestamp = now;
+                    if (elapsed > TimeSpan.Zero)
+                        Advance(elapsed);
+                }
+            }
+            catch (OperationCanceledException) when (cancelAdvance.IsCancellationRequested) { }
+        });
+
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        finally
+        {
+            cancelAdvance.Cancel();
+            await advanceTask.ConfigureAwait(false);
+        }
+    }
 
     internal void AdvanceMonotonic(TimeSpan delta) => Advance(delta, advanceUtc: false);
 

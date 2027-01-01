@@ -1,5 +1,5 @@
 import type { RoutingId } from '../../contracts/Common';
-import type { ZLinkFrameworkRuntimeState, ZLinkSpotKind } from '../../contracts';
+import type { ZLinkSpotKind } from '../../contracts';
 import type { ZLinkPlacementAllocation } from '../locations/internal-location-contracts';
 
 export interface ZLinkSpotRouteResolver {
@@ -34,8 +34,6 @@ export interface ZLinkSpotRouteTarget {
   readonly ownerLeaseGeneration?: bigint;
   /** Store version paired with the authority fence. */
   readonly authorityStoreVersion?: string;
-  /** Current state of the owning MeshNode, when the route was resolved from Location Store. */
-  readonly targetNodeState?: ZLinkFrameworkRuntimeState;
 }
 
 export interface ZLinkInstanceReactivationRoute extends Pick<

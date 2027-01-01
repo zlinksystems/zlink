@@ -95,6 +95,20 @@ export class ZLinkSpotActivationRegistry {
       .map((spotId) => ({ spotId }));
   }
 
+  activeCount(meshName: string): number {
+    let count = 0;
+    for (const activation of this.activations.values()) {
+      if (
+        activation.meshName === meshName &&
+        !activation.isRelocated &&
+        this.has(activation.meshName, activation.spotId)
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   activeActivations(): readonly ZLinkSpotActivation[] {
     return [...this.activations.values()];
   }

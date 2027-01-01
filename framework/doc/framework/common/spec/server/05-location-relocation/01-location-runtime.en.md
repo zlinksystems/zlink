@@ -2460,6 +2460,12 @@ The source must not accept new work before the cleanup above finishes.
 The §8.1 change that removes the progress info from the Location Store, and the inventory cleanup that follows it
 (§8.3), are not part of the order above and are not conditions for the source to accept new work.
 
+An unknown result of a PREPARE or chunk transfer before the relay-ready reply is accepted
+([common relocation §9](04-relocation-flow.en.md#9-timeout-failure-and-cancellation)) is not an explicit cancellation.
+The source keeps not accepting new work and runs the `Preserve` of [§10](#10-when-a-store-response-isnt-received). Only after
+its success is confirmed does the source restore its queue and send the command 44 abort in the order above. Step 5's rule of
+not accessing the Store does not apply to this case.
+
 After relay-ready, source resumption follows a successful `Preserve` fence under
 [common relocation §4.4](04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover).
 A failed target CAS removes target staging.
@@ -2479,7 +2485,9 @@ On a transient error or indeterminate response, the target resubmits its origina
 A standalone Actor target that discards its staging without a commit also resubmits, under this rule, the CAS that sets the relocation `phase` to `aborted` (§9.1); besides the ending conditions above, this resubmission also ends when that CAS is applied. A `Conflict` that leaves the expected `StoreVersion` unchanged doesn't exclude the target commit, so it is handled as an indeterminate response.
 
 The source decides Restore validity (the deadline of the operation that started the relocation). At that time the source conditions §6.1's `Preserve` on the `StoreVersion` expected
-by the target's `NewOwner` CAS. A confirmed source `Preserve` success proves the target's
+by the target's `NewOwner` CAS. However, when a PREPARE or chunk transfer fails with an unknown result before
+cutover is submitted ([common relocation §9](04-relocation-flow.en.md#9-timeout-failure-and-cancellation)), the source doesn't wait for that time and runs `Preserve` under
+the same condition right away. A confirmed source `Preserve` success proves the target's
 late CAS cannot commit; the source remains owner and resumes its retained work under
 [common relocation §4.4](04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover).
 If the target with this `RelocationId` is already owner, the source adopts its route.

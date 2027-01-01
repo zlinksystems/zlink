@@ -12,7 +12,6 @@ import { StoreProviderLifetime } from '../locations/store-provider-lifetime';
 import { inspectRuntime } from '../internal-observation';
 import type { ApplicationJobOrigin } from '../application-jobs/contracts';
 import { currentApplicationJobOrigin } from '../application-jobs/application-job-queue-scope';
-import { listAllMeshNodeDescriptors } from '../locations/location-store-pages';
 import { ZLinkDescriptorPublicationUnconfirmedError } from '../locations/descriptor-publication';
 import { ZLinkOwnerLeaseReleaseDelayPendingError } from '../locations/owner-lease-release-delay';
 import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
@@ -4519,16 +4518,6 @@ export class ZLinkFrameworkRuntimeHost
             this.locationOwner.currentLeaseTracker,
             this.options.registration.locations.options.routeCacheMaxAgeMs,
             undefined,
-            async (meshName, nodeRid, expectedLifecycleGeneration, signal) => {
-              const descriptor = (
-                await listAllMeshNodeDescriptors(authority, meshName, signal)
-              ).find(
-                (candidate) =>
-                  routingIdsEqual(candidate.rid, nodeRid) &&
-                  candidate.lifecycleGeneration === expectedLifecycleGeneration
-              );
-              return descriptor?.state;
-            },
             () => this.locationOwner.currentRuntime?.isStoreReachable ?? true,
             (storeTime) => {
               const runtime = this.locationOwner.currentRuntime as

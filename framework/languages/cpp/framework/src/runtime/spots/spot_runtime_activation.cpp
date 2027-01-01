@@ -461,7 +461,7 @@ spot_node_runtime_t::begin_close_all_spots (std::chrono::steady_clock::time_poin
         };
         return static_cast<std::size_t> (std::ranges::count_if (*pending, wait_for_close))
                  == pending->size ()
-               && moves_closed && node.active_user_spot_count () == 0
+               && moves_closed && node.remaining_user_spot_count () == 0
                && !cleanup_cancellation.stop_requested ();
     };
 }
@@ -1001,6 +1001,27 @@ task_t<std::size_t> spot_node_runtime_t::active_user_spot_count_async () const
 }
 
 std::size_t spot_node_runtime_t::active_user_spot_count_on_lane () const
+{
+    return static_cast<std::size_t> (std::count_if (
+      _state->spot_contexts_by_id.begin (), _state->spot_contexts_by_id.end (),
+      [&] (const auto &entry) {
+          const auto &context = entry.second;
+          return !context._state->closed && !context._state->relocated_out
+                 && !context._state->native_spot.expired ()
+                 && (!_state->snapshot.entry_spot_name
+                     || context._state->spot_name != *_state->snapshot.entry_spot_name);
+      }));
+}
+
+std::size_t spot_node_runtime_t::remaining_user_spot_count () const
+{
+    const auto state = _state;
+    return state->lane
+      .run ([state] { return spot_node_runtime_t (state).remaining_user_spot_count_on_lane (); })
+      .get ();
+}
+
+std::size_t spot_node_runtime_t::remaining_user_spot_count_on_lane () const
 {
     return static_cast<std::size_t> (std::count_if (
       _state->spot_contexts_by_id.begin (), _state->spot_contexts_by_id.end (),

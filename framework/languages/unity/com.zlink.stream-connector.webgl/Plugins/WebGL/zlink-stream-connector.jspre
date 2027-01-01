@@ -1094,6 +1094,9 @@ var ZlinkStreamConnectorBundle = (() => {
   var UNSIGNED_64_MAX = (1n << 64n) - 1n;
   var booleanValueOf = Boolean.prototype.valueOf;
   var apply = Reflect.apply;
+  var hasOwn = Object.prototype.hasOwnProperty;
+  var lookupGetter = Object.prototype.__lookupGetter__;
+  var MAX_PLAIN_JSON_DEPTH = 32;
   var stringifyFrameworkJsonV1 = createFrameworkJsonV1Stringifier(encodeBase64);
   function createFrameworkJsonV1Stringifier(encodeBytes, primitiveBrands, protobufTypes = protobufMessageTypes) {
     const policy = { encodeBytes, protobufTypes };
@@ -1107,11 +1110,68 @@ var ZlinkStreamConnectorBundle = (() => {
       if (schema !== void 0) {
         return primitiveBrands === void 0 ? stringifyAndValidate(value, schema, policy, replacer, frameworkJsonV1Replacer) : stringifyWithSchema(value, schema, policy, replacer, primitiveBrands);
       }
-      return stringifyProjectedJson(value, policy, replacer, frameworkJsonV1Replacer);
+      return stringifyProjectedJson(
+        value,
+        policy,
+        replacer,
+        frameworkJsonV1Replacer,
+        primitiveBrands
+      );
     };
   }
-  function stringifyProjectedJson(value, policy, replacer, defaultReplacer) {
-    return replacer === void 0 ? JSON.stringify(value, defaultReplacer) : stringifyWithReplacer(value, replacer, policy);
+  function stringifyProjectedJson(value, policy, replacer, defaultReplacer, primitiveBrands) {
+    if (replacer !== void 0) {
+      return stringifyWithReplacer(value, replacer, policy);
+    }
+    if (isPlainJsonValue(value, policy, primitiveBrands, 0)) {
+      return JSON.stringify(value);
+    }
+    return JSON.stringify(value, defaultReplacer);
+  }
+  function isPlainJsonValue(value, policy, primitiveBrands, depth) {
+    if (depth > MAX_PLAIN_JSON_DEPTH) return false;
+    const type = typeof value;
+    if (type === "string" || type === "boolean") return true;
+    if (type === "number") return Number.isFinite(value);
+    if (value === null) return true;
+    if (type !== "object") return false;
+    if (lookupGetter === void 0 || (primitiveBrands == null ? void 0 : primitiveBrands.isProxy) === void 0 || primitiveBrands.isBoxedPrimitive === void 0) {
+      return false;
+    }
+    const obj = value;
+    if (primitiveBrands.isProxy(obj)) return false;
+    const proto = Object.getPrototypeOf(obj);
+    if (Array.isArray(obj)) {
+      if (proto !== Array.prototype) return false;
+      if (lookupGetter.call(obj, "toJSON") !== void 0 || typeof obj.toJSON === "function") {
+        return false;
+      }
+      const len = obj.length;
+      for (let i = 0; i < len; i++) {
+        if (lookupGetter.call(obj, i) !== void 0) return false;
+        if (!isPlainJsonValue(obj[i], policy, primitiveBrands, depth + 1)) return false;
+      }
+      return true;
+    }
+    if (proto !== Object.prototype && proto !== null) {
+      if (obj instanceof Uint8Array || obj instanceof Date || obj instanceof Map || obj instanceof Set) {
+        return false;
+      }
+      if (policy.protobufTypes.ofValue(obj) !== void 0) return false;
+    }
+    if (primitiveBrands.isBoxedPrimitive(obj)) return false;
+    if (lookupGetter.call(obj, "toJSON") !== void 0 || typeof obj.toJSON === "function") {
+      return false;
+    }
+    const record = obj;
+    for (const key in record) {
+      if (!hasOwn.call(record, key)) continue;
+      if (lookupGetter.call(record, key) !== void 0) return false;
+      const item = record[key];
+      if (item === void 0 || typeof item === "function" || typeof item === "symbol") continue;
+      if (!isPlainJsonValue(item, policy, primitiveBrands, depth + 1)) return false;
+    }
+    return true;
   }
   function stringifyAndValidate(value, schema, policy, replacer, defaultReplacer) {
     const encoded = stringifyProjectedJson(value, policy, replacer, defaultReplacer);
@@ -1285,11 +1345,10 @@ var ZlinkStreamConnectorBundle = (() => {
       throw new SyntaxError("framework-json-v1 does not allow a UTF-8 BOM.");
     }
     if (schema === void 0 && reviver === void 0 && typeof text === "string" && options.onDuplicateProperty === void 0 && (options.rejectPropertyName === void 0 || options.rejectPropertyName === isPrototypeKey)) {
-      const scanner = new JsonPropertyScanner(text, options, true);
       try {
-        scanner.scan();
         const value = JSON.parse(text);
-        if (scanner.keyCount === 0 || countParsedKeys(value, options.rejectPropertyName) === scanner.keyCount) {
+        const keyCount = countJsonKeys(text);
+        if (countParsedKeys(value, options.rejectPropertyName) === keyCount) {
           return value;
         }
       } catch (error) {
@@ -1301,18 +1360,63 @@ var ZlinkStreamConnectorBundle = (() => {
     const parsed = JSON.parse(text, reviver);
     return schema === void 0 ? parsed : visitJsonWireValue(parsed, schema, "$", decodeBytes);
   }
+  function countJsonKeys(text) {
+    if (text.indexOf(":") === -1) return 0;
+    let nextEscape = text.indexOf("\\");
+    const len = text.length;
+    let keys = 0;
+    let pos = text.indexOf('"');
+    while (pos !== -1) {
+      let end = text.indexOf('"', pos + 1);
+      if (nextEscape !== -1 && end > nextEscape) {
+        let i = nextEscape;
+        end = len;
+        while (i < len) {
+          const ch = text.charCodeAt(i++);
+          if (ch === 92) i++;
+          else if (ch === 34) {
+            end = i - 1;
+            break;
+          }
+        }
+        nextEscape = text.indexOf("\\", end + 1);
+      }
+      let next = end + 1;
+      let code = text.charCodeAt(next);
+      if (code === 58) {
+        keys++;
+      } else if (code === 32 || code === 9 || code === 10 || code === 13) {
+        do {
+          code = text.charCodeAt(++next);
+        } while (code === 32 || code === 9 || code === 10 || code === 13);
+        if (code === 58) keys++;
+      }
+      pos = text.indexOf('"', next);
+    }
+    return keys;
+  }
   function countParsedKeys(value, reject) {
-    if (value === null || typeof value !== "object") return 0;
+    if (value === null) return 0;
+    const type = typeof value;
+    if (type === "number") return Number.isFinite(value) ? 0 : Number.NEGATIVE_INFINITY;
+    if (type !== "object") return 0;
     let count = 0;
     if (Array.isArray(value)) {
-      for (const item of value) count += countParsedKeys(item, reject);
-    } else {
-      const properties = Object.keys(value);
-      count = properties.length;
-      for (const name of properties) {
-        if ((reject == null ? void 0 : reject(name)) === true) return Number.NEGATIVE_INFINITY;
-        count += countParsedKeys(value[name], reject);
+      for (let i = 0; i < value.length; i++) {
+        const sub = countParsedKeys(value[i], reject);
+        if (sub < 0) return sub;
+        count += sub;
       }
+      return count;
+    }
+    const record = value;
+    for (const name in record) {
+      if (!hasOwn.call(record, name)) continue;
+      if (reject !== void 0 && reject(name)) return Number.NEGATIVE_INFINITY;
+      count++;
+      const sub = countParsedKeys(record[name], reject);
+      if (sub < 0) return sub;
+      count += sub;
     }
     return count;
   }
@@ -1467,13 +1571,11 @@ var ZlinkStreamConnectorBundle = (() => {
     return plan;
   }
   var JsonPropertyScanner = class {
-    constructor(text, options, countOnly = false) {
+    constructor(text, options) {
       this.text = text;
       this.options = options;
-      this.countOnly = countOnly;
       __publicField(this, "index", 0);
       __publicField(this, "firstEscape");
-      __publicField(this, "keyCount", 0);
       const escape = text.indexOf("\\");
       this.firstEscape = escape === -1 ? text.length : escape;
     }
@@ -1512,34 +1614,29 @@ var ZlinkStreamConnectorBundle = (() => {
       let other;
       for (; ; ) {
         if (this.text[this.index] !== '"') this.fail("object property name");
-        const property = this.scanString(!this.countOnly);
-        let childSchema = recordValue;
-        if (this.countOnly) {
-          this.keyCount++;
+        const property = this.scanString(true);
+        const known = plan == null ? void 0 : plan.get(property);
+        const mask = (_a = known == null ? void 0 : known.mask) != null ? _a : 0;
+        let duplicate;
+        if (mask === 0) {
+          other != null ? other : other = /* @__PURE__ */ new Set();
+          duplicate = other.has(property);
+          other.add(property);
         } else {
-          const known = plan == null ? void 0 : plan.get(property);
-          const mask = (_a = known == null ? void 0 : known.mask) != null ? _a : 0;
-          let duplicate;
-          if (mask === 0) {
-            other != null ? other : other = /* @__PURE__ */ new Set();
-            duplicate = other.has(property);
-            other.add(property);
-          } else {
-            duplicate = (seen & mask) !== 0;
-            seen |= mask;
-          }
-          if (duplicate) {
-            if (this.options.onDuplicateProperty !== void 0) {
-              this.options.onDuplicateProperty(property, path != null ? path : []);
-            } else {
-              throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
-            }
-          }
-          if (((_c = (_b = this.options).rejectPropertyName) == null ? void 0 : _c.call(_b, property)) === true) {
-            throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
-          }
-          childSchema = (_d = known == null ? void 0 : known.schema) != null ? _d : recordValue;
+          duplicate = (seen & mask) !== 0;
+          seen |= mask;
         }
+        if (duplicate) {
+          if (this.options.onDuplicateProperty !== void 0) {
+            this.options.onDuplicateProperty(property, path != null ? path : []);
+          } else {
+            throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
+          }
+        }
+        if (((_c = (_b = this.options).rejectPropertyName) == null ? void 0 : _c.call(_b, property)) === true) {
+          throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
+        }
+        const childSchema = (_d = known == null ? void 0 : known.schema) != null ? _d : recordValue;
         this.skipWhitespace();
         if (this.text[this.index] !== ":") this.fail("':' after object property");
         this.index++;

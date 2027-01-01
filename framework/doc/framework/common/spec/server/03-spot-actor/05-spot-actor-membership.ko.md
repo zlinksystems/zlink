@@ -348,7 +348,8 @@ Session owner에 target route 적용과 seal 해제를 one-way로 알린다.
 | 이동할 수 있는 Entry Spot이나 호환 target node가 없다. | `Unavailable` |
 | Target node가 더 받을 수 없다. | `Unavailable` |
 | Actor의 relocation policy가 cross-node 이동을 금지한다. | `Rejected` |
-| Deadline까지 위치 변경을 commit하지 못한다. Relay-ready reply가 accepted 상태가 된 뒤 source `Preserve` 성공이 확인된 경우도 포함한다. | `DeadlineExceeded` |
+| Deadline까지 위치 변경을 commit하지 못한다. Relay-ready reply가 accepted 상태가 된 뒤 source `Preserve` 성공이 확인된 경우도 포함한다. Relay-ready accepted 전 연결 손실이나 handover로 결과가 deadline 전에 불명확해졌으면 아래 행을 따른다. | `DeadlineExceeded` |
+| Relay-ready reply가 accepted 상태가 되기 전에, 그리고 deadline이 만료되기 전에 target과의 연결이 끊기거나 handover되어 결과가 불명확해지고, source `Preserve` 성공이 확인된다. `Preserve`를 확인하는 동안 deadline이 지나도 같다([Relocation flow §9](../05-location-relocation/04-relocation-flow.ko.md#9-timeout-failure와-cancellation)). | `Unavailable` |
 | Capture·factory·restore·staging이 내부 오류로 실패한다. | `InternalFailure` |
 | Authority generation 발급이 [Location runtime §3.2](../05-location-relocation/01-location-runtime.ko.md#32-object-재생성과-owner-변경은-다른-세대-번호를-사용한다)의 `GenerationExhausted`로 실패한다. | `InternalFailure` |
 | 전송한 relocation payload의 chunk 조립 또는 checksum 검증이 실패한다. | `DataLost` |
@@ -916,6 +917,9 @@ Session owner 쪽 검증·처리 절차를 소유한다 — 이 문서는 그 �
   TTL 뒤 Ready authority가 없으면 새 reservation으로 다시 생성할 수 있다.
 - Target User Spot의 `OnActorJoin`이 `Capture`보다 먼저 실행되고 relay-ready reply가 accepted되기
   전 명시 failure가 source 전체를 유지한다. 그 뒤 source 재개는 공통 relocation §4.4의 `Preserve` fence를 따른다.
+- Relay-ready reply가 accepted 상태가 되기 전에 연결 손실이나 handover로 결과가 불명확해지면 source는 deadline을 기다리지
+  않고 바로 `Preserve`를 시작한다. Deadline 전에 `Preserve` 성공이 확인되면 source Actor만 `Failed(Unavailable)`을 한 번
+  받는다. `Preserve`를 확인하는 동안 deadline이 지나도 결과는 `Unavailable`이다. 성공을 확인하기 전에는 source를 재개하지 않는다.
 - Relay-ready reply가 accepted 상태가 된 뒤 deadline까지 target commit이 없고 source `Preserve` 성공이 확인되면,
   source Actor가 `Failed(DeadlineExceeded)`를 받고, 그 callback이 끝난 뒤에만 barrier 뒤의 message를 원래 수락 순서로
   처리한다. 같은 `OperationId`의 결과를 target Actor는 받지 않는다. `Preserve`의 결과를 모르는 동안에는 `Failed`를 전달하지

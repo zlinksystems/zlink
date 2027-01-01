@@ -793,8 +793,7 @@ function spotRefToSpotRouteTarget(
     targetNodeRid: normalizeSpotRefRoutingId(spot.nodeRid),
     spotId: normalizeSpotRefRoutingId(spot.spotId),
     spotKind: spot.spotKind ?? ZLinkSpotKind.User,
-    targetSpotGeneration: spot.spotGeneration,
-    targetNodeState: spot.targetNodeState
+    targetSpotGeneration: spot.spotGeneration
   };
 }
 

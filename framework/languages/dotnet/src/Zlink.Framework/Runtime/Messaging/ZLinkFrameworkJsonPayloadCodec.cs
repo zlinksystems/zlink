@@ -71,16 +71,7 @@ internal static class ZLinkFrameworkJsonPayloadCodec
         var buffer = PooledJsonBufferWriter.TakeScratch();
         try
         {
-            using var writer = new Utf8JsonWriter(
-                buffer,
-                new JsonWriterOptions
-                {
-                    Encoder = options.Encoder,
-                    Indented = options.WriteIndented,
-                    MaxDepth = options.MaxDepth == 0 ? 64 : options.MaxDepth,
-                    SkipValidation = true,
-                }
-            );
+            var writer = buffer.GetWriter(options);
             JsonSerializer.Serialize(writer, value, type, options);
             writer.Flush();
             return buffer;
@@ -136,10 +127,33 @@ internal static class ZLinkFrameworkJsonPayloadCodec
         private static PooledJsonBufferWriter? _scratch;
 
         private byte[] _buffer = ArrayPool<byte>.Shared.Rent(DefaultScratchCapacity);
+        private Utf8JsonWriter? _writer;
         private int _written;
         private bool _active;
 
         internal ReadOnlySpan<byte> WrittenSpan => _buffer.AsSpan(0, _written);
+
+        internal Utf8JsonWriter GetWriter(JsonSerializerOptions options)
+        {
+            if (_writer is null)
+            {
+                _writer = new Utf8JsonWriter(
+                    this,
+                    new JsonWriterOptions
+                    {
+                        Encoder = options.Encoder,
+                        Indented = options.WriteIndented,
+                        MaxDepth = options.MaxDepth == 0 ? 64 : options.MaxDepth,
+                        SkipValidation = true,
+                    }
+                );
+            }
+            else
+            {
+                _writer.Reset(this);
+            }
+            return _writer;
+        }
 
         internal static PooledJsonBufferWriter TakeScratch()
         {
@@ -179,10 +193,15 @@ internal static class ZLinkFrameworkJsonPayloadCodec
             _active = false;
             if (_buffer.Length <= MaxRetainedScratchCapacity && _scratch is null)
             {
+                // Discard any unflushed state (for example, after a mid-write exception)
+                // before returning the scratch buffer and writer to the thread slot.
+                _writer?.Reset();
                 _written = 0;
                 _scratch = this;
                 return;
             }
+            _writer?.Dispose();
+            _writer = null;
             ReturnBuffer();
             _buffer = [];
             _written = 0;
