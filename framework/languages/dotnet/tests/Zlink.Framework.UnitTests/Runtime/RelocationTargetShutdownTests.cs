@@ -302,11 +302,13 @@ public sealed partial class RelocationBehaviorConformanceTests
         if (order == 4)
             source.Runtime.Registration.Locations.Options.MessageFollowDuration =
                 TimeSpan.FromMilliseconds(100);
+        var targetClock = expire ? new ControllableTimeProvider() : null;
         await using var target = await RelocationBehaviorHost.StartAsync(
             "target",
             trace,
             store,
             spot,
+            timeProvider: targetClock,
             canonicalTransportProbe: probe,
             relocateSpots: spot,
             configureServices: services => services.AddTransient<ShutdownWorkHandler>()
@@ -453,9 +455,11 @@ public sealed partial class RelocationBehaviorConformanceTests
             {
                 targetShutdownActivation = await targetSpot.Task.WaitAsync(TimeSpan.FromSeconds(5));
             }
+            var shutdownTimeout = TimeSpan.FromSeconds(expire ? 1 : 3);
+            var deadlineArmed = targetClock?.WaitForNextTimerAsync(shutdownTimeout);
             var shutdown = target
                 .Services.GetRequiredService<IZLinkFrameworkRuntime>()
-                .ShutdownAsync(TimeSpan.FromSeconds(expire ? 1 : 3))
+                .ShutdownAsync(shutdownTimeout)
                 .AsTask();
             await WaitUntilAsync(() => target.Runtime.DrainAdmission.IsSealedForShutdown);
             if (failure is not null)
@@ -469,8 +473,18 @@ public sealed partial class RelocationBehaviorConformanceTests
                 Assert.DoesNotContain("saved", trace.Events);
                 Assert.Equal(0, stage.AdmissionOpened);
                 Assert.False(shutdown.IsCompleted);
-                if (expire)
+                if (targetClock is not null)
                 {
+                    // Host relocation §14: a pending Store call changes the termination reason.
+                    await deadlineArmed!.WaitAsync(TimeSpan.FromSeconds(5));
+                    await StopDeadlineExpiry.ExpireWhenStoreIsIdleAsync(
+                        target.Runtime.Registration.Locations,
+                        () =>
+                            targetClock.AdvanceMonotonicAndFireTimerAsync(
+                                shutdownTimeout,
+                                shutdownTimeout
+                            )
+                    );
                     await WaitUntilAsync(() =>
                         target.Runtime.ForceStopToken.IsCancellationRequested
                     );
@@ -479,6 +493,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                     releaseInitialize.TrySetResult();
                     var forced = await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
                     Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, forced.Outcome);
+                    Assert.False(target.Runtime.Registration.Locations.HandedOffStoreCalls);
                     Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, forced.Reason);
                     await trace.WaitAsync("initialized");
                     await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>

@@ -511,6 +511,14 @@ function nativeNode(binding, nodeRoutingId, failures) {
     bindingPort: binding
   });
   runtime.start();
+  let checkRouteEnd;
+  function bounded(promise, what) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${nodeRoutingId}: ${what}`)), 5000);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  }
   let pumping = Promise.resolve();
   let beforeRoute;
   const pump = (receive, route, connect) => {
@@ -529,7 +537,10 @@ function nativeNode(binding, nodeRoutingId, failures) {
         }
       })
       .catch((error) => failures.push(error))
-      .finally(() => observation?.resolve());
+      .finally(() => {
+        observation?.resolve();
+        checkRouteEnd?.();
+      });
   };
   runtime.setReadableHandler(pump);
   const local = runtime.topology.localDescriptor();
@@ -561,12 +572,27 @@ function nativeNode(binding, nodeRoutingId, failures) {
         stop();
       });
     },
-    beforeNextRoute(observe) {
-      return new Promise((resolve) => {
-        beforeRoute = { before: observe, resolve };
+    routeEnded(peer) {
+      // A pump can observe the end of a route without selecting a replacement.
+      const ended = new Promise((resolve) => {
+        checkRouteEnd = () => {
+          if (!runtime.observePeerRoute(peer.rid).ready) resolve();
+        };
+        checkRouteEnd();
+      });
+      return bounded(ended, `route end for ${peer.rid}`).finally(() => {
+        checkRouteEnd = undefined;
       });
     },
-    idle: () => pumping,
+    beforeNextRoute(observe) {
+      const ended = new Promise((resolve) => {
+        beforeRoute = { before: observe, resolve };
+      });
+      return bounded(ended, 'route pump after disconnect').finally(() => {
+        beforeRoute = undefined;
+      });
+    },
+    idle: () => bounded(pumping, 'pending socket pumps'),
     close: () => runtime.close()
   };
 }
@@ -617,20 +643,19 @@ test('MeshNode request results follow route observation', { timeout: 15000 }, as
   keeper.connect(remover);
   await keeper.route(remover, ready, 'first admission');
   await remover.route(keeper, ready, 'first admission');
-  await keeper.idle();
+  await Promise.all([keeper.idle(), remover.idle()]);
   let first;
   const ended = keeper.beforeNextRoute(() => {
     assert.equal(keeper.runtime.isPeerRouteReady(remover.rid), true);
     first = mesh.request();
     first.catch(() => {});
   });
-  const peerEnded = remover.beforeNextRoute();
   keeper.runtime.disconnectPeerEndpoint(remover.endpoint, remover.rid, LIFECYCLE);
-  await Promise.all([ended, peerEnded]);
+  await ended;
   assert.equal(keeper.runtime.observePeerRoute(remover.rid).ready, false);
   assert.ok(first);
   await assert.rejects(first, { operation: 'submit', result: SubmitResult.NotConnected });
-  await remover.route(keeper, (route) => !route.ready, 'peer route end');
+  await remover.routeEnded(keeper);
   const second = keeper.runtime.beginInfrastructureRequest(5000);
   let submitted = false;
   admitServiceRequest(
