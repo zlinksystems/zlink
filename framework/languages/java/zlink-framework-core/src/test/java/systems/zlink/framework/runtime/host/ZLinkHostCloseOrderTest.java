@@ -1,10 +1,12 @@
 package systems.zlink.framework.runtime.host;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+
 import static systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.await;
 import static systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.awaitCondition;
 
 import org.junit.jupiter.api.Test;
+
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess;
 import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.Hosts;
 import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.Kind;

@@ -139,6 +139,12 @@ public final class ZLinkSerialExecutionQueue {
                         return queue.trySealRelocationWire(boundary);
                     }
 
+                    @Override
+                    public CompletionStage<Boolean> withdrawRelocationBoundary(
+                            ZLinkSerialExecutionQueue.RelocationBoundary boundary) {
+                        return boundary.withdrawBeforeTurn();
+                    }
+
                     public CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>>
                             trySealActiveRelocation(
                                     ZLinkSerialExecutionQueue queue,
@@ -3993,24 +3999,25 @@ public final class ZLinkSerialExecutionQueue {
         }
 
         /** Withdrawal and dispatch compete for the same lifecycle entry. */
-        public CompletionStage<Boolean> withdrawBeforeTurn() {
-            return owner.underSharedSpotGateAsync(() -> {
-                List<CompletableFuture<Void>> quiescent;
-                synchronized (owner) {
-                    if (!owner.lifecyclePending.remove(entry)
-                            && (owner.sharedSpotGate == null
-                                    || !owner.publishedLifecycle.remove(entry))) {
-                        return false;
-                    }
-                    owner.decrementOutstanding();
-                    quiescent = owner.takeQuiescenceWaitersIfReady();
-                }
-                release();
-                entry.result.complete(null);
-                finished.complete(null);
-                quiescent.forEach(waiter -> waiter.complete(null));
-                return true;
-            });
+        CompletionStage<Boolean> withdrawBeforeTurn() {
+            return owner.underSharedSpotGateAsync(
+                    () -> {
+                        List<CompletableFuture<Void>> quiescent;
+                        synchronized (owner) {
+                            if (!owner.lifecyclePending.remove(entry)
+                                    && (owner.sharedSpotGate == null
+                                            || !owner.publishedLifecycle.remove(entry))) {
+                                return false;
+                            }
+                            owner.decrementOutstanding();
+                            quiescent = owner.takeQuiescenceWaitersIfReady();
+                        }
+                        release();
+                        entry.result.complete(null);
+                        finished.complete(null);
+                        quiescent.forEach(waiter -> waiter.complete(null));
+                        return true;
+                    });
         }
 
         private CompletionStage<Void> reach() {

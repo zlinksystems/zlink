@@ -79,7 +79,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                 reservations.stream()
                         .map(
                                 boundary ->
-                                        boundary.withdrawBeforeTurn()
+                                        ZLinkSpotCloseCallAccess.withdrawRelocationBoundary(
+                                                        boundary)
                                                 .thenAccept(
                                                         withdrawn -> {
                                                             if (Boolean.TRUE.equals(withdrawn)) {
@@ -96,6 +97,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
     boolean cancelledByDirectClose() {
         return cancelledByDirectClose.get();
     }
+
     //  Command 42 sender. A bound Session cannot relocate when the peer does
     //  not support the exact seal/high-water barrier.
     private final ZLinkSessionRelocationPeerClient sessionSealer;
@@ -423,7 +425,9 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                         sealedResult -> {
                             if (sealedResult.isEmpty()) {
                                 boolean deadline = cancellation.isCancellationRequested();
-                                boolean closing = !deadline && (directClosing || relocationReplies.isClosing());
+                                boolean closing =
+                                        !deadline
+                                                && (directClosing || relocationReplies.isClosing());
                                 if (!deadline && !closing) {
                                     return failed(
                                             new IllegalStateException(
@@ -814,7 +818,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
         ZLinkSerialExecutionQueue.RelocationBoundary boundary = reserved.orElseThrow();
         reservations.add(boundary);
         if (directClosing) {
-            boundary.withdrawBeforeTurn()
+            ZLinkSpotCloseCallAccess.withdrawRelocationBoundary(boundary)
                     .thenAccept(
                             withdrawn -> {
                                 if (Boolean.TRUE.equals(withdrawn)) {
@@ -845,10 +849,11 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                             result ->
                                                     boundary.finished().thenApply(done -> result));
                         })
-                .whenComplete((seal, failure) -> {
-                    if (failure != null) resultStage.completeExceptionally(failure);
-                    else resultStage.complete(seal);
-                });
+                .whenComplete(
+                        (seal, failure) -> {
+                            if (failure != null) resultStage.completeExceptionally(failure);
+                            else resultStage.complete(seal);
+                        });
         return resultStage.whenComplete((seal, failure) -> reservations.remove(boundary));
     }
 
