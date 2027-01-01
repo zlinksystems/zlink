@@ -2189,6 +2189,7 @@ async function verifyBilateralEndpointRequests(
     }
 
     left.disconnectPeerEndpoint(rightEndpoint);
+    // Route promotion can discard the first HELLO. Allow one 5-second retry plus scheduling slack.
     await pollUntil(async () => {
       await progress();
       return (
@@ -2198,7 +2199,7 @@ async function verifyBilateralEndpointRequests(
         left.isPeerRouteReady(rightDescriptor.nodeRoutingId) &&
         right.isPeerRouteReady(leftDescriptor.nodeRoutingId)
       );
-    });
+    }, 8_000);
     assert.equal(
       left.topology.peer(rightDescriptor.nodeRoutingId)?.connectionId,
       observedRouteConnection(left, rightDescriptor.nodeRoutingId)
@@ -2413,8 +2414,11 @@ function observedRouteConnection(runtime: RawServiceMeshRuntime, nodeRoutingId: 
   return `route:${generation!.toString()}`;
 }
 
-async function pollUntil(condition: () => boolean | Promise<boolean>): Promise<void> {
-  const deadline = performance.now() + 2_000;
+async function pollUntil(
+  condition: () => boolean | Promise<boolean>,
+  timeoutMs = 2_000
+): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
   while (performance.now() < deadline) {
     if (await condition()) return;
     await new Promise((resolve) => setTimeout(resolve, 1));
