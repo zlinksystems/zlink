@@ -167,6 +167,29 @@ test('fast parse preserves BOM, duplicates, escaped strings with colons, non-fin
       () => codec.parseFrameworkJsonV1('{"b":1,"b":2,"a":1e309}'),
       /duplicate property 'b'/
     );
+    // Unescaped strings and keys containing colons: valid payloads pass, duplicates still fail.
+    const withColons = '{"url":"https://host:8080/a:b","a:b":"12:34:56","arr":["x:y","z:w:v"]}';
+    assert.deepEqual(codec.parseFrameworkJsonV1(withColons), JSON.parse(withColons));
+    assert.throws(
+      () => codec.parseFrameworkJsonV1('{"a:b":1,"a:b":2}'),
+      /duplicate property 'a:b'/
+    );
+    assert.throws(
+      () => codec.parseFrameworkJsonV1('{"a":"x:y:z","a":"ok"}'),
+      /duplicate property 'a'/
+    );
+    assert.throws(
+      () => codec.parseFrameworkJsonV1('{"a":"ok","a":"x:y:z"}'),
+      /duplicate property 'a'/
+    );
+    assert.throws(
+      () => codec.parseFrameworkJsonV1('{"k":1,"\\u006b":2}'),
+      /duplicate property 'k'/
+    );
+    assert.throws(
+      () => codec.parseFrameworkJsonV1('{"a":"\\u003a","k":1,"k":2}'),
+      /duplicate property 'k'/
+    );
   }
 });
 

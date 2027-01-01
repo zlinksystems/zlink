@@ -425,12 +425,29 @@ export function parseFrameworkJsonV1(
   ) {
     try {
       const value: unknown = JSON.parse(text);
-      const keyCount = countJsonKeys(text);
-      // A duplicate, even an escaped alias, removes at least one key from the
-      // parsed tree. Non-finite numbers and rejected property names return
-      // -Infinity so they fall back to the wire-order scanner below.
-      if (countParsedKeys(value, options.rejectPropertyName) === keyCount) {
-        return value;
+      const firstColon = text.indexOf(':');
+      if (firstColon === -1) {
+        if (countParsedKeys(value, options.rejectPropertyName) === 0) {
+          return value;
+        }
+      } else if (text.indexOf('\\') === -1) {
+        // Without escapes, every ':' in valid JSON is either a member separator or
+        // verbatim inside a string. Any duplicate drops at least one key and never
+        // increases surviving string colons, so equality proves no duplicates exist.
+        if (
+          countParsedColons(value, options.rejectPropertyName === isPrototypeKey) ===
+          countColons(text, firstColon)
+        ) {
+          return value;
+        }
+      } else {
+        const keyCount = countJsonKeys(text);
+        // A duplicate, even an escaped alias, removes at least one key from the
+        // parsed tree. Non-finite numbers and rejected property names return
+        // -Infinity so they fall back to the wire-order scanner below.
+        if (countParsedKeys(value, options.rejectPropertyName) === keyCount) {
+          return value;
+        }
       }
     } catch (error) {
       if (!(
@@ -445,6 +462,68 @@ export function parseFrameworkJsonV1(
   new JsonPropertyScanner(text, options).scan(schema);
   const parsed = JSON.parse(text, reviver);
   return schema === undefined ? parsed : visitJsonWireValue(parsed, schema, '$', decodeBytes);
+}
+
+function countColons(text: string, startIndex: number): number {
+  let count = 0;
+  let pos = startIndex;
+  while (pos !== -1) {
+    count++;
+    pos = text.indexOf(':', pos + 1);
+  }
+  return count;
+}
+
+function countParsedColons(value: unknown, checkProto: boolean): number {
+  if (value === null) return 0;
+  const type = typeof value;
+  if (type === 'string') {
+    const pos = (value as string).indexOf(':');
+    return pos === -1 ? 0 : countColons(value as string, pos);
+  }
+  if (type === 'number') return Number.isFinite(value) ? 0 : Number.NEGATIVE_INFINITY;
+  if (type !== 'object') return 0;
+  let count = 0;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      const itemType = typeof item;
+      if (itemType === 'string') {
+        const pos = (item as string).indexOf(':');
+        if (pos !== -1) count += countColons(item as string, pos);
+      } else if (itemType === 'number') {
+        if (!Number.isFinite(item)) return Number.NEGATIVE_INFINITY;
+      } else if (itemType === 'object' && item !== null) {
+        const sub = countParsedColons(item, checkProto);
+        if (sub < 0) return sub;
+        count += sub;
+      }
+    }
+    return count;
+  }
+  const record = value as Record<string, unknown>;
+  for (const name in record) {
+    if (!hasOwn.call(record, name)) continue;
+    if (checkProto && (name === '__proto__' || name === 'prototype' || name === 'constructor')) {
+      return Number.NEGATIVE_INFINITY;
+    }
+    count++;
+    const keyColon = name.indexOf(':');
+    if (keyColon !== -1) count += countColons(name, keyColon);
+    const item = record[name];
+    const itemType = typeof item;
+    if (itemType === 'string') {
+      const pos = (item as string).indexOf(':');
+      if (pos !== -1) count += countColons(item as string, pos);
+    } else if (itemType === 'number') {
+      if (!Number.isFinite(item)) return Number.NEGATIVE_INFINITY;
+    } else if (itemType === 'object' && item !== null) {
+      const sub = countParsedColons(item, checkProto);
+      if (sub < 0) return sub;
+      count += sub;
+    }
+  }
+  return count;
 }
 
 function countJsonKeys(text: string): number {
