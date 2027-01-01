@@ -1371,6 +1371,13 @@ public sealed class ActorCommittedJoinAdoptionTests
         var stalledAfterCommit = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        var renewalHeld = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseRenewal = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        ZLinkStoreKey? targetOwnerKey = null;
         var state = new RecoveryState();
         var targetStore = new CommittedAdoptionTestStore(
             shared,
@@ -1386,6 +1393,19 @@ public sealed class ActorCommittedJoinAdoptionTests
                 );
                 stalledAfterCommit.TrySetResult();
                 return ValueTask.CompletedTask;
+            },
+            onWriteAfterCommit: async request =>
+            {
+                if (
+                    targetOwnerKey is { } ownerKey
+                    && request.Mutations.Any(m =>
+                        m is ZLinkStoreMutation.Put put && put.Key == ownerKey
+                    )
+                )
+                {
+                    renewalHeld.TrySetResult();
+                    await releaseRenewal.Task.WaitAsync(Wait);
+                }
             }
         );
 
@@ -1404,19 +1424,22 @@ public sealed class ActorCommittedJoinAdoptionTests
         );
         Assert.Equal(source.LocalNodeRid, created.Actor.NodeRid);
 
-        var failure = await Assert
-            .ThrowsAsync<InvalidOperationException>(async () =>
+        var target = await RecoveryHost.StartAsync(
+            "target",
+            targetStore,
+            state,
+            hostsRoom: true,
+            timeProvider: targetTime,
+            ownerLeaseRenewInterval: renewInterval,
+            ownerLeaseRenewTimeout: renewTimeout,
+            shutdownDeadline: TimeSpan.FromMilliseconds(300)
+        );
+        var targetLocations = target.Services.GetRequiredService<ZLinkLocationRuntime>();
+        targetOwnerKey = ZLinkProviderLocationRepository.OwnerKey(targetLocations.OwnerId);
+        try
+        {
+            try
             {
-                await using var target = await RecoveryHost.StartAsync(
-                    "target",
-                    targetStore,
-                    state,
-                    hostsRoom: true,
-                    timeProvider: targetTime,
-                    ownerLeaseRenewInterval: renewInterval,
-                    ownerLeaseRenewTimeout: renewTimeout,
-                    shutdownDeadline: TimeSpan.FromMilliseconds(300)
-                );
                 await WaitForPeersAsync(source, target);
                 var room = await target
                     .Services.GetRequiredService<IZLinkSpotManager>()
@@ -1432,12 +1455,40 @@ public sealed class ActorCommittedJoinAdoptionTests
                     .Async<string>();
                 Assert.Equal("scheduled", scheduled);
                 await stalledAfterCommit.Task.WaitAsync(Wait);
+                var standalone = target.Runtime.StandaloneActorRelocationRuntime;
+                await WaitUntilAsync(
+                    () =>
+                        ValueTask.FromResult(
+                            standalone._targetAttempts.Values.FirstOrDefault()?.Stage is { } s
+                                && s.AuthorityPublished
+                                && s.RemoteJoinRequest is not null
+                        ),
+                    "Committed target stage was not retained while execution right was closed."
+                );
+                await renewalHeld.Task.WaitAsync(Wait);
+                Assert.False(target.Runtime.IsOwnerAdmissionOpen);
+            }
+            catch
+            {
+                releaseRenewal.TrySetResult();
+                await target.DisposeAsync();
+                throw;
+            }
 
-                throw new InvalidOperationException("simulated test body failure");
-            })
-            .WaitAsync(TimeSpan.FromSeconds(5));
+            var failure = await Assert
+                .ThrowsAsync<InvalidOperationException>(async () =>
+                {
+                    await using (target)
+                        throw new InvalidOperationException("simulated test body failure");
+                })
+                .WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.Equal("simulated test body failure", failure.Message);
+            Assert.Equal("simulated test body failure", failure.Message);
+        }
+        finally
+        {
+            releaseRenewal.TrySetResult();
+        }
     }
 
     private static async Task WaitForPeersAsync(RecoveryHost a, RecoveryHost b)
