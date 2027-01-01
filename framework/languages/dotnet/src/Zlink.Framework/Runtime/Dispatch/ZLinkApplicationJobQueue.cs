@@ -190,9 +190,12 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
     private readonly ZLinkReceiveFlowController _receiveFlowController;
 
     // _queuedState packs queuedApplicationJobs (lower 24 bits) and jobMemoryBytes / 2 (upper 40 bits).
+    // Even though queue limit options accept up to int.MaxValue, each job charges at least
+    // FixedMemoryBytes (4,096 B) and MaximumJobMemoryBytes caps admission at 512 MiB (~131,072 jobs),
+    // which is well within the 24-bit (~16.77M) count field.
     // Charge is always even (4096 + 2 * payloadBytes), so 40-bit half-bytes covers up to ~2 TiB.
-    private const int QueuedCountBits = 24;
-    private const long QueuedCountMask = (1L << QueuedCountBits) - 1L;
+    internal const int QueuedCountBits = 24;
+    internal const long QueuedCountMask = (1L << QueuedCountBits) - 1L;
 
     // _unpausableSplit packs reservedSupplyPermits (upper 32 bits) and queuedJobsWithoutPause (lower 32 bits).
     // Only sources without PAUSED count the permits they hold ahead of a receive.

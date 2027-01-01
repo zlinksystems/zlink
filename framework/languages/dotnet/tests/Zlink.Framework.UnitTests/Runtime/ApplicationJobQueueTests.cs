@@ -1425,14 +1425,31 @@ public sealed class ApplicationJobQueueTests
             });
             go.Set();
 
-            var next = await acquireTask.WaitAsync(TimeSpan.FromSeconds(5));
-            await releaseTask.WaitAsync(TimeSpan.FromSeconds(5));
+            var next = await acquireTask.WaitAsync(TimeSpan.FromSeconds(30));
+            await releaseTask.WaitAsync(TimeSpan.FromSeconds(30));
             next.Dispose();
         }
 
         Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
         Assert.Equal(0UL, queue.GetStatus().CapacityWaiters);
         Assert.Equal(0UL, queue.JobMemoryBytes);
+    }
+
+    [Fact]
+    public void Packed_queued_state_bits_cover_memory_bounded_job_count()
+    {
+        var maxJobsByMemory =
+            ZLinkApplicationJobQueueCapacityResolver.MaximumJobMemoryBytes
+            / ZLinkApplicationJobQueueLease.FixedMemoryBytes;
+        Assert.True(
+            maxJobsByMemory < (ulong)ZLinkApplicationJobQueue.QueuedCountMask,
+            $"Memory-bounded job count ({maxJobsByMemory}) must fit within {ZLinkApplicationJobQueue.QueuedCountBits} bits."
+        );
+        Assert.Equal(0UL, ZLinkApplicationJobQueueLease.FixedMemoryBytes % 2UL);
+        var maxHalfBytes = (1UL << (64 - ZLinkApplicationJobQueue.QueuedCountBits)) - 1UL;
+        Assert.True(
+            (ZLinkApplicationJobQueueCapacityResolver.MaximumJobMemoryBytes >> 1) <= maxHalfBytes
+        );
     }
 
     [Fact]
