@@ -33,6 +33,7 @@ public sealed class BoundSessionSendSourceAcceptanceTests
         ulong bindingGeneration = BindingGeneration,
         ulong objectGeneration = ActorObjectGeneration,
         ulong sourceNodeGeneration = SourceNodeGeneration,
+        ulong targetNodeGeneration = TargetNodeGeneration,
         RoutingId? sessionNodeRid = null,
         RoutingId? sessionRid = null
     ) =>
@@ -44,7 +45,7 @@ public sealed class BoundSessionSendSourceAcceptanceTests
             ObjectGeneration: objectGeneration,
             AuthorityOwnerGeneration: 4,
             MeshName: ZLinkMeshName.FromBoundary("mesh", "mesh"),
-            TargetNodeGeneration: TargetNodeGeneration,
+            TargetNodeGeneration: targetNodeGeneration,
             OwnerLeaseGeneration: 1,
             SessionOwnerNodeGeneration: sourceNodeGeneration,
             AcceptedHighWater: 0,
@@ -191,7 +192,7 @@ public sealed class BoundSessionSendSourceAcceptanceTests
     }
 
     [Fact]
-    public async Task BoundSessionSend_AcceptedFromLocalBinding_AndPrecedesDisconnect_WhenSenderLeaseMissing()
+    public async Task BoundSessionSend_AcceptedFromLocalBinding_WhenSenderLeaseMissing()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var node = new ZLinkManagedMeshNode(context, "mesh");
@@ -215,17 +216,13 @@ public sealed class BoundSessionSendSourceAcceptanceTests
         var (disconnectRecord, disconnectParts) = CreateDisconnectRecord();
         batch.Add(disconnectRecord, disconnectParts);
 
-        var observed = new List<string>();
         var sendSource = await pump.AcceptRecordSourceAsync(batch, 0, CancellationToken.None);
         Assert.NotNull(sendSource);
-        observed.Add("Relay1");
 
         var disconnectSource = await pump.AcceptRecordSourceAsync(batch, 1, CancellationToken.None);
         Assert.Null(disconnectSource);
-        observed.Add("disconnect");
 
         Assert.Equal(0, acceptance.Calls);
-        Assert.Equal(new[] { "Relay1", "disconnect" }, observed);
         Assert.Equal(SessionOwnerId, sendSource.Value.OwnerId);
         Assert.Equal(InitialLeaseGeneration, sendSource.Value.LeaseGeneration);
         Assert.Equal(SourceNodeRid, sendSource.Value.NodeRid);
@@ -323,6 +320,52 @@ public sealed class BoundSessionSendSourceAcceptanceTests
         Assert.Equal(7, acceptance.Calls);
     }
 
+    private static Message[] CreateStreamSendParts(string packetName)
+    {
+        var headerBytes = ZLinkStreamProtocolDefaults.EncodeHeader(
+            new ZlinkStreamHeader(
+                ZlinkStreamMessageKind.Send,
+                ZlinkStreamCodec.Raw,
+                ZlinkStreamHeaderFlags.None,
+                default,
+                packetName,
+                ZlinkStreamMetadata.Empty
+            )
+        );
+        return [Message.From(headerBytes.ToArray()), Message.From("{}"u8.ToArray())];
+    }
+
+    private static Message[] CreateDisconnectParts(ulong sourceNodeGeneration)
+    {
+        var headerBytes = ZLinkStreamProtocolDefaults.EncodeHeader(
+            new ZlinkStreamHeader(
+                ZlinkStreamMessageKind.Request,
+                ZlinkStreamCodec.Raw,
+                ZlinkStreamHeaderFlags.HasRequestSeq,
+                new ZlinkStreamRequestSeq(1),
+                ZLinkRemoteActorJoinPackets.SessionDisconnectedPacketName,
+                ZlinkStreamMetadata.Empty
+            )
+        );
+        var bodyBytes = ZLinkActorBoundSessionRelay.EncodeSessionDisconnected(
+            SourceNodeRid,
+            sourceNodeGeneration,
+            BindingGeneration
+        );
+        return [Message.From(headerBytes.ToArray()), Message.From(bodyBytes)];
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (!condition())
+        {
+            if (DateTime.UtcNow >= deadline)
+                throw new TimeoutException("Condition was not satisfied before timeout.");
+            await Task.Delay(10);
+        }
+    }
+
     [Fact]
     public async Task FastPathBoundSessionSend_AndDisconnect_DoNotOvertakeEarlierMessageWaitingOnStore()
     {
@@ -340,56 +383,244 @@ public sealed class BoundSessionSendSourceAcceptanceTests
             }
         );
 
-        using var batch = new MeshReceiveBatch();
-        batch.Add(
-            CreateActorSendRecord("StoreWaitSend", bound: false),
-            new[] { Message.From("{}"u8.ToArray()) }
-        );
-        batch.Add(
-            CreateActorSendRecord("FastBoundSend", bound: true),
-            new[] { Message.From("{}"u8.ToArray()) }
-        );
-        var (disconnectRecord, disconnectParts) = CreateDisconnectRecord();
-        batch.Add(disconnectRecord, disconnectParts);
-
-        var binding = CreateBinding();
         await using var context = Systems.Zlink.Zlink.CreateContext();
-        await using var node = new ZLinkManagedMeshNode(context, "mesh");
-        node.SetRoutingId(TargetNodeRid);
-        await using var pump = new ZLinkMeshDispatchPump(node, new ZLinkMeshCompletionTable());
-        pump.SetRequestSourceAcceptance(acceptance);
-        pump.SetBoundSessionLookup(id => id == ActorId ? binding : null, TargetNodeRid);
+        await using var source = new ZLinkManagedMeshNode(context, "mesh");
+        await using var target = new ZLinkManagedMeshNode(context, "mesh");
+        source.SetRoutingId(SourceNodeRid);
+        target.SetRoutingId(TargetNodeRid);
+        source.SetBind("tcp://127.0.0.1:0");
+        target.SetBind("tcp://127.0.0.1:0");
+        source.Start();
+        target.Start();
+
+        source.ConnectPeer(target.Status().LocalEndpoint, TargetNodeRid);
+        await WaitUntilAsync(
+            () => source.Status().AdmittedPeerCount == 1 && target.Status().AdmittedPeerCount == 1,
+            TimeSpan.FromSeconds(30)
+        );
+
+        var actorRef = target.CreateReservedActor(
+            ActorId,
+            ActorObjectGeneration,
+            authorityOwnerGeneration: 4
+        );
+        var entrySpot = (ZLinkManagedSpot)target.EntrySpot();
+        var binding = CreateBinding(
+            objectGeneration: actorRef.ObjectGeneration,
+            sourceNodeGeneration: source.LifecycleGeneration,
+            targetNodeGeneration: target.LifecycleGeneration
+        );
+
+        await using var targetPump = new ZLinkMeshDispatchPump(
+            target,
+            new ZLinkMeshCompletionTable()
+        );
+        targetPump.SetRequestSourceAcceptance(acceptance);
+        targetPump.SetBoundSessionLookup(id => id == ActorId ? binding : null, TargetNodeRid);
 
         var observed = new ConcurrentQueue<string>();
-        var drainTask = Task.Run(async () =>
-        {
-            for (var i = 0; i < batch.Count; i++)
-            {
-                await pump.AcceptRecordSourceAsync(batch, i, CancellationToken.None);
-                observed.Enqueue(
-                    i == 2
-                        ? "disconnect"
-                        : ((Pb.ActorSend)batch[i].ActorPacket!).PayloadDescriptor.PacketName
-                );
-            }
-        });
-
-        await storeEntered.Task.WaitAsync(TimeSpan.FromSeconds(30));
-        Assert.Equal(3, batch.Count);
-        Assert.False(drainTask.IsCompleted);
-        Assert.Empty(observed);
-        Assert.Equal(1, acceptance.Calls);
-
-        releaseStore.SetResult(
-            new ZLinkServiceWireCodec.RequestSourceFence(
-                "other-owner",
-                1,
-                SourceNodeRid,
-                SourceNodeGeneration
-            )
+        var allDelivered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
         );
-        await drainTask.WaitAsync(TimeSpan.FromSeconds(30));
-        Assert.Equal(1, acceptance.Calls);
-        Assert.Equal(new[] { "StoreWaitSend", "FastBoundSend", "disconnect" }, observed.ToArray());
+        var barrierReached = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        targetPump.RegisterSpot(entrySpot.SpotId, entrySpot);
+        targetPump.SetDispatchHandler(
+            entrySpot.SpotId,
+            info =>
+            {
+                if (
+                    info.Event == ZLinkBackendSpotDispatchEvent.ActorReadable
+                    && info.ActorParts is { Count: > 0 } parts
+                )
+                {
+                    try
+                    {
+                        var streamHeader = ZLinkStreamProtocolDefaults.DecodeHeader(
+                            parts[0].Message.ToArray()
+                        );
+                        if (ZLinkActorBoundSessionRelay.IsSessionDisconnectedPacket(streamHeader))
+                        {
+                            observed.Enqueue("disconnect");
+                            using var okReply = Message.From(Array.Empty<byte>());
+                            parts[0].DirectReply?.Invoke([okReply]);
+                        }
+                        else
+                        {
+                            observed.Enqueue(streamHeader.Name);
+                        }
+                        if (observed.Count == 3)
+                            allDelivered.TrySetResult();
+                    }
+                    finally
+                    {
+                        foreach (var part in parts)
+                            part.Message.Dispose();
+                        info.ActorPayloadOwner?.Dispose();
+                    }
+                }
+                return (ValueTask.CompletedTask, null);
+            }
+        );
+        targetPump.SetNodeRouteHandler(
+            (records, _) =>
+            {
+                foreach (var record in records)
+                    record.Dispose();
+                barrierReached.TrySetResult();
+                return ValueTask.CompletedTask;
+            }
+        );
+        targetPump.EnsureStarted();
+
+        try
+        {
+            // 1) Unbound ActorSend enters Store acceptance wait on target pump.
+            var storeWaitParts = CreateStreamSendParts("StoreWaitSend");
+            try
+            {
+                var wire1 = ZLinkServiceWireCodec.CreateActorRecord(
+                    request: false,
+                    correlation: 0,
+                    operation: new MeshOperationId(0, 1),
+                    actor: actorRef,
+                    targetGeneration: target.LifecycleGeneration,
+                    authorityGeneration: 4,
+                    leaseGeneration: 1,
+                    payloadBytes: ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(
+                        storeWaitParts
+                    )
+                );
+                await source
+                    .SubmitActorPacketAsync(
+                        TargetNodeRid,
+                        target.LifecycleGeneration,
+                        wire1,
+                        storeWaitParts,
+                        correlation: 0,
+                        timeout: TimeSpan.FromSeconds(30),
+                        complete: null,
+                        CancellationToken.None
+                    )
+                    .AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            finally
+            {
+                foreach (var part in storeWaitParts)
+                    part.Dispose();
+            }
+            await storeEntered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+            // 2) Fast-path bound session Send arrives while (1) is waiting on Store.
+            var fastBoundParts = CreateStreamSendParts("FastBoundSend");
+            try
+            {
+                var wire2 = ZLinkServiceWireCodec.CreateActorRecord(
+                    request: false,
+                    correlation: 0,
+                    operation: new MeshOperationId(0, 2),
+                    actor: actorRef,
+                    targetGeneration: target.LifecycleGeneration,
+                    authorityGeneration: 4,
+                    leaseGeneration: 1,
+                    payloadBytes: ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(
+                        fastBoundParts
+                    ),
+                    boundSession: new Pb.BoundSessionTail
+                    {
+                        SourceSessionRid = ByteString.CopyFrom(SessionRid.ToBytes()),
+                        SourceBindingGeneration = BindingGeneration,
+                        SourceSessionSequence = 1,
+                    }
+                );
+                await source
+                    .SubmitActorPacketAsync(
+                        TargetNodeRid,
+                        target.LifecycleGeneration,
+                        wire2,
+                        fastBoundParts,
+                        correlation: 0,
+                        timeout: TimeSpan.FromSeconds(30),
+                        complete: null,
+                        CancellationToken.None
+                    )
+                    .AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            finally
+            {
+                foreach (var part in fastBoundParts)
+                    part.Dispose();
+            }
+
+            // 3) Disconnect notification arrives after (2).
+            var disconnectParts = CreateDisconnectParts(source.LifecycleGeneration);
+            try
+            {
+                var wire3 = ZLinkServiceWireCodec.CreateActorRecord(
+                    request: true,
+                    correlation: 1,
+                    operation: new MeshOperationId(0, 3),
+                    actor: actorRef,
+                    targetGeneration: target.LifecycleGeneration,
+                    authorityGeneration: 4,
+                    leaseGeneration: 1,
+                    payloadBytes: ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(
+                        disconnectParts
+                    )
+                );
+                await source
+                    .SubmitActorPacketAsync(
+                        TargetNodeRid,
+                        target.LifecycleGeneration,
+                        wire3,
+                        disconnectParts,
+                        correlation: 1,
+                        timeout: TimeSpan.FromSeconds(30),
+                        complete: (_, _) => ValueTask.CompletedTask,
+                        CancellationToken.None
+                    )
+                    .AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            finally
+            {
+                foreach (var part in disconnectParts)
+                    part.Dispose();
+            }
+
+            // 4) Node barrier over the same ordered peer pipe confirms (2) and (3)
+            //    were already received into target's actor mailbox.
+            using (var barrierPart = Message.From("barrier"u8.ToArray()))
+            {
+                Assert.Equal(SubmitResult.Ok, source.SendToNode(TargetNodeRid, [barrierPart]));
+            }
+            await barrierReached.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+            Assert.Empty(observed);
+            Assert.Equal(1, acceptance.Calls);
+
+            releaseStore.SetResult(
+                new ZLinkServiceWireCodec.RequestSourceFence(
+                    "other-owner",
+                    1,
+                    SourceNodeRid,
+                    source.LifecycleGeneration
+                )
+            );
+            await allDelivered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.Equal(1, acceptance.Calls);
+            Assert.Equal(
+                new[] { "StoreWaitSend", "FastBoundSend", "disconnect" },
+                observed.ToArray()
+            );
+        }
+        finally
+        {
+            releaseStore.TrySetResult(null);
+        }
     }
 }
