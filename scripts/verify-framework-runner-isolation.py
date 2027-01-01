@@ -380,8 +380,8 @@ def verify_sample_runner_helper(
 ) -> None:
     if path.suffix == ".sh":
         required = {
-            "cpp": ("redis-common.sh", "zlink_redis_start_scoped_assign"),
-            "dotnet": ("redis-common.sh", "zlink_redis_start_scoped_assign"),
+            "cpp": ("redis-common.sh", "location-common.sh", "zlink_sample_start_location"),
+            "dotnet": ("redis-common.sh", "location-common.sh", "zlink_location_start_scoped"),
             "java": ("runner-common.sh", "zlink_sample_start_location"),
             "kotlin": ("runner-common.sh", "zlink_sample_start_location"),
             "node": ("run-sample.mjs", "Runner/sample-runner.mjs"),
@@ -391,14 +391,19 @@ def verify_sample_runner_helper(
     elif inventory.language == "dotnet" and "run_sample.sh" in source:
         required = ("Get-Command bash", "run_sample.sh")
     elif inventory.language == "dotnet":
-        required = ("sample_runner.ps1", "Start-SampleRedisContainer")
-    else:
+        required = (
+            "sample_runner.ps1",
+            "location-common.ps1",
+            "Start-SampleLocationContainer",
+        )
+    elif inventory.language == "cpp":
         required = (
             "redis-common.ps1",
-            "Start-ZlinkSampleLocation"
-            if inventory.language in ("java", "kotlin")
-            else "Start-ZlinkSampleRedis",
+            "location-common.ps1",
+            "Start-ZlinkSampleLocation",
         )
+    else:
+        required = ("redis-common.ps1", "Start-ZlinkSampleLocation")
     for marker in required:
         if marker not in source:
             raise ValueError(
