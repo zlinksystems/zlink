@@ -2546,7 +2546,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                         1, true);
                                         case "targetLifecycleEnded" -> false;
                                         // The linked peers model an admitted Session owner route.
-                                        case "secureSessionOwnerRoute" ->
+                                        case "secureSessionOwnerRoute",
+                                                "awaitPendingCanonicalPrepareReplies" ->
                                                 CompletableFuture.completedFuture(null);
                                         case "onStateChanged", "onPeerStateChanged" -> {
                                             ((Runnable)

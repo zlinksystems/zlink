@@ -699,6 +699,8 @@ final class ZLinkRelocationSettlementFixture {
                                             yield ZLinkCanonicalRelocationProtocolTest
                                                     .deliverControl(peer.get(), localRid, frames);
                                         }
+                                        case "awaitPendingCanonicalPrepareReplies" ->
+                                                CompletableFuture.completedFuture(null);
                                         default ->
                                                 throw new UnsupportedOperationException(
                                                         method.getName());
