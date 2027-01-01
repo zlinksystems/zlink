@@ -490,6 +490,7 @@ export class ZLinkEntrySpotActivation {
    */
   private attachActorJoinDispatch(): void {
     const dispatch = new ZLinkSpotActorJoinDispatch({
+      admission: this.options.admission,
       nativeSpot: this.options.nativeSpot,
       createTopicMessage: this.options.createTopicMessage,
       serial: this.serial,

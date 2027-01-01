@@ -4843,6 +4843,19 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 .thenCompose(ignored -> spotLocations.claimEntrySpotsAsync());
     }
 
+    void checkHeldRequest(Instant receivedAt, Instant deadline) {
+        var location = userSpotLocationRuntime;
+        if (location != null) checkHeldRequest(receivedAt, deadline, location.lastReopenedAt());
+    }
+
+    static void checkHeldRequest(Instant receivedAt, Instant deadline, Instant reopenedAt) {
+        // A deadline valid on arrival proves that a later reopening covered this request.
+        if (deadline != null && deadline.isAfter(receivedAt) && !deadline.isAfter(reopenedAt))
+            throw ZLinkFrameworkErrorOrigin.framework(
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    "request expired while execution was paused");
+    }
+
     public CompletionStage<Optional<LocalActorReply>> dispatchLocalSessionActor(
             ZLinkBackendActorRef actorRef, ZLinkStreamHeader header, Message payload) {
         return dispatchLocalSessionActor(actorRef, null, header, payload, Instant.now());
@@ -4853,7 +4866,16 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkStreamHeader header,
             Message payload,
             Instant receivedAt) {
-        return dispatchLocalSessionActor(actorRef, null, header, payload, receivedAt);
+        return dispatchLocalSessionActor(actorRef, header, payload, receivedAt, null);
+    }
+
+    CompletionStage<Optional<LocalActorReply>> dispatchLocalSessionActor(
+            ZLinkBackendActorRef actorRef,
+            ZLinkStreamHeader header,
+            Message payload,
+            Instant receivedAt,
+            Instant deadline) {
+        return dispatchLocalSessionActor(actorRef, null, header, payload, receivedAt, deadline);
     }
 
     public CompletionStage<Optional<LocalActorReply>> dispatchLocalSessionActor(
@@ -4927,7 +4949,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             local -> {
                                 var execution =
                                         dispatchLocalSessionActor(
-                                                actorRef, header, payload, local, receivedAt);
+                                                actorRef, header, payload, local, receivedAt, null);
                                 // Register the reply before the Actor turn releases its gate.
                                 return execution.thenApply(
                                         reply -> {
@@ -4963,6 +4985,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkStreamHeader header,
             Message payload,
             Instant receivedAt) {
+        return dispatchLocalSessionActor(
+                actorRef, acceptedRecord, header, payload, receivedAt, null);
+    }
+
+    private CompletionStage<Optional<LocalActorReply>> dispatchLocalSessionActor(
+            ZLinkBackendActorRef actorRef,
+            WireRecord acceptedRecord,
+            ZLinkStreamHeader header,
+            Message payload,
+            Instant receivedAt,
+            Instant deadline) {
         return actorSessions.dispatchLocalSession(
                 actorRef,
                 acceptedRecord,
@@ -4970,7 +5003,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 payload,
                 null,
                 spotId -> spotSurfaceFor(spotId) != null,
-                local -> dispatchLocalSessionActor(actorRef, header, payload, local, receivedAt));
+                local ->
+                        dispatchLocalSessionActor(
+                                actorRef, header, payload, local, receivedAt, deadline));
     }
 
     CompletionStage<Optional<Message>> dispatchTransferBacklog(
@@ -4988,6 +5023,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             Message payload,
             WireRecord acceptedJournalRecord,
             Instant receivedAt) {
+        return dispatchTransferBacklog(
+                actorRef, header, payload, acceptedJournalRecord, receivedAt, null);
+    }
+
+    CompletionStage<Optional<Message>> dispatchTransferBacklog(
+            ZLinkBackendActorRef actorRef,
+            ZLinkStreamHeader header,
+            Message payload,
+            WireRecord acceptedJournalRecord,
+            Instant receivedAt,
+            Instant deadline) {
         return actorSessions.dispatchTransferBacklog(
                 actorRef,
                 header,
@@ -4995,7 +5041,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 acceptedJournalRecord,
                 spotId -> spotSurfaceFor(spotId) != null,
                 local ->
-                        dispatchLocalSessionActor(actorRef, header, payload, local, receivedAt)
+                        dispatchLocalSessionActor(
+                                        actorRef, header, payload, local, receivedAt, deadline)
                                 .thenApply(reply -> reply.map(LocalActorReply::payload)));
     }
 
@@ -5014,12 +5061,25 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             Message payload,
             WireRecord acceptedJournalRecord,
             Instant receivedAt) {
+        return dispatchMessageFollow(
+                actorRef, header, payload, acceptedJournalRecord, receivedAt, null);
+    }
+
+    CompletionStage<Optional<LocalActorReply>> dispatchMessageFollow(
+            ZLinkBackendActorRef actorRef,
+            ZLinkStreamHeader header,
+            Message payload,
+            WireRecord acceptedJournalRecord,
+            Instant receivedAt,
+            Instant deadline) {
         return actorSessions.dispatchMessageFollow(
                 actorRef,
                 header,
                 payload,
                 acceptedJournalRecord,
-                local -> dispatchLocalSessionActor(actorRef, header, payload, local, receivedAt));
+                local ->
+                        dispatchLocalSessionActor(
+                                actorRef, header, payload, local, receivedAt, deadline));
     }
 
     CompletionStage<Optional<byte[]>> replayPreparedActor(
@@ -5190,6 +5250,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             Message payload,
             ZLinkActorSessionCoordinator.LocalDispatch local,
             Instant receivedAt) {
+        return dispatchLocalSessionActor(actorRef, header, payload, local, receivedAt, null);
+    }
+
+    private CompletionStage<Optional<LocalActorReply>> dispatchLocalSessionActor(
+            ZLinkBackendActorRef actorRef,
+            ZLinkStreamHeader header,
+            Message payload,
+            ZLinkActorSessionCoordinator.LocalDispatch local,
+            Instant receivedAt,
+            Instant deadline) {
+        if (deadline != null) checkHeldRequest(receivedAt, deadline);
         ZLinkActor actor = local.actor();
         Object spotSurface = localActorSpotSurface(actor);
         boolean isRequest =
@@ -5337,6 +5408,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             actor,
                                             headerPart,
                                             () -> {
+                                                if (actorIsRequest)
+                                                    checkHeldRequest(
+                                                            headerPart.receivedAt(),
+                                                            headerPart.localRequestDeadline());
                                                 traceActorFlow(
                                                         ZLinkMessageFlowOutcome.ADMITTED,
                                                         actorKind,

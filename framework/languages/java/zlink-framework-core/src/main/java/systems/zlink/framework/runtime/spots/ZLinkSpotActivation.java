@@ -413,7 +413,8 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                     received.requestSeq(),
                     backendSpot.spotId());
             if (ZLinkActorSpotRoutePackets.ACTOR_PACKET_NAME.equals(packet.packetName())) {
-                return handleRoutedActorPacketParts(received.parts(), received.receivedAt())
+                return handleRoutedActorPacketParts(
+                                received.parts(), received.receivedAt(), packet.header().deadline())
                         .thenAccept(
                                 reply -> {
                                     if (received.requestSeq().isPresent()) {

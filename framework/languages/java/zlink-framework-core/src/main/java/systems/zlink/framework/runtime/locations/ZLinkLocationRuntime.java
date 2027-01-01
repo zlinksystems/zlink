@@ -795,6 +795,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         return creations.size();
     }
 
+    public Instant lastReopenedAt() {
+        return right.lastReopenedAt();
+    }
+
     ZLinkExecutionRight executionRight() {
         return right;
     }
