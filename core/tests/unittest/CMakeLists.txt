@@ -174,6 +174,25 @@ if(WIN32)
   endif()
 endif()
 
+# The cases create hundreds of contexts, so together they can reach the time
+# limit on a loaded Windows host. Register one test per case, read from the
+# source so that no case is left out.
+set(inproc_pending_owner_source
+    "${CMAKE_CURRENT_SOURCE_DIR}/unittest_inproc_pending_owner.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${inproc_pending_owner_source}")
+file(STRINGS "${inproc_pending_owner_source}" inproc_pending_owner_case_lines
+     REGEX "^[ \t]*RUN_SELECTED \\([A-Za-z0-9_]+\\);")
+set(inproc_pending_owner_cases)
+foreach(case_line IN LISTS inproc_pending_owner_case_lines)
+  string(REGEX REPLACE "^[ \t]*RUN_SELECTED \\(([A-Za-z0-9_]+)\\);.*$" "\\1"
+    case_name "${case_line}")
+  list(APPEND inproc_pending_owner_cases "${case_name}")
+endforeach()
+if(NOT inproc_pending_owner_cases)
+  message(FATAL_ERROR "unittest_inproc_pending_owner has no RUN_SELECTED case")
+endif()
+
 # add location of platform.hpp for Windows builds
 if(WIN32)
   add_definitions(-DZLINK_CUSTOM_PLATFORM_HPP)
@@ -261,6 +280,8 @@ foreach(test ${unittests})
   set(test_timeout 10)
   if(WIN32 AND test STREQUAL "unittest_flow_state_socket")
     set(split_cases ${flow_state_socket_cases})
+  elseif(test STREQUAL "unittest_inproc_pending_owner")
+    set(split_cases ${inproc_pending_owner_cases})
   elseif(test STREQUAL "unittest_router_probe_progress")
     set(split_cases ${router_probe_progress_cases})
     set(test_timeout 40)
