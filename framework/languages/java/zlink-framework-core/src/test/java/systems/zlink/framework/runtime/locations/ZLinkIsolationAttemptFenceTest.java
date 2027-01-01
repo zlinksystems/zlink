@@ -353,6 +353,7 @@ final class ZLinkIsolationAttemptFenceTest {
         try (var runtime = runtime(repository, nanos, scheduler)) {
             await(runtime.start(RoutingId.from("node")));
             var disposals = new CopyOnWriteArrayList<CompletableFuture<Void>>();
+            var retryStarted = new CompletableFuture<Void>();
             var execution =
                     runtime.executionAsync(
                             () -> key,
@@ -362,6 +363,7 @@ final class ZLinkIsolationAttemptFenceTest {
                             () -> {
                                 var disposal = new CompletableFuture<Void>();
                                 disposals.add(disposal);
+                                if (disposals.size() == 2) retryStarted.complete(null);
                                 return disposal;
                             });
             await(
@@ -383,7 +385,7 @@ final class ZLinkIsolationAttemptFenceTest {
             assertFalse(store.wroteAcknowledgment());
 
             var repeated = runtime.renewOwnerLeaseOnce();
-            await(runtime.stateLane.runAsync(() -> null));
+            await(retryStarted);
             assertEquals(2, disposals.size());
             assertFalse(store.wroteAcknowledgment());
 
