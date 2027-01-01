@@ -50,6 +50,10 @@ final class ZLinkHostStop {
                     terminal(ZLinkTerminationOutcome.STOPPED, ZLinkTerminationReason.NONE), null);
 
     final AtomicReference<ZLinkDrainDeadline> deadline = new AtomicReference<>();
+
+    /** Completes when the budget armed by {@link #startDirectClose} expires. */
+    final CompletableFuture<Void> directDeadlineElapsed = new CompletableFuture<>();
+
     private final Operations operations;
     private final AtomicBoolean draining = new AtomicBoolean();
     private final CompletableFuture<Void> drainStart = new CompletableFuture<>();
@@ -135,7 +139,13 @@ final class ZLinkHostStop {
     ZLinkDrainDeadline startDirectClose(Duration budget, CompletableFuture<?> closed) {
         var closeDeadline = ZLinkDrainDeadline.after(budget);
         if (!deadline.compareAndSet(null, closeDeadline)) return null;
-        watchDeadline(closeDeadline, closed, () -> attempt(operations::expireStores));
+        watchDeadline(
+                closeDeadline,
+                closed,
+                () -> {
+                    directDeadlineElapsed.complete(null);
+                    attempt(operations::expireStores);
+                });
         return closeDeadline;
     }
 

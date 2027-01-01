@@ -7,6 +7,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecord
 
 import java.lang.invoke.MethodHandles;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -25,6 +26,14 @@ public final class ZLinkSpotCloseCallAccess {
     public interface ExecutionPolicy {
         void check(boolean application);
     }
+
+    public record SharedBoundaryReservation(
+            CompletionStage<
+                            Map<
+                                    ZLinkSerialExecutionQueue,
+                                    ZLinkSerialExecutionQueue.RelocationBoundary>>
+                    reserved,
+            Supplier<CompletionStage<Boolean>> withdraw) {}
 
     /** Implemented by the execution queue, which owns the package-private controls. */
     public static void collectRunning(
@@ -96,6 +105,10 @@ public final class ZLinkSpotCloseCallAccess {
 
         CompletionStage<Boolean> withdrawRelocationBoundary(
                 ZLinkSerialExecutionQueue.RelocationBoundary boundary);
+
+        SharedBoundaryReservation reserveSharedSpotBoundary(
+                ZLinkSerialExecutionQueue.SharedSpotGate gate,
+                List<ZLinkSerialExecutionQueue> mailboxes);
 
         CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealActiveRelocation(
                 ZLinkSerialExecutionQueue queue,
@@ -380,6 +393,12 @@ public final class ZLinkSpotCloseCallAccess {
     public static CompletionStage<Boolean> withdrawRelocationBoundary(
             ZLinkSerialExecutionQueue.RelocationBoundary boundary) {
         return selectedAccess().withdrawRelocationBoundary(boundary);
+    }
+
+    public static SharedBoundaryReservation reserveSharedSpotBoundary(
+            ZLinkSerialExecutionQueue.SharedSpotGate gate,
+            List<ZLinkSerialExecutionQueue> mailboxes) {
+        return selectedAccess().reserveSharedSpotBoundary(gate, mailboxes);
     }
 
     public static CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealActiveRelocation(

@@ -145,6 +145,14 @@ public final class ZLinkSerialExecutionQueue {
                         return boundary.withdrawBeforeTurn();
                     }
 
+                    @Override
+                    public ZLinkSpotCloseCallAccess.SharedBoundaryReservation
+                            reserveSharedSpotBoundary(
+                                    ZLinkSerialExecutionQueue.SharedSpotGate gate,
+                                    List<ZLinkSerialExecutionQueue> mailboxes) {
+                        return gate.reserveCancellableBoundary(mailboxes);
+                    }
+
                     public CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>>
                             trySealActiveRelocation(
                                     ZLinkSerialExecutionQueue queue,
@@ -396,6 +404,78 @@ public final class ZLinkSerialExecutionQueue {
         public CompletionStage<java.util.Map<ZLinkSerialExecutionQueue, RelocationBoundary>>
                 reserveBoundary(List<ZLinkSerialExecutionQueue> mailboxes) {
             return controlAsync(() -> reserveBoundaryOnGate(mailboxes));
+        }
+
+        boolean hasQueuedWork() {
+            return pendingBoundary != null || !ready.isEmpty();
+        }
+
+        ZLinkSpotCloseCallAccess.SharedBoundaryReservation reserveCancellableBoundary(
+                List<ZLinkSerialExecutionQueue> mailboxes) {
+            java.util.concurrent.atomic.AtomicBoolean claimed =
+                    new java.util.concurrent.atomic.AtomicBoolean();
+            CompletableFuture<java.util.Map<ZLinkSerialExecutionQueue, RelocationBoundary>>
+                    reserved = new CompletableFuture<>();
+            controlAsync(
+                            () -> {
+                                if (!claimed.compareAndSet(false, true)) {
+                                    return java.util.Map
+                                            .<ZLinkSerialExecutionQueue, RelocationBoundary>of();
+                                }
+                                return reserveBoundaryOnGate(mailboxes);
+                            })
+                    .whenComplete(
+                            (map, failure) -> {
+                                if (failure != null) reserved.completeExceptionally(failure);
+                                else reserved.complete(map);
+                            });
+            return new ZLinkSpotCloseCallAccess.SharedBoundaryReservation(
+                    reserved,
+                    () -> {
+                        if (claimed.compareAndSet(false, true)) {
+                            reserved.complete(java.util.Map.of());
+                            return CompletableFuture.completedFuture(true);
+                        }
+                        return reserved.handle(
+                                        (map, failure) ->
+                                                map == null
+                                                        ? java.util.Map
+                                                                .<ZLinkSerialExecutionQueue,
+                                                                        RelocationBoundary>
+                                                                        of()
+                                                        : map)
+                                .thenCompose(
+                                        map ->
+                                                map.isEmpty()
+                                                        ? CompletableFuture.completedFuture(false)
+                                                        : controlAsync(
+                                                                () -> withdrawBoundaryOnGate(map)));
+                    });
+        }
+
+        private boolean isPendingBoundaryMember(
+                ZLinkSerialExecutionQueue mailbox, RelocationBoundary boundary) {
+            BoundarySet current = pendingBoundary;
+            return current != null && current.members().get(mailbox) == boundary;
+        }
+
+        private boolean withdrawBoundaryOnGate(
+                java.util.Map<ZLinkSerialExecutionQueue, RelocationBoundary> target) {
+            BoundarySet current = pendingBoundary;
+            if (current == null || !current.members().equals(target)) {
+                return false;
+            }
+            for (RelocationBoundary member : current.members().values()) {
+                if (member.reached.isDone()) {
+                    return false;
+                }
+            }
+            pendingBoundary = null;
+            boolean withdrawn = false;
+            for (RelocationBoundary member : current.members().values()) {
+                withdrawn |= member.withdrawOnGate();
+            }
+            return withdrawn;
         }
 
         private java.util.Map<ZLinkSerialExecutionQueue, RelocationBoundary> reserveBoundaryOnGate(
@@ -4011,25 +4091,34 @@ public final class ZLinkSerialExecutionQueue {
         CompletionStage<Boolean> withdrawBeforeTurn() {
             return owner.underSharedSpotGateAsync(
                     () -> {
-                        List<CompletableFuture<Void>> quiescent;
-                        boolean schedule;
-                        synchronized (owner) {
-                            if (!owner.lifecyclePending.remove(entry)
-                                    && (owner.sharedSpotGate == null
-                                            || !owner.publishedLifecycle.remove(entry))) {
-                                return false;
-                            }
-                            owner.decrementOutstanding();
-                            quiescent = owner.takeQuiescenceWaitersIfReady();
-                            schedule = owner.requestDrainLocked();
+                        if (owner.sharedSpotGate != null
+                                && owner.sharedSpotGate.isPendingBoundaryMember(owner, this)) {
+                            return owner.sharedSpotGate.withdrawBoundaryOnGate(
+                                    owner.sharedSpotGate.pendingBoundary.members());
                         }
-                        release();
-                        entry.result.complete(null);
-                        finished.complete(null);
-                        quiescent.forEach(waiter -> waiter.complete(null));
-                        owner.scheduleDrainIfNeeded(schedule, null);
-                        return true;
+                        return withdrawOnGate();
                     });
+        }
+
+        private boolean withdrawOnGate() {
+            List<CompletableFuture<Void>> quiescent;
+            boolean schedule;
+            synchronized (owner) {
+                if (!owner.lifecyclePending.remove(entry)
+                        && (owner.sharedSpotGate == null
+                                || !owner.publishedLifecycle.remove(entry))) {
+                    return false;
+                }
+                owner.decrementOutstanding();
+                quiescent = owner.takeQuiescenceWaitersIfReady();
+                schedule = owner.requestDrainLocked();
+            }
+            release();
+            entry.result.complete(null);
+            finished.complete(null);
+            quiescent.forEach(waiter -> waiter.complete(null));
+            owner.scheduleDrainIfNeeded(schedule, null);
+            return true;
         }
 
         private CompletionStage<Void> reach() {

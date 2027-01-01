@@ -2100,7 +2100,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
     }
 
     private boolean relocationCancelledByDirectClose() {
-        return spotRetire != null && spotRetire.hasCancelledActorBoundary();
+        return spotRetire != null && spotRetire.hasCancelledBoundary();
     }
 
     private ZLinkFrameworkRelocationReason relocationReason(
@@ -2742,7 +2742,11 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             hostStop.startDirectClose(directCloseBudget, closeGate.closed());
                     CompletionStage<Void> cancelledBoundaries =
                             directDeadline != null && spotRetire != null
-                                    ? spotRetire.cancelPendingActorBoundaries()
+                                    ? spotRetire
+                                            .cancelPendingBoundaries()
+                                            .toCompletableFuture()
+                                            .applyToEither(
+                                                    hostStop.directDeadlineElapsed, ignored -> null)
                                     : CompletableFuture.completedFuture(null);
                     CompletionStage<Void> settlements =
                             spotRetire == null

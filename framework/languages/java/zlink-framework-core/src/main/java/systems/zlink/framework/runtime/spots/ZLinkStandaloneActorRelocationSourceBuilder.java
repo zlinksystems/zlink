@@ -24,6 +24,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkPendingRelocationBoundaries;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
@@ -67,43 +68,15 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
     private final ZLinkRelocationAdapterRegistry adapters;
     private final Map<String, RelocatableActorFactory<?>> factories;
     private final ZLinkSpotRuntime relocationReplies;
-    private final java.util.concurrent.ConcurrentHashMap<
-                    ZLinkSerialExecutionQueue.RelocationBoundary,
-                    CompletableFuture<Optional<ZLinkQueuedWireRecord.Seal>>>
-            reservations = new java.util.concurrent.ConcurrentHashMap<>();
-    private final java.util.concurrent.atomic.AtomicBoolean cancelledByDirectClose =
-            new java.util.concurrent.atomic.AtomicBoolean();
-    private volatile boolean directClosing;
+    private final ZLinkPendingRelocationBoundaries pendingBoundaries =
+            new ZLinkPendingRelocationBoundaries();
 
     CompletionStage<Void> cancelPendingBoundaries() {
-        directClosing = true;
-        CompletableFuture<?>[] withdrawals =
-                reservations.entrySet().stream()
-                        .map(
-                                entry ->
-                                        withdrawBoundary(entry.getKey(), entry.getValue())
-                                                .toCompletableFuture())
-                        .toArray(CompletableFuture[]::new);
-        return withdrawals.length == 0
-                ? CompletableFuture.completedFuture(null)
-                : CompletableFuture.allOf(withdrawals);
-    }
-
-    private CompletionStage<Void> withdrawBoundary(
-            ZLinkSerialExecutionQueue.RelocationBoundary boundary,
-            CompletableFuture<Optional<ZLinkQueuedWireRecord.Seal>> resultStage) {
-        return ZLinkSpotCloseCallAccess.withdrawRelocationBoundary(boundary)
-                .thenAccept(
-                        withdrawn -> {
-                            if (Boolean.TRUE.equals(withdrawn)) {
-                                cancelledByDirectClose.set(true);
-                                resultStage.complete(Optional.empty());
-                            }
-                        });
+        return pendingBoundaries.cancelPending();
     }
 
     boolean cancelledByDirectClose() {
-        return cancelledByDirectClose.get();
+        return pendingBoundaries.cancelledByDirectClose();
     }
 
     //  Command 42 sender. A bound Session cannot relocate when the peer does
@@ -331,7 +304,9 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                         false,
                                         snapshot -> true,
                                         current),
-                () -> cancellation.isCancellationRequested() || cancelledByDirectClose.get(),
+                () ->
+                        cancellation.isCancellationRequested()
+                                || pendingBoundaries.cancelledByDirectClose(),
                 operation);
     }
 
@@ -435,7 +410,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                 boolean deadline = cancellation.isCancellationRequested();
                                 boolean closing =
                                         !deadline
-                                                && (directClosing || relocationReplies.isClosing());
+                                                && (pendingBoundaries.cancelledByDirectClose()
+                                                        || relocationReplies.isClosing());
                                 if (!deadline && !closing) {
                                     return failed(
                                             new IllegalStateException(
@@ -824,32 +800,26 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
             return CompletableFuture.completedFuture(Optional.empty());
         }
         ZLinkSerialExecutionQueue.RelocationBoundary boundary = reserved.orElseThrow();
-        var resultStage = new CompletableFuture<Optional<ZLinkQueuedWireRecord.Seal>>();
-        reservations.put(boundary, resultStage);
-        if (directClosing) {
-            withdrawBoundary(boundary, resultStage);
-        }
-        boundary.reached()
-                .thenCompose(
-                        ignored -> {
-                            CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> sealedResult =
-                                    cancellation.isCancellationRequested()
-                                            ? CompletableFuture.completedFuture(Optional.empty())
-                                            : ZLinkSpotCloseCallAccess.trySealRelocation(
-                                                    queue, boundary);
-                            return sealedResult
-                                    .whenComplete((result, failure) -> boundary.release())
-                                    .thenCompose(
-                                            result ->
-                                                    boundary.finished().thenApply(done -> result));
-                        })
-                .whenComplete(
-                        (seal, failure) -> {
-                            if (failure != null) resultStage.completeExceptionally(failure);
-                            else resultStage.complete(seal);
-                        });
-        return resultStage.whenComplete(
-                (seal, failure) -> reservations.remove(boundary, resultStage));
+        return pendingBoundaries.track(
+                boundary,
+                boundary.reached()
+                        .thenCompose(
+                                ignored -> {
+                                    CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>>
+                                            sealedResult =
+                                                    cancellation.isCancellationRequested()
+                                                            ? CompletableFuture.completedFuture(
+                                                                    Optional.empty())
+                                                            : ZLinkSpotCloseCallAccess
+                                                                    .trySealRelocation(
+                                                                            queue, boundary);
+                                    return sealedResult
+                                            .whenComplete((result, failure) -> boundary.release())
+                                            .thenCompose(
+                                                    result ->
+                                                            boundary.finished()
+                                                                    .thenApply(done -> result));
+                                }));
     }
 
     private CompletionStage<Owned> readOwned(String actorId, ZLinkStoreCancellation cancellation) {

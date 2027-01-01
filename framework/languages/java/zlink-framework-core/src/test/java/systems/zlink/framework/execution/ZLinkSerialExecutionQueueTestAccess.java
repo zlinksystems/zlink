@@ -25,6 +25,10 @@ public final class ZLinkSerialExecutionQueueTestAccess {
         }
     }
 
+    public static boolean hasSharedGateWork(ZLinkSerialExecutionQueue queue) {
+        return queue.sharedSpotGate() != null && queue.sharedSpotGate().hasQueuedWork();
+    }
+
     public static void exhaustSequence(ZLinkSerialExecutionQueue queue) {
         synchronized (queue) {
             queue.nextSequence = Long.MAX_VALUE;
