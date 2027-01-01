@@ -183,10 +183,15 @@ docker rm -f zlink-tutorial-node-location 2>/dev/null || true
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-Get-Content client.pid, server.pid | ForEach-Object {
-  if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
+foreach ($file in 'client.pid', 'server.pid') {
+  if (-not (Test-Path $file)) { continue }
+  $processId = Get-Content $file
+  if ($processId -match '^[0-9]+$' -and (Get-Process -Id $processId -ErrorAction SilentlyContinue)) {
+    taskkill /PID $processId /T /F | Out-Null
+    if ($LASTEXITCODE -ne 0) { continue }
+  }
+  Remove-Item $file
 }
-Get-Job | Stop-Job -ErrorAction SilentlyContinue
 # Linux 블록의 `|| true`와 같다. 지울 컨테이너가 없어도 종료는 성공이다.
 docker rm -f zlink-tutorial-node-location *>$null || $null
 ```

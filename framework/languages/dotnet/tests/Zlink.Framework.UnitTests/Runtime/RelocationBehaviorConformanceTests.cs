@@ -1155,7 +1155,11 @@ public sealed partial class RelocationBehaviorConformanceTests
         {
             visible.TrySetResult();
             var response = await owner
-                .Runtime.SealCanonicalSessionActorRouteAsync(seal, CancellationToken.None)
+                .Runtime.SealCanonicalSessionActorRouteAsync(
+                    RelocationBehaviorHost.MeshName,
+                    seal,
+                    CancellationToken.None
+                )
                 .AsTask()
                 .WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(Pb.SessionSealResult.Sealed, response!.Value.SealResult);
@@ -2747,7 +2751,11 @@ public sealed partial class RelocationBehaviorConformanceTests
             3
         );
         Assert.NotNull(
-            await host.Runtime.SealCanonicalSessionActorRouteAsync(seal, CancellationToken.None)
+            await host.Runtime.SealCanonicalSessionActorRouteAsync(
+                RelocationBehaviorHost.MeshName,
+                seal,
+                CancellationToken.None
+            )
         );
         Assert.True(
             host.Runtime.RouteCanonicalSessionActor(
@@ -2756,7 +2764,11 @@ public sealed partial class RelocationBehaviorConformanceTests
             )
         );
         Assert.Null(
-            await host.Runtime.SealCanonicalSessionActorRouteAsync(seal, CancellationToken.None)
+            await host.Runtime.SealCanonicalSessionActorRouteAsync(
+                RelocationBehaviorHost.MeshName,
+                seal,
+                CancellationToken.None
+            )
         );
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();

@@ -75,7 +75,8 @@ TEST_P (StoreOutage, OrdinaryPublicationTransfersCallbackWithoutStart)
                      .republish_descriptors (location_write_intent_t::renew, {},
                                              clock_now.load () + options.owner_lease_renew_timeout)
                      .result ()
-                     .value ());
+                     .value ()
+                     .has_value ());
         EXPECT_EQ (2u, publications);
         EXPECT_EQ (confirmed,
                    location_auto_connect_test_access_t::publish_without_start (service, runtime)
@@ -170,7 +171,8 @@ TEST_P (StoreOutage, HostOpensWithItsFirstConfirmedPublication)
                      .republish_descriptors (location_write_intent_t::renew, {},
                                              clock_now.load () + options.owner_lease_renew_timeout)
                      .result ()
-                     .value ());
+                     .value ()
+                     .has_value ());
         EXPECT_EQ (1u, publications);
         EXPECT_TRUE (runtime.owner_lease_healthy ());
         EXPECT_EQ (confirmed, runtime.owner_lease_usable ());

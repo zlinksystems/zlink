@@ -352,7 +352,7 @@ public final class ZLinkSpotRuntimeTestAccess {
 
     public static java.util.concurrent.CompletionStage<Void> leaveActor(
             ZLinkSpotRuntime runtime, systems.zlink.framework.actors.ZLinkActor actor) {
-        return runtime.leaveActor(actor, actor.context().spotId().orElse(null), false);
+        return runtime.leaveActor(actor, actor.context().spotId().orElse(null), false, null);
     }
 
     public static int pendingApplicationCount(ZLinkSpotRuntime runtime, String spotId) {

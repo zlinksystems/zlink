@@ -473,6 +473,7 @@ for (const physical of [false, true]) {
       {
         requireCurrentToken: async () => {},
         requireRoute: async () => route,
+        currentRoute: async () => route,
         route: async () => route,
         unbind: async () => {
           current = undefined;

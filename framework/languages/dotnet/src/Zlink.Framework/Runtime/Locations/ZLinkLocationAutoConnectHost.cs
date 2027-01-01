@@ -707,6 +707,10 @@ internal sealed class ZLinkLocationAutoConnectHost
             : ZLinkRouteMeshTargetClassification.Unknown;
     }
 
+    // Manual routing can still own a discovery loop for descriptor publication.
+    internal bool ObservesMesh(string meshName) =>
+        _routeMeshReconcilers.ContainsKey(ZLinkMeshName.FromBoundary(meshName, nameof(meshName)));
+
     public IReadOnlyList<ZLinkRouteMeshPeerIdentity>? GetCompleteRouteMeshPeers(string meshName)
     {
         var meshKey = ZLinkMeshName.FromBoundary(meshName, nameof(meshName));

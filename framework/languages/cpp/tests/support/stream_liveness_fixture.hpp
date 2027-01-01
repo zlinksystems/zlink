@@ -311,7 +311,7 @@ void with_stream_host (std::string_view transport,
       monitoring->runtime_failures, runtime, runtime.snapshots (),
       {{"probe",
         [&] (fw::service_provider_t &) -> fw::packet_stream_session_t & { return session; }}},
-      options.session_replacement_callback_timeout (), mesh, {}, listeners, jobs, capacity);
+      options.session_replacement_callback_timeout (), {mesh}, {}, listeners, jobs, capacity);
     host.bind_monitoring (monitoring);
     host.start (provider).result ().value ();
     const auto endpoint =

@@ -184,6 +184,13 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     if (settlement == relocation_target_settlement_t::reply_batch_rejected) {
         trace_mesh_host ("relocation-completion-rejected",
                          "Accepted relocation replies exceed the Location Store commit batch");
+        if (attempt.sources.size () == 1
+            && attempt.sources.front ().kind == stateful::object_kind_t::actor) {
+            // The Store refused the batch before NewOwner. The target owns
+            // retirement of its prepared record, including any retry.
+            co_await end_failed_attempt (this, key, attempt);
+            co_return false;
+        }
         if (attempt.authority_fence)
             _aggregate_relocation_authority->abort (*attempt.authority_fence);
         if (co_await _relocation_authority->cancel_source_capture (

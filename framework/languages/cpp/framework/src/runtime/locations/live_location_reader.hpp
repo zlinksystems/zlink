@@ -367,6 +367,8 @@ class live_location_reader_t final
     struct mesh_observation_t
     {
         mesh_sources_t sources;
+        // Monitoring uses Store order, including the first descriptor for duplicate RIDs.
+        std::vector<mesh_node_descriptor_t> listed_descriptors;
         owner_lease_read_order_t::read_identity_t read_identity{};
         std::uint64_t generation = 0;
         mutable task_completion_source_t<void> changed;
@@ -430,7 +432,6 @@ class live_location_reader_t final
                                                    deadline_at, cancellation);
             auto listed = std::move (listing.value ());
             for (auto &descriptor : listed.items) {
-                polled_descriptors.push_back (descriptor);
                 if (!leases.contains (descriptor.owner_id)) {
                     check_can_read ();
                     const auto started = std::chrono::steady_clock::now ();
@@ -443,6 +444,12 @@ class live_location_reader_t final
                                     polled_lease_t{std::move (lease), started, lease_identity});
                 }
                 const auto &lease_observation = leases.at (descriptor.owner_id);
+                // Monitoring follows Store time, including the interval inside the admission fence.
+                if (owner_is_available (
+                      descriptor.lease_generation,
+                      std::get_if<owner_lease_found_t> (&lease_observation.result)))
+                    observation->listed_descriptors.push_back (descriptor);
+                polled_descriptors.push_back (descriptor);
                 const auto lifetime = admission_lifetime (
                   evaluate_owner_lease_window ({descriptor.owner_id, descriptor.lease_generation},
                                                lease_observation.result, fencing_margin));

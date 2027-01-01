@@ -1,6 +1,8 @@
 <Project>
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <_ZLinkEngineServerTfm>$([System.Text.RegularExpressions.Regex]::Match('$(ZLinkFrameworkTargetFrameworks)', '[^;\s]+').Value)</_ZLinkEngineServerTfm>
+    <TargetFramework Condition="'$(TargetFramework)' == '' and '$(_ZLinkEngineServerTfm)' != ''">$(_ZLinkEngineServerTfm)</TargetFramework>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>

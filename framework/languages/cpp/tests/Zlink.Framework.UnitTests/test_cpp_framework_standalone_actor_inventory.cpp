@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/m6c_public_authority_fixture.hpp"
+#include "../support/public_host_runtime_test_access.hpp"
+#include "../support/relocation_seal_execution_fixture.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 
 #include <gtest/gtest.h>
@@ -49,6 +51,41 @@ class StandaloneActorInventory : public ::testing::TestWithParam<bool>
     m6c_test::public_memory_authority_store_t store;
     public_authority_store_adapter_t authority{store};
 };
+
+TEST_P (StandaloneActorInventory, TargetLocationRuntimeSectionTen)
+{
+    ASSERT_NO_FATAL_FAILURE (capture ());
+    ASSERT_TRUE (authority.record_target_prepared (source, prepare).result ().value ());
+    const auto host = std::make_shared<runtime::host::public_host_runtime_t> (
+      runtime::host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = framework_relocation_seal_fixture::test_descriptor ("target"),
+        .runtime_failures = std::make_shared<runtime_failure_collector_t> ()}});
+    runtime::host::public_host_runtime_test_access_t::discard_target (
+      *host, std::make_shared<public_authority_store_adapter_t> (store), prepare, source, target);
+    ASSERT_TRUE (store.snapshot->aggregate);
+    EXPECT_EQ (store.snapshot->aggregate->relocation->phase, "aborted");
+}
+
+TEST_P (StandaloneActorInventory, TargetLocationRuntimeSectionNine)
+{
+    ASSERT_NO_FATAL_FAILURE (capture ());
+    std::string version;
+    ASSERT_TRUE (authority.record_target_prepared (source, prepare, &version).result ().value ());
+    ASSERT_EQ (version, store.snapshot->store_version);
+    const auto fence = relocation_authority_fence_t::from_prepare (source, prepare);
+    store.conflict_snapshot = store.snapshot;
+    store.remaining_authority_conflicts = 1;
+    EXPECT_EQ (authority.abort_prepared_actor (fence, version, {}).result ().value (),
+               relocation_authority_t::unsettled);
+    auto next = prepare;
+    ++next.target_attempt_generation;
+    ASSERT_TRUE (authority.record_target_prepared (source, next).result ().value ());
+    const auto replaced = store.snapshot->store_version;
+    EXPECT_EQ (authority.abort_prepared_actor (fence, version, {}).result ().value (),
+               relocation_authority_t::source_preserved);
+    EXPECT_EQ (store.snapshot->store_version, replaced);
+    EXPECT_EQ (store.snapshot->aggregate->relocation->phase, "prepared");
+}
 
 TEST_P (StandaloneActorInventory, SourceInventoryAllowsRestoreAndPreservesPublishedProjection)
 {

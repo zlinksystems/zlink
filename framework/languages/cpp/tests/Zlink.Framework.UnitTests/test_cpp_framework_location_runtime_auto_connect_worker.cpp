@@ -271,6 +271,49 @@ TEST (LocationAutoConnect, ChannelSelectionCycle)
     node->stop ();
 }
 
+TEST (LocationAutoConnect, MeshEndpointOwnership)
+{
+    production_auto_fixture_t fixture;
+    auto &service = fixture.service;
+    std::vector<std::string> events;
+    bool release = false;
+    auto_connect_access_t::add_loop (
+      service,
+      [&] (const auto &target) {
+          events.push_back ("connect " + target.node_rid.to_string ());
+          return task_t<void> (result_t<void>::success ());
+      },
+      [&] (const auto &target) {
+          events.push_back ("disconnect " + target.node_rid.to_string ());
+          if (!release)
+              throw std::runtime_error ("release pending");
+          return task_t<void> (result_t<void>::success ());
+      },
+      [] (const auto &) {});
+    auto &loop = auto_connect_access_t::first_loop (service);
+    mesh_node_descriptor_t row;
+    row.mesh_name = "l4-mesh";
+    row.endpoint = "inproc://remote";
+    row.lease_generation = 1;
+    row.lifecycle_generation = 1;
+    row.state = framework_runtime_state_t::serving;
+    const auto tick = [&] (const char *name) {
+        row.rid = zlink::routing_id_t::from (name);
+        row.owner_id = name;
+        auto sources = std::make_shared<live_location_reader_t::mesh_sources_t> ();
+        sources->push_back ({row, std::chrono::steady_clock::time_point::max ()});
+        auto_connect_access_t::reconcile (service, loop, sources).result ().value ();
+    };
+    tick ("first");
+    tick ("second");
+    ASSERT_EQ (2u, events.size ());
+    release = true;
+    tick ("second");
+    ASSERT_EQ (4u, events.size ());
+    EXPECT_EQ ("disconnect " + zlink::routing_id_t::from ("first").to_string (), events[2]);
+    EXPECT_EQ ("connect " + row.rid.to_string (), events[3]);
+}
+
 TEST (LocationAutoConnect, MeshMembershipLifecycle)
 {
     for (const auto *local : {"a", "z"}) {

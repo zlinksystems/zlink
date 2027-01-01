@@ -79,6 +79,7 @@
         <Compile Include="Runtime/BoundSessionShutdownTests.cs"/>
         <Compile Include="Runtime/BoundSessionShutdownNotificationTests.cs"/>
         <Compile Include="Runtime/MeshRouterShutdownLingerTests.cs"/>
+        <Compile Include="Runtime/MultiMeshNodeSelectionTests.cs"/>
         <Compile Include="Runtime/BoundSessionReplacementCloseTests.cs"/>
         <Compile Include="Runtime/SameNodeDuplicateBindTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionBound.cs"/>
@@ -144,6 +145,7 @@
         <Compile Include="Runtime/PreReadyLogicalMulticastTests.cs"/>
         <Compile Include="Runtime/ShutdownHeldHandlerTests.cs"/>
         <Compile Include="Runtime/ShutdownObservationTests.cs"/>
+        <Compile Include="Runtime/SpotClosingWorkersTests.cs"/>
         <Compile Include="Runtime/ApplicationSourceStopTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberSealCaptureTests.cs"/>
         <Compile Include="Runtime/SpotWideMemberOwnershipTests.cs"/>

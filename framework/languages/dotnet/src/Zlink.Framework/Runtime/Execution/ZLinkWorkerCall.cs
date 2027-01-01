@@ -3,12 +3,21 @@ using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 namespace Zlink.Framework.Runtime.Execution;
 
 // One activation owns this barrier. A caller timeout cannot release its worker.
-internal sealed class ZLinkSpotWorkers(string spotId)
+internal sealed class ZLinkSpotWorkers(string spotId, Action? onFinish = null)
 {
     private int _running;
     private TaskCompletionSource? _drained;
 
     internal string SpotId => spotId;
+
+    internal bool HasRunning
+    {
+        get
+        {
+            lock (this)
+                return _running != 0;
+        }
+    }
 
     internal void Start()
     {
@@ -20,9 +29,17 @@ internal sealed class ZLinkSpotWorkers(string spotId)
 
     internal void Finish()
     {
+        TaskCompletionSource? drained = null;
         lock (this)
+        {
+            onFinish?.Invoke();
             if (--_running == 0)
-                _drained?.TrySetResult();
+            {
+                drained = _drained;
+                _drained = null;
+            }
+        }
+        drained?.TrySetResult();
     }
 
     internal Task DrainAsync()
@@ -33,6 +50,36 @@ internal sealed class ZLinkSpotWorkers(string spotId)
                 return Task.CompletedTask;
             _drained ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
             return _drained.Task;
+        }
+    }
+
+    internal async ValueTask DrainBeforeClosingAsync(Func<bool>? isHostShutdownActive = null)
+    {
+        while (HasRunning)
+        {
+            if (ZLinkSerialTurn.Current is { } turn)
+            {
+                try
+                {
+                    await turn.YieldFrameworkCallAsync(
+                            _ => new ValueTask(DrainAsync()),
+                            CancellationToken.None
+                        )
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                    when (ex is OperationCanceledException or ObjectDisposedException
+                        && isHostShutdownActive?.Invoke() == true
+                    )
+                {
+                    // HostShutdown cancelled or completed the serial queue while draining;
+                    // continue draining outside the turn and proceed with the shutdown deadline.
+                }
+            }
+            else
+            {
+                await DrainAsync().ConfigureAwait(false);
+            }
         }
     }
 }

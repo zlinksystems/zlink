@@ -114,6 +114,8 @@ public_host_runtime_t::submit_relocation_target_authority (
         if (const auto adopted = adopt_store_fences ())
             return *adopted;
 
+        if (attempt.adoption_only)
+            return relocation_target_settlement_t::retry;
         if (attempt.sources.size () == 1) {
             const object_creation_target_t target_placement{
               attempt.targets.front ().mesh_name,
@@ -352,6 +354,7 @@ task_t<bool> public_host_runtime_t::retire_committed_relocation_target (
         const auto found = _relocation_target_attempts.find (key);
         if (found == _relocation_target_attempts.end ())
             return std::shared_ptr<task_completion_source_t<void>>{};
+        release_participants_on_lane (key, found->second);
         return found->second.terminal;
     });
     if (!finalized)
@@ -406,6 +409,7 @@ task_t<bool> public_host_runtime_t::finish_relocation_target (
         const auto found = _relocation_target_attempts.find (key);
         if (found == _relocation_target_attempts.end ())
             return std::shared_ptr<task_completion_source_t<void>>{};
+        release_participants_on_lane (key, found->second);
         return found->second.terminal;
     });
     if (!finalized)
@@ -511,19 +515,30 @@ public_host_runtime_t::submit_relocation_ready_reply (protocol::relocation_prepa
                                            "Relocation target preparation has no source authority");
           return stateful::relocation_primary (attempt.sources);
       });
+    std::string version;
     if (source) {
         const auto prepared =
-          co_await _relocation_authority->record_target_prepared (*source, prepare);
+          co_await _relocation_authority->record_target_prepared (*source, prepare, &version);
         if (!prepared)
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Relocation target preparation lost its authority fence");
     }
     co_return co_await _relocation_session_terminal_lane.run_task ([&] {
+        // Keep the previous fence until the Store confirms its successor.
+        if (source && source->kind == stateful::object_kind_t::actor && !version.empty ()) {
+            auto &owner = _relocation_target_attempts.at (key);
+            owner.prepared_actor = std::make_shared<prepared_actor_t> (prepared_actor_t{
+              stateful::relocation_authority_fence_t::from_prepare (*source, prepare),
+              std::move (version)});
+        }
         auto &attempt = current_attempt ();
         const auto sent = submit && submit ();
-        if (sent && !relocation_target_wire_ready (attempt))
-            set_relocation_finalize_at_on_lane (attempt, std::chrono::steady_clock::now ()
-                                                           + _relocation_cutover_wait);
+        if (sent && !relocation_target_wire_ready (attempt)) {
+            const auto now = std::chrono::steady_clock::now ();
+            attempt.warning_at = now + _relocation_cutover_wait;
+            set_relocation_finalize_at_on_lane (attempt,
+                                                attempt.waiters ? now : attempt.warning_at);
+        }
         return sent;
     });
 }

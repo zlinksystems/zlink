@@ -8,6 +8,7 @@ namespace Zlink.Framework.Locations.Etcd;
 public sealed partial class ZLinkEtcdLocationStore : IZLinkLocationStore, IAsyncDisposable
 {
     private readonly EtcdClient client;
+    private readonly TimeProvider timeProvider;
     private readonly string storeNamespace;
     private readonly TimeSpan timeout;
     private readonly ByteString clock;
@@ -17,8 +18,15 @@ public sealed partial class ZLinkEtcdLocationStore : IZLinkLocationStore, IAsync
     private Task? disposal;
 
     public ZLinkEtcdLocationStore(ZLinkEtcdLocationOptions options)
+        : this(options, null) { }
+
+    internal ZLinkEtcdLocationStore(
+        ZLinkEtcdLocationOptions options,
+        TimeProvider? timeProvider = null
+    )
     {
-        client = new EtcdClient(options);
+        client = new EtcdClient(options, timeProvider);
+        this.timeProvider = timeProvider ?? TimeProvider.System;
         storeNamespace = options.Namespace;
         timeout = options.OperationTimeout;
         clock = EtcdEncoding.Key(storeNamespace, (byte)'c', ByteString.Empty);
@@ -98,10 +106,11 @@ public sealed partial class ZLinkEtcdLocationStore : IZLinkLocationStore, IAsync
         }
         try
         {
-            var now = DateTime.UtcNow;
+            var now = timeProvider.GetUtcNow().UtcDateTime;
             var deadline =
                 timeout <= DateTime.MaxValue - now ? now.Add(timeout) : DateTime.MaxValue;
-            return await work(new EtcdOperation(deadline, cancellationToken)).ConfigureAwait(false);
+            return await work(new EtcdOperation(deadline, cancellationToken, timeProvider))
+                .ConfigureAwait(false);
         }
         finally
         {

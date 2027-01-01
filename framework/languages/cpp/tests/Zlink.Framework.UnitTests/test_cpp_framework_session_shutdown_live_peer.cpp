@@ -1505,7 +1505,7 @@ TEST (SessionShutdownLivePeer, StreamHostWaitsForAcceptedPacketCallbacksBeforeDr
         [&session] (fw::service_provider_t &) -> fw::packet_stream_session_t & {
             return session;
         }}},
-      30s, nullptr, {}, listeners);
+      30s, {}, {}, listeners);
     host.start (provider).result ().value ();
     struct host_stop_guard_t
     {

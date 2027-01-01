@@ -6,14 +6,15 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -39,7 +40,142 @@ class CompletionStrandContractTest {
     // margin between normal scheduling noise and a serialized poller.
     private static final Duration OTHER_DRAIN_BUDGET = Duration.ofMillis(50);
     private static final Duration BUSY_TIME = OTHER_DRAIN_BUDGET.multipliedBy(6);
-    private static final Duration TWO_SOCKET_BUDGET = BUSY_TIME.plus(BUSY_TIME.dividedBy(2));
+
+    @Test
+    void completionRunsOnBindingWorkers() throws Exception {
+        runIsolated("workers");
+    }
+
+    @Test
+    void blockedContinuationAllowsAnotherSocketToNotify() throws Exception {
+        runIsolated("socket");
+    }
+
+    @Test
+    void idleCompletionWorkersRetireAfterConcurrentCallbacks() throws Exception {
+        runIsolated("idle");
+    }
+
+    @Test
+    void completionWorkerAllowsJvmExit() throws Exception {
+        runIsolated("exit");
+    }
+
+    // Isolate worker lifetime and process exit from Gradle.
+    private static void runIsolated(String scenario) throws Exception {
+        var child = new ProcessBuilder(
+            Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+            "--enable-native-access=ALL-UNNAMED", "-Djava.util.concurrent.ForkJoinPool.common.parallelism=1",
+            "-cp", System.getProperty("java.class.path"),
+            CompletionStrandContractTest.class.getName(), scenario)
+            .inheritIO().start();
+        try {
+            assertTrue(child.waitFor(60, TimeUnit.SECONDS), scenario);
+            assertEquals(0, child.exitValue(), scenario);
+        } finally {
+            child.destroyForcibly();
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            warmUp(fixture);
+            switch (args[0]) {
+                case "workers" -> {
+                    var entered = new CountDownLatch(1);
+                    var release = new CountDownLatch(1);
+                    var blocker = CompletableFuture.supplyAsync(() -> {
+                        hold(entered, release);
+                        return true;
+                    });
+                    try {
+                        assertTrue(entered.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
+                        warmUp(fixture);
+                    } finally {
+                        release.countDown();
+                        await(blocker);
+                    }
+                }
+                case "socket" -> {
+                    var entered = new CountDownLatch(1);
+                    var release = new CountDownLatch(1);
+                    var first = request(fixture.a, "A").thenAccept(parts -> {
+                        Message.closeAll(parts);
+                        hold(entered, release);
+                    });
+                    try {
+                        fixture.echo("A");
+                        fixture.waitFor(1);
+                        assertTrue(entered.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
+                        var other = request(fixture.b, "B").thenAccept(Message::closeAll);
+                        fixture.echo("B");
+                        fixture.waitFor(2);
+                        await(other);
+                    } finally {
+                        release.countDown();
+                        await(first);
+                    }
+                }
+                case "idle" -> verifyWorkerRetirement(fixture);
+                case "exit" -> {
+                    var worker = request(fixture.a, "exit").thenApply(parts -> {
+                        Message.closeAll(parts);
+                        return Thread.currentThread();
+                    });
+                    fixture.echo("exit");
+                    fixture.waitFor(1);
+                    assertTrue(await(worker).isDaemon());
+                }
+                default -> throw new AssertionError(args[0]);
+            }
+        }
+    }
+
+    private static void hold(CountDownLatch entered, CountDownLatch release) {
+        entered.countDown();
+        try {
+            release.await();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(interrupted);
+        }
+    }
+
+    private static void verifyWorkerRetirement(Fixture fixture) throws Exception {
+        int count = 256;
+        var entered = new CountDownLatch(count);
+        var release = new CountDownLatch(1);
+        var workers = ConcurrentHashMap.<Thread>newKeySet();
+        var sockets = new ArrayList<DealerSocket>();
+        var callbacks = new ArrayList<CompletableFuture<Void>>();
+        try {
+            for (int i = 0; i < count; i++) {
+                var socket = fixture.context.createDealerSocket();
+                sockets.add(socket);
+                socket.connect(fixture.endpoint);
+                fixture.poller.add(socket, i + 3, PollEventFlags.POLLCOMPLETION);
+                callbacks.add(request(socket, "hold").thenAccept(parts -> {
+                    Message.closeAll(parts);
+                    workers.add(Thread.currentThread());
+                    hold(entered, release);
+                }));
+                fixture.echo("hold");
+                fixture.waitFor(i + 3);
+            }
+            assertTrue(entered.await(10, TimeUnit.SECONDS));
+            assertEquals(count, workers.size());
+        } finally {
+            release.countDown();
+            for (var socket : sockets)
+                socket.close();
+        }
+        for (var callback : callbacks)
+            await(callback);
+        // The warm-up thread can still be returning to the pool at first submission.
+        TestSupport.awaitCondition(() -> Thread.getAllStackTraces().keySet().stream()
+            .filter(thread -> thread.getName().startsWith("zlink-completion-"))
+            .count() == 1, 30000);
+    }
 
     @Test
     void heavyContinuationDoesNotDelayOtherSocketDrain() throws Exception {
@@ -505,7 +641,6 @@ class CompletionStrandContractTest {
             });
             fixture.echo("first");
             fixture.waitFor(1);
-            // Common-pool workers can ignore per-thread handlers.
             var previous = Thread.getDefaultUncaughtExceptionHandler();
             Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> {
                 if (failure == injected) {
@@ -567,28 +702,28 @@ class CompletionStrandContractTest {
 
     @Test
     void heavyContinuationsOnDifferentSocketsRunConcurrently() throws Exception {
-        int parallelism = ForkJoinPool.getCommonPoolParallelism();
-        assumeTrue(parallelism > 1, "commonPool parallelism is " + parallelism);
         try (Fixture fixture = new Fixture()) {
             warmUp(fixture);
-            var first = request(fixture.a, "A").thenApply(CompletionStrandContractTest::burnReply);
-            fixture.echo("A");
-            var second = request(fixture.b, "B").thenApply(CompletionStrandContractTest::burnReply);
-            long start = System.nanoTime();
-            fixture.waitFor(1);
-            fixture.echo("B");
-            fixture.waitFor(2);
-            long end = Math.max(await(first), await(second));
-            Duration elapsed = Duration.ofNanos(end - start);
-            assertTrue(elapsed.compareTo(TWO_SOCKET_BUDGET) < 0,
-                () -> "both continuations took " + elapsed.toMillis() + " ms");
+            var entered = new CountDownLatch(2);
+            var release = new CountDownLatch(1);
+            java.util.function.Consumer<List<Message>> block = parts -> {
+                Message.closeAll(parts);
+                hold(entered, release);
+            };
+            var first = request(fixture.a, "A").thenAccept(block);
+            var second = request(fixture.b, "B").thenAccept(block);
+            try {
+                fixture.echo("A");
+                fixture.waitFor(1);
+                fixture.echo("B");
+                fixture.waitFor(2);
+                assertTrue(entered.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
+            } finally {
+                release.countDown();
+            }
+            await(first);
+            await(second);
         }
-    }
-
-    private static long burnReply(List<Message> parts) {
-        Message.closeAll(parts);
-        burnCpu();
-        return System.nanoTime();
     }
 
     private static void burnCpu() {
@@ -650,8 +785,9 @@ class CompletionStrandContractTest {
         final DealerSocket b = context.createDealerSocket();
         final Poller poller = Zlink.createPoller();
 
+        final String endpoint = TestSupport.inprocEndpoint("completion-strand");
+
         Fixture() {
-            String endpoint = TestSupport.inprocEndpoint("completion-strand");
             router.bind(endpoint);
             a.connect(endpoint);
             b.connect(endpoint);

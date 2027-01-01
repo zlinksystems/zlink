@@ -97,7 +97,7 @@ TEST (ZLinkStateLane, DiscardWithoutRecoveryPreservesApproval)
     const auto state = test::runtime_failure_fixture<detail::spot_node_builder_state_t> (
       "discard-uninstalled-recovery");
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("join-second"),
-                                                         "member", "member", 7);
+                                                         "member", "member", 7, {});
     const std::string key = "member:member";
     ASSERT_TRUE (state->actor_transfer_coordinator
                    ->try_add_admission (
@@ -150,7 +150,7 @@ TEST (ZLinkStateLaneDeathTest, ActorJoinRecoveryDiscardDoesNotStarveSingleWorker
               std::_Exit (22);
           const auto actor = detail::actor_ref_access_t::make (
             node_rid_t::from_string (zlink::routing_id_t::from ("source").to_string ()), "member",
-            "member", 1);
+            "member", 1, {});
           const auto deadline = std::chrono::steady_clock::now () + 5s;
           if (!coordinator
                  ->try_add_admission (
@@ -406,7 +406,7 @@ TEST (ZLinkStateLane, AbortedActorMaterializationCleansStateAfterRecoveryReplace
     const std::string key = "member:member";
     node->snapshot.routing_id = zlink::routing_id_t::from ("abort-node");
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("abort-node"),
-                                                         "member", "member", 1);
+                                                         "member", "member", 1, {});
     detail::spot_node_runtime_t spots (node);
     spots.track_reserved_actor (actor).result ().value ();
     ASSERT_TRUE (spots
@@ -425,7 +425,7 @@ TEST (ZLinkStateLane, AbortedActorMaterializationCleansStateAfterRecoveryReplace
              .handoff_id = "old-handoff",
              .source_actor = detail::actor_ref_access_t::make (
                node_rid_t::from_string (zlink::routing_id_t::from ("source").to_string ()),
-               "member", "member", 1)});
+               "member", "member", 1, {})});
     auto &coordinator_lane =
       detail::actor_transfer_coordinator_test_access_t::lane (*node->actor_transfer_coordinator);
     std::promise<void> entered, release;
@@ -1122,7 +1122,7 @@ TEST (ZLinkStateLaneDeathTest, CleanupContinuationReleasesWorkerForPendingLaneAn
             spot_node_builder_state_t::pending_remote_actor_leave_t{
               .transfer_id = "abandoned-transfer",
               .source_actor = actor_ref_access_t::make (node_rid_t::from_string ("cleanup-lane"),
-                                                        "player", "actor", 1),
+                                                        "player", "actor", 1, {}),
               .source_spot_id = spot_id_t ("source"),
               .target_spot_id = spot_id_t ("target"),
               .target_fence = {}});

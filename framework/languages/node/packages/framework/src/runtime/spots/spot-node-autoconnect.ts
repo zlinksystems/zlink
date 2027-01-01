@@ -336,6 +336,10 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
     }
   }
 
+  updateLiveDiscoveryPeers(liveNodeRids: ReadonlySet<string>): void {
+    this.node.updateLiveDiscoveryPeers?.(liveNodeRids);
+  }
+
   private prepareConnectCore(
     key: string,
     endpoint: string

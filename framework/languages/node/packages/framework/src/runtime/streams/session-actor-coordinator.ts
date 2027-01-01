@@ -33,11 +33,6 @@ export interface ZLinkSessionActorCoordinatorOptions {
     signal?: AbortSignal,
     bindTarget?: ActorRef
   ) => Promise<ZLinkActorSessionAuthorityFence | undefined>;
-  readonly nativeActorNodeProvider?: () =>
-    | {
-        status(): { readonly routingId: unknown };
-      }
-    | undefined;
   readonly nativeActorMeshNameProvider?: () => string | undefined;
   readonly confirmRemoteActorSessionBinding?: (
     actor: ActorRef,
@@ -89,6 +84,18 @@ export class ZLinkSessionActorCoordinator {
     });
     try {
       const actor = await this.installBinding(context, actorRef, ready, signal, bindTarget);
+      if (context.transportClosed) {
+        await this.cleanupRejectedNativeBinding(
+          context,
+          actor.actorId,
+          bindingGenerationOf(actor.ref)
+        );
+        await this.routes.unbind(actor.actorId, context, actor.bindingToken);
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          `Session is closed while installing an Actor binding for '${actor.actorId}'.`
+        );
+      }
       if (
         context.stream instanceof ZLinkManagedStream &&
         !context.stream.isActorBindingCurrent(actor.actorId, bindingGenerationOf(actor.ref))
@@ -128,7 +135,14 @@ export class ZLinkSessionActorCoordinator {
       );
     }
 
-    const previous = await this.routes.route(actorRef.actorId);
+    if (context.transportClosed || (await this.routes.isSessionClosingAfterSealTimeout(context))) {
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.Unavailable,
+        `Session is closed while installing an Actor binding for '${actorRef.actorId}'.`
+      );
+    }
+
+    const previous = await this.routes.currentRoute(actorRef.actorId);
     const sameIncarnation =
       previous !== undefined &&
       previous.context === context &&
@@ -163,14 +177,15 @@ export class ZLinkSessionActorCoordinator {
       context.stream instanceof ZLinkManagedStream
         ? context.stream.actorBindingGeneration(actorRef.actorId)
         : undefined,
-      previous?.actor.ref
+      reuseActor?.ref
     );
     const sessionActor =
       reuseActor ??
       new DefaultZLinkSessionActor(this.sessionActorRuntime, boundActorRef, bindingToken);
     const sessionIdentity = this.actorBindingRoutingId(context);
-    if (previous === undefined) {
-      await this.routes.bind(
+    let replaced;
+    try {
+      replaced = await this.routes.bind(
         context,
         sessionActor,
         bindingToken,
@@ -178,19 +193,16 @@ export class ZLinkSessionActorCoordinator {
         sessionIdentity,
         () => sessionActor.updateRef(boundActorRef)
       );
-    } else {
-      await this.routes.replace(
-        previous,
+    } catch (error) {
+      await this.cleanupRejectedNativeBinding(
         context,
-        sessionActor,
-        bindingToken,
-        authorityFence,
-        sessionIdentity,
-        () => sessionActor.updateRef(boundActorRef)
+        actorRef.actorId,
+        bindingGenerationOf(boundActorRef)
       );
+      throw error;
     }
     if (this.options.confirmRemoteActorSessionBinding !== undefined) {
-      const waitForAcknowledgement = previous === undefined;
+      const waitForAcknowledgement = replaced === undefined;
       const confirmation = this.options.confirmRemoteActorSessionBinding(boundActorRef, undefined, {
         waitForAcknowledgement,
         binding:
@@ -386,15 +398,13 @@ export class ZLinkSessionActorCoordinator {
           commitActor
         );
       } else {
-        await this.routes.replace(
-          route,
-          route.context,
-          route.actor,
-          route.bindingToken,
-          authorityFence,
-          route.sessionIdentity,
-          commitActor
-        );
+        const refreshed = await this.routes.refreshRoute(route, authorityFence, commitActor);
+        if (!refreshed && (await this.routes.route(normalizedActorRef.actorId)) !== undefined) {
+          throw new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.Unavailable,
+            `Actor '${normalizedActorRef.actorId}' session binding changed before route refresh.`
+          );
+        }
       }
     });
   }
@@ -499,6 +509,32 @@ export class ZLinkSessionActorCoordinator {
         `Actor '${actorRef.actorId}' native session bind failed: ${error instanceof Error ? error.message : String(error)}`,
         { cause: error }
       );
+    }
+  }
+
+  private async cleanupRejectedNativeBinding(
+    context: DefaultZLinkSessionContext,
+    actorId: string,
+    expectedBindingGeneration?: bigint
+  ): Promise<void> {
+    if (!(context.stream instanceof ZLinkManagedStream)) {
+      return;
+    }
+    if (
+      expectedBindingGeneration !== undefined &&
+      !context.stream.isActorBindingCurrent(actorId, expectedBindingGeneration)
+    ) {
+      return;
+    }
+    try {
+      await context.stream.unbindActor(
+        actorId,
+        this.options.actorBindTimeoutMs ?? DEFAULT_RELAY_ACTOR_BIND_TIMEOUT_MS
+      );
+    } catch (cleanupError) {
+      this.options
+        .errorSink?.()
+        ?.reportRuntimeTaskException('rejected session binding cleanup', cleanupError);
     }
   }
 

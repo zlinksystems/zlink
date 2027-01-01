@@ -154,11 +154,6 @@ export interface ZLinkStreamBindingRuntimeOptions {
     signal?: AbortSignal,
     bindTarget?: ActorRef
   ) => Promise<ZLinkActorSessionAuthorityFence | undefined>;
-  readonly nativeActorNodeProvider?: () =>
-    | {
-        status(): { readonly routingId: unknown };
-      }
-    | undefined;
   readonly confirmRemoteActorSessionBinding?: (
     actor: ActorRef,
     signal?: AbortSignal,
@@ -216,10 +211,8 @@ export interface ZLinkStreamRuntimeManagerOptions {
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
   readonly acceptNewSession?: (meshName?: string) => boolean;
   readonly primaryMeshName?: string;
-  readonly nativeMeshNode?: ZLinkBackendMeshNode;
-  readonly meshCompletions?: ZLinkMeshCompletionTable;
-  readonly nativeMeshNodeForName?: (meshName: string) => ZLinkBackendMeshNode | undefined;
-  readonly meshCompletionsForName?: (meshName: string) => ZLinkMeshCompletionTable | undefined;
+  readonly nativeMeshNodeForName: (meshName: string) => ZLinkBackendMeshNode | undefined;
+  readonly meshCompletionsForName: (meshName: string) => ZLinkMeshCompletionTable | undefined;
   readonly applicationJobQueue?: ApplicationJobQueue;
   readonly admissionQueueRuntime?: {
     readonly transport: ZLinkSpotAddressTransport;
@@ -337,8 +330,6 @@ export class ZLinkStreamRuntimeManager {
       }
       const actorDispatchEnabled = streamNode.actorDispatchEnabled === true;
       const applicationMeshName = actorDispatchEnabled ? this.options.primaryMeshName : undefined;
-      const nativeMeshNode = actorDispatchEnabled ? this.options.nativeMeshNode : undefined;
-      const meshCompletions = actorDispatchEnabled ? this.options.meshCompletions : undefined;
       const socket = streamAdapter.createStreamSocket(this.options.context);
       socket.lingerMs = STREAM_LINGER_MS;
       const node: ZLinkStartedStreamNode = {
@@ -399,12 +390,8 @@ export class ZLinkStreamRuntimeManager {
           const isPrimaryMesh = meshName === applicationMeshName;
           if (!isPrimaryMesh && mesh.objectRole !== 'client' && mesh.objectRole !== 'server')
             continue;
-          const meshNode =
-            this.options.nativeMeshNodeForName?.(meshName) ??
-            (isPrimaryMesh ? nativeMeshNode : undefined);
-          const completions =
-            this.options.meshCompletionsForName?.(meshName) ??
-            (isPrimaryMesh ? meshCompletions : undefined);
+          const meshNode = this.options.nativeMeshNodeForName(meshName);
+          const completions = this.options.meshCompletionsForName(meshName);
           const createService = meshNode?.createStreamSessionService;
           if (typeof createService !== 'function' || completions === undefined) continue;
           const service = createService.call(meshNode, socket.nativeInstance as never);
@@ -420,10 +407,12 @@ export class ZLinkStreamRuntimeManager {
           });
         }
       }
-      const nativeSessionService =
+      const nativeSessionRoute =
         applicationMeshName === undefined
           ? undefined
-          : nativeSessionRoutes.get(applicationMeshName)?.service;
+          : nativeSessionRoutes.get(applicationMeshName);
+      const nativeSessionService = nativeSessionRoute?.service;
+      const meshCompletions = nativeSessionRoute?.completions;
       const sessionType = streamNode.session!;
       const sessionHandlerTypes =
         (streamNode as unknown as Record<symbol, readonly Type[] | undefined>)[

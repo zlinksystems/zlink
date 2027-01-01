@@ -2,6 +2,7 @@
 
 #include "runtime/streams/connect_token_verification.hpp"
 #include "runtime/streams/stream_host_service_internal.hpp"
+#include "runtime/mesh/mesh_node_runtime.hpp"
 
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
@@ -242,7 +243,7 @@ stream_host_service_t::listener_t::listener_t (
   std::stop_token shutdown_cancellation,
   std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring,
   std::shared_ptr<runtime_failure_collector_t> runtime_failures,
-  std::shared_ptr<detail::mesh_node_runtime_t> mesh_node,
+  std::map<std::string, std::shared_ptr<detail::mesh_node_runtime_t>, std::less<>> mesh_nodes,
   std::shared_ptr<zlink::context_t> core_context,
   std::shared_ptr<application_job_queue_t> application_jobs,
   stream_host_ingress_t &ingress,
@@ -267,7 +268,7 @@ stream_host_service_t::listener_t::listener_t (
     _shutdown_cancellation (std::move (shutdown_cancellation)),
     _monitoring (std::move (monitoring)),
     _runtime_failures (std::move (runtime_failures)),
-    _mesh_node (std::move (mesh_node)),
+    _mesh_nodes (std::move (mesh_nodes)),
     _core_context (std::move (core_context)),
     _application_jobs (std::move (application_jobs)),
     _ingress (ingress),
@@ -430,13 +431,29 @@ stream_host_service_test_access_t::observe_shutdown (stream_host_service_t &serv
 }
 #endif
 
+namespace
+{
+std::map<std::string, std::shared_ptr<detail::mesh_node_runtime_t>, std::less<>>
+index_mesh_nodes (std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> mesh_nodes)
+{
+    std::map<std::string, std::shared_ptr<detail::mesh_node_runtime_t>, std::less<>> indexed;
+    for (auto &node : mesh_nodes) {
+        if (!node)
+            continue;
+        const auto name = node->mesh_name ();
+        indexed.insert_or_assign (name, std::move (node));
+    }
+    return indexed;
+}
+} // namespace
+
 stream_host_service_t::stream_host_service_t (
   std::shared_ptr<runtime_failure_collector_t> failures,
   detail::stream_runtime_t runtime,
   std::vector<stream_snapshot_t> streams,
   std::map<std::string, detail::stream_session_factory_t> session_factories,
   std::chrono::milliseconds session_replacement_callback_timeout,
-  std::shared_ptr<detail::mesh_node_runtime_t> mesh_node,
+  std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> mesh_nodes,
   std::map<std::string, std::optional<std::string>> advertise_hosts,
   std::shared_ptr<listener_status_registry_t> listener_statuses,
   std::shared_ptr<application_job_queue_t> application_jobs,
@@ -449,9 +466,9 @@ stream_host_service_t::stream_host_service_t (
     _session_replacement_callback_timeout (session_replacement_callback_timeout),
     _advertise_hosts (std::move (advertise_hosts)),
     _listener_statuses (std::move (listener_statuses)),
-    _mesh_node (std::move (mesh_node)),
-    _core_context (core_context || _mesh_node ? std::move (core_context)
-                                              : std::make_shared<zlink::context_t> ()),
+    _mesh_nodes (index_mesh_nodes (std::move (mesh_nodes))),
+    _core_context (core_context || !_mesh_nodes.empty () ? std::move (core_context)
+                                                         : std::make_shared<zlink::context_t> ()),
     _application_jobs (
       application_jobs
         ? std::move (application_jobs)
@@ -557,7 +574,7 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
                 auto listener = std::make_shared<listener_t> (
                   _runtime, registration, fallback, verification, advertise_host, factory->second,
                   services, *this, _drain_flag, _shutdown_cancellation, _monitoring,
-                  _runtime_failures, _mesh_node, _core_context, _application_jobs, *_ingress,
+                  _runtime_failures, _mesh_nodes, _core_context, _application_jobs, *_ingress,
                   _session_replacement_callback_timeout, _liveness_io);
                 with_listeners ([&] (listeners_t &listeners) { listeners.push_back (listener); });
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE

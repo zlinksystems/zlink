@@ -48,7 +48,7 @@ TEST (ActorMaintenanceJoin, CanonicalReplayMaterializesBodyWithoutInvocationCach
         .run ([&] {
             return fw::detail::actor_ref_access_t::make (
               fw::node_rid_t::from_string (first_rid), actor_type, actor_id,
-              state->actor_generations.at (std::string (actor_type) + ":" + actor_id));
+              state->actor_generations.at (std::string (actor_type) + ":" + actor_id), {});
         })
         .get ();
     namespace wire = fw::runtime::protocol;
@@ -113,7 +113,7 @@ TEST (ActorMaintenanceJoin, MalformedCanonicalReplaySettlesNativeTerminal)
         .run ([&] {
             return fw::detail::actor_ref_access_t::make (
               fw::node_rid_t::from_string (first_rid), actor_type, actor_id,
-              state->actor_generations.at (std::string (actor_type) + ":" + actor_id));
+              state->actor_generations.at (std::string (actor_type) + ":" + actor_id), {});
         })
         .get ();
     namespace wire = fw::runtime::protocol;

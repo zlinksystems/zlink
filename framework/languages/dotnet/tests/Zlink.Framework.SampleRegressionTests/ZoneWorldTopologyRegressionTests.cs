@@ -176,11 +176,7 @@ public sealed partial class RegressionTests
         var bootstrap = ReadSource(Path.Combine(actors, "BotSpawner.cs"));
         var zoneSpot = ReadSource(Path.Combine(spots, "ZoneSpot.cs"));
         var joined = zoneSpot.IndexOf("ValueTask OnJoinedActorAsync(", StringComparison.Ordinal);
-        var stateEntered = zoneSpot.IndexOf(
-            "Register(actor);",
-            joined,
-            StringComparison.Ordinal
-        );
+        var stateEntered = zoneSpot.IndexOf("Register(actor);", joined, StringComparison.Ordinal);
         var spawnEvidence = zoneSpot.IndexOf("bot spawned. bot=", joined, StringComparison.Ordinal);
 
         Assert.DoesNotContain("bot spawned. bot=", bootstrap, StringComparison.Ordinal);

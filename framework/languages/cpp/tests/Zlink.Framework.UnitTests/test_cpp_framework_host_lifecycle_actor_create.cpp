@@ -58,16 +58,17 @@ void configure_remote_actor_create_app (
   const std::shared_ptr<observing_actor_creation_store_t> &location_store,
   std::string routing_id,
   bool actor_target,
-  std::function<task_t<void> ()> before_accept = {})
+  std::function<task_t<void> ()> before_accept = {},
+  std::chrono::milliseconds polling = std::chrono::milliseconds (10))
 {
     app.add_zlink_framework ([location_store, routing_id = std::move (routing_id), actor_target,
-                              before_accept = std::move (before_accept)] (
+                              polling, before_accept = std::move (before_accept)] (
                                zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (location_store);
-        options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
+        options.configure_locations ().polling_interval = polling;
         auto mesh = options.add_route_mesh ("host-remote-actor-create-mesh");
         mesh.set_object_role (zlink::framework::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (routing_id))
@@ -502,7 +503,8 @@ bool verify_first_request_after_remote_actor_create (int iterations)
         const auto release = [&] { resume.complete (result_t<void>::success ()); };
         auto target = zlink::framework::app_t::create ();
         configure_remote_actor_create_app (target, target_location_store,
-                                           "host-first-request-target", true);
+                                           "host-first-request-target", true, {},
+                                           std::chrono::hours (1));
         char target_program[] = "host-first-request-target";
         char *target_arguments[] = {target_program, nullptr};
         int target_exit_code = -1;

@@ -632,6 +632,8 @@ class stateful_object_runtime_t
     commit_relocation_restore_aggregate (const std::vector<object_ref_t> &targets,
                                          const relocation_restore_identity_t &identity,
                                          const std::function<void (bool)> &before_lifecycle = {});
+    task_t<bool> has_hidden_restore (const std::vector<object_ref_t> &targets,
+                                     const relocation_restore_identity_t &identity);
     task_t<stateful_error_t>
     abort_relocation_restore_async (object_ref_t target, relocation_restore_identity_t identity);
     task_t<stateful_error_t>
