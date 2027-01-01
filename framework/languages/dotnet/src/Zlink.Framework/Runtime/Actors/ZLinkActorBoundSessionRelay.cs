@@ -22,7 +22,7 @@ internal static class ZLinkActorBoundSessionRelay
         ReadOnlySpan<byte> payload,
         RoutingId sourceNodeRid,
         ulong sourceNodeGeneration,
-        ulong bindingGeneration
+        ulong? bindingGeneration
     )
     {
         return string.Equals(
@@ -36,7 +36,7 @@ internal static class ZLinkActorBoundSessionRelay
                 out var sessionOwnerNodeGeneration,
                 out var payloadBindingGeneration
             )
-            && payloadBindingGeneration == bindingGeneration
+            && (bindingGeneration is null || payloadBindingGeneration == bindingGeneration)
             && (
                 sourceNodeRid.IsEmpty
                 || sessionOwnerNodeRid == sourceNodeRid

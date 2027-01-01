@@ -294,6 +294,30 @@ internal sealed partial class ZLinkFrameworkRuntime
             ? nodeRuntime
             : throw new ZLinkConfigurationException($"RouteMesh '{meshName}' is not registered.");
 
+    internal ZLinkServiceWireCodec.RequestSourceFence LocalRelaySource(
+        string meshName,
+        RoutingId nodeRid
+    )
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(meshName);
+        var state = GetOrStartState();
+        var node =
+            state.SpotNodes.TryGetValue(meshName, out var byKey)
+            && ResolveSpotNodeMeshName(byKey) == meshName
+            && byKey.Node.RoutingId == nodeRid
+                ? byKey
+                : state.SpotNodes.Values.SingleOrDefault(candidate =>
+                    ResolveSpotNodeMeshName(candidate) == meshName
+                    && candidate.Node.RoutingId == nodeRid
+                );
+        return node is not null
+            ? node.LocalRequestSource
+            : throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.NotFound,
+                $"MeshNode '{meshName}'/'{nodeRid}' is not hosted by this runtime."
+            );
+    }
+
     internal ZLinkSpotNodeRuntime? TryFindMeshNodeRuntime(string? meshName)
     {
         var state = GetOrStartState();

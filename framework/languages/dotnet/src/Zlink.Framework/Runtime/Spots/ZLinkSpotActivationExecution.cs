@@ -636,6 +636,7 @@ internal abstract partial class ZLinkSpotActivation
                     var dispatchable = ZLinkActorHandoffIngress.CaptureMovingFrames(
                         origin,
                         _runtime,
+                        MeshName,
                         actorParts,
                         payloadOwner
                     );
