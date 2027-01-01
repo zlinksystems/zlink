@@ -439,6 +439,10 @@ public final class ZLinkUserSpotRetireRuntime {
         stateMachines.forEach(machine -> machine.stopAt(deadline));
     }
 
+    public void cancelPendingActorBoundaries() {
+        actorLanes.values().forEach(lane -> lane.source().cancelPendingBoundaries());
+    }
+
     public CompletionStage<Void> closeSourceSettlements() {
         return CompletableFuture.allOf(
                 stateMachines.stream()

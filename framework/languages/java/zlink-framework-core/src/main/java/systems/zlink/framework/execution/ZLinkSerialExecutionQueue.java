@@ -3992,6 +3992,23 @@ public final class ZLinkSerialExecutionQueue {
             this.owner = owner;
         }
 
+        /** Withdrawal and dispatch compete for the same lifecycle entry. */
+        public CompletionStage<Boolean> withdrawBeforeTurn() {
+            return owner.underSharedSpotGateAsync(() -> {
+                synchronized (owner) {
+                    if (!owner.lifecyclePending.remove(entry)
+                            && (owner.sharedSpotGate == null || !owner.publishedLifecycle.remove(entry))) {
+                        return false;
+                    }
+                    owner.decrementOutstanding();
+                }
+                release();
+                entry.result.complete(null);
+                finished.complete(null);
+                return true;
+            });
+        }
+
         private CompletionStage<Void> reach() {
             reached.complete(null);
             return released;

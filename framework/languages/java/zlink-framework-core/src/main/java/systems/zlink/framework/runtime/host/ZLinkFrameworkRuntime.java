@@ -2730,6 +2730,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 () -> {
                     var directDeadline =
                             hostStop.startDirectClose(directCloseBudget, closeGate.closed());
+                    if (directDeadline != null && spotRetire != null) {
+                        spotRetire.cancelPendingActorBoundaries();
+                    }
                     CompletionStage<Void> settlements =
                             spotRetire == null
                                     ? CompletableFuture.completedFuture(null)
