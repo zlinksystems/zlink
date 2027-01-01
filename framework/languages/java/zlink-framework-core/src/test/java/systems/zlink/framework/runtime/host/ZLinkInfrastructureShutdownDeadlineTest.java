@@ -5,8 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
@@ -17,6 +19,8 @@ import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationSt
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -46,6 +50,37 @@ final class ZLinkInfrastructureShutdownDeadlineTest {
     @Test
     void lateSpotPublisherSettlementReportsForceStopped() throws Exception {
         assertDeadlineOutcome(false, true);
+    }
+
+    @Test
+    void shutsDownSpotPublisherBeforeAnyQueueIsCreated(@TempDir Path directory) throws Exception {
+        // Other tests can initialize the queue and register its worker access first.
+        Path output = directory.resolve("publisher-shutdown.log");
+        var child =
+                new ProcessBuilder(
+                                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                                "--enable-native-access=ALL-UNNAMED",
+                                "-cp",
+                                System.getProperty("java.class.path"),
+                                getClass().getName())
+                        .redirectErrorStream(true)
+                        .redirectOutput(output.toFile())
+                        .start();
+        try {
+            if (!child.waitFor(2 * WAIT_SECONDS, TimeUnit.SECONDS)) {
+                fail("Shutdown timed out: " + output + "\n" + Files.readString(output));
+            }
+            assertEquals(0, child.exitValue(), Files.readString(output));
+        } finally {
+            if (child.isAlive()) {
+                child.destroyForcibly();
+                child.waitFor();
+            }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        new ZLinkInfrastructureShutdownDeadlineTest().assertDeadlineOutcome(false, true);
     }
 
     @Test
