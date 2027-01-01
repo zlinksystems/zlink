@@ -275,7 +275,7 @@ def _process_provenance(name: str, value: dict, binding: dict | None,
 
 def aggregate(cell: Path, config: dict, client_files: list[str], server_files: list[str], issues: list[dict], owners: list[str],
               aggregation: str = "echo", binding: dict | None = None,
-              loaded_core_hashes: dict[str, list[str]] | None = None, deferred: bool = False) -> dict:
+              loaded_core_hashes: dict[str, list[str]] | None = None, deferred: bool = False, setup_seconds: float | None = None) -> dict:
     originals = {}
     templates = {}
     for name in client_files + server_files:
@@ -401,7 +401,7 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
         "status": status, "baselineEligible": status == "valid" and config.get("diagnostics", "Off") == "Off"
             and config.get("packageSource", "published") == "published", "reasons": issues,
         "metricOwners": owners, "ownerWindows": {name: originals[name]["window"] for name in owners if name in originals},
-        "measuredSeconds": seconds, "aggregation": {"rateMethod": "sum-owner-rates" if len(owners) > 1 and not ps else "single-owner",
+        "measuredSeconds": seconds, "setupSeconds": setup_seconds, "aggregation": {"rateMethod": "sum-owner-rates" if len(owners) > 1 and not ps else "single-owner",
             "applicationRateMethod": "sum-role-rates", "fanoutDeliveryRateMethod": "sum-subscriber-rates" if ps else None},
         "metrics": metrics, "histograms": histograms, "nullReasons": reasons,
         "clients": client_files, "servers": server_files,
@@ -420,7 +420,7 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
     if deferred:
         result["bindingComparisonDeferred"] = True
     write_json(cell / "result.json", result)
-    summary = {key: result[key] for key in ("schemaVersion", "runId", "cellId", "scenario", "status", "baselineEligible", "reasons", "metricOwners", "ownerWindows")}
+    summary = {key: result[key] for key in ("schemaVersion", "runId", "cellId", "scenario", "status", "baselineEligible", "reasons", "metricOwners", "ownerWindows", "setupSeconds")}
     summary.update({"payloadSize": config["workload"]["payloadSize"], "topology": config["topology"],
                     "diagnostics": config.get("diagnostics", "Off"),
                     "metrics": {key: value for key, value in metrics.items() if key.startswith(("throughput.", "latency.", "messages.", "errors.", "connections.", "fanout."))},

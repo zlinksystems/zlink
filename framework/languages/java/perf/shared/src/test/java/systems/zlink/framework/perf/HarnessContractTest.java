@@ -1181,4 +1181,16 @@ class HarnessContractTest {
                 m.shardCount(),
                 "virtual thread tasks must not grow the shard list");
     }
+
+    @Test
+    void driveReplyAllowsNullEcho() {
+        var serializer = new systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer();
+        for (boolean started : new boolean[] {true, false}) {
+            var original = new PerfDriveReply(started, null);
+            var encoded = serializer.serialize(original);
+            var decoded = serializer.deserialize(encoded, PerfDriveReply.class);
+            assertEquals(started, decoded.started());
+            assertNull(decoded.echo());
+        }
+    }
 }
