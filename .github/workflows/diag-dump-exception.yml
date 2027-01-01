@@ -1,0 +1,142 @@
+name: Inspect stopped .NET test exception
+
+on:
+  push:
+    branches:
+      - diag/dotnet-dump-exception
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  inspect:
+    name: Inspect exception in .NET test dump
+    runs-on: macos-15-arm64
+    timeout-minutes: 15
+    steps:
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+          cache: false
+
+      - name: Install dotnet-dump
+        run: |
+          dotnet tool install --global dotnet-dump
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Download and extract dump
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/diag"
+          cd "$RUNNER_TEMP/diag"
+          gh api "/repos/zlinksystems/zlink/actions/artifacts/18402581514/zip" > artifact.zip
+          DUMP_ENTRY=$(unzip -Z1 artifact.zip | grep "\.dmp$" | head -n 1)
+          test -n "$DUMP_ENTRY"
+          unzip -j -o artifact.zip "$DUMP_ENTRY" -d .
+          rm -f artifact.zip
+          DUMP_FILE=$(ls -1 *.dmp | head -n 1)
+          echo "DUMP_FILE=$RUNNER_TEMP/diag/$DUMP_FILE" >> "$GITHUB_ENV"
+
+      - name: Extract test exception
+        run: |
+          set +e
+          WORKDIR="$RUNNER_TEMP/diag"
+          STATE_ADDR="0000000141c32720"
+
+          dotnet-dump analyze "$DUMP_FILE" \
+            -c "help dumpobj" \
+            -c "help pe" \
+            -c "help dumpexceptions" \
+            -c "exit" > "$WORKDIR/help.txt" 2>&1
+          echo "=== help summary ==="
+          grep -E "^(dumpobj|pe|printexception|dumpexceptions|Usage:|>)" "$WORKDIR/help.txt" | head -n 40
+
+          dotnet-dump analyze "$DUMP_FILE" \
+            -c "dumpobj $STATE_ADDR" \
+            -c "exit" > "$WORKDIR/state_obj.txt" 2>&1
+
+          python3 - "$DUMP_FILE" "$WORKDIR/state_obj.txt" "$WORKDIR" <<'PY'
+          import re, subprocess, sys
+
+          dump_file, state_file, workdir = sys.argv[1], sys.argv[2], sys.argv[3]
+          text = open(state_file, "r", errors="replace").read()
+
+          def run_sos(cmds):
+              args = ["dotnet-dump", "analyze", dump_file]
+              for c in cmds:
+                  args += ["-c", c]
+              args += ["-c", "exit"]
+              p = subprocess.run(args, capture_output=True, text=True)
+              return p.stdout + "\n" + p.stderr
+
+          def print_exception_only(addr, label):
+              out = run_sos([f"pe {addr}"])
+              if "Not an Exception" in out or "Exception object:" not in out:
+                  obj_out = run_sos([f"dumpobj {addr}"])
+                  m = re.search(r"Exception\s+\d+\s+[0-9a-fA-F]+\s+([0-9a-fA-F]{8,16})\s+_exception\b", obj_out)
+                  if m and int(m.group(1), 16) != 0:
+                      inner = m.group(1)
+                      print(f"=== {label} (via ExceptionDispatchInfo._exception) ===")
+                      out = run_sos([f"pe {inner}"])
+                  else:
+                      print(f"=== {label}: not an Exception/EDI ===")
+                      return False
+              else:
+                  print(f"=== {label} ===")
+              keep = False
+              for line in out.splitlines():
+                  if any(k in line for k in ("Exception type:", "Message:", "InnerException:", "StackTrace", "HResult:", "SP ", "IP ")) or keep:
+                      if line.startswith("StackTrace"):
+                          keep = True
+                      if line.startswith("HResult:") or line.startswith(">"):
+                          if line.startswith("HResult:"):
+                              print(line)
+                          keep = False
+                          continue
+                      if not line.startswith("Exception object:") and not line.startswith("Loading core dump:"):
+                          print(line)
+              return True
+
+          wrap_fields = []
+          for line in text.splitlines():
+              m = re.search(r"\b([0-9a-fA-F]{8,16})\s+([<>0-9A-Za-z_]+)\s*$", line)
+              if not m:
+                  continue
+              val, name = m.group(1), m.group(2)
+              if name.startswith("<>7__wrap") or "exception" in name.lower():
+                  wrap_fields.append((name, val))
+
+          print(f"Found wrap/exception fields: {len(wrap_fields)}")
+          found_exc = False
+          for name, val in wrap_fields:
+              is_null = (int(val, 16) == 0)
+              print(f"field {name}: {'null' if is_null else 'non-null'}")
+              if not is_null:
+                  if print_exception_only(val, f"field {name}"):
+                      found_exc = True
+
+          if not found_exc:
+              print("=== Fallback: dumpexceptions matching ActorCommittedJoinAdoptionTests ===")
+              ex_out = run_sos(["dumpexceptions"])
+              addrs = re.findall(r"\b([0-9a-fA-F]{16})\s+[0-9a-fA-F]{16}\s+.*Exception", ex_out)
+              seen = set()
+              matched = 0
+              for a in addrs:
+                  if a in seen:
+                      continue
+                  seen.add(a)
+                  pe_out = run_sos([f"pe {a}"])
+                  if "ActorCommittedJoinAdoptionTests" in pe_out or "Committed_join_adoption_resumes_when_execution_reopens_without_duplicate_cutover" in pe_out:
+                      matched += 1
+                      print(f"--- Matched exception #{matched} ---")
+                      for line in pe_out.splitlines():
+                          if not line.startswith("Exception object:") and not line.startswith("Loading core dump:") and not line.startswith(">"):
+                              print(line)
+              if matched == 0:
+                  print("No exception with ActorCommittedJoinAdoptionTests in stack found via dumpexceptions.")
+          PY
