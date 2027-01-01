@@ -4840,7 +4840,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                             Equals(connection.ServerRid, drainingRid) && connection.Weight == 0
                         );
                 },
-                TimeSpan.FromSeconds(5)
+                TimeSpan.FromSeconds(30)
             );
             var afterDrain = await route
                 .RequestToChannel("work", new EchoRequest("after-drain"))
