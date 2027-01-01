@@ -35,6 +35,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
@@ -1252,7 +1253,7 @@ final class ZLinkRelocationPreflightWorkloadTest {
                                         .isPrewarmEmpty(
                                                 ZLinkFrameworkRuntimeTestAccess.spotRetire(source));
                         obs.membershipSettled =
-                                actors.awaitMembershipSettled().toCompletableFuture().isDone();
+                                ZLinkActorRuntimeTestAccess.membershipSettled(actors);
                         obs.ownerAtRead =
                                 observedActorId == null ? null : owner(actorKind, observedActorId);
                         obs.entered.complete(null);
