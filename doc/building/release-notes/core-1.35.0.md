@@ -12,16 +12,16 @@ This release fixes large multipart messages that the receiver never got, and cor
 
 - When the parts before the last one already exceeded the receive HWM, the byte limit of a queue, the sender got success but the receiver did not receive that message or the later ones on that connection. The receiving side now follows the same rule as the sending side: once every earlier message has been received, it receives that message to the end. The 1.34.5 release notes listed this as a known issue (#1016).
 - When a ready ZMP connection ended in the middle of a frame or because of a malformed frame, `DISCONNECTED` reported `ZLINK_DISCONNECT_REASON_HANDSHAKE_FAILED` and the connecting side could stop reconnecting. It now reports `ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR`, and the connecting side reconnects according to `ZLINK_OPT_RECONNECT_IVL` (#1222).
-- With `ZLINK_OPT_RECONNECT_IVL` set to 0 or -1, messages that a ROUTER had already received could be lost when the connection ended. They can now be received until another connection is selected for the same routing ID (ROUTER specification §10.1, #1315).
-- On Linux and macOS, a child process that the application starts with `fork` and `exec` no longer inherits the sockets of Core and the UDP client library. Before, the port could stay in use while the child was running, and binding it again could fail with `EADDRINUSE` (#1001, #1225).
+- When a connection that a ROUTER had initiated with `ZLINK_OPT_RECONNECT_IVL` set to 0 or -1 ended, messages it had already received could be lost. They can now be received until another connection is selected for the same routing ID (ROUTER specification §10.1, #1315).
+- On Linux and macOS, a child process that the application starts with `fork` and `exec` no longer inherits the sockets of Core and the UDP client library. Before, the port could stay in use while the child was running, and binding it again could fail with `EADDRINUSE`. On macOS the setting is applied right after the socket is created, so a `fork` from another thread in between can still inherit it. The UDP client library on Windows no longer lets child processes inherit its socket handles either (#1001, #1225).
 
 ## Changed behavior
 
-- **One message now has a size limit.** It applies even when `ZLINK_OPT_MAXMSGSIZE` is unlimited. The limit is the receiver's payload limit plus 1 MiB, and it also counts the fixed cost of each part. The payload limit is `ZLINK_OPT_MAXMSGSIZE`, or 4,294,967,295 bytes when that option is unlimited. Sending a larger message ends with `ZLINK_SUBMIT_INVALID_ARGUMENT` and `EMSGSIZE`, and the connection stays up. Only applications that send a very large number of small parts in one message are affected (#1016).
-- When several threads use one socket at the same time, a waiting call rechecks the socket briefly before it yields, so short waits end sooner (#1902).
+- **One message now has a size limit.** It applies even when `ZLINK_OPT_MAXMSGSIZE` is unlimited. The limit is the receiver's payload limit plus 1 MiB, and it also counts the fixed cost of each part. The payload limit is `ZLINK_OPT_MAXMSGSIZE`, or 4,294,967,295 bytes when that option is unlimited. Sending one peer a message above the limit that the sender knows ends with `ZLINK_SUBMIT_INVALID_ARGUMENT` and `EMSGSIZE`, and the connection stays up. If the receiver finds a message above the limit, it ends that connection (#1016).
+- When several threads use one socket at the same time, a waiting call rechecks the socket briefly before it yields, which can reduce the wait under brief contention (#1902).
 
 ## Compatibility
 
 - One public enum value is new. Code that handles every disconnect reason by name should add `ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE`.
-- Code that recognized a malformed frame by `ZLINK_DISCONNECT_REASON_HANDSHAKE_FAILED` should also check for `ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR`.
+- Code that recognized a malformed frame by `ZLINK_DISCONNECT_REASON_HANDSHAKE_FAILED` should also check for `ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR`. Transport failures and timeouts report the same value, so it does not identify a malformed frame by itself.
 - Existing enum values and functions are unchanged; linker SOVERSION remains 0.
