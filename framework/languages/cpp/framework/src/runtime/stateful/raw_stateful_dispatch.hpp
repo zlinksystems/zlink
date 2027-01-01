@@ -54,6 +54,7 @@ struct accepted_record_authority_query_t
     std::uint64_t requested_authority_owner_generation = 0;
     std::uint64_t requested_object_generation = 0;
     bool direct_actor_message = false;
+    bool disconnect_notification = false;
 };
 
 struct accepted_record_authority_t
@@ -163,7 +164,8 @@ class raw_stateful_dispatch_t
                               std::uint64_t source_node_generation,
                               std::optional<mesh::request_source_t> source_original,
                               bool bound_session_routed,
-                              std::optional<retained_relocation_source_t> retained) const;
+                              std::optional<retained_relocation_source_t> retained,
+                              const protocol::application_payload_t *request = nullptr) const;
     task_t<std::pair<stateful_error_t, std::optional<accepted_record_authority_t>>>
     accepted_spot_authority (object_ref_t owner,
                              protocol::spot_message_header_t header,
