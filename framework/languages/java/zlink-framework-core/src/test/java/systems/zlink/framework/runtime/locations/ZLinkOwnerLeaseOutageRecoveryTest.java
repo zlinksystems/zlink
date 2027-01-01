@@ -2748,9 +2748,18 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                                 && snapshot.allocation()
                                                         .descriptor()
                                                         .rid()
-                                                        .equals(rid));
+                                                        .equals(rid)
+                                                && (!id.equals(ROOM)
+                                                        || sameRoomVersion(key, snapshot)));
                 rethrowOutageFailure();
             }
+        }
+
+        // Confirm the room version after projecting aggregate membership (§8.2).
+        private boolean sameRoomVersion(String key, ZLinkAuthoritySnapshot observed) {
+            var next = provider.read(key, () -> false).toCompletableFuture().join();
+            return next instanceof ZLinkAuthoritySnapshot current
+                    && current.storeVersion().equals(observed.storeVersion());
         }
 
         private static void awaitCondition(

@@ -478,6 +478,10 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
           &response);
         if (has_reply)
             *has_reply = response.reply.has_value ();
+        // Creation callbacks must never wait for their own handoff to open.
+        if (response.accepted && context._state->is_entry_spot () && !brings_known_actor)
+            co_await _state->actor_transfer_coordinator->mark_initial_entry_committed (
+              key, committed.object_generation ());
         if (!response.accepted)
             fail_local_commit ();
         else if (source_leave)

@@ -460,7 +460,8 @@ spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
         std::shared_ptr<spot_serial_executor_t> executor;
         spot_serial_executor_t::actor_executor_ptr_t mailbox;
     };
-    const auto blocked = co_await state->actor_transfer_coordinator->blocks_dispatch_async (key);
+    const auto blocked = co_await state->actor_transfer_coordinator->blocks_destroy_async (
+      key, actor.object_generation ());
     const auto selected = co_await state->lane.run_task ([&] () -> result_t<selection_t> {
         const auto pending = state->destroying_actors.find (key);
         if (pending != state->destroying_actors.end ()

@@ -2728,6 +2728,25 @@ export class DefaultZLinkSpotManager {
     const spotId = owner.spotId as unknown as RoutingId | null;
     const replyState = { targetCommitPublished: false };
     try {
+      const transferRequest =
+        record.parts.length === 0 ? undefined : decodeFormalRemoteTransferRequest(record.parts[0]!);
+      const dispatchJoin = async (): Promise<void> => {
+        const applicationClaim =
+          transferRequest === undefined
+            ? this.options.admission?.claim(meshName, 'Actor join dispatch')
+            : undefined;
+        try {
+          await this.dispatchMeshActorJoinCore(
+            meshName,
+            owner,
+            record,
+            replyState,
+            transferRequest
+          );
+        } finally {
+          applicationClaim?.close();
+        }
+      };
       const dispatch = async (): Promise<void> => {
         const canonical =
           record.kindData?.kind === 'actorControl' &&
@@ -2738,16 +2757,12 @@ export class DefaultZLinkSpotManager {
             ? undefined
             : this.activations.resolve(meshName, spotId);
         if (activation?.domain.kind === 'user') {
-          await activation.serial.executeLifecycleOperation(() =>
-            this.dispatchMeshActorJoinCore(meshName, owner, record, replyState)
-          );
+          await activation.serial.executeLifecycleOperation(dispatchJoin);
           return;
         }
-        await this.dispatchMeshActorJoinCore(meshName, owner, record, replyState);
+        await dispatchJoin();
       };
-      const isRemoteAbort =
-        record.parts.length > 0 &&
-        decodeFormalRemoteTransferRequest(record.parts[0]!)?.phase === REMOTE_ACTOR_JOIN_ABORT;
+      const isRemoteAbort = transferRequest?.phase === REMOTE_ACTOR_JOIN_ABORT;
       if (this.options.admission !== undefined && !isRemoteAbort) {
         await this.options.admission.runMembershipOperation('Remote Actor join', dispatch);
         return;
@@ -2772,7 +2787,8 @@ export class DefaultZLinkSpotManager {
     meshName: string,
     owner: ReadyRecord,
     record: ReceiveRecord,
-    replyState: { targetCommitPublished: boolean }
+    replyState: { targetCommitPublished: boolean },
+    transferRequest: ZLinkFormalRemoteTransferRequest | undefined
   ): Promise<void> {
     const spotId = owner.spotId as unknown as RoutingId | null;
     const control = record.kindData;
@@ -2790,8 +2806,6 @@ export class DefaultZLinkSpotManager {
     let requestContentType = record.contentType ?? JSON_CONTENT_TYPE;
     const targetsEntrySpot = isEntrySpot(this.options, meshName, spotId);
     const activation = this.activations.resolve(meshName, spotId);
-    const transferRequest =
-      record.parts.length === 0 ? undefined : decodeFormalRemoteTransferRequest(record.parts[0]!);
     const remoteJoinPhase = transferRequest?.phase;
     const isRemoteAdmission = remoteJoinPhase === REMOTE_ACTOR_JOIN_ADMISSION;
     const isRemoteAbort = remoteJoinPhase === REMOTE_ACTOR_JOIN_ABORT;
@@ -2800,10 +2814,6 @@ export class DefaultZLinkSpotManager {
         ? this.formalRemoteActorAdmissions.get(transferRequest.transferId)
         : undefined;
     let canonicalAdmissionCreated = false;
-    const applicationClaim =
-      transferRequest === undefined
-        ? this.options.admission?.claim(meshName, 'Actor join dispatch')
-        : undefined;
     let canonicalActorType: string | undefined;
     if (control.canonicalActorJoin !== undefined) {
       const resolver = this.options.canonicalActorJoinResolver;
@@ -3164,7 +3174,6 @@ export class DefaultZLinkSpotManager {
     } finally {
       ownedCallbackRequest?.close();
       reply?.close();
-      applicationClaim?.close();
     }
   }
 

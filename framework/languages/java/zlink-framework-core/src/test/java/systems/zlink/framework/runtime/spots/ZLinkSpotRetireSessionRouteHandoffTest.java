@@ -131,7 +131,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
         try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
             var sealDeadline =
                     droppedSealCommand != 0 ? Duration.ofMillis(1500) : Duration.ofSeconds(3);
-            var dropStarted = new AtomicLong();
+            var dropDeadline = new AtomicLong();
             var restoreObserved = new CompletableFuture<Void>();
             var spotRuntime = ZLinkFrameworkRuntimeTestAccess.spots(host);
             Supplier<CompletionStage<Void>> beforeAbort =
@@ -178,7 +178,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                             sealCommands,
                             abort || droppedSealCommand != 0 ? host : null,
                             droppedSealCommand,
-                            dropStarted,
+                            dropDeadline,
                             beforeAbort);
             var sessionPeer = new ZLinkSessionRelocationPeerClient(peer);
             var sourceDescriptor = descriptor(repository, nodeRegistration.routingId());
@@ -248,6 +248,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                 spotRuntime,
                                 sessionPeer,
                                 sealDeadline);
+                long preparationStarted = System.nanoTime();
                 var preparation =
                         sourceBuilder
                                 .prepare(
@@ -276,7 +277,10 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                     assertEquals(
                             ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                             assertInstanceOf(ZLinkFrameworkException.class, requestFailure).kind());
-                    assertTrue(System.nanoTime() - dropStarted.get() >= sealDeadline.toNanos());
+                    // The order check shares the deadline that started after the last turn.
+                    // Its remaining budget must still cover that deadline from preparation.
+                    assertTrue(dropDeadline.get() - preparationStarted >= sealDeadline.toNanos());
+                    assertTrue(System.nanoTime() - dropDeadline.get() >= 0);
                     assertEquals(droppedSealCommand - 1, seals.size());
                     assertEquals(droppedSealCommand == 2 ? 1 : 2, routes.size());
                     var route = routes.getFirst().command();
@@ -636,7 +640,7 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
             List<ZLinkServiceM6BWireCodec.SessionRelocationSeal> sealCommands,
             ZLinkFrameworkRuntime sessionHost,
             int droppedSealCommand,
-            AtomicLong dropStarted,
+            AtomicLong dropDeadline,
             Supplier<CompletionStage<Void>> beforeAbort) {
         return (ZLinkInternalMeshNode)
                 Proxy.newProxyInstance(
@@ -651,8 +655,8 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
                                     sealCommands.add(seal);
                                     if (droppedSealCommand != 0
                                             && sealCommands.size() == droppedSealCommand) {
-                                        dropStarted.set(System.nanoTime());
                                         var timeout = (Duration) arguments[2];
+                                        dropDeadline.set(System.nanoTime() + timeout.toNanos());
                                         return CompletableFuture.supplyAsync(
                                                 () -> {
                                                     throw new ZLinkFrameworkException(

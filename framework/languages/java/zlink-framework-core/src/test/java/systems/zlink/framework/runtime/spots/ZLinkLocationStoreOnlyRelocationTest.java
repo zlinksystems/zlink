@@ -21,6 +21,7 @@ import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
+import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOptions;
@@ -166,6 +167,7 @@ final class ZLinkLocationStoreOnlyRelocationTest {
                 try (var client = new Socket(address.getHost(), address.getPort())) {
                     var session = await(connected);
                     var actors = (ZLinkSessionActorsRuntime) session.actors();
+                    awaitGatewayOwner(source, gateway);
                     var binding = trace.awaitBinding(actors.bind(actor), source, gateway);
 
                     assertRelocated(relocate(source));
@@ -210,6 +212,20 @@ final class ZLinkLocationStoreOnlyRelocationTest {
         var host = start(options, new ZLinkFrameworkRuntimeTestAccess.Construction());
         serve(host);
         return host;
+    }
+
+    private static void awaitGatewayOwner(
+            ZLinkFrameworkRuntime source, ZLinkFrameworkRuntime gateway) throws Exception {
+        var receiver = ZLinkFrameworkRuntimeTestAccess.meshNode(source, MESH);
+        var sender = ZLinkFrameworkRuntimeTestAccess.meshNode(gateway, MESH);
+        // Session–Actor binding §4 requires a verified session owner.
+        long deadline = System.nanoTime() + WAIT.toNanos();
+        while (System.nanoTime() < deadline) {
+            var owner =
+                    await(ZLinkJavaRawMeshNodeTestAccess.resolveSourceAuthority(receiver, sender));
+            if (owner.isPresent()) return;
+        }
+        throw new AssertionError("The source did not verify the gateway owner before binding");
     }
 
     private static void awaitPeers(ZLinkFrameworkRuntime host, int count) throws Exception {
