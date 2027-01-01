@@ -28,8 +28,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkClientServerClientRuntime clientRuntime;
         try
         {
-            _ = UsesClientServerClientPath(channelName);
-            clientRuntime = GetClientServerClientRuntime(channelName);
+            clientRuntime = ResolveClientServerClientRuntime(channelName);
         }
         catch
         {
@@ -51,8 +50,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkClientServerClientRuntime clientRuntime;
         try
         {
-            _ = UsesClientServerClientPath(channelName);
-            clientRuntime = GetClientServerClientRuntime(channelName);
+            clientRuntime = ResolveClientServerClientRuntime(channelName);
         }
         catch
         {

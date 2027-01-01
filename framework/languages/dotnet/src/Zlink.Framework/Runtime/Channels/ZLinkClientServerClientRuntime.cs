@@ -866,7 +866,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             );
     }
 
-    internal enum RequestSubmitKind : byte
+    private enum RequestSubmitKind : byte
     {
         Immediate = 0,
         Backpressured = 1,
@@ -874,17 +874,17 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         Canceled = 3,
     }
 
-    internal readonly struct RequestRecordSubmission
+    private readonly struct RequestRecordSubmission
     {
-        internal RequestSubmitKind Kind { get; init; }
-        internal Task<IReadOnlyList<Message>>? ReplyTask { get; init; }
-        internal Task? Admitted { get; init; }
-        internal SubmissionCancellation? SubmissionCancellation { get; init; }
-        internal Exception? Error { get; init; }
-        internal CancellationToken CanceledToken { get; init; }
+        public RequestSubmitKind Kind { get; init; }
+        public Task<IReadOnlyList<Message>>? ReplyTask { get; init; }
+        public Task? Admitted { get; init; }
+        public SubmissionCancellation? SubmissionCancellation { get; init; }
+        public Exception? Error { get; init; }
+        public CancellationToken CanceledToken { get; init; }
     }
 
-    internal RequestRecordSubmission TrySubmitRequestRecord(
+    private RequestRecordSubmission TrySubmitRequestRecord(
         Message record,
         TimeSpan timeout,
         CancellationToken cancellationToken
@@ -1016,7 +1016,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         };
     }
 
-    internal void CompleteImmediateRequest(
+    private void CompleteImmediateRequest(
         Task<IReadOnlyList<Message>> replyTask,
         SubmissionCancellation submissionCancellation
     )
@@ -1030,7 +1030,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             submissionCancellation.Dispose();
     }
 
-    internal Exception MapImmediateReplyException(
+    private Exception MapImmediateReplyException(
         Exception error,
         CancellationToken cancellationToken
     ) =>
@@ -1057,6 +1057,179 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 ),
             _ => error,
         };
+
+    internal static ZLinkRequest<TReply> CreateFailedRequest<TReply>(Exception failure)
+    {
+        if (failure is OperationCanceledException canceled)
+        {
+            var failedAdmitted = Task.FromException(failure);
+            _ = failedAdmitted.Exception;
+            var token = canceled.CancellationToken.IsCancellationRequested
+                ? canceled.CancellationToken
+                : new CancellationToken(true);
+            return new ZLinkRequest<TReply>(
+                new ValueTask(failedAdmitted),
+                ValueTask.FromCanceled<TReply>(token)
+            );
+        }
+        var failed = Task.FromException<TReply>(failure);
+        _ = failed.Exception;
+        return new ZLinkRequest<TReply>(new ValueTask(failed), new ValueTask<TReply>(failed));
+    }
+
+    internal interface IReplyDecoder<TReply>
+    {
+        TReply Decode(IReadOnlyList<Message> replyParts);
+    }
+
+    internal ZLinkRequest<TReply> RequestRecord<TDecoder, TReply>(
+        Message record,
+        TimeSpan timeout,
+        CancellationToken cancellationToken,
+        CancellationToken outboundDrainingToken,
+        TDecoder decoder,
+        ZLinkChannelRequestTerminalTrace? terminal = null
+    )
+        where TDecoder : struct, IReplyDecoder<TReply>
+    {
+        var submission = TrySubmitRequestRecord(record, timeout, cancellationToken);
+        switch (submission.Kind)
+        {
+            case RequestSubmitKind.Immediate:
+                return new ZLinkRequest<TReply>(
+                    ValueTask.CompletedTask,
+                    AwaitImmediateDecodedReplyAsync<TDecoder, TReply>(
+                        submission.ReplyTask!,
+                        cancellationToken,
+                        submission.SubmissionCancellation!,
+                        decoder,
+                        terminal
+                    )
+                );
+            case RequestSubmitKind.Backpressured:
+                return ZLinkRequestAdmission.Run(
+                    (
+                        Runtime: this,
+                        Admitted: submission.Admitted!,
+                        ReplyTask: submission.ReplyTask!,
+                        Timeout: timeout,
+                        Token: cancellationToken,
+                        DrainingToken: outboundDrainingToken,
+                        SubmissionCancellation: submission.SubmissionCancellation!,
+                        Decoder: decoder,
+                        Terminal: terminal
+                    ),
+                    static (s, admission) =>
+                        s.Runtime.AwaitBackpressuredDecodedReplyAsync<TDecoder, TReply>(
+                            s.Admitted,
+                            s.ReplyTask,
+                            s.Timeout,
+                            s.Token,
+                            admission,
+                            s.DrainingToken,
+                            s.SubmissionCancellation,
+                            s.Decoder,
+                            s.Terminal
+                        )
+                );
+            case RequestSubmitKind.Canceled:
+            {
+                var canceled = new OperationCanceledException(submission.CanceledToken);
+                terminal?.Failed(canceled);
+                terminal?.Dispose();
+                return CreateFailedRequest<TReply>(canceled);
+            }
+            default:
+            {
+                var error = submission.Error!;
+                terminal?.Failed(error);
+                terminal?.Dispose();
+                return CreateFailedRequest<TReply>(error);
+            }
+        }
+    }
+
+    private async ValueTask<TReply> AwaitImmediateDecodedReplyAsync<TDecoder, TReply>(
+        Task<IReadOnlyList<Message>> replyTask,
+        CancellationToken cancellationToken,
+        SubmissionCancellation submissionCancellation,
+        TDecoder decoder,
+        ZLinkChannelRequestTerminalTrace? terminal
+    )
+        where TDecoder : struct, IReplyDecoder<TReply>
+    {
+        try
+        {
+            IReadOnlyList<Message> replyParts;
+            try
+            {
+                replyParts = await replyTask.ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                var mapped = MapImmediateReplyException(error, cancellationToken);
+                if (ReferenceEquals(mapped, error))
+                    throw;
+                throw mapped;
+            }
+            finally
+            {
+                CompleteImmediateRequest(replyTask, submissionCancellation);
+            }
+            var decoded = decoder.Decode(replyParts);
+            terminal?.Succeeded();
+            return decoded;
+        }
+        catch (Exception failure)
+        {
+            terminal?.Failed(failure);
+            throw;
+        }
+        finally
+        {
+            terminal?.Dispose();
+        }
+    }
+
+    private async ValueTask<TReply> AwaitBackpressuredDecodedReplyAsync<TDecoder, TReply>(
+        Task admitted,
+        Task<IReadOnlyList<Message>> replyTask,
+        TimeSpan timeout,
+        CancellationToken cancellationToken,
+        ZLinkRequestAdmission requestAdmission,
+        CancellationToken outboundDrainingToken,
+        SubmissionCancellation submissionCancellation,
+        TDecoder decoder,
+        ZLinkChannelRequestTerminalTrace? terminal
+    )
+        where TDecoder : struct, IReplyDecoder<TReply>
+    {
+        try
+        {
+            var replyParts = await AwaitBackpressuredReplyAsync(
+                    admitted,
+                    replyTask,
+                    timeout,
+                    cancellationToken,
+                    requestAdmission,
+                    outboundDrainingToken,
+                    submissionCancellation
+                )
+                .ConfigureAwait(false);
+            var decoded = decoder.Decode(replyParts);
+            terminal?.Succeeded();
+            return decoded;
+        }
+        catch (Exception failure)
+        {
+            terminal?.Failed(failure);
+            throw;
+        }
+        finally
+        {
+            terminal?.Dispose();
+        }
+    }
 
     internal ValueTask<IReadOnlyList<Message>> RequestRecordAsync(
         Message record,
