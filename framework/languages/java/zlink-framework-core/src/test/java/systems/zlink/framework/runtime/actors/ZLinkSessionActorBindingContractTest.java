@@ -524,6 +524,7 @@ final class ZLinkSessionActorBindingContractTest {
                 };
 
         try {
+            stream.disconnectNotificationSubmitted.get(5, TimeUnit.SECONDS);
             assertEquals(1, stream.disconnectNotifications);
             assertFalse(disconnected.isDone());
             var mismatch =
@@ -3123,6 +3124,8 @@ final class ZLinkSessionActorBindingContractTest {
         private CompletableFuture<List<Message>> pendingBoundRequest;
         CompletionStage<Void> bindingAcknowledgement = CompletableFuture.completedFuture(null);
         private CompletableFuture<List<Message>> pendingDisconnectNotification;
+        private final CompletableFuture<Void> disconnectNotificationSubmitted =
+                new CompletableFuture<>();
         private CountDownLatch blockRelayEntered;
         private CountDownLatch blockRelayRelease;
         private final List<RoutingId> preparedNodes =
@@ -3548,6 +3551,7 @@ final class ZLinkSessionActorBindingContractTest {
                     header.packetName())) {
                 disconnectActorIds.add(actorId);
                 disconnectNotifications++;
+                disconnectNotificationSubmitted.complete(null);
                 if (pendingDisconnectNotification != null) {
                     CompletableFuture<List<Message>> pending = pendingDisconnectNotification;
                     pendingDisconnectNotification = null;
@@ -3574,6 +3578,7 @@ final class ZLinkSessionActorBindingContractTest {
                 disconnectBody = parts.getFirst().toByteArray();
                 disconnectActorIds.add(actor.actorId());
                 disconnectNotifications++;
+                disconnectNotificationSubmitted.complete(null);
                 if (disconnectSubmissionFailure != null) {
                     RuntimeException failure = disconnectSubmissionFailure;
                     disconnectSubmissionFailure = null;

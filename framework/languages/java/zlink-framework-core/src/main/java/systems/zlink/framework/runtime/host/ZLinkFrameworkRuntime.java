@@ -2752,7 +2752,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             spotRetire == null
                                     ? CompletableFuture.completedFuture(null)
                                     : cancelledBoundaries.thenCompose(
-                                            ignored -> spotRetire.closeSourceSettlements());
+                                            ignored -> {
+                                                if (directDeadline != null) {
+                                                    spotRetire.onStopDeadline(directDeadline);
+                                                }
+                                                return spotRetire.closeSourceSettlements();
+                                            });
                     return settlements
                             .thenCompose(ignored -> closeCoreAsync(directDeadline))
                             .whenComplete((ignored, failure) -> telemetryHost.close());
@@ -2912,7 +2917,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         if (spotRetire != null) {
             // An accepted target can still own sealed ingress after its authority CAS.
             shutdown.deferCloseStage(
-                    "relocation_targets_close", spotRetire::sealAcceptedTargetRelocations);
+                    "relocation_targets_close", spotRetire::closeAcceptedTargetRelocations);
         }
         if (hostStop.forced().isDone()) {
             shutdown.deferCloseStage(

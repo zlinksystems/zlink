@@ -9,6 +9,10 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
+import systems.zlink.contracts.messaging.ReceivedTesting;
+import systems.zlink.contracts.messaging.ReplyOperation;
+import systems.zlink.contracts.messaging.ReplySubmitOperation;
 import systems.zlink.contracts.messaging.RequestOperation;
 import systems.zlink.contracts.messaging.RequestSubmission;
 import systems.zlink.contracts.messaging.RequestSubmitOperation;
@@ -171,10 +175,87 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
         }
     }
 
+    @Test
+    void awaitPendingCanonicalPrepareRepliesWaitsForSnapshottedReplySubmissionOnly()
+            throws Exception {
+        try (var fixture = new Fixture(true)) {
+            var firstReply = new CompletableFuture<ServiceRecord>();
+            var secondReply = new CompletableFuture<ServiceRecord>();
+            var replies = new ArrayList<>(List.of(firstReply, secondReply));
+            fixture.node.setCanonicalRelocationControlHandler(
+                    ZLinkJavaRawMeshNodeTesting.prepareHandler(
+                            (source, sequence, command) -> replies.removeFirst()));
+
+            var prepareFrame = command(40);
+            try (var firstReceived = new Received()) {
+                ReceivedTesting.setRouteGeneration(firstReceived, 1L);
+                fixture.node.dispatch(
+                        new ZLinkJavaRawServicePort.Inbound(
+                                REMOTE,
+                                ReceivedTesting.replyToken(fixture.router, 1L),
+                                List.of(prepareFrame),
+                                firstReceived));
+            }
+
+            var drained = fixture.node.awaitPendingCanonicalPrepareReplies().toCompletableFuture();
+            assertFalse(
+                    drained.isDone(),
+                    "snapshot must wait until the admitted prepare reply is submitted");
+
+            // A prepare admitted after the snapshot must not extend the wait.
+            try (var secondReceived = new Received()) {
+                ReceivedTesting.setRouteGeneration(secondReceived, 1L);
+                fixture.node.dispatch(
+                        new ZLinkJavaRawServicePort.Inbound(
+                                REMOTE,
+                                ReceivedTesting.replyToken(fixture.router, 2L),
+                                List.of(prepareFrame),
+                                secondReceived));
+            }
+
+            var failedRecord = ZLinkJavaRawMeshNodeTesting.record(command(53));
+            CompletableFuture.runAsync(() -> firstReply.complete(failedRecord));
+            fixture.replyEntered.get(2, TimeUnit.SECONDS);
+            assertFalse(
+                    drained.isDone(),
+                    "snapshot must not complete before port.reply finishes submission");
+
+            fixture.releaseReply.complete(null);
+            drained.get(2, TimeUnit.SECONDS);
+            assertFalse(
+                    secondReply.isDone(),
+                    "post-snapshot prepare remained pending without blocking the snapshot");
+        }
+    }
+
+    @Test
+    void closeCompletesPendingCanonicalPrepareReplyWaiters() throws Exception {
+        try (var fixture = new Fixture(true)) {
+            fixture.node.setCanonicalRelocationControlHandler(
+                    ZLinkJavaRawMeshNodeTesting.prepareHandler(
+                            (source, sequence, command) -> new CompletableFuture<>()));
+            try (var received = new Received()) {
+                ReceivedTesting.setRouteGeneration(received, 1L);
+                fixture.node.dispatch(
+                        new ZLinkJavaRawServicePort.Inbound(
+                                REMOTE,
+                                ReceivedTesting.replyToken(fixture.router, 1L),
+                                List.of(command(40)),
+                                received));
+            }
+            var drained = fixture.node.awaitPendingCanonicalPrepareReplies().toCompletableFuture();
+            assertFalse(drained.isDone());
+            fixture.node.close();
+            drained.get(2, TimeUnit.SECONDS);
+        }
+    }
+
     private static final class Fixture implements AutoCloseable {
         final List<Message> requestParts = new ArrayList<>();
         final CompletableFuture<List<Message>> physicalReply = new CompletableFuture<>();
         final CompletableFuture<Void> submitted = new CompletableFuture<>();
+        final CompletableFuture<Void> replyEntered = new CompletableFuture<>();
+        final CompletableFuture<Void> releaseReply = new CompletableFuture<>();
         final Context context;
         final RouterSocket router;
         final ZLinkJavaRawMeshNode node;
@@ -216,6 +297,27 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
                                         throw new AssertionError(method);
                                     });
             RequestOperation request = message -> operation.message(message);
+            List<Message> replyParts = new ArrayList<>();
+            ReplySubmitOperation replySubmit =
+                    (ReplySubmitOperation)
+                            Proxy.newProxyInstance(
+                                    ReplySubmitOperation.class.getClassLoader(),
+                                    new Class<?>[] {ReplySubmitOperation.class},
+                                    (proxy, method, args) -> {
+                                        if (method.getName().equals("message")) {
+                                            replyParts.add((Message) args[0]);
+                                            return proxy;
+                                        }
+                                        if (method.getName().equals("submit")) {
+                                            replyEntered.complete(null);
+                                            releaseReply.join();
+                                            Message.closeAll(replyParts);
+                                            replyParts.clear();
+                                            return null;
+                                        }
+                                        throw new AssertionError(method);
+                                    });
+            ReplyOperation reply = message -> replySubmit.message(message);
             router =
                     (RouterSocket)
                             Proxy.newProxyInstance(
@@ -227,6 +329,7 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
                                                 case "equals" -> proxy == args[0];
                                                 case "setRoutingId", "close" -> null;
                                                 case "request" -> request;
+                                                case "reply" -> reply;
                                                 default -> throw new AssertionError(method);
                                             });
             context =

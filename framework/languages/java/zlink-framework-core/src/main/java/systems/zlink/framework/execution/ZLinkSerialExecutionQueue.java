@@ -2744,6 +2744,7 @@ public final class ZLinkSerialExecutionQueue {
                     || !publishedLifecycle.isEmpty()) sharedSpotGate.post(this);
             completeBoundary(entry);
             takeQuiescenceWaitersIfReady().forEach(waiter -> waiter.complete(null));
+            notifyLifecycleSettled(entry);
             return;
         }
         release(entry);
@@ -2761,6 +2762,7 @@ public final class ZLinkSerialExecutionQueue {
         scheduleDrainIfNeeded(scheduleDrain, null);
         completeBoundary(entry);
         quiescent.forEach(waiter -> waiter.complete(null));
+        notifyLifecycleSettled(entry);
     }
 
     private Entry takeNextForDrainLocked() {
@@ -2816,6 +2818,7 @@ public final class ZLinkSerialExecutionQueue {
         scheduleDrainIfNeeded(scheduleDrain, null);
         completeBoundary(entry);
         quiescent.forEach(waiter -> waiter.complete(null));
+        notifyLifecycleSettled(entry);
         if (continueDrain) next = prepareNextForDrain();
         return next;
     }
@@ -2840,7 +2843,18 @@ public final class ZLinkSerialExecutionQueue {
         }
         completeBoundary(entry);
         takeQuiescenceWaitersIfReady().forEach(waiter -> waiter.complete(null));
+        notifyLifecycleSettled(entry);
         return null;
+    }
+
+    private void notifyLifecycleSettled(Entry entry) {
+        if (entry == null || !(entry.operation instanceof LifecycleTransition)) return;
+        notifyLifecycleSettledPolicy();
+    }
+
+    private void notifyLifecycleSettledPolicy() {
+        ZLinkSpotCloseCallAccess.ExecutionPolicy policy = executionPolicy;
+        if (policy != null) policy.lifecycleSettled();
     }
 
     private static void completeBoundary(Entry entry) {
@@ -3114,7 +3128,13 @@ public final class ZLinkSerialExecutionQueue {
 
     private CompletionStage<Boolean> abortRelocationWire(
             ZLinkQueuedWireRecord.Seal seal, Runnable beforeDispatch) {
-        return underSharedSpotGateAsync(() -> abortRelocationDirect(seal, beforeDispatch));
+        return underSharedSpotGateAsync(() -> abortRelocationDirect(seal, beforeDispatch))
+                .whenComplete(
+                        (aborted, failure) -> {
+                            if (Boolean.TRUE.equals(aborted)) {
+                                notifyLifecycleSettledPolicy();
+                            }
+                        });
     }
 
     private boolean abortRelocationDirect(

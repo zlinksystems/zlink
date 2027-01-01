@@ -377,6 +377,328 @@ final class ZLinkStoreRejoinTest {
         }
     }
 
+    /** Losing the owner lease right before auto-connect recovery leaves the host Serving (§5). */
+    @Test
+    void losingOwnerLeaseBeforeAutoConnectRecoveryLeavesHostServing() {
+        var backing = new ZLinkReplaceableStore();
+        var dropLeaseOnDescriptorWrite = new AtomicBoolean();
+        var repositoryRef =
+                new java.util.concurrent.atomic.AtomicReference<ZLinkProviderLocationRepository>();
+        var runtimeRef = new java.util.concurrent.atomic.AtomicReference<ZLinkLocationRuntime>();
+        var store =
+                new ControlledProviderStore(
+                        backing,
+                        null,
+                        (request, cancellation) -> {
+                            boolean isDescriptorPut =
+                                    request.mutations().stream()
+                                            .anyMatch(
+                                                    mutation ->
+                                                            mutation instanceof ZLinkStorePut put
+                                                                    && put.key()
+                                                                            .value()
+                                                                            .contains("mesh-node"));
+                            if (!isDescriptorPut
+                                    || !dropLeaseOnDescriptorWrite.compareAndSet(true, false)) {
+                                return null;
+                            }
+                            return backing.write(request, cancellation)
+                                    .thenApply(
+                                            written -> {
+                                                var token =
+                                                        runtimeRef
+                                                                .get()
+                                                                .descriptorPublicationOwnerToken();
+                                                await(
+                                                        new ZLinkProviderLocationRepository(backing)
+                                                                .releaseOwnerLease(token));
+                                                await(
+                                                        repositoryRef
+                                                                .get()
+                                                                .readOwnerLease(token.ownerId()));
+                                                return written;
+                                            });
+                        });
+        var repository = new ZLinkProviderLocationRepository(store);
+        repositoryRef.set(repository);
+        try (var host = start(store, repository, true, Duration.ofSeconds(30))) {
+            runtimeRef.set(ZLinkFrameworkRuntimeTestAccess.locationRuntime(host));
+            backing.empty();
+            dropLeaseOnDescriptorWrite.set(true);
+
+            assertFalse(renew(host));
+            assertEquals(
+                    ZLinkFrameworkRuntimeState.SERVING,
+                    ZLinkFrameworkRuntimeTestAccess.state(host));
+            assertTrue(renew(host));
+            assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(host));
+        }
+    }
+
+    /**
+     * A stale rejoin StoreChanged must not erase a newer Store lease or record a failure (§5.1).
+     */
+    @Test
+    void aStaleRejoinStoreChangeDoesNotEraseANewerStoreLease() {
+        var backing = new ZLinkReplaceableStore();
+        var repository = new ZLinkProviderLocationRepository(backing);
+        var runZeroDelayImmediately = new AtomicBoolean();
+        var scheduledHeartbeat = new java.util.concurrent.atomic.AtomicReference<Runnable>();
+        var newerRejoinOwner = new java.util.concurrent.atomic.AtomicReference<String>();
+        var recoveryCalls = new java.util.concurrent.atomic.AtomicInteger();
+        var runtimeRef = new java.util.concurrent.atomic.AtomicReference<ZLinkLocationRuntime>();
+        var now = new AtomicLong(100);
+        var delegateScheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
+        var scheduler =
+                new java.util.concurrent.ScheduledThreadPoolExecutor(1) {
+                    @Override
+                    public java.util.concurrent.ScheduledFuture<?> schedule(
+                            Runnable command, long delay, TimeUnit unit) {
+                        if (delay == 0L && runZeroDelayImmediately.compareAndSet(true, false)) {
+                            scheduledHeartbeat.set(command);
+                            return delegateScheduler.schedule(() -> {}, delay, unit);
+                        }
+                        return delegateScheduler.schedule(command, delay, unit);
+                    }
+                };
+        var lane =
+                new ZLinkStateLane(
+                        task -> {
+                            task.run();
+                            Runnable heartbeat = scheduledHeartbeat.getAndSet(null);
+                            if (heartbeat != null) {
+                                heartbeat.run();
+                            }
+                        });
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(repository),
+                        "initial-owner",
+                        Duration.ofHours(1),
+                        Duration.ofMinutes(10),
+                        Duration.ofSeconds(30),
+                        now::get,
+                        scheduler,
+                        lane)) {
+            runtimeRef.set(runtime);
+            runtime.awaitDescriptorPublication();
+            runtime.setOwnerLeaseRecoveryListener(
+                    published -> {
+                        var owner = runtime.descriptorPublicationOwnerToken();
+                        if (recoveryCalls.incrementAndGet() == 1) {
+                            newerRejoinOwner.set(owner.ownerId());
+                        }
+                        runtime.descriptorPublished(owner);
+                        return CompletableFuture.completedFuture(null);
+                    });
+            await(runtime.start(RoutingId.from("node")));
+            await(runtime.publishWithStartupOwnerLease());
+            assertTrue(runtime.isOwnerAdmissionOpen());
+            recoveryCalls.set(0);
+            newerRejoinOwner.set(null);
+
+            // Advance the observed owner counter so the emptied Store shows a rollback.
+            await(repository.claimOwnerLease("other-1", Duration.ofHours(1)));
+            backing.empty();
+            var other = new ZLinkProviderLocationRepository(backing);
+            var nextStoreId = await(other.readOrCreateStoreId(() -> false));
+            await(other.convertStoreFormat(nextStoreId, () -> false));
+            await(other.claimOwnerLease("other-2", Duration.ofHours(1)));
+
+            runZeroDelayImmediately.set(true);
+            await(runtime.renewOwnerLeaseOnce());
+
+            assertFalse(
+                    runZeroDelayImmediately.get(),
+                    "renewSoonCore must have run a newer rejoin during the stale attempt");
+            assertEquals(
+                    newerRejoinOwner.get(),
+                    runtime.ownerId(),
+                    "stale rejoin StoreChanged must not replace the newer Store lease");
+            assertEquals(
+                    1,
+                    recoveryCalls.get(),
+                    "stale rejoin must not trigger a second recovery after the newer rejoin");
+            assertTrue(
+                    runtime.isOwnerAdmissionOpen(),
+                    "stale rejoin StoreChanged must keep the newer Store lease open");
+            assertEquals(
+                    null,
+                    runtime.lastError(),
+                    "superseded rejoin must not record a renewal failure");
+            assertTrue(await(runtime.renewOwnerLeaseOnce()));
+            assertTrue(runtime.isOwnerAdmissionOpen());
+        }
+    }
+
+    /** A late storeWentBack from the old Store must not erase a newer Store lease (§5.1). */
+    @Test
+    void aLateStoreWentBackDoesNotEraseANewerStoreLease() {
+        var backing = new ZLinkReplaceableStore();
+        var delegate = new ZLinkProviderLocationRepository(backing);
+        var deferWentBack = new AtomicBoolean();
+        var deferredWentBack = new java.util.concurrent.atomic.AtomicReference<Runnable>();
+        var wrappedRepo =
+                (ZLinkLocationRepository)
+                        java.lang.reflect.Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) -> {
+                                    if ("observeStore".equals(method.getName())
+                                            && args != null
+                                            && args.length == 1
+                                            && args[0] != null) {
+                                        var targetObserver = args[0];
+                                        var observerClass = method.getParameterTypes()[0];
+                                        var wrappedObserver =
+                                                java.lang.reflect.Proxy.newProxyInstance(
+                                                        observerClass.getClassLoader(),
+                                                        new Class<?>[] {observerClass},
+                                                        (op, om, oargs) -> {
+                                                            if ("storeWentBack".equals(om.getName())
+                                                                    && deferWentBack.compareAndSet(
+                                                                            true, false)) {
+                                                                deferredWentBack.set(
+                                                                        () -> {
+                                                                            try {
+                                                                                om.invoke(
+                                                                                        targetObserver,
+                                                                                        oargs);
+                                                                            } catch (
+                                                                                    ReflectiveOperationException
+                                                                                            e) {
+                                                                                throw new AssertionError(
+                                                                                        e);
+                                                                            }
+                                                                        });
+                                                                return null;
+                                                            }
+                                                            return om.invoke(targetObserver, oargs);
+                                                        });
+                                        return method.invoke(delegate, wrappedObserver);
+                                    }
+                                    return method.invoke(delegate, args);
+                                });
+        var now = new AtomicLong(100);
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(wrappedRepo),
+                        "initial-owner",
+                        Duration.ofHours(1),
+                        Duration.ofMinutes(10),
+                        Duration.ofSeconds(30),
+                        now::get,
+                        new ZLinkLocationFirstHeartbeatTest.RecordingScheduler(),
+                        new ZLinkStateLane(Runnable::run))) {
+            runtime.awaitDescriptorPublication();
+            runtime.setOwnerLeaseRecoveryListener(
+                    published -> {
+                        var owner = runtime.descriptorPublicationOwnerToken();
+                        runtime.descriptorPublished(owner);
+                        return CompletableFuture.completedFuture(null);
+                    });
+            await(runtime.start(RoutingId.from("node")));
+            await(runtime.publishWithStartupOwnerLease());
+            assertTrue(runtime.isOwnerAdmissionOpen());
+
+            await(delegate.claimOwnerLease("other-1", Duration.ofHours(1)));
+            backing.empty();
+            await(
+                    new ZLinkProviderLocationRepository(backing)
+                            .claimOwnerLease("other-2", Duration.ofHours(1)));
+
+            deferWentBack.set(true);
+            await(delegate.claimOwnerLease("probe", Duration.ofHours(1)));
+            assertTrue(
+                    deferredWentBack.get() != null,
+                    "storeWentBack callback must have been deferred");
+
+            assertTrue(await(runtime.renewOwnerLeaseOnce()));
+            String rejoinedOwner = runtime.ownerId();
+            assertTrue(runtime.isOwnerAdmissionOpen());
+
+            deferredWentBack.get().run();
+
+            assertEquals(
+                    rejoinedOwner,
+                    runtime.ownerId(),
+                    "late storeWentBack from the old Store must not replace the new Store");
+            assertTrue(
+                    runtime.isOwnerAdmissionOpen(),
+                    "late storeWentBack from the old Store must keep admission open");
+            assertTrue(await(runtime.renewOwnerLeaseOnce()));
+        }
+    }
+
+    /**
+     * A late storeWentBack state-lane turn after right.storeReplaced must not erase a newer Store.
+     */
+    @Test
+    void aLateStoreWentBackLaneTurnDoesNotEraseANewerStoreLease() {
+        var backing = new ZLinkReplaceableStore();
+        var repository = new ZLinkProviderLocationRepository(backing);
+        var rejoinAfterRightReplaced = new AtomicBoolean();
+        var rejoinedOwner = new java.util.concurrent.atomic.AtomicReference<String>();
+        var runtimeRef = new java.util.concurrent.atomic.AtomicReference<ZLinkLocationRuntime>();
+        var now = new AtomicLong(100);
+        var lane =
+                new ZLinkStateLane(
+                        task -> {
+                            task.run();
+                            if (rejoinAfterRightReplaced.compareAndSet(true, false)) {
+                                // Runs right after right.storeReplaced() and before storeWentBack
+                                // posts forgetStoreCore() onto the state lane.
+                                var runtime = runtimeRef.get();
+                                assertTrue(await(runtime.renewOwnerLeaseOnce()));
+                                rejoinedOwner.set(runtime.ownerId());
+                                assertTrue(runtime.isOwnerAdmissionOpen());
+                            }
+                        });
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(repository),
+                        "initial-owner",
+                        Duration.ofHours(1),
+                        Duration.ofMinutes(10),
+                        Duration.ofSeconds(30),
+                        now::get,
+                        new ZLinkLocationFirstHeartbeatTest.RecordingScheduler(),
+                        lane)) {
+            runtimeRef.set(runtime);
+            runtime.awaitDescriptorPublication();
+            runtime.setOwnerLeaseRecoveryListener(
+                    published -> {
+                        var owner = runtime.descriptorPublicationOwnerToken();
+                        runtime.descriptorPublished(owner);
+                        return CompletableFuture.completedFuture(null);
+                    });
+            await(runtime.start(RoutingId.from("node")));
+            await(runtime.publishWithStartupOwnerLease());
+            assertTrue(runtime.isOwnerAdmissionOpen());
+
+            await(repository.claimOwnerLease("other-1", Duration.ofHours(1)));
+            backing.empty();
+            await(
+                    new ZLinkProviderLocationRepository(backing)
+                            .claimOwnerLease("other-2", Duration.ofHours(1)));
+
+            rejoinAfterRightReplaced.set(true);
+            await(repository.claimOwnerLease("probe", Duration.ofHours(1)));
+
+            assertFalse(
+                    rejoinAfterRightReplaced.get(),
+                    "rejoin must have completed before storeWentBack posted its lane turn");
+            assertEquals(
+                    rejoinedOwner.get(),
+                    runtime.ownerId(),
+                    "late storeWentBack lane turn must not erase the newer Store lease");
+            assertTrue(
+                    runtime.isOwnerAdmissionOpen(),
+                    "late storeWentBack lane turn must keep admission open");
+            assertTrue(await(runtime.renewOwnerLeaseOnce()));
+        }
+    }
+
     /** A late Store ID reply after the deadline keeps the new lease, object, Store ID, writer. */
     @Test
     void aLateStoreIdReplyAfterDeadlineDoesNotReplaceNewLeaseOrObjectOrWriter() {

@@ -1,12 +1,18 @@
 package systems.zlink.framework.runtime.host;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.await;
 import static systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.awaitCondition;
+import static systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.clearGates;
+import static systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.gate;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess;
 import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.Hosts;
@@ -197,6 +203,80 @@ final class ZLinkHostCloseOrderTest {
                 rescue.complete(null);
                 start.complete(null);
             }
+        }
+    }
+
+    @AfterEach
+    void releaseGates() {
+        clearGates();
+    }
+
+    @Test
+    void directCloseDiscardsUnclaimedTargetPreparation() throws Exception {
+        try (var hosts = new Hosts()) {
+            var room = hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "room", "");
+            var incoming = hosts.createOnTarget(Kind.ACTOR, "incoming", "");
+
+            var beforePrepare = hosts.holdBeforePrepareOnTarget(incoming);
+            var joined = hosts.beginJoinFromTarget(incoming, room);
+            await(beforePrepare.entered);
+
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(hosts.source);
+            var retire = ZLinkFrameworkRuntimeTestAccess.spotRetire(hosts.source);
+            assertFalse(ZLinkSpotRuntimeTestAccess.isPrewarmEmpty(retire));
+            assertEquals(
+                    1, ZLinkSpotRuntimeTestAccess.membershipAdmissions(spots).snapshot().active());
+
+            try {
+                hosts.source
+                        .closeAsync(Duration.ofSeconds(30))
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS);
+                assertTrue(ZLinkSpotRuntimeTestAccess.isPrewarmEmpty(retire));
+                assertEquals(
+                        0,
+                        ZLinkSpotRuntimeTestAccess.membershipAdmissions(spots).snapshot().active());
+            } finally {
+                beforePrepare.release.complete(null);
+            }
+            var outcome =
+                    joined.toCompletableFuture()
+                            .handle((completion, failure) -> completion)
+                            .get(5, TimeUnit.SECONDS);
+            assertFalse(outcome instanceof ZLinkActorJoinCompletion.Accepted);
+        }
+    }
+
+    @Test
+    void directCloseSettlesAcceptedTargetRelocation() throws Exception {
+        try (var hosts = new Hosts()) {
+            var room = hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "room", "");
+            var incoming = hosts.createOnTarget(Kind.ACTOR, "incoming", "");
+
+            var restoreGate = gate("factory:" + incoming);
+            var joined = hosts.beginJoinFromTarget(incoming, room);
+            await(restoreGate.entered);
+
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(hosts.source);
+            var retire = ZLinkFrameworkRuntimeTestAccess.spotRetire(hosts.source);
+            var closed = hosts.source.closeAsync(Duration.ofSeconds(30)).toCompletableFuture();
+            try {
+                awaitCondition(
+                        () -> hosts.source.status().state() == ZLinkFrameworkRuntimeState.DRAINING);
+                assertFalse(closed.isDone());
+            } finally {
+                restoreGate.release.complete(null);
+            }
+
+            closed.get(5, TimeUnit.SECONDS);
+            assertTrue(ZLinkSpotRuntimeTestAccess.isPrewarmEmpty(retire));
+            assertEquals(
+                    0, ZLinkSpotRuntimeTestAccess.membershipAdmissions(spots).snapshot().active());
+            var outcome =
+                    joined.toCompletableFuture()
+                            .handle((completion, failure) -> completion)
+                            .get(5, TimeUnit.SECONDS);
+            assertFalse(outcome instanceof ZLinkActorJoinCompletion.Accepted);
         }
     }
 }

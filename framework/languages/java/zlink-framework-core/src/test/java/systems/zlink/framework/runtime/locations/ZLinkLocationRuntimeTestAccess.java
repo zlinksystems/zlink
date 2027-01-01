@@ -65,6 +65,18 @@ public final class ZLinkLocationRuntimeTestAccess {
         return runtime.hasCleanupRetry();
     }
 
+    public static boolean hasLocalWaiter(ZLinkLocationRuntime runtime, String key) {
+        return runtime.hasLocalWaiter(key);
+    }
+
+    public static int localWaiterCount(ZLinkLocationRuntime runtime, String key) {
+        return runtime.localWaiterCount(key);
+    }
+
+    public static int localGenerationCount(ZLinkLocationRuntime runtime) {
+        return runtime.localGenerationCount();
+    }
+
     /** The product resolver using confirmed Store time (§5.1) for owner lease expiry. */
     public static ZLinkMeshPeerAuthorityResolver peerAuthorityResolver(
             ZLinkLocationRepository store, Predicate<Instant> storeTimeReached) {

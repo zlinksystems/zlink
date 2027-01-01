@@ -749,4 +749,100 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         assertEquals(0, admission.snapshot().active());
         assertEquals(List.of(attempt), released);
     }
+
+    @Test
+    void discardUnclaimedForShutdownRejectsSubsequentRegistrationAndKeepsPermitWithCaller()
+            throws Exception {
+        var released =
+                new java.util.concurrent.CopyOnWriteArrayList<
+                        ZLinkActorJoinPrewarmRegistry.Attempt>();
+        var registry = new ZLinkActorJoinPrewarmRegistry(released::add);
+        var admission = new systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission(3);
+
+        UUID claimedId = UUID.randomUUID();
+        var claimedPermit = admission.acquire("claimed");
+        var claimed =
+                registry.register(
+                        claimedId,
+                        ACTOR_ID,
+                        OBJECT_GENERATION,
+                        () -> {},
+                        claimedPermit,
+                        new Object(),
+                        ignored -> {});
+        var claimedTerminal = new CompletableFuture<Void>();
+        assertTrue(
+                registry.begin(
+                                claimedId,
+                                Instant.EPOCH,
+                                () -> Instant.MAX,
+                                claimedTerminal,
+                                () -> {})
+                        .toCompletableFuture()
+                        .join());
+
+        UUID unclaimedId = UUID.randomUUID();
+        var unclaimedPermit = admission.acquire("unclaimed");
+        var unclaimed =
+                registry.register(
+                        unclaimedId,
+                        ACTOR_ID + "-2",
+                        OBJECT_GENERATION,
+                        () -> {},
+                        unclaimedPermit,
+                        new Object(),
+                        ignored -> {});
+
+        registry.discardUnclaimedForShutdown().toCompletableFuture().join();
+
+        assertFalse(unclaimedPermit.isHeld());
+        assertEquals(List.of(unclaimed), released);
+        assertTrue(registry.find(claimedId).isPresent());
+        assertEquals(1, admission.snapshot().active());
+
+        // Duplicate registration for an already-accepted relocation stays idempotent.
+        var duplicatePermit = admission.acquire("duplicate");
+        assertNull(
+                registry.register(
+                        claimedId,
+                        ACTOR_ID,
+                        OBJECT_GENERATION,
+                        () -> {},
+                        duplicatePermit,
+                        new Object(),
+                        ignored -> {}));
+        assertTrue(duplicatePermit.isHeld());
+        duplicatePermit.closeIfUntransferred();
+        assertFalse(duplicatePermit.isHeld());
+
+        // New registration after shutdown seal is rejected and leaves the permit with the caller.
+        UUID lateId = UUID.randomUUID();
+        var latePermit = admission.acquire("late");
+        var rejected =
+                assertThrows(
+                        ZLinkFrameworkException.class,
+                        () ->
+                                registry.register(
+                                        lateId,
+                                        ACTOR_ID + "-3",
+                                        OBJECT_GENERATION,
+                                        () -> {},
+                                        latePermit,
+                                        new Object(),
+                                        ignored -> {}));
+        assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, rejected.kind());
+        assertTrue(registry.find(lateId).isEmpty());
+        assertTrue(latePermit.isHeld());
+        latePermit.closeIfUntransferred();
+        assertFalse(latePermit.isHeld());
+        assertEquals(1, admission.snapshot().active());
+
+        claimedTerminal.complete(null);
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+        while (claimedPermit.isHeld() && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertTrue(registry.isEmpty());
+        assertEquals(0, admission.snapshot().active());
+    }
 }

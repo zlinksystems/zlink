@@ -355,6 +355,18 @@ public final class ZLinkExecutionRight {
         apply(now -> forgetStore());
     }
 
+    /**
+     * The Store with {@code expectedStoreId} was replaced or went back. Ignores a late report once
+     * this host has already identified a newer Store.
+     */
+    public void storeReplaced(ZLinkStoreId expectedStoreId) {
+        Objects.requireNonNull(expectedStoreId, "expectedStoreId");
+        apply(
+                now -> {
+                    if (expectedStoreId.equals(storeId)) forgetStore();
+                });
+    }
+
     /** A response of the Store itself, other than the results below. */
     public void storeAnswered(StoreNews answer) {
         Objects.requireNonNull(answer, "answer");

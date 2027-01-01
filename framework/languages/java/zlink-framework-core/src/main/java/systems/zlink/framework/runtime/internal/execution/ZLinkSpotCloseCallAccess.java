@@ -22,9 +22,10 @@ public final class ZLinkSpotCloseCallAccess {
 
     private ZLinkSpotCloseCallAccess() {}
 
-    @FunctionalInterface
     public interface ExecutionPolicy {
         void check(boolean application);
+
+        void lifecycleSettled();
     }
 
     public record SharedBoundaryReservation(

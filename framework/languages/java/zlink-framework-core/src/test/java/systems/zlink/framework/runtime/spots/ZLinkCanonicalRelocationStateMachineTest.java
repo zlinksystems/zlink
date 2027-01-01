@@ -74,6 +74,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacity
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
@@ -3899,6 +3900,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                         yield ZLinkCanonicalRelocationProtocolTest.deliverControl(
                                                 peer.get(), localRid, frames);
                                     }
+                                    case "awaitPendingCanonicalPrepareReplies" ->
+                                            CompletableFuture.completedFuture(null);
                                     default ->
                                             throw new UnsupportedOperationException(
                                                     method.getName());
@@ -3990,6 +3993,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                         yield ZLinkCanonicalRelocationProtocolTest.deliverControl(
                                                 peer.get(), localRid, frames);
                                     }
+                                    case "awaitPendingCanonicalPrepareReplies" ->
+                                            CompletableFuture.completedFuture(null);
                                     default ->
                                             throw new UnsupportedOperationException(
                                                     method.getName());
@@ -4111,5 +4116,157 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                 .join());
         assertEquals(List.of(request.fence()), released);
         assertEquals(0, ((CountingEndpoint) endpoint).published.get());
+    }
+
+    @Test
+    void sealAcceptedTargetRelocationsRejectsSubsequentPrepare() {
+        var endpoint = new CountingEndpoint();
+        var fixture =
+                markerlessFixture(endpoint, markerlessLocations(new CopyOnWriteArrayList<>()));
+        fixture.target().sealAcceptedTargetRelocations().toCompletableFuture().join();
+
+        var request = fixture.request(new byte[] {1});
+        var failure =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () ->
+                                fixture.source()
+                                        .stage(
+                                                fixture.targetRid(),
+                                                request,
+                                                Duration.ofSeconds(2),
+                                                STAGE_DEADLINE)
+                                        .toCompletableFuture()
+                                        .join());
+        var explicit =
+                assertInstanceOf(ZLinkRelocationHandOff.ExplicitFailure.class, failure.getCause());
+        var error = assertInstanceOf(ZLinkFrameworkException.class, explicit.getCause());
+        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
+        assertEquals(0, endpoint.staged.get());
+    }
+
+    @Test
+    void closeSourceSettlementsUsesUnsettledExceptionAfterStopDeadline() {
+        var blockRead = new java.util.concurrent.atomic.AtomicBoolean();
+        var readStarted = new CompletableFuture<Void>();
+        var readGate = new CompletableFuture<Void>();
+        var base = markerlessLocations(new CopyOnWriteArrayList<>());
+        ZLinkLocationRepository blockedRead =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) -> {
+                                    if ("read".equals(method.getName()) && blockRead.get()) {
+                                        readStarted.complete(null);
+                                        return readGate.thenCompose(
+                                                ignored -> {
+                                                    try {
+                                                        return (CompletionStage<?>)
+                                                                method.invoke(base, args);
+                                                    } catch (Exception e) {
+                                                        return CompletableFuture.failedFuture(e);
+                                                    }
+                                                });
+                                    }
+                                    return method.invoke(base, args);
+                                });
+        var fixture = markerlessFixture(new CountingEndpoint(), blockedRead);
+        var request = fixture.request(new byte[] {1});
+        fixture.source()
+                .stage(fixture.targetRid(), request, Duration.ofSeconds(2), STAGE_DEADLINE)
+                .toCompletableFuture()
+                .orTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                .join();
+
+        blockRead.set(true);
+        var unsettledReported = new CompletableFuture<ZLinkAuthorityUnsettledAtStopException>();
+        var settled =
+                fixture.source()
+                        .settleAuthority(
+                                fixture.targetRid(),
+                                request.fence(),
+                                Instant.now().plusSeconds(30),
+                                unsettledReported::complete)
+                        .toCompletableFuture();
+        try {
+            readStarted.orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join();
+            fixture.source().stopAt(ZLinkDrainDeadline.after(Duration.ZERO));
+            fixture.source()
+                    .closeSourceSettlements()
+                    .toCompletableFuture()
+                    .orTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                    .join();
+
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.CompletionException.class,
+                            () ->
+                                    settled.orTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                                            .join());
+            assertInstanceOf(ZLinkAuthorityUnsettledAtStopException.class, failure.getCause());
+            assertNotNull(
+                    unsettledReported.orTimeout(5, java.util.concurrent.TimeUnit.SECONDS).join());
+        } finally {
+            readGate.complete(null);
+        }
+    }
+
+    @Test
+    void sealAcceptedTargetRelocationsWaitsForPendingPrepareReplySnapshot() throws Exception {
+        var pendingReply = new CompletableFuture<Void>();
+        var snapshotCalls = new java.util.concurrent.atomic.AtomicInteger();
+        var locations = markerlessLocations(new CopyOnWriteArrayList<>());
+        var coordinator = new ZLinkAggregateRelocationCoordinator(locations, owner -> true);
+        var targetRid = RoutingId.from("seal-target");
+        var targetRef = new AtomicReference<ZLinkCanonicalRelocationStateMachine>();
+        var targetCommands = new CopyOnWriteArrayList<Integer>();
+        var baseTargetNode =
+                node(
+                        targetRid,
+                        12,
+                        targetRef,
+                        targetCommands,
+                        new AtomicReference<>(MeshNodeState.READY),
+                        CompletableFuture.completedFuture(null),
+                        new CopyOnWriteArrayList<>());
+        var targetNode =
+                (ZLinkInternalMeshNode)
+                        Proxy.newProxyInstance(
+                                ZLinkInternalMeshNode.class.getClassLoader(),
+                                new Class<?>[] {ZLinkInternalMeshNode.class},
+                                (proxy, method, args) -> {
+                                    if ("awaitPendingCanonicalPrepareReplies"
+                                            .equals(method.getName())) {
+                                        snapshotCalls.incrementAndGet();
+                                        return pendingReply;
+                                    }
+                                    try {
+                                        return method.invoke(baseTargetNode, args);
+                                    } catch (InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+        var target =
+                new ZLinkCanonicalRelocationStateMachine(
+                        targetNode,
+                        "mesh",
+                        "target-entry",
+                        locations,
+                        coordinator,
+                        new CountingEndpoint(),
+                        (deadline, cleanup) -> {},
+                        ZLinkRelocationPayloadTransfer.Options.defaults(),
+                        () -> 1L,
+                        (duration, work) -> {});
+        targetRef.set(target);
+
+        var sealed = target.sealAcceptedTargetRelocations().toCompletableFuture();
+        assertEquals(1, snapshotCalls.get());
+        assertFalse(
+                sealed.isDone(),
+                "sealAcceptedTargetRelocations must wait for the pending prepare reply snapshot");
+        pendingReply.complete(null);
+        sealed.get(2, java.util.concurrent.TimeUnit.SECONDS);
     }
 }

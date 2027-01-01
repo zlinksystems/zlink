@@ -445,18 +445,17 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
      */
     private void discardLostCore() {
         List<Execution> lost =
-                executions.values().stream()
-                        .filter(Execution::lostAndSettled)
-                        .filter(
-                                execution -> {
-                                    String parentKey = execution.parent.get();
-                                    Execution parent =
-                                            parentKey == null ? null : executions.get(parentKey);
-                                    return parent == null || parent.discarded() || parent.settled();
-                                })
-                        .distinct()
-                        .toList();
-        lost.forEach(Execution::discardCore);
+                executions.values().stream().filter(Execution::lost).distinct().toList();
+        lost.forEach(Execution::ensureLocalDetached);
+        lost.stream()
+                .filter(Execution::settled)
+                .filter(
+                        execution -> {
+                            String parentKey = execution.parent.get();
+                            Execution parent = parentKey == null ? null : executions.get(parentKey);
+                            return parent == null || parent.discarded() || parent.settled();
+                        })
+                .forEach(Execution::discardCore);
     }
 
     /** Lets this mesh carry Store times and probes for the execution right (§5.1). */
@@ -924,6 +923,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         // A non-null attempt fences this incarnation permanently, including between failed
         // attempts.
         private volatile CompletableFuture<Void> localCompletion;
+        // Registered once when this incarnation loses its right or starts disposal, and completed
+        // once when it is detached or finishes its own lifecycle.
+        private CompletableFuture<Void> localDetached;
         private final Supplier<String> authorityKey;
         private volatile String key;
         private volatile boolean tracked;
@@ -1051,8 +1053,30 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             return confirmed != null;
         }
 
+        private boolean lost() {
+            return tracked && !discarded() && admission() == Admission.DISCARDED;
+        }
+
         private boolean lostAndSettled() {
-            return tracked && !discarded() && admission() == Admission.DISCARDED && settled();
+            return lost() && settled();
+        }
+
+        private synchronized void ensureLocalDetached() {
+            if (localDetached != null) return;
+            var snapshot = confirmed;
+            if (snapshot == null || key == null || snapshot.allocation() == null) return;
+            var detached = new CompletableFuture<Void>();
+            localDetached = detached;
+            trackLocalGeneration(key, detached);
+        }
+
+        @Override
+        public void lifecycleSettled() {
+            if (!started || discarded() || admission() != Admission.DISCARDED) return;
+            onStateLane(
+                    () -> {
+                        if (started) discardLostCore();
+                    });
         }
 
         /** Not being created, moved, relocated or closed by its own lifecycle. */
@@ -1077,15 +1101,14 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             // After stop or close, host shutdown owns the remaining object cleanup; check() keeps
             // answering SHUTTING_DOWN and the cleanup record stays untouched.
             var attempt = new CompletableFuture<Void>();
-            var detached = new CompletableFuture<Void>();
-            var existing = beginDiscard(attempt, detached, false);
-            if (existing != null) return existing;
+            var start = beginDiscard(attempt, false);
+            if (start.existing() != null) return start.existing();
             if (afterFence != null) afterFence.run();
             String parentKey = parent.get();
             parent = () -> parentKey;
             onStateLane(this::recordDiscardCore);
             resumeCore();
-            return runLocalCleanup(attempt, detached);
+            return runLocalCleanup(attempt, start.detached());
         }
 
         /** The Store cleanup of an ended object continues from {@link #executions}. */
@@ -1130,22 +1153,33 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             if (!previous.isCompletedExceptionally()) return previous;
             // Only a later isolation scan may repeat failed disposal. Admission stays closed.
             var attempt = new CompletableFuture<Void>();
-            var detached = new CompletableFuture<Void>();
-            var existing = beginDiscard(attempt, detached, true);
-            return existing == null ? runLocalCleanup(attempt, detached) : existing;
+            var start = beginDiscard(attempt, true);
+            return start.existing() == null
+                    ? runLocalCleanup(attempt, start.detached())
+                    : start.existing();
         }
 
         /** Only the winning disposal installs work. Seeing discarded() also sees its row. */
-        private synchronized CompletableFuture<Void> beginDiscard(
-                CompletableFuture<Void> attempt, CompletableFuture<Void> detached, boolean retry) {
+        private synchronized DiscardStart beginDiscard(
+                CompletableFuture<Void> attempt, boolean retry) {
             var active = localCompletion;
-            if (active != null && !(retry && active.isCompletedExceptionally())) return active;
-            if (!started && active == null) return CompletableFuture.completedFuture(null);
-            var snapshot = confirmed;
-            if (snapshot != null && key != null && snapshot.allocation() != null)
-                trackLocalGeneration(key, detached);
+            if (active != null && !(retry && active.isCompletedExceptionally()))
+                return new DiscardStart(active, null);
+            if (!started && active == null)
+                return new DiscardStart(CompletableFuture.completedFuture(null), null);
+            CompletableFuture<Void> detached;
+            if (!retry && localDetached != null) {
+                detached = localDetached;
+            } else {
+                detached = new CompletableFuture<>();
+                var snapshot = confirmed;
+                if (snapshot != null && key != null && snapshot.allocation() != null) {
+                    localDetached = detached;
+                    trackLocalGeneration(key, detached);
+                }
+            }
             localCompletion = attempt;
-            return null;
+            return new DiscardStart(null, detached);
         }
 
         private CompletableFuture<Void> runLocalCleanup(
@@ -1180,15 +1214,34 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
         @Override
         public void close() {
-            onStateLane(this::closeCore);
+            close(null);
         }
 
-        private void closeCore() {
+        public void close(Throwable failure) {
+            onStateLane(() -> closeCore(failure));
+        }
+
+        private void closeCore(Throwable failure) {
             if (discarded()) return;
             executions.remove(trackingKey(), this);
             confirmed = null;
+            CompletableFuture<Void> detached = takePendingLocalDetached();
+            if (detached != null) {
+                if (failure == null) detached.complete(null);
+                else detached.completeExceptionally(unwrap(failure));
+            }
+        }
+
+        private synchronized CompletableFuture<Void> takePendingLocalDetached() {
+            if (discarded()) return null;
+            var detached = localDetached;
+            localDetached = null;
+            return detached;
         }
     }
+
+    private record DiscardStart(
+            CompletableFuture<Void> existing, CompletableFuture<Void> detached) {}
 
     /** An execution that belongs to the host itself, such as an Entry Spot. */
     public Execution execution(BooleanSupplier steady, Runnable cleanup) {
@@ -1700,12 +1753,12 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 }
 
                 @Override
-                public void storeWentBack() {
+                public void storeWentBack(ZLinkStoreId wentBackStoreId) {
                     // Recorded where it is seen: no turn starts between this and the turn below.
-                    right.storeReplaced();
+                    right.storeReplaced(wentBackStoreId);
                     stateLane.runAsync(
                             () -> {
-                                if (started) {
+                                if (started && wentBackStoreId.equals(storeId)) {
                                     forgetStoreCore();
                                     renewSoonCore();
                                 }
@@ -1986,19 +2039,25 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         // Joining the Store comes before its claim, so a failure there also waits one interval.
         ownerLeaseOperationStartedNanos = monotonicNow.getAsLong();
         long epoch = storeJoinEpoch;
+        var attemptEpoch = new java.util.concurrent.atomic.AtomicLong(epoch);
         Attempt attempt = token == null ? null : startAttemptCore();
         return () ->
                 reportRenewalFailure(
                                 attempt == null
-                                        ? rejoin(lifecycle)
-                                        : renewOwnerLease(token, attempt, lifecycle, epoch),
+                                        ? rejoin(lifecycle, attemptEpoch)
+                                        : renewOwnerLease(
+                                                token, attempt, lifecycle, epoch, attemptEpoch),
                                 lifecycle,
+                                attemptEpoch,
                                 () -> CompletableFuture.completedFuture(false))
                         .thenApply(
                                 continuation ->
                                         () ->
                                                 reportRenewalFailure(
-                                                        continuation.get(), lifecycle, false));
+                                                        continuation.get(),
+                                                        lifecycle,
+                                                        null,
+                                                        false));
     }
 
     /** Rule 4 looks at the time that passed before the new attempt starts. */
@@ -2014,7 +2073,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             ZLinkLocationOwnerToken token,
             Attempt attempt,
             CompletableFuture<Void> lifecycle,
-            long epoch) {
+            long epoch,
+            java.util.concurrent.atomic.AtomicLong attemptEpoch) {
         CompletionStage<ZLinkOwnerLeaseRenewResult> renewal;
         var discard = isolatedDiscard(lifecycle, epoch, attempt, token);
         try {
@@ -2032,7 +2092,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                 stateLane.runAsync(
                                         () ->
                                                 settleRenewalCore(
-                                                        token, attempt, lifecycle, result,
+                                                        token,
+                                                        attempt,
+                                                        lifecycle,
+                                                        attemptEpoch,
+                                                        result,
                                                         failure)))
                 .thenCompose(Function.identity())
                 .thenCompose(Supplier::get);
@@ -2042,6 +2106,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             ZLinkLocationOwnerToken token,
             Attempt attempt,
             CompletableFuture<Void> lifecycle,
+            java.util.concurrent.atomic.AtomicLong attemptEpoch,
             ZLinkOwnerLeaseRenewResult result,
             Throwable failure) {
         boolean current = started && ownsStartupCore(lifecycle) && token.equals(ownerToken);
@@ -2066,30 +2131,38 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         right.renewalRefused(attempt, token);
         endOwnerTokenCore();
         followRightCore();
-        return () -> rejoin(lifecycle);
+        return () -> rejoin(lifecycle, attemptEpoch);
     }
 
     /** Takes a new lease after the previous one ended (§5). */
     private CompletionStage<Supplier<CompletionStage<Boolean>>> rejoin(
-            CompletableFuture<Void> lifecycle) {
-        return claimInPreparedStore(lifecycle)
+            CompletableFuture<Void> lifecycle,
+            java.util.concurrent.atomic.AtomicLong attemptEpoch) {
+        return claimInPreparedStore(lifecycle, attemptEpoch)
                 .exceptionallyCompose(
                         failure ->
-                                unwrap(failure) instanceof StoreChangedException
+                                unwrap(failure) instanceof StoreChangedException changed
                                         ? stateLane
                                                 .runAsync(
                                                         () -> {
-                                                            requireLifecycleCore(lifecycle);
+                                                            requireStoreJoinValidCore(
+                                                                    lifecycle,
+                                                                    changed.storeJoinEpoch(),
+                                                                    Long.MAX_VALUE);
                                                             forgetStoreCore();
                                                             return null;
                                                         })
                                                 .thenCompose(
-                                                        ignored -> claimInPreparedStore(lifecycle))
+                                                        ignored ->
+                                                                claimInPreparedStore(
+                                                                        lifecycle, attemptEpoch))
                                         : CompletableFuture.failedFuture(failure))
                 .thenCompose(ignored -> stateLane.runAsync(() -> leaseWorkCore(lifecycle)));
     }
 
-    private CompletionStage<Void> claimInPreparedStore(CompletableFuture<Void> lifecycle) {
+    private CompletionStage<Void> claimInPreparedStore(
+            CompletableFuture<Void> lifecycle,
+            java.util.concurrent.atomic.AtomicLong attemptEpoch) {
         long prepareDeadline =
                 saturatingAdd(monotonicNow.getAsLong(), ownerLeaseRenewTimeout.toNanos());
         PreparedStore start;
@@ -2100,7 +2173,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                 requireLifecycleCore(lifecycle);
                                 if (isDeadlineExpired(prepareDeadline))
                                     throw new CompletionException(new OwnerLeaseDeadlineExceeded());
-                                return new PreparedStore(storeId, ++storeJoinEpoch);
+                                long epoch = ++storeJoinEpoch;
+                                attemptEpoch.set(epoch);
+                                return new PreparedStore(storeId, epoch);
                             });
         } catch (RuntimeException ended) {
             return CompletableFuture.failedFuture(unwrap(ended));
@@ -2140,7 +2215,13 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                             failure,
                                                             lifecycle))
                                     .thenCompose(Function.identity());
-                        });
+                        })
+                .exceptionallyCompose(
+                        failure ->
+                                CompletableFuture.failedFuture(
+                                        unwrap(failure) instanceof StoreChangedException
+                                                ? new StoreChangedException(start.epoch())
+                                                : failure));
     }
 
     private void requireLifecycleCore(CompletableFuture<Void> lifecycle) {
@@ -2807,12 +2888,19 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     /** Records renewal failures only for the lifecycle that requested them. */
     private <T> CompletionStage<T> reportRenewalFailure(
-            CompletionStage<T> renewal, CompletableFuture<Void> lifecycle, T failedResult) {
+            CompletionStage<T> renewal,
+            CompletableFuture<Void> lifecycle,
+            java.util.concurrent.atomic.AtomicLong attemptEpoch,
+            T failedResult) {
         return renewal.exceptionallyCompose(
                 failure ->
                         stateLane.runAsync(
                                 () -> {
-                                    if (started && ownsStartupCore(lifecycle)) {
+                                    boolean superseded =
+                                            unwrap(failure) instanceof CancellationException
+                                                    && attemptEpoch != null
+                                                    && storeJoinEpoch != attemptEpoch.get();
+                                    if (started && ownsStartupCore(lifecycle) && !superseded) {
                                         recordRenewalFailureCore(failureMessage(failure));
                                     }
                                     return failedResult;
@@ -3002,7 +3090,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         if (deadlineNanos - monotonicNow.getAsLong() <= 0L) {
             return CompletableFuture.failedFuture(new OwnerLeaseDeadlineExceeded());
         }
-        return withinDeadline(operation.get(), deadlineNanos);
+        try {
+            return withinDeadline(operation.get(), deadlineNanos);
+        } catch (RuntimeException failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
     }
 
     /**
@@ -3492,10 +3584,21 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     private static final class StoreChangedException extends ZLinkFrameworkException {
+        private final long storeJoinEpoch;
+
         StoreChangedException() {
+            this(-1L);
+        }
+
+        StoreChangedException(long storeJoinEpoch) {
             super(
                     ZLinkFrameworkErrorKind.UNAVAILABLE,
                     "The Location Store no longer holds the Store ID this host joined");
+            this.storeJoinEpoch = storeJoinEpoch;
+        }
+
+        long storeJoinEpoch() {
+            return storeJoinEpoch;
         }
     }
 

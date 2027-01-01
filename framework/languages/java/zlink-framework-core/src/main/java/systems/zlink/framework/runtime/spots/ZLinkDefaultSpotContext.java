@@ -213,6 +213,9 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
         public void onResume(Runnable action) {
             location.onResume(action);
         }
+
+        @Override
+        public void lifecycleSettled() {}
     }
 
     CompletionStage<Void> closeTimersAsync() {
