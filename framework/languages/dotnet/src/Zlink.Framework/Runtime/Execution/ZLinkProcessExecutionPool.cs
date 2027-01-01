@@ -429,7 +429,11 @@ internal sealed class ZLinkProcessExecutionPool
             _idle.Remove(entry);
             worker.Application = application;
             if (!ReferenceEquals(worker, currentWorker))
+            {
+                worker.UnclaimedWake = true;
+                application.UnclaimedWakes++;
                 NotifyWorkerUnderLock(worker);
+            }
         }
     }
 
@@ -440,6 +444,11 @@ internal sealed class ZLinkProcessExecutionPool
         if (worker.Application is { } reserved)
         {
             worker.Application = null;
+            if (worker.UnclaimedWake)
+            {
+                worker.UnclaimedWake = false;
+                reserved.UnclaimedWakes--;
+            }
             // TakeApplicationUnderLock already charged this turn to Running.
             if (_failure is not null)
                 reserved.QueueFallback();
@@ -483,6 +492,11 @@ internal sealed class ZLinkProcessExecutionPool
                     }
                     application = worker.Application;
                     worker.Application = null;
+                    if (worker.UnclaimedWake && application is not null)
+                    {
+                        worker.UnclaimedWake = false;
+                        application.UnclaimedWakes--;
+                    }
                     worker.Turn.Source = application;
 
                     park = !worker.Receiving && application is null;
@@ -864,6 +878,7 @@ internal sealed class ZLinkProcessExecutionPool
         internal readonly AutoResetEvent Wake = new(false);
         internal readonly LinkedListNode<Worker> IdleEntry;
         internal ApplicationSource? Application;
+        internal bool UnclaimedWake;
 
         internal Worker() => IdleEntry = new(this);
     }
@@ -1328,6 +1343,7 @@ internal sealed class ZLinkProcessExecutionPool
         internal Task Completion => _drained.Task;
         private bool _closing;
         internal int Running;
+        internal int UnclaimedWakes;
         internal int _pendingSignals;
         private int _retained;
         private Exception? _failure;
@@ -1403,9 +1419,10 @@ internal sealed class ZLinkProcessExecutionPool
             }
         }
 
-        // Bounded batch wake-up (spec 08 §4.5 S2): wake at most 1 worker when idle,
-        // or at most +1 when a prior batch left queued backlog below the concurrency cap.
-        internal void Signal(int count, bool backlogPresent = false)
+        // Bounded batch wake-up (spec 08 §4.5 S2): wake at most 1 worker per batch,
+        // never waking another while a wake is already pending or unclaimed, and never
+        // waking when no queued work remains.
+        internal void Signal(int count)
         {
             if (count <= 0)
                 return;
@@ -1426,9 +1443,12 @@ internal sealed class ZLinkProcessExecutionPool
                 }
                 var effectiveLimit = Math.Min(MaximumConcurrentTurns, ApplicationWorkerCount);
                 var wasRunning = Running > 0;
+                var woke = false;
                 if (
                     _pendingSignals == 0
-                    && (!wasRunning || (backlogPresent && Running < effectiveLimit))
+                    && UnclaimedWakes == 0
+                    && Running < effectiveLimit
+                    && hasMoreWork()
                 )
                 {
                     _pendingSignals = 1;
@@ -1438,11 +1458,12 @@ internal sealed class ZLinkProcessExecutionPool
                         pool._ready.AddLast(ReadyEntry);
                     }
                     pool.DispatchApplicationsUnderLock();
+                    woke = true;
                 }
                 if (
                     effectiveLimit > 1
                     && Running < effectiveLimit
-                    && (count > 1 || wasRunning || backlogPresent)
+                    && (count > 1 || (!woke && wasRunning))
                 )
                     pool.ArmStallCheckUnderLock();
             }
@@ -1455,7 +1476,7 @@ internal sealed class ZLinkProcessExecutionPool
             var effectiveLimit = Math.Min(MaximumConcurrentTurns, ApplicationWorkerCount);
             if (Running == 0 || Running >= effectiveLimit || !hasMoreWork())
                 return false;
-            if (_pendingSignals == 0)
+            if (_pendingSignals == 0 && UnclaimedWakes == 0)
             {
                 _pendingSignals = 1;
                 if (ReadyEntry.List is null)

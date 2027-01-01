@@ -334,7 +334,6 @@ internal sealed class ZLinkChannelReceiveLoop(
             return;
         var nextIndex = 0;
         var enqueued = 0;
-        var backlogPresent = false;
         try
         {
             if (cancellationToken.IsCancellationRequested)
@@ -350,7 +349,6 @@ internal sealed class ZLinkChannelReceiveLoop(
                         clientServerDispatcher.TraceAdmitted(header, channelName, serverRidHex);
                 }
             }
-            backlogPresent = applicationDispatch.HasPendingWork;
             while (nextIndex < pendingBatch.Count)
             {
                 var work = pendingBatch[nextIndex++];
@@ -363,7 +361,7 @@ internal sealed class ZLinkChannelReceiveLoop(
             for (; nextIndex < pendingBatch.Count; nextIndex++)
                 dispatchContext.Reject(pendingBatch[nextIndex]);
             if (enqueued > 0)
-                applicationDispatch.FlushSignals(enqueued, backlogPresent);
+                applicationDispatch.FlushSignals(enqueued);
         }
     }
 

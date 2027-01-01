@@ -83,10 +83,7 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
         return true;
     }
 
-    internal bool HasPendingWork => _queue.Reader.TryPeek(out _);
-
-    internal void FlushSignals(int count, bool backlogPresent = false) =>
-        _applicationSource.Signal(count, backlogPresent);
+    internal void FlushSignals(int count) => _applicationSource.Signal(count);
 
     public async ValueTask DisposeAsync()
     {
