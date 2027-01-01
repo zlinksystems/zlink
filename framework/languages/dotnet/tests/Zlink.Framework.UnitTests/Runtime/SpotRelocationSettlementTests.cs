@@ -14,7 +14,7 @@ namespace Zlink.Framework.UnitTests.Runtime;
 /// Location runtime §6.1 and §10 and relocation flow §4.4 for a Spot that moves between two hosts:
 /// the authority row settles the relocation for the source and for the target.
 /// </summary>
-public sealed class SpotRelocationSettlementTests
+public sealed partial class SpotRelocationSettlementTests
 {
     private const string Mesh = RelocationBehaviorHost.MeshName;
     private const string SpotType = "settlement";
@@ -393,8 +393,7 @@ public sealed class SpotRelocationSettlementTests
                 .AsTask();
         }
 
-        // The source holds one message, relays its copy before the cutover and keeps its own.
-        internal async Task RelayHeldWorkAsync()
+        internal async Task HoldOneMessageBeforePrepareAsync()
         {
             await Transport.PrepareCallStarted.Task.WaitAsync(Limit);
             if (kind != SpotKind.Instance)
@@ -405,6 +404,12 @@ public sealed class SpotRelocationSettlementTests
                     .Async();
                 await WaitAsync(() => _activation!._serial.PendingApplicationCount != 0);
             }
+        }
+
+        // The source holds one message, relays its copy before the cutover and keeps its own.
+        internal async Task RelayHeldWorkAsync()
+        {
+            await HoldOneMessageBeforePrepareAsync();
             Transport.ReleasePrepareCall.SetResult();
             await Transport.CutoverSendStarted.Task.WaitAsync(Limit);
             Assert.Equal(kind == SpotKind.Instance ? 0 : 1, Transport.DataSendCount);
@@ -426,11 +431,14 @@ public sealed class SpotRelocationSettlementTests
                 locations.ExecutionRight.LeaseLost(owner);
         }
 
-        internal async Task AssertSourceTookTheSpotBackAsync()
+        internal async Task AssertSourceTookTheSpotBackAsync(
+            ZLinkFrameworkRelocationReason expectedReason =
+                ZLinkFrameworkRelocationReason.RelocationFailed
+        )
         {
             var result = await Relocation.WaitAsync(Limit);
             Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
-            Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, result.Reason);
+            Assert.Equal(expectedReason, result.Reason);
             Assert.Equal(ZLinkFrameworkRuntimeState.Serving, SourceState());
             var row = await ReadRowAsync();
             Assert.Equal(_initial!.OwnerId, row.OwnerId);
