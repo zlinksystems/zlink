@@ -783,7 +783,14 @@ final class ZLinkClosingObjectsHostRelocationTest {
                             throw new AssertionError(failure);
                         }
                     });
-            hosts.create(Kind.ACTOR, actorId);
+            assertInstanceOf(
+                    ZLinkActorCreateResult.Created.class,
+                    await(
+                            hosts.target
+                                    .actorManager()
+                                    .create(actorId, "actor")
+                                    .timeout(WAIT)
+                                    .submit()));
             assertEquals(TARGET, hosts.owner(Kind.ACTOR, actorId));
             assertEquals(TARGET.toString(), await(hosts.requestObject(Kind.ACTOR, actorId)));
             assertTrue(await(hosts.beginRemove(Kind.ACTOR, actorId)));

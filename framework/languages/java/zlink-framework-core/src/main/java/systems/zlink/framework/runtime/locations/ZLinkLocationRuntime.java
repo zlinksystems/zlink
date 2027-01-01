@@ -1753,12 +1753,12 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 }
 
                 @Override
-                public void storeWentBack() {
+                public void storeWentBack(ZLinkStoreId wentBackStoreId) {
                     // Recorded where it is seen: no turn starts between this and the turn below.
-                    right.storeReplaced();
+                    right.storeReplaced(wentBackStoreId);
                     stateLane.runAsync(
                             () -> {
-                                if (started) {
+                                if (started && wentBackStoreId.equals(storeId)) {
                                     forgetStoreCore();
                                     renewSoonCore();
                                 }
@@ -2039,19 +2039,25 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         // Joining the Store comes before its claim, so a failure there also waits one interval.
         ownerLeaseOperationStartedNanos = monotonicNow.getAsLong();
         long epoch = storeJoinEpoch;
+        var attemptEpoch = new java.util.concurrent.atomic.AtomicLong(epoch);
         Attempt attempt = token == null ? null : startAttemptCore();
         return () ->
                 reportRenewalFailure(
                                 attempt == null
-                                        ? rejoin(lifecycle)
-                                        : renewOwnerLease(token, attempt, lifecycle, epoch),
+                                        ? rejoin(lifecycle, attemptEpoch)
+                                        : renewOwnerLease(
+                                                token, attempt, lifecycle, epoch, attemptEpoch),
                                 lifecycle,
+                                attemptEpoch,
                                 () -> CompletableFuture.completedFuture(false))
                         .thenApply(
                                 continuation ->
                                         () ->
                                                 reportRenewalFailure(
-                                                        continuation.get(), lifecycle, false));
+                                                        continuation.get(),
+                                                        lifecycle,
+                                                        null,
+                                                        false));
     }
 
     /** Rule 4 looks at the time that passed before the new attempt starts. */
@@ -2067,7 +2073,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             ZLinkLocationOwnerToken token,
             Attempt attempt,
             CompletableFuture<Void> lifecycle,
-            long epoch) {
+            long epoch,
+            java.util.concurrent.atomic.AtomicLong attemptEpoch) {
         CompletionStage<ZLinkOwnerLeaseRenewResult> renewal;
         var discard = isolatedDiscard(lifecycle, epoch, attempt, token);
         try {
@@ -2085,7 +2092,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                 stateLane.runAsync(
                                         () ->
                                                 settleRenewalCore(
-                                                        token, attempt, lifecycle, result,
+                                                        token,
+                                                        attempt,
+                                                        lifecycle,
+                                                        attemptEpoch,
+                                                        result,
                                                         failure)))
                 .thenCompose(Function.identity())
                 .thenCompose(Supplier::get);
@@ -2095,6 +2106,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             ZLinkLocationOwnerToken token,
             Attempt attempt,
             CompletableFuture<Void> lifecycle,
+            java.util.concurrent.atomic.AtomicLong attemptEpoch,
             ZLinkOwnerLeaseRenewResult result,
             Throwable failure) {
         boolean current = started && ownsStartupCore(lifecycle) && token.equals(ownerToken);
@@ -2119,30 +2131,38 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         right.renewalRefused(attempt, token);
         endOwnerTokenCore();
         followRightCore();
-        return () -> rejoin(lifecycle);
+        return () -> rejoin(lifecycle, attemptEpoch);
     }
 
     /** Takes a new lease after the previous one ended (§5). */
     private CompletionStage<Supplier<CompletionStage<Boolean>>> rejoin(
-            CompletableFuture<Void> lifecycle) {
-        return claimInPreparedStore(lifecycle)
+            CompletableFuture<Void> lifecycle,
+            java.util.concurrent.atomic.AtomicLong attemptEpoch) {
+        return claimInPreparedStore(lifecycle, attemptEpoch)
                 .exceptionallyCompose(
                         failure ->
-                                unwrap(failure) instanceof StoreChangedException
+                                unwrap(failure) instanceof StoreChangedException changed
                                         ? stateLane
                                                 .runAsync(
                                                         () -> {
-                                                            requireLifecycleCore(lifecycle);
+                                                            requireStoreJoinValidCore(
+                                                                    lifecycle,
+                                                                    changed.storeJoinEpoch(),
+                                                                    Long.MAX_VALUE);
                                                             forgetStoreCore();
                                                             return null;
                                                         })
                                                 .thenCompose(
-                                                        ignored -> claimInPreparedStore(lifecycle))
+                                                        ignored ->
+                                                                claimInPreparedStore(
+                                                                        lifecycle, attemptEpoch))
                                         : CompletableFuture.failedFuture(failure))
                 .thenCompose(ignored -> stateLane.runAsync(() -> leaseWorkCore(lifecycle)));
     }
 
-    private CompletionStage<Void> claimInPreparedStore(CompletableFuture<Void> lifecycle) {
+    private CompletionStage<Void> claimInPreparedStore(
+            CompletableFuture<Void> lifecycle,
+            java.util.concurrent.atomic.AtomicLong attemptEpoch) {
         long prepareDeadline =
                 saturatingAdd(monotonicNow.getAsLong(), ownerLeaseRenewTimeout.toNanos());
         PreparedStore start;
@@ -2153,7 +2173,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                 requireLifecycleCore(lifecycle);
                                 if (isDeadlineExpired(prepareDeadline))
                                     throw new CompletionException(new OwnerLeaseDeadlineExceeded());
-                                return new PreparedStore(storeId, ++storeJoinEpoch);
+                                long epoch = ++storeJoinEpoch;
+                                attemptEpoch.set(epoch);
+                                return new PreparedStore(storeId, epoch);
                             });
         } catch (RuntimeException ended) {
             return CompletableFuture.failedFuture(unwrap(ended));
@@ -2193,7 +2215,13 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                             failure,
                                                             lifecycle))
                                     .thenCompose(Function.identity());
-                        });
+                        })
+                .exceptionallyCompose(
+                        failure ->
+                                CompletableFuture.failedFuture(
+                                        unwrap(failure) instanceof StoreChangedException
+                                                ? new StoreChangedException(start.epoch())
+                                                : failure));
     }
 
     private void requireLifecycleCore(CompletableFuture<Void> lifecycle) {
@@ -2860,12 +2888,19 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     /** Records renewal failures only for the lifecycle that requested them. */
     private <T> CompletionStage<T> reportRenewalFailure(
-            CompletionStage<T> renewal, CompletableFuture<Void> lifecycle, T failedResult) {
+            CompletionStage<T> renewal,
+            CompletableFuture<Void> lifecycle,
+            java.util.concurrent.atomic.AtomicLong attemptEpoch,
+            T failedResult) {
         return renewal.exceptionallyCompose(
                 failure ->
                         stateLane.runAsync(
                                 () -> {
-                                    if (started && ownsStartupCore(lifecycle)) {
+                                    boolean superseded =
+                                            unwrap(failure) instanceof CancellationException
+                                                    && attemptEpoch != null
+                                                    && storeJoinEpoch != attemptEpoch.get();
+                                    if (started && ownsStartupCore(lifecycle) && !superseded) {
                                         recordRenewalFailureCore(failureMessage(failure));
                                     }
                                     return failedResult;
@@ -3055,7 +3090,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         if (deadlineNanos - monotonicNow.getAsLong() <= 0L) {
             return CompletableFuture.failedFuture(new OwnerLeaseDeadlineExceeded());
         }
-        return withinDeadline(operation.get(), deadlineNanos);
+        try {
+            return withinDeadline(operation.get(), deadlineNanos);
+        } catch (RuntimeException failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
     }
 
     /**
@@ -3545,10 +3584,21 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     private static final class StoreChangedException extends ZLinkFrameworkException {
+        private final long storeJoinEpoch;
+
         StoreChangedException() {
+            this(-1L);
+        }
+
+        StoreChangedException(long storeJoinEpoch) {
             super(
                     ZLinkFrameworkErrorKind.UNAVAILABLE,
                     "The Location Store no longer holds the Store ID this host joined");
+            this.storeJoinEpoch = storeJoinEpoch;
+        }
+
+        long storeJoinEpoch() {
+            return storeJoinEpoch;
         }
     }
 

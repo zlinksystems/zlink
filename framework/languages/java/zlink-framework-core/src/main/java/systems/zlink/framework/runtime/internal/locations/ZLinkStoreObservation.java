@@ -240,7 +240,7 @@ final class ZLinkStoreObservation {
             current = null;
         }
         ZLinkStoreObserver listener = observer;
-        if (listener != null) listener.storeWentBack();
+        if (listener != null) listener.storeWentBack(asked.id);
     }
 
     /** The lease of this host if {@code key} is its record. */

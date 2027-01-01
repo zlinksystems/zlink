@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.locations;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
@@ -17,8 +18,10 @@ import systems.zlink.framework.runtime.internal.channels.ZLinkFanoutRuntimeConfi
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeerResolver;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectServerDescriptorPublisher.UnconfirmedPublicationException;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
@@ -244,7 +247,13 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
     }
 
     public CompletionStage<Void> recoverOwnerLease() {
-        var owner = runtime.descriptorPublicationOwnerToken();
+        ZLinkLocationOwnerToken owner;
+        try {
+            owner = runtime.descriptorPublicationOwnerToken();
+        } catch (ZLinkFrameworkException ownerAdmissionClosed) {
+            return CompletableFuture.failedFuture(
+                    new UnconfirmedPublicationException(ownerAdmissionClosed));
+        }
         if (clientServers != null && clientServers.store() != null) {
             clientServers.setOwner(owner);
         }
