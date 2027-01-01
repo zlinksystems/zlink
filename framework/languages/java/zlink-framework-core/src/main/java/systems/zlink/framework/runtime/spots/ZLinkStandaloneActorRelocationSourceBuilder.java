@@ -798,23 +798,29 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                 queue::reserveRelocationTurnBoundary,
                 boundary ->
                         boundary.reached()
-                        .thenCompose(
-                                ignored -> {
-                                    CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>>
-                                            sealedResult =
-                                                    cancellation.isCancellationRequested()
-                                                            ? CompletableFuture.completedFuture(
-                                                                    Optional.empty())
-                                                            : ZLinkSpotCloseCallAccess
-                                                                    .trySealRelocation(
-                                                                            queue, boundary);
-                                    return sealedResult
-                                            .whenComplete((result, failure) -> boundary.release())
-                                            .thenCompose(
-                                                    result ->
-                                                            boundary.finished()
-                                                                    .thenApply(done -> result));
-                                }));
+                                .thenCompose(
+                                        ignored -> {
+                                            CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>>
+                                                    sealedResult =
+                                                            cancellation.isCancellationRequested()
+                                                                    ? CompletableFuture
+                                                                            .completedFuture(
+                                                                                    Optional
+                                                                                            .empty())
+                                                                    : ZLinkSpotCloseCallAccess
+                                                                            .trySealRelocation(
+                                                                                    queue,
+                                                                                    boundary);
+                                            return sealedResult
+                                                    .whenComplete(
+                                                            (result, failure) -> boundary.release())
+                                                    .thenCompose(
+                                                            result ->
+                                                                    boundary.finished()
+                                                                            .thenApply(
+                                                                                    done ->
+                                                                                            result));
+                                        }));
     }
 
     private CompletionStage<Owned> readOwned(String actorId, ZLinkStoreCancellation cancellation) {

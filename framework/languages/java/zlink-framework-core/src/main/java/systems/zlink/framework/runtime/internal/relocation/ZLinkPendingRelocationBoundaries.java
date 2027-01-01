@@ -106,7 +106,9 @@ public final class ZLinkPendingRelocationBoundaries {
                     boundary -> {
                         boundaries.add(boundary);
                         withdrawers.add(
-                                () -> ZLinkSpotCloseCallAccess.withdrawRelocationBoundary(boundary));
+                                () ->
+                                        ZLinkSpotCloseCallAccess.withdrawRelocationBoundary(
+                                                boundary));
                     },
                     boundary -> {});
         }
@@ -129,7 +131,7 @@ public final class ZLinkPendingRelocationBoundaries {
                                                     map.values()
                                                             .forEach(
                                                                     ZLinkSerialExecutionQueue
-                                                                            .RelocationBoundary
+                                                                                    .RelocationBoundary
                                                                             ::release);
                                                 }
                                             }));

@@ -279,7 +279,9 @@ public final class ZLinkCompositeRelocationBarrier {
         if (attempt != null) {
             Optional<ZLinkSpotCloseCallAccess.SharedBoundaryReservation> reservation =
                     attempt.reserveShared(
-                            () -> ZLinkSpotCloseCallAccess.reserveSharedSpotBoundary(gate, members));
+                            () ->
+                                    ZLinkSpotCloseCallAccess.reserveSharedSpotBoundary(
+                                            gate, members));
             if (reservation.isEmpty()) {
                 release(boundaries);
                 return awaitFinished(boundaries).thenApply(ignored -> false);

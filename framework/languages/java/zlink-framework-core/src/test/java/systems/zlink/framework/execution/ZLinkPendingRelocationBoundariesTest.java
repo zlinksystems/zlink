@@ -49,6 +49,7 @@ final class ZLinkPendingRelocationBoundariesTest {
                         null);
         CompletableFuture<Void> reserveEntered = new CompletableFuture<>();
         CompletableFuture<Void> allowReserveFinish = new CompletableFuture<>();
+        CompletableFuture<Void> withdrawSubmitted = new CompletableFuture<>();
         try {
             yielded.get(3, TimeUnit.SECONDS);
             ZLinkPendingRelocationBoundaries.Attempt<Void> attempt = pending.beginAttempt();
@@ -72,7 +73,18 @@ final class ZLinkPendingRelocationBoundariesTest {
                                                                 .join();
                                                         reserveEntered.complete(null);
                                                         allowReserveFinish.join();
-                                                        return reservation;
+                                                        return new ZLinkSpotCloseCallAccess
+                                                                .SharedBoundaryReservation(
+                                                                reservation.reserved(),
+                                                                () -> {
+                                                                    CompletionStage<Boolean> stage =
+                                                                            reservation
+                                                                                    .withdraw()
+                                                                                    .get();
+                                                                    withdrawSubmitted.complete(
+                                                                            null);
+                                                                    return stage;
+                                                                });
                                                     }));
 
             reserveEntered.get(3, TimeUnit.SECONDS);
@@ -84,6 +96,7 @@ final class ZLinkPendingRelocationBoundariesTest {
 
             allowReserveFinish.complete(null);
             assertTrue(reserving.get(3, TimeUnit.SECONDS).isPresent());
+            withdrawSubmitted.get(3, TimeUnit.SECONDS);
             assertFalse(cancelled.isDone());
 
             hold.complete(null);
@@ -92,7 +105,9 @@ final class ZLinkPendingRelocationBoundariesTest {
             turn.toCompletableFuture().get(3, TimeUnit.SECONDS);
 
             var nextBoundary =
-                    gate.reserveBoundary(List.of(spot)).toCompletableFuture().get(3, TimeUnit.SECONDS);
+                    gate.reserveBoundary(List.of(spot))
+                            .toCompletableFuture()
+                            .get(3, TimeUnit.SECONDS);
             assertEquals(1, nextBoundary.size());
             nextBoundary.values().forEach(ZLinkSerialExecutionQueue.RelocationBoundary::release);
         } finally {
