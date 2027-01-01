@@ -871,13 +871,20 @@ export class ZLinkStreamSessionRuntime {
   }
 
   async close(signal?: AbortSignal): Promise<void> {
-    await this.stream.close(signal);
-    if (this.stream.isShutdownForced()) return;
     if (sessionSerialTurn.getStore() === this.serial) {
-      void this.queueDisconnect(undefined);
+      queueMicrotask(() => {
+        void this.closeTransport(signal).catch((error) => this.options.onError?.(error));
+      });
       return;
     }
-    await this.queueDisconnect(undefined);
+    await this.closeTransport(signal);
+  }
+
+  private async closeTransport(signal?: AbortSignal): Promise<void> {
+    await this.stream.close(signal);
+    if (this.stream.isShutdownForced()) return;
+    // The final turn runs after accepted packets, independently of transport close.
+    void this.queueDisconnect(undefined).catch((error) => this.options.onError?.(error));
   }
 
   async dispose(shutdownSignal?: AbortSignal): Promise<void> {

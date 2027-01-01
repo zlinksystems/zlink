@@ -1,6 +1,8 @@
 package systems.zlink.framework.runtime.streams;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ConnectResult;
+import systems.zlink.contracts.errors.ZlinkConnectException;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageSerializer;
@@ -3219,11 +3221,9 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         flow,
                         () -> {
                             SessionState current = sessionState.get();
-                            if (current != null) {
-                                logSessionEnd(current, "local", "session_close");
-                            }
-                            sendSessionClosing(stream, routingId);
-                            return CompletableFuture.completedFuture(null);
+                            return current == null
+                                    ? CompletableFuture.completedFuture(null)
+                                    : closeLocalSession(current);
                         },
                         forcedStop::isDone,
                         serials,
@@ -3645,6 +3645,61 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 .thenApply(ignored -> null);
     }
 
+    private CompletionStage<Void> closeLocalSession(SessionState state) {
+        boolean ownTurn = state.serials().isCurrent();
+        if (state.localCloseStarted.compareAndSet(false, true)) {
+            try {
+                ZLinkExecutionSubmission.infrastructureExecutor()
+                        .execute(() -> startLocalClose(state));
+            } catch (RuntimeException failure) {
+                state.localClose.completeExceptionally(failure);
+            }
+        }
+        return ownTurn ? CompletableFuture.completedFuture(null) : state.localClose;
+    }
+
+    private void startLocalClose(SessionState state) {
+        try {
+            if (!inStateLane(
+                    () ->
+                            findSessionState(state.streamNode.name(), state.routingId()) == state
+                                    && sealSessionAdmissionOnLane(
+                                                    state.streamNode, state.routingId())
+                                            != null)) {
+                state.localClose.complete(null);
+                return;
+            }
+            logSessionEnd(state, "local", "session_close");
+            try {
+                sendSessionClosing(state.stream(), state.routingId())
+                        .whenComplete((ignored, failure) -> submitLocalDisconnect(state));
+            } catch (RuntimeException failure) {
+                submitLocalDisconnect(state);
+            }
+        } catch (Throwable failure) {
+            state.localClose.completeExceptionally(failure);
+        }
+    }
+
+    private void submitLocalDisconnect(SessionState state) {
+        try {
+            state.stream().disconnectPeer(state.routingId());
+            state.localClose.complete(null);
+        } catch (ZlinkConnectException failure) {
+            // The peer can retire its route while the closing control is in flight.
+            if (failure.getResult() == ConnectResult.NOT_FOUND) {
+                state.localClose.complete(null);
+            } else {
+                state.localClose.completeExceptionally(failure);
+            }
+        } catch (Throwable failure) {
+            state.localClose.completeExceptionally(failure);
+        } finally {
+            recordSessionClosed(state, "client_close");
+            disconnectSession(state, () -> disconnectSessionStage(state));
+        }
+    }
+
     private CompletionStage<Void> sendSessionClosing(
             ZLinkBackendStreamSocket stream, RoutingId routingId) {
         return sendSessionClosing(
@@ -3907,6 +3962,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         private final RoutingId routingId;
         private final ZLinkSessionActorsRuntime actorRuntime;
         private final Set<ReplacementIdentity> replacements = ConcurrentHashMap.newKeySet();
+        private final AtomicBoolean localCloseStarted = new AtomicBoolean();
+        private final CompletableFuture<Void> localClose = new CompletableFuture<>();
         private final AtomicBoolean closeScheduled = new AtomicBoolean();
         private final Map<String, String> metricTags;
         private final AtomicBoolean closeMetricRecorded = new AtomicBoolean();

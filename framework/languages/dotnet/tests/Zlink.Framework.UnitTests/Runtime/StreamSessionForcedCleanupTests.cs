@@ -3863,11 +3863,22 @@ public sealed partial class StreamSessionForcedCleanupTests
         Assert.Equal(1, lifetime.DependencyDisposeCount);
     }
 
-    [Fact]
-    public async Task Stream_node_host_deadline_does_not_wait_for_terminal_cancellation_callback()
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task Stream_node_host_deadline_does_not_wait_for_terminal_cancellation_callback(
+        bool closeFromDispatch,
+        bool closeFromConnected
+    )
     {
         var registration = new ZLinkFrameworkRegistration();
-        var lifetime = new TerminalCancellationLifetime { CloseFromDispatch = true };
+        var lifetime = new TerminalCancellationLifetime
+        {
+            CloseFromDispatch = closeFromDispatch,
+            HoldDispatch = true,
+            CloseFromConnected = closeFromConnected,
+        };
         ZLinkFrameworkRuntime runtime = null!;
         var services = new ServiceCollection()
             .AddSingleton(registration)
@@ -3877,7 +3888,7 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         await using var provider = services.BuildServiceProvider();
         runtime = CreateRuntime(provider, registration);
-        var socket = new TestStreamSocket();
+        var socket = new TestStreamSocket { BlockDisconnect = true };
         var monitor = new TestSocketMonitor();
         var runner = new ZLinkRuntimeTaskRunner(
             new ZLinkRuntimeErrorSink(),
@@ -3907,7 +3918,21 @@ public sealed partial class StreamSessionForcedCleanupTests
                     MonitorEventFlags.ConnectionReadyEdge
                 )
             );
-            EmitJson(socket, routingId, new TerminalCancellationMessage());
+            if (!closeFromConnected)
+                EmitJson(socket, routingId, new TerminalCancellationMessage());
+            var timeout = TimeSpan.FromSeconds(5);
+            var context = await lifetime.PacketContext.Task.WaitAsync(timeout);
+            var ownTurn = closeFromDispatch || closeFromConnected;
+            var closing = ownTurn
+                ? Task.CompletedTask
+                : Task.Run(async () => await context.CloseAsync());
+            await socket.DisconnectStarted.Task.WaitAsync(timeout);
+            Assert.Equal(ownTurn, closing.IsCompleted);
+            socket.AllowDisconnect.TrySetResult();
+            await closing.WaitAsync(timeout);
+            Assert.Equal(routingId, Assert.Single(socket.DisconnectedPeers));
+            Assert.False(lifetime.DisconnectedStarted.Task.IsCompleted);
+            lifetime.ReleasePacket.TrySetResult();
             await lifetime.DisconnectedStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
             using var deadline = new CancellationTokenSource();
@@ -3919,11 +3944,14 @@ public sealed partial class StreamSessionForcedCleanupTests
         }
         finally
         {
+            socket.AllowDisconnect.TrySetResult();
+            lifetime.ReleasePacket.TrySetResult();
             lifetime.AllowCancellationCallback.TrySetResult();
             await lifetime.CleanupCompleted.Task.WaitAsync(TimeSpan.FromSeconds(2));
             await runner.StopAsync();
         }
 
+        Assert.Equal(1, lifetime.DisconnectCount);
         Assert.Equal(1, lifetime.DependencyDisposeCount);
         Assert.True(lifetime.CancellationObserved.Task.IsCompletedSuccessfully);
     }
@@ -4718,8 +4746,14 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         public IZLinkSessionContext Context { get; } = context;
 
-        public ValueTask OnConnectedAsync(CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public async ValueTask OnConnectedAsync(CancellationToken cancellationToken)
+        {
+            if (!lifetime.CloseFromConnected)
+                return;
+            await Context.CloseAsync();
+            lifetime.PacketContext.TrySetResult(Context);
+            await lifetime.ReleasePacket.Task;
+        }
 
         public async ValueTask OnDisconnectedAsync(CancellationToken cancellationToken)
         {
@@ -4740,6 +4774,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                     lifetime.CancellationObserved.TrySetResult();
                 }
             });
+            Interlocked.Increment(ref lifetime.DisconnectCount);
             lifetime.DisconnectedStarted.TrySetResult();
             try
             {
@@ -4765,6 +4800,11 @@ public sealed partial class StreamSessionForcedCleanupTests
             lifetime.DispatchObserved.TrySetResult();
             if (lifetime.CloseFromDispatch)
                 await Context.CloseAsync();
+            if (lifetime.HoldDispatch)
+            {
+                lifetime.PacketContext.TrySetResult(Context);
+                await lifetime.ReleasePacket.Task;
+            }
         }
     }
 
@@ -4804,6 +4844,18 @@ public sealed partial class StreamSessionForcedCleanupTests
         public bool ThrowFromCancellationCallback { get; init; }
 
         public bool CloseFromDispatch { get; init; }
+
+        public int DisconnectCount;
+
+        public bool CloseFromConnected { get; init; }
+
+        public bool HoldDispatch { get; init; }
+
+        public TaskCompletionSource<IZLinkSessionContext> PacketContext { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource ReleasePacket { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public int DependencyDisposeCount { get; set; }
     }
