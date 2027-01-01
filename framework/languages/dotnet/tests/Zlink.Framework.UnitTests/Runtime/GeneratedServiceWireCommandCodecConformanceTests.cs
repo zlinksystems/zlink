@@ -351,8 +351,8 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         using var fixture = ReadJson("golden/stateful-message-v2.json");
         var canonical = fixture.RootElement.GetProperty("canonical");
         var reject = fixture.RootElement.GetProperty("reject");
-        Assert.Equal(7, canonical.GetArrayLength());
-        Assert.Equal(2, reject.GetArrayLength());
+        Assert.Equal(8, canonical.GetArrayLength());
+        Assert.Equal(3, reject.GetArrayLength());
         foreach (var vector in canonical.EnumerateArray())
             AssertCanonicalCommand(
                 ReadProtobufFrames(vector),

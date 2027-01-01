@@ -71,6 +71,14 @@ final class ServiceWireProtoRoundTripTest {
     }
 
     @Test
+    void actorRequestRetainsItsDeadline() throws Exception {
+        byte[] head = golden("stateful-message-v2.json", "canonical", "actorRequest-deadline");
+        var record = ServiceWireV1.ServiceRecord.parseFrom(head);
+        assertEquals(1_735_689_600_000L, record.getActorRequest().getDeadlineUnixMs());
+        assertArrayEquals(head, record.toByteArray());
+    }
+
+    @Test
     void operationIdRetainsBothUnsignedHalves() throws Exception {
         var record =
                 ServiceWireV1.ServiceRecord.parseFrom(

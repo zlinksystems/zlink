@@ -1884,7 +1884,7 @@ export class ZLinkActorHandoffCoordinator {
       targetActorRef,
       route,
       parts,
-      { ...wire, kind: 'actorRequest' },
+      { ...wire, kind: 'actorRequest', deadlineUnixMs: packet.messageFollowOrigin?.deadlineUnixMs },
       requestOperation
     );
     void relay

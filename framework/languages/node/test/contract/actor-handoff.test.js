@@ -625,6 +625,30 @@ function contextRef(parts, options = {}) {
   );
 }
 
+test('Actor request preserves wire deadline across relay', () => {
+  const route = {
+    actor: { nodeRid: zlink.RoutingId.from('target'), actorId: 'alice', generation: 1n },
+    targetNodeGeneration: 1n,
+    authorityOwnerGeneration: 1n,
+    ownerLeaseGeneration: 1n
+  };
+  for (const deadlineUnixMs of [undefined, 1n, 5000n, 2n ** 63n - 1n]) {
+    const wire = {
+      kind: 'actorRequest',
+      operation: { high: 1n, low: 2n },
+      hopCount: 1,
+      deadlineUnixMs
+    };
+    const parts = [Buffer.from('a'), Buffer.from('b')];
+    const { record } = decodeFollowRelay(route, parts, wire, { id: 1n });
+    assert.equal(record.deadlineUnixMs, deadlineUnixMs);
+    assert.throws(
+      () => decodeFollowRelay(route, parts, { ...wire, deadlineUnixMs: 0n }, { id: 1n }),
+      /nonzero-u64/
+    );
+  }
+});
+
 function decodeFollowRelay(route, parts, wire, requestOperation) {
   const head = encodeActorHeader(
     wire.kind,
@@ -637,7 +661,8 @@ function decodeFollowRelay(route, parts, wire, requestOperation) {
     {
       packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
       contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-    }
+    },
+    wire.deadlineUnixMs
   );
   const { value, payload } = decodeServiceWireFields([head, encodeMultipartPayload(parts)]);
   return {
@@ -2917,7 +2942,21 @@ test('positive Message Follow request returns one correlated reply and preserves
     deadlineUnixMs: Date.now() + 10_000
   });
   assert.deepEqual(
-    await coordinator.capture('remote', 'actor-1', request, true, undefined, requestRef),
+    await coordinator.capture(
+      'remote',
+      'actor-1',
+      request,
+      true,
+      undefined,
+      requestRef,
+      undefined,
+      {
+        sourceNodeRid: 'source-node',
+        originalOperation: { high: 0xaaaaaaaaaaaaaaaan, low: 0xaaaaaaaaaaaaaaaan },
+        originalReplyRouteId: 12n,
+        deadlineUnixMs: 1n
+      }
+    ),
     {
       accepted: true
     }
@@ -2926,6 +2965,7 @@ test('positive Message Follow request returns one correlated reply and preserves
   assert.equal(relays.length, 1);
   assert.equal(relays[0].record.kind, 'actorRequest');
   assert.equal(relays[0].record.correlation, relays[0].requestOperation.id);
+  assert.equal(relays[0].record.deadlineUnixMs, 1n);
   assert.deepEqual(relays[0].record.operation, {
     high: 0xaaaaaaaaaaaaaaaan,
     low: 0xaaaaaaaaaaaaaaaan

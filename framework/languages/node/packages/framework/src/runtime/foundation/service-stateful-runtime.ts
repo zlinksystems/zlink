@@ -677,6 +677,18 @@ const userSpotCreateCommand = serviceWireCase(COMMANDS.user_spot_create);
 const replacementAuthorityCommand = serviceWireCase(COMMANDS.bound_session_replaced);
 type ExactRetiredBindingCommand = typeof replacementAuthorityCommand;
 
+export function actorRequestBudget(
+  deadlineUnixMs?: bigint,
+  wallMs = Date.now(),
+  monotonicMs = performance.now()
+) {
+  if (deadlineUnixMs === undefined) return {};
+  const remaining = Number(deadlineUnixMs - BigInt(wallMs));
+  return remaining > 0
+    ? { deadlineUnixMs, monotonicDeadlineMs: monotonicMs + remaining }
+    : { deadlineUnixMs };
+}
+
 /**
  * Owns M6B routing, identity fences and terminal operations. Application turns
  * remain in the common mailbox, where a claimed Spot or Actor owner is serial.
@@ -1939,6 +1951,8 @@ export class ServiceStatefulRuntime {
         { once: true }
       );
     }
+    const due = this.operations.deadline(pending.id);
+    const budget = due === undefined ? timeoutMs : Math.max(0, due - performance.now());
     const header = encodeActorHeader(
       'actorRequest',
       route,
@@ -1947,7 +1961,8 @@ export class ServiceStatefulRuntime {
       source,
       operation,
       relay?.hopCount ?? 0,
-      payload
+      payload,
+      relay === undefined ? BigInt(Date.now() + Math.ceil(budget)) : relay.deadlineUnixMs
     );
     this.submitRequest(
       pending,
@@ -3198,6 +3213,7 @@ export class ServiceStatefulRuntime {
       }
       case 'actorSend':
       case 'actorRequest': {
+        const budget = actorRequestBudget(record.deadlineUnixMs);
         const actor =
           record.boundSession === undefined
             ? this.validateActorMessageFence(record.target, ingress, record, payloadFrame)
@@ -3264,20 +3280,6 @@ export class ServiceStatefulRuntime {
             return 'application';
           }
         }
-        // A direct remote Actor packet has only a Stream header. Only the sender on
-        // this same host can recover the budget from the live operation.
-        const id =
-          record.kind === 'actorRequest' && ingress.sourceRoutingId === this.nodeRid
-            ? record.correlation
-            : undefined;
-        const logical = id === undefined ? undefined : this.operations.context(id);
-        const due =
-          id !== undefined &&
-          logical?.high === record.operation.high &&
-          logical.low === record.operation.low
-            ? this.operations.deadline(id)
-            : undefined;
-        const remaining = due === undefined ? undefined : due - performance.now();
         return this.enqueueApplicationFrame(
           ingress,
           `actor:${actor.ref.actorId}\0${actor.ref.generation}`,
@@ -3303,9 +3305,7 @@ export class ServiceStatefulRuntime {
               target: record.target,
               sourceNodeRid: ingress.sourceRoutingId,
               originalOperation: record.operation,
-              ...(remaining !== undefined && remaining > 0
-                ? { localRequestDeadline: Date.now() + remaining }
-                : {}),
+              ...budget,
               hopCount: record.messageFollowHopCount,
               boundSession: record.boundSession,
               originalReplyRouteId: record.correlation ?? 0n
@@ -6635,6 +6635,7 @@ export class ServiceStatefulRuntime {
       return;
     }
     if (decoded.kind === 'actorRequest') {
+      const budget = actorRequestBudget(decoded.deadlineUnixMs);
       const current =
         decoded.boundSession === undefined
           ? this.validateActorMessageFence(
@@ -6663,6 +6664,7 @@ export class ServiceStatefulRuntime {
             target: decoded.target,
             sourceNodeRid: ingress.sourceRoutingId,
             originalOperation: decoded.operation,
+            ...budget,
             hopCount: decoded.messageFollowHopCount,
             boundSession: decoded.boundSession,
             originalReplyRouteId: decoded.correlation ?? 0n
@@ -7246,6 +7248,7 @@ export class ServiceStatefulRuntime {
         target: fence,
         sourceNodeRid: ingress.sourceRoutingId,
         originalOperation: record.operation,
+        ...actorRequestBudget(record.deadlineUnixMs),
         hopCount: record.messageFollowHopCount,
         boundSession: record.boundSession,
         originalReplyRouteId: record.correlation ?? 0n
