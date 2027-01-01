@@ -125,10 +125,10 @@ placement_candidates (live_location_reader_t &discovery,
                     continue;
                 }
                 if (descriptor.rid == local.routing_id ()
-                          ? descriptor.lifecycle_generation == local.lifecycle_generation ()
-                          : detail::mesh_node_runtime_t::admitted_peer_epoch (
-                              *source, descriptor.rid, descriptor.lifecycle_generation)
-                              .has_value ())
+                      ? descriptor.lifecycle_generation == local.lifecycle_generation ()
+                      : detail::mesh_node_runtime_t::admitted_peer_epoch (
+                          *source, descriptor.rid, descriptor.lifecycle_generation)
+                          .has_value ())
                     serving.push_back (descriptor);
                 else
                     wait_for_refresh = true;
@@ -150,8 +150,8 @@ placement_candidates (live_location_reader_t &discovery,
                   changed, "Placement discovery wait failed");
         } else if (refresh_available) {
             refresh_available = false;
-            const auto refreshed = co_await await_result (
-              discovery.poll_mesh_sources (mesh_name, deadline));
+            const auto refreshed =
+              co_await await_result (discovery.poll_mesh_sources (mesh_name, deadline));
             if (!refreshed && rejected
                 && refreshed.error_kind () == framework_error_kind_t::deadline_exceeded)
                 co_return serving;

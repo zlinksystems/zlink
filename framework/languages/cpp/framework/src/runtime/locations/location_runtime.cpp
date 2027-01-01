@@ -1262,7 +1262,8 @@ location_runtime_t::republish_descriptors (location_write_intent_t intent,
                     || lease->token->lease_generation != owner->lease_generation)
                     return false;
                 if (lease->activation_pending)
-                    update_owner_lease_on_lane ([] (auto &next) { next.activation_pending = false; });
+                    update_owner_lease_on_lane (
+                      [] (auto &next) { next.activation_pending = false; });
                 return true;
             });
         }

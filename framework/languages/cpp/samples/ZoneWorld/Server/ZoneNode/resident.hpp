@@ -11,7 +11,7 @@ struct entry_token_t
 };
 using entry_id_t = std::shared_ptr<const entry_token_t>;
 
-template<typename Residents>
+template <typename Residents>
 void leave_if_current (Residents &residents, const std::string &id, const entry_id_t &entry)
 {
     if (!entry)
