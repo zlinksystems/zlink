@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "../support/owner_lease_options.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
 #include "../support/route_mesh_runtime_service_test_access.hpp"
 #include "../support/spot_host_relocation_fixture.hpp"
@@ -456,9 +455,6 @@ void configure_location_only_server (host_t &host,
 {
     auto &options = host.app.add_zlink_framework ();
     options.add_location_store (std::move (locations));
-    options.configure_locations ().owner_lease_renew_interval = 10ms;
-    options.configure_locations ().owner_lease_fencing_margin =
-      fw::test::short_owner_lease_fencing_margin;
     options.add_route_mesh (mesh_name)
       .set_object_role (fw::object_role_t::server)
       .set_routing_id (zlink::routing_id_t::from (rid))
@@ -491,9 +487,6 @@ void configure_location_only_gateway (host_t &host, std::shared_ptr<fw::location
       fw::service_lifetime_t::scoped);
     auto &options = host.app.add_zlink_framework ();
     options.add_location_store (std::move (locations));
-    options.configure_locations ().owner_lease_renew_interval = 10ms;
-    options.configure_locations ().owner_lease_fencing_margin =
-      fw::test::short_owner_lease_fencing_margin;
     options.add_route_mesh (mesh_name)
       .set_object_role (fw::object_role_t::client)
       .set_routing_id (zlink::routing_id_t::from (gateway_rid))

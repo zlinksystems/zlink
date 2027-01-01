@@ -3,7 +3,6 @@
 #include "../support/actor_authority_fixture.hpp"
 #include "../support/actor_destroy_end.hpp"
 #include "../support/actor_maintenance_join_actors.hpp"
-#include "../support/owner_lease_options.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/cpp_source_root.hpp"
@@ -197,7 +196,10 @@ class ActorDestroyContract : public testing::Test
   protected:
     void SetUp () override
     {
-        configure (owner, observations, first_rid, store);
+        // The republication test waits for this host's next lease heartbeat within
+        // wait_budget, so its owner lease renews on the short interval.
+        configure (owner, observations, first_rid, store, default_follow_duration, 0, false,
+                   entry_kind_t::member, std::nullopt, 10ms);
         auto &dispatch = owner.app.add_zlink_framework ().configure_dispatch ();
         fw::detail::dispatch_options_access_t::set_observer_for_tests (
           dispatch, [relayed = disconnect_relayed] (const fw::message_flow_event_t &event) {
@@ -368,9 +370,6 @@ class ActorDestroyContract : public testing::Test
         auto &options = caller.host.app.add_zlink_framework ();
         caller.host.app.logging ().use_file (std::string (second_rid) + ".flow");
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::detailed);
-        options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
         options.add_route_mesh (mesh_name)
           .set_object_role (fw::object_role_t::client)

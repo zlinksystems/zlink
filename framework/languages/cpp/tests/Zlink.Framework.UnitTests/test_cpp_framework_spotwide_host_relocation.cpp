@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
-#include "../support/owner_lease_options.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/spot_host_relocation_fixture.hpp"
 #include "../support/aggregate_page_read_fixture.hpp"
@@ -293,9 +292,6 @@ TEST (SpotRequestAdmission, NewHostRequestsExistingSpotImmediatelyAfterReady)
     auto errors = std::make_shared<handler_exceptions_t> ();
     const auto configure = [&] (host_t &host, const char *rid) {
         auto &options = host.app.add_zlink_framework ();
-        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
         observe_handler_exceptions (options.configure_dispatch (), errors);
@@ -358,10 +354,6 @@ TEST (SpotWideHostRelocation, TargetRejectsChangedCoordinatorFenceBeforeAggregat
         auto locations = std::make_shared<fw::test::paused_aggregate_commit_store_t> (store);
         const auto configure = [&] (host_t &host, const char *rid) {
             auto &options = host.app.add_zlink_framework ();
-            options.configure_locations ().owner_lease_renew_interval =
-              std::chrono::milliseconds (10);
-            options.configure_locations ().owner_lease_fencing_margin =
-              zlink::framework::test::short_owner_lease_fencing_margin;
             options.add_location_store (locations);
             options.add_route_mesh (mesh_name)
               .set_object_role (fw::object_role_t::server)
@@ -562,9 +554,6 @@ TEST (SpotWideHostRelocation, FrameworkManagedMembersKeepUserSpotHandler)
     auto errors = std::make_shared<handler_exceptions_t> ();
     const auto configure = [&] (host_t &host, const char *rid) {
         auto &options = host.app.add_zlink_framework ();
-        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
         observe_handler_exceptions (options.configure_dispatch (), errors);
@@ -686,9 +675,6 @@ TEST (SpotWideHostRelocation, GetOrCreateReturnsExistingRelocationTarget)
     std::atomic<unsigned> factory_calls = 0;
     const auto configure = [&] (host_t &host, const char *rid) {
         auto &options = host.app.add_zlink_framework ();
-        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
         host.app.logging ().use_file (std::string (rid) + "-existing.flow");
@@ -768,9 +754,6 @@ TEST (SpotWideHostRelocation, RestoreDeadlinePreservesSourceWhileAggregateCommit
     auto locations = std::make_shared<fw::test::paused_aggregate_commit_store_t> (store);
     const auto configure = [&] (host_t &host, const char *rid) {
         auto &options = host.app.add_zlink_framework ();
-        options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
         host.app.logging ().use_file (std::string (rid) + "-preserve.flow");
@@ -929,9 +912,6 @@ TEST (SpotWideHostRelocation, AbortRunsAcceptedSpotPrefixWithoutNewIngress)
     };
     const auto configure = [&] (host_t &host, const char *rid) {
         auto &options = host.app.add_zlink_framework ();
-        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::detailed);
         host.app.logging ().use_file (std::string (rid) + "-abort.flow");
@@ -1021,9 +1001,6 @@ TEST (SpotWideHostRelocation, SourceNodeReachesUserSpotRightAfterRelocation)
     std::atomic<unsigned> target_requests = 0;
     const auto configure = [&] (host_t &host, const char *rid) {
         auto &options = host.app.add_zlink_framework ();
-        options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.configure_locations ().route_cache_max_age = 15s;
         options.configure_locations ().message_follow_duration = 30s;
         options.add_location_store (locations);
@@ -1114,9 +1091,6 @@ TEST (SpotWideHostRelocation, ObserverFollowsRelocatedUserSpotAndInvalidatesRout
     std::atomic<unsigned> target_requests = 0;
     const auto configure = [&] (host_t &host, const char *rid) {
         auto &options = host.app.add_zlink_framework ();
-        options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.configure_locations ().route_cache_max_age = 15s;
         options.configure_locations ().message_follow_duration = 30s;
         options.add_location_store (locations);

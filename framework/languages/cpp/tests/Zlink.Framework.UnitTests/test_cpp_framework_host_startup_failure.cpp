@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "../support/owner_lease_options.hpp"
 #include <zlink/framework.hpp>
 #include "runtime/configuration/service_scope.hpp"
 #include "runtime/host/hosted_service_lifecycle.hpp"
@@ -86,9 +85,6 @@ bool verifies_startup_conflict (termination_outcome_t outcome, termination_reaso
     auto conflict = app_t::create ();
     for (auto *app : {&owner, &conflict}) {
         auto &options = app->add_zlink_framework ();
-        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
         options.add_route_mesh ("startup-conflict")
           .listen ("tcp://127.0.0.1:0")

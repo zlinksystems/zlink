@@ -265,12 +265,14 @@ class room_t final : public fw::instance_spot_t
     scenario_t &_scenario;
 };
 
-void configure (host_t &host, scenario_t &scenario, const char *rid)
+void configure (host_t &host, scenario_t &scenario, const char *rid, bool fast_renewal = false)
 {
     auto &options = host.app.add_zlink_framework ();
-    options.configure_locations ().owner_lease_renew_interval = 10ms;
-    options.configure_locations ().owner_lease_fencing_margin =
-      zlink::framework::test::short_owner_lease_fencing_margin;
+    if (fast_renewal) {
+        options.configure_locations ().owner_lease_renew_interval = 10ms;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
+    }
     options.add_location_store (scenario.store);
     auto mesh = options.add_route_mesh (mesh_name);
     mesh.set_object_role (fw::object_role_t::server)
@@ -491,7 +493,7 @@ TEST (InstanceSpotFirstMessageApp, ALateReservationIsDeletedOnALeaseRenewal)
     scenario_t scenario;
     complete (scenario.first_release);
     host_t host;
-    configure (host, scenario, source_rid);
+    configure (host, scenario, source_rid, true);
     ASSERT_TRUE (host.start (mesh_name));
     client_t client (host);
     auto &store = *scenario.store;
@@ -527,7 +529,7 @@ TEST (InstanceSpotFirstMessageApp, AnUnreadableReservationDoesNotStopOtherIds)
         complete (scenario.first_release);
         auto &store = *scenario.store;
         host_t host, later;
-        configure (host, scenario, source_rid);
+        configure (host, scenario, source_rid, true);
         ASSERT_TRUE (host.start (mesh_name));
         client_t client (host);
         const auto answered = [] (auto reply) {
@@ -541,7 +543,7 @@ TEST (InstanceSpotFirstMessageApp, AnUnreadableReservationDoesNotStopOtherIds)
         ASSERT_TRUE (store.replace_room (old_form ? record.dump () : std::string ("{")));
 
         // The later host has no Spot of this ID, so its request reads the record.
-        configure (later, scenario, target_rid);
+        configure (later, scenario, target_rid, true);
         ASSERT_TRUE (later.start (mesh_name));
         client_t other (later);
         auto refused = other.ask (2);
