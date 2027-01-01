@@ -68,14 +68,15 @@ function fixture({
     events.push('joined');
     if (throwUndefined || lifecycleFailure !== undefined) throw lifecycleFailure;
   };
+  const serial = new framework.ZLinkSpotSerialTurnExecutor(false);
   const mailbox = new ZLinkSpotSerialExecutor(
-    new framework.ZLinkSpotSerialTurnExecutor(false),
+    serial,
     framework.ZLinkUserSpotExecutionMode.SpotWide,
     entry ? 'entry' : 'room'
   );
   const activation = {
     spot: { onJoinedActor: joined },
-    serial: { execute: (operation) => operation() }
+    serial
   };
   const manager = {
     formalRemoteActorAdmissions: {

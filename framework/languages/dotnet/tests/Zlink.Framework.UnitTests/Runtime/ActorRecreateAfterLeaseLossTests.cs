@@ -479,7 +479,8 @@ public sealed class ActorRecreateAfterLeaseLossTests
             Assert.Equal(ZLinkSpotCreateState.Created, recreatedSpot.State);
             Assert.Equal(2UL, recreatedSpot.Spot.ObjectGeneration);
             Assert.False(handlerExited.Task.IsCompleted);
-            Assert.Equal(0, host.LocalDiscardSlotCount);
+            await host.WaitForDiscardSlotsToClearAsync();
+            Assert.False(handlerExited.Task.IsCompleted);
 
             var replyDuring = await host.RequestSpotAsync()
                 .AsTask()
@@ -562,7 +563,8 @@ public sealed class ActorRecreateAfterLeaseLossTests
             Assert.Equal(ZLinkSpotCreateState.Created, recreatedSpot.State);
             Assert.Equal(2UL, recreatedSpot.Spot.ObjectGeneration);
             Assert.False(timerExited.Task.IsCompleted);
-            Assert.Equal(0, host.LocalDiscardSlotCount);
+            await host.WaitForDiscardSlotsToClearAsync();
+            Assert.False(timerExited.Task.IsCompleted);
 
             var replyDuring = await host.RequestSpotAsync()
                 .AsTask()
@@ -647,6 +649,16 @@ internal sealed class RecreateHost : IAsyncDisposable
     internal bool IsAdmissionOpen => _locations.IsOwnerAdmissionOpen;
 
     internal int LocalDiscardSlotCount => _locations.LocalDiscardSlotCount;
+
+    internal async Task WaitForDiscardSlotsToClearAsync()
+    {
+        // The independent actor can finish detaching after the spot is recreated.
+        var deadline = Task.Delay(TimeSpan.FromSeconds(5));
+        while (LocalDiscardSlotCount != 0 && !deadline.IsCompleted)
+            await Task.Delay(10);
+
+        Assert.Equal(0, LocalDiscardSlotCount);
+    }
 
     internal static async Task<RecreateHost> StartAsync(bool createActor = true)
     {

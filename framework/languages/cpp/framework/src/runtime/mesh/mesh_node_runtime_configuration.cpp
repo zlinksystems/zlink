@@ -40,9 +40,21 @@ host::node_status_t mesh_node_runtime_t::status () const
     return _node->status ();
 }
 
+std::shared_ptr<const mesh_node_runtime_t::startup_configuration_t>
+mesh_node_runtime_t::startup_configuration () const
+{
+    // Before startup the builder can still change, so reads must use its lane.
+    return std::atomic_load_explicit (&_startup_configuration, std::memory_order_acquire);
+}
+
 task_t<std::tuple<std::vector<std::string>, std::int32_t, std::int32_t>>
 mesh_node_runtime_t::monitoring_configuration_async () const
 {
+    if (const auto config = startup_configuration ()) {
+        using values_t = std::tuple<std::vector<std::string>, std::int32_t, std::int32_t>;
+        return task_t<values_t> (result_t<values_t>::success (
+          {config->channel_names, config->actor_limit, config->spot_limit}));
+    }
     return _state->lane.run_task ([state = _state] {
         return std::tuple{channel_names_on_lane (*state), state->actor_limit, state->spot_limit};
     });
@@ -93,11 +105,15 @@ void mesh_node_runtime_t::bind_channel_owners (
 
 std::string mesh_node_runtime_t::mesh_name () const
 {
+    if (const auto config = startup_configuration ())
+        return config->mesh_name;
     return _state->lane.run_sync ([&] { return _state->mesh_name; });
 }
 
 std::chrono::milliseconds mesh_node_runtime_t::default_request_timeout () const
 {
+    if (const auto config = startup_configuration ())
+        return config->default_request_timeout;
     return _state->lane.run_sync ([&] { return _state->default_request_timeout; });
 }
 
@@ -151,12 +167,19 @@ std::string mesh_node_runtime_t::listen_endpoint () const
 
 object_role_t mesh_node_runtime_t::object_role () const
 {
+    if (const auto config = startup_configuration ())
+        return config->object_role;
     return _state->lane.run ([&] { return _state->object_role; }).get ();
 }
 
 void mesh_node_runtime_t::visit_channel_names (
   const std::function<void (const std::string &)> &visit) const
 {
+    if (const auto config = startup_configuration ()) {
+        for (const auto &name : config->channel_names)
+            visit (name);
+        return;
+    }
     _state->lane.run_sync_result ([&] {
         for (const auto &[name, _] : _state->channels)
             visit (name);
@@ -165,6 +188,8 @@ void mesh_node_runtime_t::visit_channel_names (
 
 std::vector<std::string> mesh_node_runtime_t::channel_names () const
 {
+    if (const auto config = startup_configuration ())
+        return config->channel_names;
     return _state->lane.run_checked ([state = _state] { return channel_names_on_lane (*state); })
       .get ();
 }
@@ -199,11 +224,15 @@ int mesh_node_runtime_t::placement_weight () const
 
 std::int32_t mesh_node_runtime_t::actor_limit () const
 {
+    if (const auto config = startup_configuration ())
+        return config->actor_limit;
     return _state->lane.run ([&] { return _state->actor_limit; }).get ();
 }
 
 std::int32_t mesh_node_runtime_t::spot_limit () const
 {
+    if (const auto config = startup_configuration ())
+        return config->spot_limit;
     return _state->lane.run ([&] { return _state->spot_limit; }).get ();
 }
 
