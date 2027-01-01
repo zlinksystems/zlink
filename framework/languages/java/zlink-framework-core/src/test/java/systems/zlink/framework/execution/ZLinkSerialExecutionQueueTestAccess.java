@@ -19,6 +19,12 @@ public final class ZLinkSerialExecutionQueueTestAccess {
         return queue.relocation;
     }
 
+    public static long nextSequence(ZLinkSerialExecutionQueue queue) {
+        synchronized (queue) {
+            return queue.nextSequence;
+        }
+    }
+
     public static void exhaustSequence(ZLinkSerialExecutionQueue queue) {
         synchronized (queue) {
             queue.nextSequence = Long.MAX_VALUE;
