@@ -15,7 +15,7 @@ internal static class IsolatedTestProcess
 
     // Longest passing isolated test on osx-arm64 Release is ~29.7s; 120s (~4x) bounds a
     // hung child process while leaving ample headroom on slower Debug CI runners.
-    private static readonly TimeSpan DefaultChildTimeout = TimeSpan.FromSeconds(120);
+    internal static readonly TimeSpan DefaultChildTimeout = TimeSpan.FromSeconds(120);
 
     // The child runs every case of a Theory method; the cases share the result of one child.
     private static readonly ConcurrentDictionary<
@@ -27,7 +27,7 @@ internal static class IsolatedTestProcess
         Type testClass,
         string methodName,
         int? processorCount = null,
-        TimeSpan? timeout = null
+        Task? expirationTask = null
     )
     {
         var typeName =
@@ -47,7 +47,8 @@ internal static class IsolatedTestProcess
                             typeName,
                             methodName,
                             processorCount,
-                            timeout ?? DefaultChildTimeout
+                            DefaultChildTimeout,
+                            expirationTask
                         )
                     )
             )
@@ -76,7 +77,8 @@ internal static class IsolatedTestProcess
         string typeName,
         string methodName,
         int? processorCount,
-        TimeSpan timeout
+        TimeSpan timeout,
+        Task? expirationTask
     )
     {
         // Execute the single xUnit method directly inside a fresh dotnet child process.
@@ -103,11 +105,26 @@ internal static class IsolatedTestProcess
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        try
+        var waitForExit = process.WaitForExitAsync();
+        var timedOut = false;
+        if (expirationTask is not null)
         {
-            await process.WaitForExitAsync().WaitAsync(timeout);
+            var winner = await Task.WhenAny(waitForExit, expirationTask);
+            timedOut = !ReferenceEquals(winner, waitForExit);
         }
-        catch (TimeoutException)
+        else
+        {
+            try
+            {
+                await waitForExit.WaitAsync(timeout);
+            }
+            catch (TimeoutException)
+            {
+                timedOut = true;
+            }
+        }
+
+        if (timedOut)
         {
             TryKillProcessTree(process);
             var capturedOutput = await ReadCapturedAsync(output);

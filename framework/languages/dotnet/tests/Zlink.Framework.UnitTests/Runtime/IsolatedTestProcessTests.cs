@@ -113,32 +113,51 @@ public sealed class IsolatedTestProcessTests
     [Fact]
     public async Task Hanging_child_is_killed_after_timeout_with_output_and_test_name()
     {
-        Environment.SetEnvironmentVariable(HangProbeEnvVar, "1");
+        var readyFile = Path.Combine(
+            Path.GetTempPath(),
+            $"zlink-isolated-hang-ready-{Guid.NewGuid():N}.txt"
+        );
+        var expire = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Environment.SetEnvironmentVariable(HangProbeEnvVar, readyFile);
         try
         {
-            var exception = await Assert.ThrowsAsync<Xunit.Sdk.FailException>(() =>
-                IsolatedTestProcess.RunIsolatedAsync(
-                    typeof(IsolatedTestProcessTests),
-                    nameof(Conditional_hang_probe),
-                    timeout: TimeSpan.FromSeconds(2)
-                )
+            var runTask = IsolatedTestProcess.RunIsolatedAsync(
+                typeof(IsolatedTestProcessTests),
+                nameof(Conditional_hang_probe),
+                expirationTask: expire.Task
             );
+            var deadline = DateTime.UtcNow + IsolatedTestProcess.DefaultChildTimeout;
+            while (!File.Exists(readyFile) && !runTask.IsCompleted && DateTime.UtcNow < deadline)
+                await Task.Delay(10);
+
+            Assert.True(
+                File.Exists(readyFile),
+                "Hanging child did not signal readiness before deadline."
+            );
+            expire.TrySetResult();
+
+            var exception = await Assert.ThrowsAsync<Xunit.Sdk.FailException>(() => runTask);
             Assert.Contains(nameof(Conditional_hang_probe), exception.Message);
             Assert.Contains("hanging-child-marker", exception.Message);
         }
         finally
         {
+            expire.TrySetResult();
             Environment.SetEnvironmentVariable(HangProbeEnvVar, null);
+            if (File.Exists(readyFile))
+                File.Delete(readyFile);
         }
     }
 
     [Fact]
     public async Task Conditional_hang_probe()
     {
-        if (Environment.GetEnvironmentVariable(HangProbeEnvVar) == "1")
+        var readyFile = Environment.GetEnvironmentVariable(HangProbeEnvVar);
+        if (!string.IsNullOrEmpty(readyFile))
         {
             Console.WriteLine("hanging-child-marker");
             Console.Out.Flush();
+            await File.WriteAllTextAsync(readyFile, "ready");
             await Task.Delay(Timeout.InfiniteTimeSpan);
         }
     }
@@ -149,8 +168,7 @@ public sealed class IsolatedTestProcessTests
         if (
             await IsolatedTestProcess.RunIsolatedAsync(
                 typeof(IsolatedTestProcessTests),
-                nameof(Exits_cleanly_despite_lingering_foreground_thread),
-                timeout: TimeSpan.FromSeconds(15)
+                nameof(Exits_cleanly_despite_lingering_foreground_thread)
             )
         )
             return;
@@ -166,7 +184,7 @@ public sealed class IsolatedTestProcessTests
             Name = "isolated-test-foreground-linger",
         };
         thread.Start();
-        Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(started.Wait(IsolatedTestProcess.DefaultChildTimeout));
     }
 
     [Fact]
@@ -185,7 +203,7 @@ public sealed class IsolatedTestProcessTests
         using var process = Process.Start(start)!;
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+        await process.WaitForExitAsync().WaitAsync(IsolatedTestProcess.DefaultChildTimeout);
 
         Assert.NotEqual(0, process.ExitCode);
         Assert.Contains("Invalid isolated test runner arguments", await stderr);
