@@ -447,10 +447,19 @@ TEST (ChannelCoreAdmissionContract, ClientClassifiesByBindingTypedResultOnly)
     EXPECT_EQ (std::string::npos, source.find ("wait_for_connection_ready"));
 }
 
+constexpr auto step_limit = 10s;
+
+// Admission failure can end the caller's wait before the request releases its transport.
+// Wait only during teardown so the public deadline and permit checks keep their timing.
+void wait_for_physical_reply (const zlink::framework::request_task_t<reply_t> &pending)
+{
+    auto physical = zlink::framework::detail::request_task_access_t::physical_reply (pending);
+    EXPECT_TRUE (physical.result_for (step_limit).has_value ());
+}
+
 TEST (ChannelCoreAdmission, RequestTimeoutIncludesCoreAdmission)
 {
     constexpr auto request_budget = 50ms;
-    constexpr auto step_limit = 10s;
     auto context = std::make_shared<zlink::context_t> ();
     const std::string channel = "core-admission-request-budget";
     const auto endpoint = unique_inproc_endpoint ();
@@ -498,6 +507,7 @@ TEST (ChannelCoreAdmission, RequestTimeoutIncludesCoreAdmission)
     const auto reply = request (3);
     const auto next = request (4);
     host.stop ();
+    wait_for_physical_reply (pending);
     ASSERT_TRUE (before_admission.has_value ()) << "request budget did not include admission";
     EXPECT_EQ (zlink::framework::framework_error_kind_t::deadline_exceeded,
                before_admission->error_kind ());
@@ -603,6 +613,9 @@ TEST (ChannelCoreAdmission, RequestsThatEndEarlyReturnTheirPermitsOnce)
     // returned twice wraps it below.
     host.stop ();
     EXPECT_EQ (0u, jobs->snapshot ().permits_in_use);
+    wait_for_physical_reply (withdrawn);
+    wait_for_physical_reply (expired);
+    wait_for_physical_reply (sent);
 }
 #endif
 
@@ -618,16 +631,15 @@ TEST (ChannelCoreAdmission, MissingServerExpiresAtRequestTimeout)
     runtime.bind_core_context (context);
     runtime.bind_serializers (serializers);
     const auto started = std::chrono::steady_clock::now ();
-    const auto result = builder.request_client (channel)
-                          .request (request_t{7})
-                          .timeout (200ms)
-                          .async<reply_t> ()
-                          .result ();
+    auto pending =
+      builder.request_client (channel).request (request_t{7}).timeout (200ms).async<reply_t> ();
+    const auto result = pending.result ();
     const auto elapsed = std::chrono::steady_clock::now () - started;
     EXPECT_FALSE (result);
     EXPECT_EQ (zlink::framework::framework_error_kind_t::deadline_exceeded, result.error_kind ());
     EXPECT_GE (elapsed, 150ms);
     EXPECT_LT (elapsed, 1s);
+    wait_for_physical_reply (pending);
 }
 
 struct counted_send_state_t
