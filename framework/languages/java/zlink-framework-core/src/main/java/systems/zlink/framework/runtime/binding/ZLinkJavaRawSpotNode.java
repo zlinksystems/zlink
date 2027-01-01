@@ -3009,9 +3009,12 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                     contentType,
                                     partTerminal));
         }
-        var local = localRequestId == 0 ? null : actorRequests.get(localRequestId);
-        if (local != null && !messages.isEmpty())
-            messages.getFirst().attachLocalRequestDeadline(local.deadline());
+        if (header.deadlineUnixMs() != null) {
+            messages.getFirst().attachWireRequestDeadline(header.deadlineUnixMs());
+        } else if (localRequestId != 0) {
+            var local = actorRequests.get(localRequestId);
+            if (local != null) messages.getFirst().attachLocalRequestDeadline(local.deadline());
+        }
         CompletionStage<Void> dispatched = target.enqueueActor(messages, requestAdmission);
         if (terminalRelease != null)
             reportActorIngressFailure(

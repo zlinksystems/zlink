@@ -1154,7 +1154,34 @@ public final class ZLinkServiceM6BWireCodec {
             int messageFollowHopCount,
             ActorIdentity sourceActor,
             ActorRouteFence target,
-            BoundSessionTail boundSession) {
+            BoundSessionTail boundSession,
+            Long deadlineUnixMs) {
+        public ActorMessage {
+            if (deadlineUnixMs != null && (!request || deadlineUnixMs <= 0))
+                throw new IllegalArgumentException("Invalid Actor request deadline");
+        }
+
+        public ActorMessage(
+                boolean request,
+                Long correlation,
+                long operationHigh,
+                long operationLow,
+                int messageFollowHopCount,
+                ActorIdentity sourceActor,
+                ActorRouteFence target,
+                BoundSessionTail boundSession) {
+            this(
+                    request,
+                    correlation,
+                    operationHigh,
+                    operationLow,
+                    messageFollowHopCount,
+                    sourceActor,
+                    target,
+                    boundSession,
+                    null);
+        }
+
         public ActorMessage(
                 boolean request,
                 Long correlation,
@@ -1204,7 +1231,8 @@ public final class ZLinkServiceM6BWireCodec {
                             target.targetNodeGeneration(),
                             generation,
                             target.ownerLeaseGeneration()),
-                    boundSession);
+                    boundSession,
+                    deadlineUnixMs);
         }
     }
 

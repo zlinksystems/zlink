@@ -4592,7 +4592,10 @@ test('spot actor dispatch rejects a missing handler before payload deserializati
   payload.close();
 });
 
-test('Actor request admission uses the local operation only on its own host', async () => {
+test('Remote Actor request skips only a deadline reached during the hold', async () => {
+  const {
+    actorRequestBudget
+  } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
   const calls = [];
   class PlayerActor {
     constructor(actorId) {
@@ -4618,16 +4621,20 @@ test('Actor request admission uses the local operation only on its own host', as
     registry,
     resolveActor: () => actor,
     onDisconnectActor: async () => {},
-    admission: { lastReopenedAtMs: 5000, executionAllowed: () => true }
+    admission: { lastReopenedMonotonicMs: 5000, executionAllowed: () => true }
   });
-  const header = zlink.Message.from(Buffer.from(framework.encodeStreamHeader({
-    kind: framework.ZLinkStreamMessageKind.Request,
-    codec: framework.ZLinkStreamCodec.Json,
-    flags: framework.ZLinkStreamHeaderFlags.None,
-    requestSeq: 17n,
-    name: 'Move',
-    metadata: streamProtocol.actorRequestDeadlineMetadata(1)
-  })));
+  const header = zlink.Message.from(
+    Buffer.from(
+      framework.encodeStreamHeader({
+        kind: framework.ZLinkStreamMessageKind.Request,
+        codec: framework.ZLinkStreamCodec.Json,
+        flags: framework.ZLinkStreamHeaderFlags.None,
+        requestSeq: 17n,
+        name: 'Move',
+        metadata: streamProtocol.actorRequestDeadlineMetadata(1)
+      })
+    )
+  );
   const payload = zlink.Message.from(Buffer.from('{}'));
   const delivery = {
     origin: 'remote',
@@ -4639,18 +4646,18 @@ test('Actor request admission uses the local operation only on its own host', as
     await assert.rejects(
       dispatch.dispatchDelivery(undefined, {
         ...delivery,
-        messageFollowOrigin: { localRequestDeadline: 5000 }
+        messageFollowOrigin: actorRequestBudget(9000n, 5000, 1000)
       }),
       (error) => error.kind === framework.ZLinkFrameworkErrorKind.DeadlineExceeded
     );
     assert.deepEqual(calls, []);
-    for (const localRequestDeadline of [undefined, 5001]) {
+    for (const deadline of [undefined, 4999n, 5000n, 9001n]) {
       await dispatch.dispatchDelivery(undefined, {
         ...delivery,
-        messageFollowOrigin: { localRequestDeadline }
+        messageFollowOrigin: actorRequestBudget(deadline, 5000, 1000)
       });
     }
-    assert.deepEqual(calls, ['handled', 'handled']);
+    assert.deepEqual(calls, Array(4).fill('handled'));
   } finally {
     header.close();
     payload.close();

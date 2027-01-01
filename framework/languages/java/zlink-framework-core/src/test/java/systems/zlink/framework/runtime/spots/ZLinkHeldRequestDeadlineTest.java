@@ -34,13 +34,17 @@ final class ZLinkHeldRequestDeadlineTest {
         gate.descriptorPublished(token);
         assertEquals(ZLinkExecutionRight.Admission.ALLOWED, gate.check(0));
         Instant arrival = Instant.ofEpochMilli(clock.wallMillis());
+        long receivedNanos = clock.monotonicNanos();
         var calls = new ArrayList<String>();
         var held = new ArrayList<Runnable>();
         for (var seconds : new int[] {9, 10, 0, -1}) {
             held.add(
                     () -> {
-                        ZLinkSpotRuntime.checkHeldRequest(
-                                arrival, arrival.plusSeconds(seconds), gate.lastReopenedAt());
+                        ZLinkSpotRuntime.checkHeldActorRequest(
+                                arrival.toEpochMilli(),
+                                receivedNanos,
+                                arrival.plusSeconds(seconds).toEpochMilli(),
+                                gate.lastReopenedNanos());
                         calls.add(Integer.toString(seconds));
                     });
         }
@@ -54,7 +58,10 @@ final class ZLinkHeldRequestDeadlineTest {
         var error = assertThrows(ZLinkFrameworkException.class, held.removeFirst()::run);
         assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, error.kind());
         held.forEach(Runnable::run);
-        ZLinkSpotRuntime.checkHeldRequest(arrival, null, gate.lastReopenedAt());
+        ZLinkSpotRuntime.checkHeldActorRequest(
+                arrival.toEpochMilli(), receivedNanos, null, gate.lastReopenedNanos());
+        ZLinkSpotRuntime.checkHeldActorRequest(
+                arrival.toEpochMilli(), receivedNanos, Long.MAX_VALUE, gate.lastReopenedNanos());
         assertEquals(java.util.List.of("10", "0", "-1"), calls);
     }
 }

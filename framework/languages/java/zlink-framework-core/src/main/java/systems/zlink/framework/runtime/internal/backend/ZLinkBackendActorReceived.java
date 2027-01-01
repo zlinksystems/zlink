@@ -13,7 +13,8 @@ import java.util.function.Supplier;
 
 public final class ZLinkBackendActorReceived implements AutoCloseable {
     private final Instant receivedAt;
-    // Local-only. A direct remote Actor frame has no ChannelHeader.
+    private long receivedNanos;
+    private Long wireDeadlineUnixMs;
     private Instant localRequestDeadline;
 
     /**
@@ -313,6 +314,19 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
         return contentType;
     }
 
+    public void attachWireRequestDeadline(long unixMs) {
+        receivedNanos = System.nanoTime();
+        wireDeadlineUnixMs = unixMs;
+    }
+
+    public long receivedNanos() {
+        return receivedNanos;
+    }
+
+    public Long wireDeadlineUnixMs() {
+        return wireDeadlineUnixMs;
+    }
+
     public void attachLocalRequestDeadline(Instant deadline) {
         localRequestDeadline = deadline;
     }
@@ -342,6 +356,8 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
                         () -> {},
                         relocationRedirect,
                         receivedAt);
+        copy.receivedNanos = receivedNanos;
+        copy.wireDeadlineUnixMs = wireDeadlineUnixMs;
         copy.localRequestDeadline = localRequestDeadline;
         if (relocationRedirect != null) copy.redirectOwner = redirectOwner;
         return copy;

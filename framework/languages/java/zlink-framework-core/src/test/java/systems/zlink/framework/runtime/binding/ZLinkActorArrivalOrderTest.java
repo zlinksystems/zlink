@@ -51,8 +51,8 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
 /**
- * Actor messages carry no deadline header, so their Store read uses the default request timeout of
- * the target MeshNode. A timed-out message ends alone and releases later messages of that Actor.
+ * Actor Store reads use the target MeshNode's default timeout. The request deadline applies at
+ * execution reopening. A timed-out read releases later messages of that Actor.
  */
 final class ZLinkActorArrivalOrderTest {
     private static final Duration READ_TIMEOUT = Duration.ofMillis(200);

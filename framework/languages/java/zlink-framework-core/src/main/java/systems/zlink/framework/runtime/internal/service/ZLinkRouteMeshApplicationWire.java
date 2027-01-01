@@ -204,6 +204,7 @@ public final class ZLinkRouteMeshApplicationWire {
                             .setTargetActor(target)
                             .setPayloadDescriptor(descriptor);
             body.setCorrelation(message.correlation());
+            if (message.deadlineUnixMs() != null) body.setDeadlineUnixMs(message.deadlineUnixMs());
             if (source != null) body.setSourceActor(source);
             if (tail != null) body.setBoundSessionTail(tail);
             if (present(metadata)) body.setMetadata(metadata);
@@ -226,6 +227,7 @@ public final class ZLinkRouteMeshApplicationWire {
             var body = record.getActorRequest();
             return actor(
                     body.getCorrelation(),
+                    body.hasDeadlineUnixMs() ? body.getDeadlineUnixMs() : null,
                     body.getOperation(),
                     body.getMessageFollowHopCount(),
                     body.hasSourceActor() ? body.getSourceActor() : null,
@@ -234,6 +236,7 @@ public final class ZLinkRouteMeshApplicationWire {
         }
         var body = record.getActorSend();
         return actor(
+                null,
                 null,
                 body.getOperation(),
                 body.getMessageFollowHopCount(),
@@ -244,6 +247,7 @@ public final class ZLinkRouteMeshApplicationWire {
 
     private static ZLinkServiceM6BWireCodec.ActorMessage actor(
             Long correlation,
+            Long deadlineUnixMs,
             OperationId operation,
             int hop,
             ActorRef source,
@@ -265,7 +269,8 @@ public final class ZLinkRouteMeshApplicationWire {
                         : new ZLinkServiceM6BWireCodec.BoundSessionTail(
                                 RoutingId.from(tail.getSourceSessionRid().toByteArray()),
                                 tail.getSourceBindingGeneration(),
-                                tail.getSourceSessionSequence()));
+                                tail.getSourceSessionSequence()),
+                deadlineUnixMs);
     }
 
     public static ServiceRecord boundSession(

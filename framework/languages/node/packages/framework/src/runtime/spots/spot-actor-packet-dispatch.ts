@@ -204,7 +204,7 @@ export class ZLinkSpotActorPacketDispatch {
     try {
       header = decodeStreamHeader(messageToBytes(parts[0]), flowEnabled);
       requestDeadlineUnixMs = returnResponse
-        ? delivery.messageFollowOrigin?.localRequestDeadline
+        ? delivery.messageFollowOrigin?.monotonicDeadlineMs
         : header.kind === ZLinkStreamMessageKind.Request
           ? decodeActorRequestDeadlineUnixMs(messageToBytes(parts[0]))
           : undefined;
@@ -418,13 +418,14 @@ export class ZLinkSpotActorPacketDispatch {
             ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
             'Actor handler was rejected because Location owner admission is closed.'
           );
-        // Bound session replies still obey the Stream budget. Direct Actor calls
-        // use only a local operation; a remote actorRequest has no ChannelHeader.
+        // Direct requests compare against reopening. Session replies use the Stream budget.
         if (
           messageKind === ZLinkDispatchMessageKind.ActorRequest &&
           requestDeadlineUnixMs !== undefined &&
           (returnResponse
-            ? expiredWhileHeld(requestDeadlineUnixMs, this.options.admission)
+            ? expiredWhileHeld(requestDeadlineUnixMs, {
+                lastReopenedAtMs: this.options.admission?.lastReopenedMonotonicMs
+              })
             : Date.now() >= requestDeadlineUnixMs)
         ) {
           throw createInternalFrameworkException(

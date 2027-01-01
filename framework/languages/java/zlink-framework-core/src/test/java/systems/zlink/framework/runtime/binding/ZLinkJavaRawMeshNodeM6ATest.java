@@ -809,12 +809,16 @@ final class ZLinkJavaRawMeshNodeM6ATest {
         var received =
                 ZLinkRouteMeshApplicationWire.actor(
                         request.toBuilder().setActorRequest(body.setDeadlineUnixMs(5000)).build());
-        var forwarded = ZLinkRouteMeshApplicationWire.actor(received, MetadataFrame.getDefaultInstance());
+        var forwarded =
+                ZLinkRouteMeshApplicationWire.actor(received, MetadataFrame.getDefaultInstance());
         assertEquals(5000L, forwarded.getActorRequest().getDeadlineUnixMs());
         assertThrows(
                 IllegalArgumentException.class,
-                () -> ZLinkRouteMeshApplicationWire.actor(
-                        request.toBuilder().setActorRequest(body.setDeadlineUnixMs(0)).build()));
+                () ->
+                        ZLinkRouteMeshApplicationWire.actor(
+                                request.toBuilder()
+                                        .setActorRequest(body.setDeadlineUnixMs(0))
+                                        .build()));
     }
 
     private static ServiceRecord actorRequest(

@@ -115,6 +115,11 @@ public final class ZLinkExecutionRight {
     private volatile Decision decision = new Decision(State.CLOSED, 0, null);
     // Only a closed -> open transition settles held requests. Lease renewals do not.
     private volatile Instant lastReopenedAt = Instant.MIN;
+    private volatile Long lastReopenedNanos;
+
+    public Long lastReopenedNanos() {
+        return lastReopenedNanos;
+    }
 
     public Instant lastReopenedAt() {
         return lastReopenedAt;
@@ -510,8 +515,10 @@ public final class ZLinkExecutionRight {
             judge(now);
             Decision before = decision;
             var after = new Decision(isClosed() ? State.CLOSED : State.OPEN, term, nextDeadline());
-            if (before.state == State.CLOSED && after.state == State.OPEN)
+            if (before.state == State.CLOSED && after.state == State.OPEN) {
                 lastReopenedAt = Instant.ofEpochMilli(now.wallMillis());
+                lastReopenedNanos = now.monotonicNanos();
+            }
             decision = after;
             changed =
                     after.state != before.state
