@@ -78,7 +78,8 @@ internal sealed class ZLinkEntrySpotActorRouter(ZLinkFrameworkRuntime runtime)
         bool callerOwnsDispatchTurn,
         bool relocationReplay,
         CancellationToken cancellationToken,
-        RoutingId? sourceSessionRid
+        RoutingId? sourceSessionRid,
+        TimeSpan? requestDeadline = null
     )
     {
         foreach (var node in state.SpotNodes.Values)
@@ -118,13 +119,21 @@ internal sealed class ZLinkEntrySpotActorRouter(ZLinkFrameworkRuntime runtime)
                     : await runtimeState
                         .ExecuteDispatchAsync(
                             ct =>
-                                activation.InvokeActorPacketForReplyAsync(
-                                    descriptor,
-                                    actor,
-                                    header,
-                                    body,
-                                    ct
-                                ),
+                                requestDeadline is { } due && runtime.ExpiredAtReopening(due)
+                                    ? ValueTask.FromResult<ZLinkActorReply>(
+                                        ZLinkActorReply.FromError(
+                                            ZLinkRequestFailureMapper.CreateTimedOutRequestException(
+                                                "Actor request"
+                                            )
+                                        )
+                                    )
+                                    : activation.InvokeActorPacketForReplyAsync(
+                                        descriptor,
+                                        actor,
+                                        header,
+                                        body,
+                                        ct
+                                    ),
                             countAsPendingRequest: true,
                             cancellationToken: cancellationToken,
                             allowRelocationReplay: relocationReplay

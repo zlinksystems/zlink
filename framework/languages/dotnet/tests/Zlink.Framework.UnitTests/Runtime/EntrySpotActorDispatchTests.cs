@@ -961,7 +961,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             bool relocationReplay,
             CancellationToken cancellationToken,
             bool callerOwnsDispatchTurn = false,
-            Action<ZLinkActorReply>? registerReply = null
+            Action<ZLinkActorReply>? registerReply = null,
+            TimeSpan? requestDeadline = null
         ) => throw new InvalidOperationException();
     }
 

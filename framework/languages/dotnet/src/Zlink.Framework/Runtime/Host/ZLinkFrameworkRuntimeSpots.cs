@@ -393,7 +393,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         bool callerOwnsDispatchTurn,
         bool relocationReplay,
         CancellationToken cancellationToken,
-        RoutingId? sourceSessionRid
+        RoutingId? sourceSessionRid,
+        TimeSpan? requestDeadline = null
     )
     {
         return ExecuteOperationAsync(
@@ -409,7 +410,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                     callerOwnsDispatchTurn,
                     relocationReplay,
                     cancellationToken,
-                    sourceSessionRid
+                    sourceSessionRid,
+                    requestDeadline
                 );
             },
             boundExecution: true

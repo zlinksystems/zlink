@@ -40,18 +40,27 @@ bool same_token (const location_owner_token_t &left, const location_owner_token_
 
 } // namespace
 
-execution_right_t::execution_right_t (options_t options,
-                                      std::function<void ()> changed,
-                                      std::function<clock_t::time_point ()> now) :
-    _options (options), _changed (std::move (changed)), _now (std::move (now))
+execution_right_t::execution_right_t (
+  options_t options,
+  std::function<void ()> changed,
+  std::function<clock_t::time_point ()> now,
+  std::function<std::chrono::steady_clock::time_point ()> request_now) :
+    _options (options),
+    _changed (std::move (changed)),
+    _now (std::move (now)),
+    _request_now (std::move (request_now))
 {
 }
 
-execution_right_t::admission_t execution_right_t::check (std::uint64_t created_in)
+execution_right_t::admission_t
+execution_right_t::check (std::uint64_t created_in,
+                          std::chrono::steady_clock::time_point *last_opened_at)
 {
     auto current = published ();
     if (!current || (current->term == created_in && _now () >= current->valid_until))
         current = decision ();
+    if (last_opened_at)
+        *last_opened_at = current->last_opened_at;
     if (current->term != created_in)
         return admission_t::discarded;
     return current->state == state_t::open ? admission_t::allowed : admission_t::paused;
@@ -256,6 +265,9 @@ template <typename Event> execution_right_t::decision_t execution_right_t::apply
         event (now);
         judge (now);
         after = judged ();
+        after.last_opened_at = after.state == state_t::open && _decision.state == state_t::closed
+                                 ? _request_now ()
+                                 : _decision.last_opened_at;
         notify = after.state != _decision.state || after.term != _decision.term
                  || after.valid_until < _decision.valid_until
                  || confirmation_number () != confirmation_before;
@@ -452,6 +464,8 @@ void execution_right_t::publish (const decision_t &decision) noexcept
 {
     const auto version = _version.load (std::memory_order_relaxed);
     _version.store (version + 1, std::memory_order_relaxed);
+    _published_last_opened_at.store (decision.last_opened_at.time_since_epoch ().count (),
+                                     std::memory_order_release);
     _published_state.store (decision.state, std::memory_order_release);
     _published_term.store (decision.term, std::memory_order_release);
     _published_valid_until.store (decision.valid_until.time_since_epoch ().count (),
@@ -463,10 +477,13 @@ void execution_right_t::publish (const decision_t &decision) noexcept
 std::optional<execution_right_t::decision_t> execution_right_t::published () const noexcept
 {
     const auto version = _version.load (std::memory_order_acquire);
-    const decision_t decision{_published_state.load (std::memory_order_acquire),
-                              _published_term.load (std::memory_order_acquire),
-                              clock_t::time_point (clock_t::duration (
-                                _published_valid_until.load (std::memory_order_acquire)))};
+    const decision_t decision{
+      _published_state.load (std::memory_order_acquire),
+      _published_term.load (std::memory_order_acquire),
+      clock_t::time_point (
+        clock_t::duration (_published_valid_until.load (std::memory_order_acquire))),
+      std::chrono::steady_clock::time_point (std::chrono::steady_clock::duration (
+        _published_last_opened_at.load (std::memory_order_acquire)))};
     if (version % 2 != 0 || _version.load (std::memory_order_relaxed) != version)
         return std::nullopt;
     return decision;

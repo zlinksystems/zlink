@@ -374,6 +374,34 @@ public sealed class HeldWorkResumeTests
         Assert.Equal(1, host.Probe.Asked);
     }
 
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    public async Task ARequestExpiredAtReopeningReleasesTheMailbox(ZLinkUserSpotExecutionMode mode)
+    {
+        await using var host = await RecoveryHost.StartAsync(mode);
+        var lane = await host.OccupyMailboxLaneAsync();
+        var dispatched = host.Probe.ObserveDispatch();
+        var request = host.Ask("count", TimeSpan.FromSeconds(1));
+        await dispatched.WaitAsync(Limit);
+        await host.PauseAsync();
+        await lane.ReleaseAsync();
+        Assert.True(
+            SpinWait.SpinUntil(() => host.Actor._dispatchMailbox.PendingRequestCount == 1, Limit)
+        );
+        Assert.Equal(0, host.Probe.Asked);
+        await host.ConfirmAllAsync();
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            request.WaitAsync(Limit)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, failure.Kind);
+        Assert.Equal(0, host.Probe.Asked);
+        await host.FlushMailboxAsync().WaitAsync(Limit);
+        Assert.Equal(0, host.Actor._dispatchMailbox.PendingRequestCount);
+        Assert.Equal("count", await host.Ask("count").WaitAsync(Limit));
+        Assert.Equal(1, host.Probe.Asked);
+    }
+
     // One-way sends enter through the router's AdmitDispatchAsync. Another caller owns the
     // mailbox's state lane and runs the queued entry without an operation of its own.
     [Theory]
@@ -1932,12 +1960,12 @@ public sealed class HeldWorkResumeTests
                 )
                 .AsTask();
 
-        internal Task<string> Ask(string request) =>
+        internal Task<string> Ask(string request, TimeSpan? timeout = null) =>
             _services
                 .GetRequiredService<IZLinkActorClient>()
                 .RequestToActor(Actor.ActorId, request)
                 // Recovery advances the test clock past the lease lifetime.
-                .Timeout(TimeSpan.FromHours(1))
+                .Timeout(timeout ?? TimeSpan.FromHours(1))
                 .Async<string>()
                 .AsTask();
 

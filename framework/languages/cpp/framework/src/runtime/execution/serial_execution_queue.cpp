@@ -1381,6 +1381,23 @@ serial_execution_queue_t::execution_ready_at () const
                                                                : std::make_optional (at);
 }
 
+void serial_execution_queue_t::observe_reopening (
+  std::chrono::steady_clock::time_point at) const noexcept
+{
+    const auto value = at.time_since_epoch ().count ();
+    auto previous = _last_opened_at.load (std::memory_order_relaxed);
+    while (previous < value
+           && !_last_opened_at.compare_exchange_weak (previous, value, std::memory_order_relaxed)) {
+    }
+}
+
+bool serial_execution_queue_t::expired_at_reopening (
+  std::chrono::steady_clock::time_point deadline) const noexcept
+{
+    return _last_opened_at.load (std::memory_order_relaxed) >= deadline.time_since_epoch ().count ()
+           || (_spot_gate && _spot_gate->expired_at_reopening (deadline));
+}
+
 serial_execution_queue_t::execution_status_t serial_execution_queue_t::execution_status () const
 {
     const auto terminal = _closed.load (std::memory_order_acquire);
@@ -3907,7 +3924,7 @@ void serial_execution_queue_t::execute_item (work_item_t item)
             return;
         }
     }
-    item.completion = {};
+    auto terminal = std::move (item.completion);
     auto name = item.name;
     auto turn = std::move (item.turn);
     if (item.suspended_completion) {
@@ -3925,6 +3942,18 @@ void serial_execution_queue_t::execute_item (work_item_t item)
         detail::serial_turn_scope_t scope (turn);
         if (owns_shared_gate () && !item.actor_mailbox)
             turn->begin_observation ();
+        if (!turn->is_resume () && item.application_record
+            && item.application_record->request_deadline
+            && execution->expired_at_reopening (*item.application_record->request_deadline)) {
+            turn->complete_work ([complete = std::move (terminal)] {
+                if (complete)
+                    complete (
+                      result_t<void>::failure (framework_error_kind_t::deadline_exceeded,
+                                               "Request deadline elapsed before reopening"));
+            });
+            return;
+        }
+        terminal = {};
         item.work ([weak_turn = std::weak_ptr<serial_turn_handle_impl_t> (turn)] (
                      std::function<void ()> completion) mutable {
             if (auto active = weak_turn.lock ())
