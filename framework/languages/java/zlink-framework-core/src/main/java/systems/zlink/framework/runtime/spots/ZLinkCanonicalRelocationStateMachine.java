@@ -127,6 +127,7 @@ final class ZLinkCanonicalRelocationStateMachine
     private final ZLinkStoreCancellation targetStoreSignal = this::stopDeadlineReached;
     private volatile ZLinkDrainDeadline stopDeadline;
     private boolean sourceSettlementClosed;
+    private boolean targetAdmissionSealed;
 
     record AttemptCounts(int sources, int targets, int terminalTargets) {}
 
@@ -181,10 +182,12 @@ final class ZLinkCanonicalRelocationStateMachine
     CompletionStage<Void> sealAcceptedTargetRelocations() {
         var accepted =
                 inStateLane(
-                        () ->
-                                targets.entrySet().stream()
-                                        .map(entry -> Map.entry(entry.getKey(), entry.getValue()))
-                                        .toList());
+                        () -> {
+                            targetAdmissionSealed = true;
+                            return targets.entrySet().stream()
+                                    .map(entry -> Map.entry(entry.getKey(), entry.getValue()))
+                                    .toList();
+                        });
         for (var entry : accepted) {
             discardTarget(entry.getKey(), entry.getValue(), targetShuttingDown());
         }
@@ -1218,7 +1221,8 @@ final class ZLinkCanonicalRelocationStateMachine
         if (existing != null) return new PrepareSelection(existing, null, null);
         TargetAttempt created = new TargetAttempt(prepare, telemetryHost);
         MeshNodeState state = node.status().state();
-        if (shutdownAdmissionSealed.getAsBoolean()
+        if (targetAdmissionSealed
+                || shutdownAdmissionSealed.getAsBoolean()
                 || state == MeshNodeState.DRAINING
                 || state == MeshNodeState.STOPPED
                 || state == MeshNodeState.ERROR) {
