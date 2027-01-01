@@ -164,22 +164,21 @@ class S2sSpotToChannelSendSendEchoScenario(
                     )
                 }
             } else {
-                correlations
-                    .completeAsync(entry)
-                    .thenAccept { result ->
-                        val counted =
-                            measurement.completeOperation(
-                                entry.startedTicks(),
-                                result.error(),
-                                result.completedTicks(),
-                            )
-                        if (driverError == null && counted) {
-                            metrics.record("driverLatencyMs", driverStarted, driverCompletedTicks)
-                        }
+                try {
+                    val result = correlations.completeAsync(entry).await()
+                    val counted =
+                        measurement.completeOperation(
+                            entry.startedTicks(),
+                            result.error(),
+                            result.completedTicks(),
+                        )
+                    if (driverError == null && counted) {
+                        metrics.record("driverLatencyMs", driverStarted, driverCompletedTicks)
                     }
-                    .whenComplete { _, error ->
-                        if (error != null) measurement.recordDiagnostic(error)
-                    }
+                } catch (error: Throwable) {
+                    if (error is CancellationException) throw error
+                    measurement.recordDiagnostic(error)
+                }
             }
             if (fatal != null) throw fatal
 

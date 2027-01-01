@@ -410,6 +410,26 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                             await(preservedEvidence.sourceCompletion));
             assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, preserved.kind());
             assertEquals(1, preservedEvidence.sourceCallbackCount.get());
+
+            // Pre-relay-ready connection loss preserved on source must notify once with
+            // UNAVAILABLE (relocation flow §9, membership §11).
+            var unavailableEvidence = new Observations();
+            unavailableEvidence.sourceActor = player;
+            observations = unavailableEvidence;
+            await(
+                    call.finishRelayedCompletion(
+                            ZLinkActorSpotJoinCall.newOperationId(),
+                            new ZLinkActorJoinOutcome.Relayed(
+                                    CompletableFuture.failedFuture(
+                                            new ZLinkSourcePreservedException(
+                                                    ZLinkFrameworkErrorKind.UNAVAILABLE))),
+                            turn));
+            var unavailable =
+                    assertInstanceOf(
+                            ZLinkActorJoinCompletion.Failed.class,
+                            await(unavailableEvidence.sourceCompletion));
+            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, unavailable.kind());
+            assertEquals(1, unavailableEvidence.sourceCallbackCount.get());
             assertEquals(
                     "alive",
                     await(

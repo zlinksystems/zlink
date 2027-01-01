@@ -55,7 +55,10 @@ class RequestAdmission {
   private rejectAdmission: ((error: unknown) => void) | undefined;
   confirm(): void {
     this.admitted ??= completedAdmission;
-    this.resolveAdmission?.();
+    const resolve = this.resolveAdmission;
+    this.resolveAdmission = undefined;
+    this.rejectAdmission = undefined;
+    resolve?.();
   }
   fail(error: unknown): void {
     if (this.admitted === undefined) {
@@ -63,18 +66,19 @@ class RequestAdmission {
       // Existing callers may observe only the reply Promise. Observing the
       // rejection here leaves the public admission Promise rejected.
       void this.admitted.catch(ignoreAdmissionFailure);
-    } else {
-      this.rejectAdmission?.(error);
+    } else if (this.rejectAdmission !== undefined) {
+      const reject = this.rejectAdmission;
+      this.resolveAdmission = undefined;
+      this.rejectAdmission = undefined;
+      void this.admitted.catch(ignoreAdmissionFailure);
+      reject(error);
     }
   }
   observe(): Promise<void> {
-    if (this.admitted === undefined) {
-      this.admitted = new Promise<void>((resolve, reject) => {
-        this.resolveAdmission = resolve;
-        this.rejectAdmission = reject;
-      });
-      void this.admitted.catch(ignoreAdmissionFailure);
-    }
+    this.admitted ??= new Promise<void>((resolve, reject) => {
+      this.resolveAdmission = resolve;
+      this.rejectAdmission = reject;
+    });
     return this.admitted;
   }
 }
@@ -138,21 +142,33 @@ export function createZLinkRequest<TReply>(
     if (awaitedByShutdown) operation = result.operation;
     if (admittedEarly) confirm();
     const resolvedAdmission = admission;
-    const onValue = (value: unknown): TReply => {
-      try {
-        const reply = result.decode(value);
-        resolvedAdmission.confirm();
-        return reply;
-      } catch (error) {
-        resolvedAdmission.fail(error);
-        throw error;
-      }
-    };
-    const onFailure = (error: unknown): never => {
-      const failure = requestFailure(result, error);
-      resolvedAdmission.fail(failure);
-      throw failure;
-    };
+    const identity =
+      result.decode === identityRequestReply && result.mapFailure === identityRequestReply;
+    const onValue = identity
+      ? (value: unknown): TReply => {
+          resolvedAdmission.confirm();
+          return value as TReply;
+        }
+      : (value: unknown): TReply => {
+          try {
+            const reply = result.decode(value);
+            resolvedAdmission.confirm();
+            return reply;
+          } catch (error) {
+            resolvedAdmission.fail(error);
+            throw error;
+          }
+        };
+    const onFailure = identity
+      ? (error: unknown): never => {
+          resolvedAdmission.fail(error);
+          throw error;
+        }
+      : (error: unknown): never => {
+          const failure = requestFailure(result, error);
+          resolvedAdmission.fail(failure);
+          throw failure;
+        };
     if (result.operation !== undefined && result.operation.mapCaller(onValue, onFailure)) {
       pending = result.operation.promise;
     } else pending = result.pending.then(onValue, onFailure);
@@ -170,6 +186,6 @@ export function createZLinkRequest<TReply>(
     pending = Promise.reject(error);
   }
   const reply = deliverReply?.(pending) ?? pending;
-  Object.defineProperty(reply, REQUEST_ADMISSION, { value: admission });
+  (reply as unknown as { [REQUEST_ADMISSION]?: RequestAdmission })[REQUEST_ADMISSION] = admission;
   return Object.defineProperty(reply, 'admitted', ADMITTED_PROPERTY) as ZLinkRequest<TReply>;
 }

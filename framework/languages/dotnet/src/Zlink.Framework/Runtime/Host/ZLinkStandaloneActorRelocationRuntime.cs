@@ -42,7 +42,8 @@ internal enum ZLinkSourceSettlement
 // it is absent after a subsequent move or when actorLeft proves commit (location runtime §10).
 internal readonly record struct ZLinkSourceSettlementResult(
     ZLinkSourceSettlement Outcome,
-    ZLinkAuthoritySnapshot? Snapshot
+    ZLinkAuthoritySnapshot? Snapshot,
+    ZLinkFrameworkErrorKind PreserveFailureKind = ZLinkFrameworkErrorKind.DeadlineExceeded
 );
 
 /// <summary>

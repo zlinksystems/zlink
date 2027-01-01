@@ -40,8 +40,8 @@ import {
   ZLinkChannelMessageKind
 } from './channel-envelope';
 import {
-  bindingRequestReply,
-  translateBindingResultError
+  translateBindingResultError,
+  withdrawWithOperation
 } from '../backend/node/node-backend-adapter-support';
 import { requirePublicFanoutTopic } from './fanout-service-wire';
 import { ZLinkChannelDispatchServices } from './channel-dispatch-services';
@@ -60,6 +60,7 @@ const OUTBOUND_ENVELOPE_KINDS = Object.freeze({
 });
 
 interface ClientServerDrainWaiter {
+  readonly channel: ClientServerDrainChannelState;
   readonly onNoServingServer: () => void;
 }
 
@@ -192,13 +193,12 @@ export class ZLinkChannelOutboundOperations {
     });
   }
 
-  private watchClientServerDrain(
+  private registerClientServerDrainWaiter(
     channelName: string,
     signal: AbortSignal | undefined,
-    admitted: Promise<unknown>,
     onNoServingServer: () => void
-  ): () => void {
-    if (signal === undefined) return () => {};
+  ): ClientServerDrainWaiter | undefined {
+    if (signal === undefined) return undefined;
     let signalState = this.clientServerDrainStates.get(signal);
     if (signalState === undefined) {
       const channels = new Map<string, ClientServerDrainChannelState>();
@@ -230,14 +230,28 @@ export class ZLinkChannelOutboundOperations {
       };
       signalState.channels.set(channelName, channel);
     }
-    const waiter = { onNoServingServer };
+    const waiter: ClientServerDrainWaiter = { channel, onNoServingServer };
     channel.waiters.add(waiter);
     if (signal.aborted) signalState.onAbort();
-    const channelState = channel;
-    const dispose = () => {
-      if (!channelState.waiters.delete(waiter)) return;
-      if (channelState.waiters.size === 0) this.disposeClientServerDrainChannel(channelState);
-    };
+    return waiter;
+  }
+
+  private disposeClientServerDrainWaiter(waiter: ClientServerDrainWaiter | undefined): void {
+    if (waiter === undefined) return;
+    const channelState = waiter.channel;
+    if (!channelState.waiters.delete(waiter)) return;
+    if (channelState.waiters.size === 0) this.disposeClientServerDrainChannel(channelState);
+  }
+
+  private watchClientServerDrain(
+    channelName: string,
+    signal: AbortSignal | undefined,
+    admitted: Promise<unknown>,
+    onNoServingServer: () => void
+  ): () => void {
+    const waiter = this.registerClientServerDrainWaiter(channelName, signal, onNoServingServer);
+    if (waiter === undefined) return () => {};
+    const dispose = (): void => this.disposeClientServerDrainWaiter(waiter);
     void admitted.then(dispose, dispose);
     return dispose;
   }
@@ -492,69 +506,116 @@ export class ZLinkChannelOutboundOperations {
       }
       // Backpressured slow path (or caller-supplied existing operation in tests):
       // register one logical entry bounded by the original deadline.
-      const operation = this.requests.begin(timeoutMs, signal, existing, deadlineMs, replyType);
-      const pending = this.requests.run<TReply>(
-        operation,
-        (receiver) => {
-          this.measureRequest(channelName, operation);
-          operation.mapCaller(
-            (value) => {
-              traceTerminal('succeeded');
-              return value;
-            },
-            (error) => {
-              if (!isRemoteChannelErrorReply(error))
-                traceTerminal(requestTerminalResult(error, signal));
-              throw error;
-            }
-          );
-          bindingRequestReply(
-            submission as unknown as import('@zlink-systems/zlink').RequestSubmission,
-            receiver,
-            operation,
-            undefined,
-            onAdmitted
-          );
-        },
-        (raw) => {
-          const replyParts = raw as readonly Message[];
-          try {
-            return decodeChannelReply<TReply>(
-              replyParts,
-              this.codecs,
-              operation.replyType,
-              undefined,
-              true
-            );
-          } finally {
-            closeMessages(replyParts);
-          }
-        },
-        (error) => mapClientServerRequestError(channelName, error, signal)
+      const operation = this.requests.begin<TReply>(
+        timeoutMs,
+        signal,
+        existing,
+        deadlineMs,
+        replyType
       );
-      if (submission.result === SubmitResult.Backpressured) {
-        this.watchClientServerDrain(
-          channelName,
-          this.outboundDrainingSignal?.(),
-          submission.admitted,
-          () => {
-            const failure = this.drainingShutdownError();
-            if (operation.withdraw?.() === true) {
-              operation.fail(failure);
-              return;
+      if (operation.isPending()) {
+        const counter = this.pendingCounter(channelName);
+        counter.count += 1;
+        let pendingDecremented = false;
+        let drainWaiter: ClientServerDrainWaiter | undefined;
+        operation.mapCaller(
+          (value) => {
+            if (!pendingDecremented) {
+              pendingDecremented = true;
+              counter.count -= 1;
             }
-            void submission.admitted.then(
-              () => operation.fail(failure),
-              () => {}
+            traceTerminal('succeeded');
+            return value;
+          },
+          (error) => {
+            if (!pendingDecremented) {
+              pendingDecremented = true;
+              counter.count -= 1;
+            }
+            this.disposeClientServerDrainWaiter(drainWaiter);
+            if (!isRemoteChannelErrorReply(error))
+              traceTerminal(requestTerminalResult(error, signal));
+            throw error;
+          }
+        );
+        const nativeSubmission =
+          submission as unknown as import('@zlink-systems/zlink').RequestSubmission;
+        void nativeSubmission.reply.then(
+          (replyParts) => {
+            let decoded: TReply;
+            try {
+              decoded = decodeChannelReply<TReply>(
+                replyParts as unknown as readonly Message[],
+                this.codecs,
+                operation.replyType,
+                undefined,
+                true
+              );
+            } catch (error) {
+              operation.fail(error);
+              return;
+            } finally {
+              closeMessages(replyParts as unknown as readonly Message[]);
+            }
+            operation.complete(decoded);
+          },
+          (error) => {
+            operation.fail(
+              mapClientServerRequestError(channelName, translateBindingResultError(error), signal)
             );
           }
         );
+        if (submission.result === SubmitResult.Backpressured) {
+          withdrawWithOperation(nativeSubmission, operation);
+          drainWaiter = this.registerClientServerDrainWaiter(
+            channelName,
+            this.outboundDrainingSignal?.(),
+            () => {
+              const failure = this.drainingShutdownError();
+              if (operation.withdraw?.() === true) {
+                operation.fail(failure);
+                return;
+              }
+              void submission.admitted.then(
+                () => operation.fail(failure),
+                () => {}
+              );
+            }
+          );
+          if (!operation.isPending()) this.disposeClientServerDrainWaiter(drainWaiter);
+          void nativeSubmission.admitted.then(
+            () => {
+              this.disposeClientServerDrainWaiter(drainWaiter);
+              try {
+                onAdmitted?.();
+              } catch (error) {
+                operation.fail(mapClientServerRequestError(channelName, error, signal));
+              }
+            },
+            (error) => {
+              this.disposeClientServerDrainWaiter(drainWaiter);
+              operation.fail(
+                mapClientServerRequestError(
+                  channelName,
+                  translateBindingResultError(error, 'completion'),
+                  signal
+                )
+              );
+            }
+          );
+        } else {
+          try {
+            onAdmitted?.();
+          } catch (error) {
+            operation.fail(mapClientServerRequestError(channelName, error, signal));
+          }
+        }
       }
       return {
-        pending,
+        pending: operation.promise,
         decode: identityRequestReply<TReply>,
         mapFailure: identityRequestReply,
-        operation: operation as PendingOperation<TReply>
+        operation
       };
     } catch (error) {
       // A payload that could not be encoded has its `encode_error` record only.

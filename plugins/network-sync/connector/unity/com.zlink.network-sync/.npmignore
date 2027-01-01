@@ -1,0 +1,3 @@
+# Exclude .NET build/pack outputs (e.g. from dotnet pack/test) from the UPM tarball.
+bin/
+obj/

@@ -167,7 +167,10 @@ Core의 backpressure 경로를 지나지 않게 하기 때문이다
   - CS connector: STREAM client이므로 binding perf의 [STREAM client 예외][perf-stream]와 같은
     조건으로 연결마다 unresolved echo 하나를 둔다.
   - 같은 process의 Spot 호출: §4.2의 local driver와 §10.7·§10.8의 local public 호출은 network와
-    Core queue를 지나지 않으므로 stream마다 미완료 call 하나를 둔다.
+    Core queue를 지나지 않으므로 stream마다 미완료 call 하나를 둔다. §10.6(`s2s-spot-to-channel-send-send-echo`)은
+    local driver가 Spot의 첫 `SendToChannel` 수락 직후 turn을 돌려받으므로, 각 stream이 correlation의
+    echo 완료(echo가 오지 않으면 기존 요청 기한의 `CorrelationExpired` 만료)까지 기다린 뒤 다음
+    driver call을 시작해 stream마다 미완료 1건을 유지한다.
 
   이 값은 설정 가능한 옵션이 아니다.
 - **Classic fanout publisher는 [`NoDrop`][nodrop]을 켠다.** 기본 동작은 HWM에서 event를 버리고
@@ -690,6 +693,11 @@ Spot에서 Channel로 보낸 send가 원래 Spot의 별도 send handler로 돌�
   기다리며 turn을 유지하면 [execution 계약][turn]이 정한 진행 경계를 가로막기 때문이다.
   Echo는 return handler가 application correlation으로 기록한다.
 - **Return 주소는 DTO가 전달한다.** Channel context에 source SpotId가 제공된다고 추정하지 않기 때문이다.
+- **각 local stream은 echo 완료까지 미완료 1건을 유지한다.** Spot handler는 첫 send 수락 뒤 즉시
+  반환해 turn을 비우되, local driver는 correlation 완료까지 기다린 뒤 다음 호출을 시작한다(§4.3).
+  Echo가 끝내 오지 않으면 기존 요청 기한(`callDeadline`)에서 `CorrelationExpired` 실패로 끝나며
+  측정 종료를 막지 않는다(새 timeout을 두지 않는다). 이 변경 뒤의 측정값은 echo를 기다리지 않고
+  연속 제출하던 이전 측정값과 이어서 비교할 수 없다.
 
 ### 10.7 `spot-no-await-echo`
 
