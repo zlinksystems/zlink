@@ -1864,6 +1864,63 @@ public sealed class ReceivePermitRuleTests
     }
 
     [Fact]
+    public async Task Concurrent_unpausable_release_and_reserve_never_overshoots_peak_permits()
+    {
+        const int limit = 7;
+        using var queue = CreateQueue(limit);
+        var heldBatch = await queue.AcquireBatchAsync(
+            limit - 1,
+            CancellationToken.None,
+            ZLinkApplicationJobOrigin.RemoteWithoutPause
+        );
+        Assert.Equal(limit - 1, heldBatch.Count);
+        var l1 = await queue.AcquireAsync(
+            CancellationToken.None,
+            ZLinkApplicationJobOrigin.RemoteWithoutPause
+        );
+        l1.MarkQueued();
+
+        using var betweenSteps = new ManualResetEventSlim();
+        using var resumeRelease = new ManualResetEventSlim();
+        var fired = 0;
+        queue.OnBetweenSubtractQueuedStepsForTesting = () =>
+        {
+            if (Interlocked.Exchange(ref fired, 1) == 0)
+            {
+                betweenSteps.Set();
+                Assert.True(resumeRelease.Wait(TimeSpan.FromSeconds(30)));
+            }
+        };
+
+        var releaseTask = Task.Run(() => l1.Dispose());
+        Assert.True(betweenSteps.Wait(TimeSpan.FromSeconds(30)));
+
+        var reserveTask = queue
+            .AcquireBatchAsync(
+                1,
+                CancellationToken.None,
+                ZLinkApplicationJobOrigin.RemoteWithoutPause
+            )
+            .AsTask();
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        while (!reserveTask.IsCompleted && queue.GetStatus().CapacityWaiters == 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "Timed out waiting for concurrent reserve.");
+            await Task.Delay(5);
+        }
+
+        resumeRelease.Set();
+        await releaseTask.WaitAsync(TimeSpan.FromSeconds(30));
+        var reserved = await reserveTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(1, reserved.Count);
+        Assert.InRange(queue.GetStatus().PeakPermitsInUse, 1UL, (ulong)limit);
+
+        queue.ReleaseReserved(reserved.Count, ZLinkApplicationJobOrigin.RemoteWithoutPause);
+        queue.ReleaseReserved(heldBatch.Count, ZLinkApplicationJobOrigin.RemoteWithoutPause);
+        Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
+    }
+
+    [Fact]
     public async Task Sources_without_pause_never_reserve_more_than_the_limit_together()
     {
         const int limit = 7;

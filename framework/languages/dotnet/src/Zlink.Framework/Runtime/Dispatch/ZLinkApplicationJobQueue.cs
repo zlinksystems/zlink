@@ -268,6 +268,8 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
 
     internal Action? OnAfterMarkQueuedTransitionForTesting { get; set; }
 
+    internal Action? OnBetweenSubtractQueuedStepsForTesting { get; set; }
+
     private static long QueuedStateDelta(ulong memoryBytes)
     {
         System.Diagnostics.Debug.Assert(
@@ -313,19 +315,23 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
 
     private void SubtractQueued(ZLinkApplicationJobOrigin origin, ulong memoryBytes)
     {
+        // Decrement _queuedState before freeing the unpausable slot in _unpausableSplit so a
+        // concurrent lane turn that reserves the newly freed slot cannot observe both the new
+        // reservation and the outgoing queued job in ObservePeakOnLane().
+        var stateAfter = Interlocked.Add(ref _queuedState, -QueuedStateDelta(memoryBytes));
+        System.Diagnostics.Debug.Assert(
+            stateAfter >= 0 && (stateAfter & QueuedCountMask) != QueuedCountMask,
+            "Queued application jobs or job memory dropped below zero."
+        );
         if (origin == ZLinkApplicationJobOrigin.RemoteWithoutPause)
         {
+            OnBetweenSubtractQueuedStepsForTesting?.Invoke();
             var splitAfter = Interlocked.Add(ref _unpausableSplit, -1L);
             System.Diagnostics.Debug.Assert(
                 (splitAfter & UnpausableQueuedMask) != UnpausableQueuedMask,
                 "Queued unpausable jobs dropped below zero."
             );
         }
-        var stateAfter = Interlocked.Add(ref _queuedState, -QueuedStateDelta(memoryBytes));
-        System.Diagnostics.Debug.Assert(
-            stateAfter >= 0 && (stateAfter & QueuedCountMask) != QueuedCountMask,
-            "Queued application jobs or job memory dropped below zero."
-        );
     }
 
     private void UpdateSlowReleaseFlagOnLane() =>
