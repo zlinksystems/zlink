@@ -85,7 +85,6 @@ public final class MeshNodeRegistration implements ZLinkMeshNodeBuilder {
     // The lazy routing ID and its prefix invalidation form one C2 state group.
     private final ZLinkStateLane routingIdStateLane = new ZLinkStateLane();
     private volatile RoutingId routingId;
-    private boolean routingIdFrozen;
     private boolean hasExplicitRoutingId;
     private String routingIdPrefix;
     private String entrySpotId;
@@ -126,20 +125,6 @@ public final class MeshNodeRegistration implements ZLinkMeshNodeBuilder {
         return current != null ? current : inRoutingIdStateLane(this::routingIdCore);
     }
 
-    public void freezeRoutingId() {
-        inRoutingIdStateLane(
-                () -> {
-                    routingIdFrozen = true;
-                    return routingIdCore();
-                });
-    }
-
-    private void requireMutableRoutingId() {
-        if (routingIdFrozen) {
-            throw new ZLinkConfigurationException("MeshNode routing ID is frozen after startup.");
-        }
-    }
-
     public boolean hasExplicitRoutingId() {
         return inRoutingIdStateLane(() -> hasExplicitRoutingId);
     }
@@ -151,7 +136,7 @@ public final class MeshNodeRegistration implements ZLinkMeshNodeBuilder {
         return routingId;
     }
 
-    private <T> T inRoutingIdStateLane(Supplier<T> work) {
+    <T> T inRoutingIdStateLane(Supplier<T> work) {
         return routingIdStateLane.awaitResult(work);
     }
 
@@ -422,7 +407,6 @@ public final class MeshNodeRegistration implements ZLinkMeshNodeBuilder {
         RoutingId next = Objects.requireNonNull(value, "routingId");
         inRoutingIdStateLane(
                 () -> {
-                    requireMutableRoutingId();
                     if (routingIdPrefix != null) {
                         throw new ZLinkConfigurationException(
                                 "MeshNode cannot configure both a fixed routing ID and an automatic"
@@ -447,7 +431,6 @@ public final class MeshNodeRegistration implements ZLinkMeshNodeBuilder {
         String next = requireText(value, "routing ID prefix");
         inRoutingIdStateLane(
                 () -> {
-                    requireMutableRoutingId();
                     if (hasExplicitRoutingId) {
                         throw new ZLinkConfigurationException(
                                 "MeshNode cannot configure both a fixed routing ID and an automatic"

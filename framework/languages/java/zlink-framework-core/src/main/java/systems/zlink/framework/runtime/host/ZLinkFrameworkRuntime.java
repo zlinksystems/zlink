@@ -384,7 +384,6 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             ZLinkHandlerActivator handlerFactory,
             ZLinkFrameworkRuntimeConstruction construction) {
         options.validate();
-        registration.meshNodes().forEach(MeshNodeRegistration::freezeRoutingId);
         registration.codecs().freeze();
         ZLinkMessageSerializer serializer = callSerializer;
         ZLinkBackendAdapterOptions adapterOptions =
