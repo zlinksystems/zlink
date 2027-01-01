@@ -1358,6 +1358,88 @@ public sealed class ActorCommittedJoinAdoptionTests
         );
     }
 
+    [Fact]
+    public async Task Recovery_host_dispose_advances_stopped_test_clock_and_preserves_test_failure()
+    {
+        var actorId = $"jp-actor-{Guid.NewGuid():N}";
+        var roomId = $"jp-room-{Guid.NewGuid():N}";
+        var actorRow = ActorMetaKey(actorId);
+        var shared = new ZLinkInMemoryProviderLocationStore();
+        var targetTime = new ControllableTimeProvider(DateTimeOffset.UtcNow);
+        var renewInterval = TimeSpan.FromSeconds(5);
+        var renewTimeout = TimeSpan.FromSeconds(3);
+        var stalledAfterCommit = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var state = new RecoveryState();
+        var targetStore = new CommittedAdoptionTestStore(
+            shared,
+            actorRow,
+            deferFirstRead: false,
+            static () => new IOException("Unused"),
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            onCommitted: () =>
+            {
+                targetTime.AdvanceMonotonicWithoutTimers(
+                    renewInterval + renewTimeout + TimeSpan.FromTicks(1)
+                );
+                stalledAfterCommit.TrySetResult();
+                return ValueTask.CompletedTask;
+            }
+        );
+
+        await using var source = await RecoveryHost.StartAsync(
+            "source",
+            shared,
+            state,
+            hostsRoom: false
+        );
+        var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+            await source
+                .Services.GetRequiredService<IZLinkActorManager>()
+                .Create(actorId, ActorType)
+                .InMesh(MeshName)
+                .Async()
+        );
+        Assert.Equal(source.LocalNodeRid, created.Actor.NodeRid);
+
+        var failure = await Assert
+            .ThrowsAsync<InvalidOperationException>(async () =>
+            {
+                await using var target = await RecoveryHost.StartAsync(
+                    "target",
+                    targetStore,
+                    state,
+                    hostsRoom: true,
+                    timeProvider: targetTime,
+                    ownerLeaseRenewInterval: renewInterval,
+                    ownerLeaseRenewTimeout: renewTimeout,
+                    shutdownDeadline: TimeSpan.FromMilliseconds(300)
+                );
+                await WaitForPeersAsync(source, target);
+                var room = await target
+                    .Services.GetRequiredService<IZLinkSpotManager>()
+                    .GetOrCreate(roomId, SpotType)
+                    .InMesh(MeshName)
+                    .Async();
+                Assert.Equal(target.LocalNodeRid, room.Spot.NodeRid);
+
+                var scheduled = await source
+                    .Services.GetRequiredService<IZLinkActorClient>()
+                    .RequestToActor(actorId, new MoveActor(roomId, Wait))
+                    .Timeout(Wait)
+                    .Async<string>();
+                Assert.Equal("scheduled", scheduled);
+                await stalledAfterCommit.Task.WaitAsync(Wait);
+
+                throw new InvalidOperationException("simulated test body failure");
+            })
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("simulated test body failure", failure.Message);
+    }
+
     private static async Task WaitForPeersAsync(RecoveryHost a, RecoveryHost b)
     {
         var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 10;
@@ -1672,16 +1754,26 @@ public sealed class ActorCommittedJoinAdoptionTests
     {
         private readonly ServiceProvider _provider;
         private readonly IHostedService _hosted;
+        private readonly ControllableTimeProvider? _timeProvider;
+        private readonly TimeSpan? _shutdownDeadline;
         public string Name { get; }
         public IServiceProvider Services => _provider;
         public ZLinkFrameworkRuntime Runtime { get; }
         public RoutingId LocalNodeRid => Runtime.GetMeshNodeRuntime(MeshName).Node.RoutingId;
 
-        private RecoveryHost(string name, ServiceProvider provider, IHostedService hosted)
+        private RecoveryHost(
+            string name,
+            ServiceProvider provider,
+            IHostedService hosted,
+            ControllableTimeProvider? timeProvider,
+            TimeSpan? shutdownDeadline
+        )
         {
             Name = name;
             _provider = provider;
             _hosted = hosted;
+            _timeProvider = timeProvider;
+            _shutdownDeadline = shutdownDeadline;
             Runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
         }
 
@@ -1692,7 +1784,8 @@ public sealed class ActorCommittedJoinAdoptionTests
             bool hostsRoom,
             TimeProvider? timeProvider = null,
             TimeSpan? ownerLeaseRenewInterval = null,
-            TimeSpan? ownerLeaseRenewTimeout = null
+            TimeSpan? ownerLeaseRenewTimeout = null,
+            TimeSpan? shutdownDeadline = null
         )
         {
             var services = new ServiceCollection();
@@ -1735,13 +1828,45 @@ public sealed class ActorCommittedJoinAdoptionTests
                 .GetServices<IHostedService>()
                 .Single(static s => s is ZLinkFrameworkHostedService);
             await hosted.StartAsync(CancellationToken.None);
-            return new RecoveryHost(name, provider, hosted);
+            return new RecoveryHost(
+                name,
+                provider,
+                hosted,
+                timeProvider as ControllableTimeProvider,
+                shutdownDeadline
+            );
         }
 
         public async ValueTask DisposeAsync()
         {
-            await _hosted.StopAsync(CancellationToken.None);
-            await _provider.DisposeAsync();
+            try
+            {
+                Task StopAsync() =>
+                    _shutdownDeadline is { } deadline
+                        ? _provider
+                            .GetRequiredService<ZLinkFrameworkMaintenanceRuntime>()
+                            .ShutdownAsync(deadline)
+                            .AsTask()
+                        : _hosted.StopAsync(CancellationToken.None);
+
+                if (_timeProvider is not null)
+                {
+                    await _timeProvider
+                        .RunWithRealTimeAdvanceAsync(StopAsync)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    await StopAsync().ConfigureAwait(false);
+                }
+
+                if (_shutdownDeadline is not null)
+                    await _hosted.StopAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            finally
+            {
+                await _provider.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
 }
