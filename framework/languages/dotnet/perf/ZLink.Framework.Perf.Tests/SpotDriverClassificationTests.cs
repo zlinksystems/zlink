@@ -126,7 +126,9 @@ public sealed class SpotDriverClassificationTests
             [],
             mode: "send-send"
         );
-        using var measurement = new Measurement(config, true);
+        const long driverDelayNs = 20 * PerfClock.NanosecondsPerMillisecond;
+        var fakeNow = 1_000_000_000L;
+        using var measurement = new Measurement(config, true, () => Volatile.Read(ref fakeNow));
         var metrics = new ScenarioMetrics(measurement)
             .Counters(
                 "driver.issued",
@@ -137,13 +139,20 @@ public sealed class SpotDriverClassificationTests
             .Latency("driverLatencyMs", "driver.latency")
             .SpotInternalsUnsupported();
         var correlations = new SendSendCorrelation(measurement, metrics);
+        var calls = 0;
         var spots = new CallbackSpotClient(async drive =>
         {
+            if (Interlocked.Increment(ref calls) > 1)
+            {
+                Volatile.Write(ref fakeNow, measurement.EndTicks);
+                return new PerfDriveReply(false, null);
+            }
             Assert.True(measurement.BeginOperation(out var started, "send"));
             var entry = correlations.Register(drive.echo, started);
             correlations.FirstSendEnded(entry, null);
-            correlations.Reply(PayloadPattern.Reply(drive.echo, PerfClock.Now));
-            await Task.Delay(20);
+            correlations.Reply(PayloadPattern.Reply(drive.echo, Volatile.Read(ref fakeNow)));
+            await Task.Yield();
+            Interlocked.Add(ref fakeNow, driverDelayNs);
             return new PerfDriveReply(true, null);
         });
         var scenario = new S2sSpotToChannelSendSendEchoScenario(
@@ -174,10 +183,8 @@ public sealed class SpotDriverClassificationTests
         var histogram = Assert.IsType<HistogramSnapshot>(
             measurement.Snapshot(null).histograms["driverLatencyMs"]
         );
-        Assert.True(
-            long.Parse(histogram.maxNs!) >= 10_000_000,
-            "Driver latency ended at correlation close before the driver call returned."
-        );
+        Assert.Equal("1", histogram.count);
+        Assert.Equal(DecimalText.Of(driverDelayNs), histogram.maxNs);
     }
 
     private sealed class CallbackSpotClient(Func<PerfDriveRequest, Task<PerfDriveReply>> callback)
