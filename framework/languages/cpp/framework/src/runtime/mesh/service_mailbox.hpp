@@ -416,6 +416,7 @@ class service_mailbox_reply_view_t
 struct service_mailbox_record_node_t
 {
     service_mailbox_record_t value;
+    std::size_t bytes = 0;
     service_mailbox_record_node_t *prev = nullptr;
     service_mailbox_record_node_t *next = nullptr;
 };
@@ -539,6 +540,26 @@ class service_mailbox_record_list_t
         return push_back (std::move (node));
     }
 
+    iterator splice_back (service_mailbox_record_list_t &other) noexcept
+    {
+        if (this == &other || other.empty ())
+            return end ();
+        node_t *first = other._head;
+        node_t *last = other._tail;
+        const std::size_t added = other._size;
+        other._head = nullptr;
+        other._tail = nullptr;
+        other._size = 0;
+        first->prev = _tail;
+        if (_tail)
+            _tail->next = first;
+        else
+            _head = first;
+        _tail = last;
+        _size += added;
+        return iterator (first);
+    }
+
     std::unique_ptr<node_t> unlink (iterator pos) noexcept
     {
         node_t *raw = pos._node;
@@ -630,6 +651,14 @@ class service_mailbox_t
     bool try_enqueue_for_owner (const std::string &owner,
                                 service_mailbox_record_t &&record,
                                 const std::function<void ()> &admitted = {});
+    // Batch variant of try_enqueue_for_owner: allocates all list nodes outside the lock,
+    // enters the mailbox lock once for the whole batch, runs admitted(record, index) for
+    // each record under that lock, and splices the nodes in O(1). If the mailbox is closed
+    // or node allocation fails, records remains intact so the caller loses no originals.
+    bool try_enqueue_batch_for_owner (
+      const std::string &owner,
+      std::vector<service_mailbox_record_t> &records,
+      const std::function<void (service_mailbox_record_t &, std::size_t)> &admitted = {});
     // The consumer may move ordinary originals into its batch before the claim lock
     // is released. It must not reenter the mailbox. Relocation originals
     // stay in their slots until their individual producer take.

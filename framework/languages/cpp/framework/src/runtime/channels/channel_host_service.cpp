@@ -267,6 +267,10 @@ class channel_host_service_t::server_loop_t
             mailbox.begin_application_receive_turn ();
             const auto receipt = messaging::request_receipt_t::now ();
             try {
+                if (_receive_batch.capacity () < dispatch_limits::receive_batch_messages) {
+                    _receive_batch.reserve (dispatch_limits::receive_batch_messages);
+                    _receive_batch_bytes.reserve (dispatch_limits::receive_batch_messages);
+                }
                 receive_batch_budget_t budget;
                 auto next_permit = (**permit).take ();
                 while (next_permit && budget.can_receive ()
@@ -286,14 +290,26 @@ class channel_host_service_t::server_loop_t
                     if (_source->accept_manual_inbound (received, &_runtime.dispatch_options_ref (),
                                                         &incoming.envelope_header)) {
                         incoming.receipt = receipt;
-                        enqueue_application (incoming, std::move (next_permit), bytes);
+                        prepare_application (incoming, std::move (next_permit));
+                        _receive_batch_bytes.push_back (bytes);
+                        try {
+                            _receive_batch.push_back (std::move (incoming));
+                        }
+                        catch (...) {
+                            _receive_batch_bytes.pop_back ();
+                            report_dispatch_rejection (incoming, true);
+                            incoming.application_permit.reset ();
+                            throw;
+                        }
                     } else {
                         received.close ();
                     }
                     next_permit = (**permit).take ();
                 }
+                enqueue_application_batch ();
             }
             catch (...) {
+                reject_pending_receive_batch ();
                 mailbox.end_application_receive_turn ();
                 _receive_turn.reset ();
                 _runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
@@ -367,9 +383,8 @@ class channel_host_service_t::server_loop_t
           [registry = _server_owners, name = _channel_name] { registry->finish_stop (name); });
     }
 
-    void enqueue_application (mesh::service_mailbox_record_t &record,
-                              application_job_queue_t::permit_t permit,
-                              std::size_t payload_bytes)
+    void prepare_application (mesh::service_mailbox_record_t &record,
+                              application_job_queue_t::permit_t permit)
     {
         record.domain = mesh::service_mailbox_domain_t::application;
         // The permit travels inside the record: no shared control block or std::function is
@@ -436,13 +451,42 @@ class channel_host_service_t::server_loop_t
                 }
             }
         }
-        const bool enqueued = _source->mailbox ().try_enqueue_for_owner (
-          _channel_name, std::move (record),
-          [&record, payload_bytes] { record.application_permit->mark_queued (payload_bytes); });
-        if (enqueued && _application_jobs)
+    }
+
+    void reject_pending_receive_batch () noexcept
+    {
+        for (auto &record : _receive_batch) {
+            if (record.application_permit || record.has_received_parts ()) {
+                try {
+                    report_dispatch_rejection (record, true);
+                }
+                catch (...) {
+                    _runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
+                }
+            }
+            record.application_permit.reset ();
+        }
+        _receive_batch.clear ();
+        _receive_batch_bytes.clear ();
+    }
+
+    void enqueue_application_batch ()
+    {
+        if (_receive_batch.empty ())
+            return;
+        const bool enqueued = _source->mailbox ().try_enqueue_batch_for_owner (
+          _channel_name, _receive_batch,
+          [this] (mesh::service_mailbox_record_t &record, std::size_t index) {
+              record.application_permit->mark_queued (_receive_batch_bytes[index]);
+          });
+        if (!enqueued) {
+            reject_pending_receive_batch ();
+            return;
+        }
+        _receive_batch.clear ();
+        _receive_batch_bytes.clear ();
+        if (_application_jobs)
             _application_jobs->publish_pressure ();
-        if (!enqueued)
-            report_dispatch_rejection (record, true);
     }
 
     void drain_owner (const std::string &owner)
@@ -659,6 +703,8 @@ class channel_host_service_t::server_loop_t
     std::optional<std::chrono::steady_clock::time_point> _shutdown_deadline;
     std::unique_ptr<offload_executor_t> _handler_executor;
     offload_executor_t::retained_work_t _receive_turn;
+    std::vector<mesh::service_mailbox_record_t> _receive_batch;
+    std::vector<std::size_t> _receive_batch_bytes;
 };
 
 manual_channel_server_test_access_t::manual_channel_server_test_access_t (

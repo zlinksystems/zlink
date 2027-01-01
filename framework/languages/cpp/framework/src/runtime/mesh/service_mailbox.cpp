@@ -321,6 +321,7 @@ bool service_mailbox_t::try_enqueue_for_owner (const std::string &owner,
     // share the mailbox lock, and a rejected caller keeps its original while
     // node frees itself off-lock on unwind.
     auto node = std::make_unique<service_mailbox_record_node_t> ();
+    node->bytes = retained;
     std::unique_lock lock (_state->mutex);
     auto &target = domain (record.domain);
     if (_state->closed) {
@@ -347,6 +348,97 @@ bool service_mailbox_t::try_enqueue_for_owner (const std::string &owner,
         queue.unclaimed = inserted;
     ++target.messages;
     target.bytes += retained;
+    refresh_ready_locked (*_state, target, owner);
+    auto ready = &target == &_state->application ? take_application_ready_locked (*_state)
+                                                 : application_ready_batch_t{};
+    lock.unlock ();
+    dispatch_application_ready (_state, ready);
+    return true;
+}
+
+bool service_mailbox_t::try_enqueue_batch_for_owner (
+  const std::string &owner,
+  std::vector<service_mailbox_record_t> &records,
+  const std::function<void (service_mailbox_record_t &, std::size_t)> &admitted)
+{
+    if (owner.empty ()) {
+        throw std::invalid_argument ("service mailbox record requires an owner");
+    }
+    if (records.empty ())
+        return true;
+    const auto batch_domain = records.front ().domain;
+    // Allocate every list node outside the lock before moving any record out of records.
+    // If allocation fails or the mailbox is closed, records stays intact and staged frees
+    // itself off-lock on unwind.
+    service_mailbox_record_list_t staged;
+    std::size_t total_bytes = 0;
+    for (auto &record : records) {
+        if (!has_original (record)) {
+            throw std::invalid_argument (
+              "service mailbox record requires an owner and retained payload");
+        }
+        if (record.domain != batch_domain) {
+            throw std::invalid_argument ("service mailbox batch enqueue requires a single domain");
+        }
+        // A queued original carries no claim credit; take mints it.
+        record.transferred = {};
+        const auto retained = retained_bytes (record);
+        if (retained > std::numeric_limits<std::size_t>::max () - total_bytes)
+            throw std::overflow_error ("service mailbox batch byte count overflow");
+        auto node = std::make_unique<service_mailbox_record_node_t> ();
+        node->bytes = retained;
+        total_bytes += retained;
+        staged.push_back (std::move (node));
+    }
+    std::unique_lock lock (_state->mutex);
+    auto &target = domain (batch_domain);
+    if (_state->closed) {
+        return false;
+    }
+    bool need_timestamp = false;
+    for (const auto &record : records) {
+        if (std::holds_alternative<std::monostate> (record.received_at)) {
+            need_timestamp = true;
+            break;
+        }
+    }
+    std::chrono::steady_clock::time_point infra_now{};
+    std::chrono::system_clock::time_point app_now{};
+    if (need_timestamp) {
+        if (batch_domain == service_mailbox_domain_t::infrastructure)
+            infra_now = std::chrono::steady_clock::now ();
+        else
+            app_now = _utc_clock ();
+    }
+    auto &queue = target.owners
+                    .try_emplace (owner, batch_domain == service_mailbox_domain_t::application
+                                           ? application_owner_kind (owner)
+                                           : std::nullopt)
+                    .first->second;
+    for (std::size_t index = 0; index != records.size (); ++index) {
+        auto &record = records[index];
+        if (std::holds_alternative<std::monostate> (record.received_at)) {
+            if (batch_domain == service_mailbox_domain_t::infrastructure)
+                record.received_at = infra_now;
+            else
+                record.received_at = app_now;
+        }
+        if (batch_domain == service_mailbox_domain_t::application && _state->application_prepare)
+            _state->application_prepare (record);
+        if (admitted)
+            admitted (record, index);
+    }
+    auto node_it = staged.begin ();
+    for (auto &record : records) {
+        *node_it = std::move (record);
+        ++node_it;
+    }
+    const auto count = staged.size ();
+    const auto inserted = queue.records.splice_back (staged);
+    if (queue.unclaimed == queue.records.end ())
+        queue.unclaimed = inserted;
+    target.messages += count;
+    target.bytes += total_bytes;
     refresh_ready_locked (*_state, target, owner);
     auto ready = &target == &_state->application ? take_application_ready_locked (*_state)
                                                  : application_ready_batch_t{};
@@ -451,7 +543,8 @@ service_mailbox_t::claim_owner_locked (domain_t &source,
             auto &slot = *unclaimed;
             if (claim->records.size () == limit)
                 break;
-            const auto next_bytes = retained_bytes (slot);
+            const auto next_bytes =
+              unclaimed._node->bytes ? unclaimed._node->bytes : retained_bytes (slot);
             if (!claim->records.empty ()
                 && (claim->claimed_bytes >= byte_budget
                     || next_bytes > byte_budget - claim->claimed_bytes)) {
@@ -581,7 +674,7 @@ service_mailbox_t::cut_owners (const std::vector<std::string> &owners,
             if (has_original (*slot))
                 records.push_back (std::move (*slot));
         for (auto slot = queue.unclaimed; slot != queue.records.end (); ++slot) {
-            const auto bytes = retained_bytes (*slot);
+            const auto bytes = slot._node->bytes ? slot._node->bytes : retained_bytes (*slot);
             source.bytes -= bytes;
             --source.messages;
             records.push_back (std::move (*slot));
