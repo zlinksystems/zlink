@@ -118,6 +118,58 @@ test('paused queue runs after the renewal reopens', async (t) => {
   assert.equal(ran, 1);
 });
 
+test('a held Spot request uses the opening instant, even if its turn starts later', async (t) => {
+  const { ZLinkRoutedSpotPacketDispatch } = require('../../packages/framework/dist/runtime/spots/spot-routed-spot-packet-dispatch');
+  const { heldRequestDeadline } = require('../../packages/framework/dist/runtime/spots/held-request-deadline');
+  const { internalFrameworkErrorKind } = require('../../packages/framework/dist/runtime/framework-errors-internal');
+  const { c, runtime, policy } = await open(t);
+  const owner = {};
+  runtime.trackExecution(owner, () => true, () => {});
+  const calls = [];
+  class Handler {
+    handle(_spot, payload) {
+      calls.push(payload);
+      return payload;
+    }
+  }
+  const activation = {
+    spot: owner,
+    serial: queueFor(policy, owner),
+    handlers: { snapshot: () => [{ kind: 'packet', handlerType: Handler }] }
+  };
+  const dispatcher = new ZLinkRoutedSpotPacketDispatch({
+    resolveActivation: () => activation,
+    admission: runtime
+  });
+  const receivedAt = new Date(c.mono);
+  function request(payload, text) {
+    return dispatcher.request('spot', 'Handler', payload, {
+      channelName: 'test',
+      requestDeadline: heldRequestDeadline(text, receivedAt)
+    });
+  }
+  c.mono += 9000;
+  assert.equal(runtime.executionDecision(owner), 'paused');
+  const expired = assert.rejects(
+    request('expired', new Date(c.mono).toISOString()),
+    (error) => internalFrameworkErrorKind(error) === 'deadlineExceeded'
+  );
+  let unblock;
+  const blocked = submit(activation.serial, () => new Promise((resolve) => { unblock = resolve; }));
+  const live = request('live', new Date(c.mono + 1).toISOString());
+  const stale = request('stale', receivedAt.toISOString());
+  const missing = request('missing', null);
+  const invalid = request('invalid', 'invalid');
+  assert.deepEqual(calls, []);
+  c.fail = false;
+  await expired;
+  c.mono += 10;
+  assert.deepEqual(calls, []);
+  unblock();
+  await Promise.all([blocked, live, stale, missing, invalid]);
+  assert.deepEqual(calls, ['live', 'stale', 'missing', 'invalid']);
+});
+
 test('accepted creation waiters resume together when owner admission reopens', async (t) => {
   const { c, runtime } = await open(t);
   const term = runtime.captureExecutionTerm();

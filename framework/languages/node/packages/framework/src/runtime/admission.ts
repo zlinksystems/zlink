@@ -197,6 +197,7 @@ export class ZLinkRuntimeAdmissionGate {
   private executionRuntime?: () =>
     | {
         readonly boundExecutionUsable: boolean;
+        readonly lastReopenedAtMs?: number;
         captureExecutionTerm?(): number | undefined;
         checkExecutionTerm?(createdIn: number): ZLinkExecutionDecision;
         waitForExecutionTerm?(createdIn: number, signal?: AbortSignal): Promise<void>;
@@ -228,6 +229,10 @@ export class ZLinkRuntimeAdmissionGate {
 
   executionAllowed(owner: object | undefined): boolean | undefined {
     return this.executionRuntime?.()?.executionAllowed(owner);
+  }
+
+  get lastReopenedAtMs(): number | undefined {
+    return this.executionRuntime?.()?.lastReopenedAtMs;
   }
 
   executionDecision(

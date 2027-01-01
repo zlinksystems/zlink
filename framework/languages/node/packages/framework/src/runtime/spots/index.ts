@@ -169,6 +169,7 @@ export type { ZLinkLocalSpotCreateResult } from './spot-manager-internal-contrac
 export type { ZLinkDetachedTaskRunner } from './spot-actor-join-dispatch';
 import { ZLinkSpotLocationClaim } from './spot-location-claim';
 import type { ZLinkUserSpotClosingAuthority } from '../locations/spot-location-claims';
+import { heldRequestDeadline } from './held-request-deadline';
 import { ZLinkRoutedSpotPacketDispatch } from './spot-routed-spot-packet-dispatch';
 export { ZLinkEntrySpotActivation } from './spot-entry-activation';
 export {
@@ -410,6 +411,7 @@ export class DefaultZLinkSpotManager {
       nodeGenerationProvider: options.nodeGenerationProvider
     });
     this.routedSpotPackets = new ZLinkRoutedSpotPacketDispatch({
+      admission: options.admission,
       resolveActivation: (spotId) => this.resolveApplicationActivation(spotId),
       claimApplicationWork:
         options.admission === undefined
@@ -2132,9 +2134,14 @@ export class DefaultZLinkSpotManager {
       readonly admissionTimeoutMs?: number;
       readonly signal?: AbortSignal;
       readonly onAdmitted?: () => void;
+      readonly requestOperation?: import('../foundation/operation-registry').PendingOperation<unknown>;
     }
   ): Promise<TReply> {
-    return await this.routedSpotPackets.request<TReply>(spotId, packetName, request, context);
+    const due = context.requestOperation?.deadlineMs;
+    return await this.routedSpotPackets.request<TReply>(spotId, packetName, request, {
+      ...context,
+      requestDeadline: due === undefined ? undefined : Date.now() + due - performance.now()
+    });
   }
 
   async dispatchMeshSpot(
@@ -2196,11 +2203,10 @@ export class DefaultZLinkSpotManager {
       sourceRid: record.sourceNodeRid === null ? undefined : String(record.sourceNodeRid),
       relocationAdmission,
       queued: record.acceptedObjectWork,
-      ...(relocationAdmission !== undefined && envelope.header.deadline !== null
-        ? {
-            relocationDeadlineUnixMs: Date.parse(envelope.header.deadline)
-          }
-        : {}),
+      requestDeadline: heldRequestDeadline(
+        envelope.header.deadline,
+        record.receivedAt ?? record.statefulMailboxRecord?.receivedAt
+      ),
       metadata: envelope.header.metadata
     };
     flowIfEnabled(tracer, ZLinkMessageFlowOutcome.Received, undefined, inboundFlow?.flowId)?.trace({
@@ -2390,9 +2396,10 @@ export class DefaultZLinkSpotManager {
             awaitFirstHandlerTurn: record.kind === ReceiveKind.InstanceSpotActivation,
             activationRecord: record,
             relocationAdmission,
-            ...(relocationAdmission !== undefined && envelope.header.deadline !== null
-              ? { relocationDeadlineUnixMs: Date.parse(envelope.header.deadline) }
-              : {}),
+            requestDeadline: heldRequestDeadline(
+              envelope.header.deadline,
+              record.receivedAt ?? record.statefulMailboxRecord?.receivedAt
+            ),
             onOneWayError:
               this.options.dispatchErrors?.captureEnabled() === true
                 ? (error: unknown) =>
