@@ -26,6 +26,10 @@ bool verify_application_signaled_relocation (bool shutdown_during_move = false,
 bool verify_relocation_closed_admission_is_store_unavailable ();
 bool verify_relocation_serving_rollback_failure_force_stops_host ();
 bool verify_relocation_publish_failure_keeps_admission_closed_until_serving_rollback_confirmed ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+bool verify_relocation_shutdown_during_complete_cleanup_returns_shutdown_requested ();
+bool verify_relocation_rollback_failure_external_shutdown_before_post_finish_force_stops ();
+#endif
 bool verify_relocated_actor_follow_and_shutdown (bool aggregate = false,
                                                  bool missing_source = false);
 }

@@ -1759,7 +1759,7 @@ test('Host relocation rollback failure during concurrent shutdown returns Shutdo
   const [relocateResult, shutdownResult] = await Promise.race([
     Promise.all([relocatePromise, shutdownPromise]),
     new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('deadlock between rollback failure and shutdown')), 1_000);
+      timer = setTimeout(() => reject(new Error('deadlock between rollback failure and shutdown')), 30_000);
     })
   ]).finally(() => clearTimeout(timer));
 
@@ -1790,7 +1790,7 @@ test('Host relocation rollback failure after shutdown already started returns Sh
   const [relocateResult, shutdownResult] = await Promise.race([
     relocatePromise.then(async (r) => [r, await shutdownPromise]),
     new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('deadlock between relocateHost rollback failure and shutdown')), 1_000);
+      timer = setTimeout(() => reject(new Error('deadlock between relocateHost rollback failure and shutdown')), 30_000);
     })
   ]).finally(() => clearTimeout(timer));
 

@@ -127,6 +127,14 @@ int main (int argc, char **argv)
                     verify_application_signaled_relocation (true)))
         return EXIT_FAILURE;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (!run_stage (
+          "relocation_shutdown_during_complete_cleanup",
+          verify_relocation_shutdown_during_complete_cleanup_returns_shutdown_requested ()))
+        return EXIT_FAILURE;
+    if (!run_stage (
+          "relocation_rollback_failure_external_shutdown_before_post_finish",
+          verify_relocation_rollback_failure_external_shutdown_before_post_finish_force_stops ()))
+        return EXIT_FAILURE;
     if (!run_stage ("application_signaled_relocation_section14",
                     verify_application_signaled_relocation (true, true))
         || !run_stage ("application_signaled_relocation_section14_cleanup",

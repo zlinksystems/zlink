@@ -869,8 +869,13 @@ task_t<relocation_result_t> app_t::relocate_async (relocation_options_t options,
                         std::lock_guard lock (state->relocation_operation.mutex);
                         finish = std::move (state->relocation_operation.post_finish);
                     }
-                    if (finish)
+                    if (finish) {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+                        if (runtime::before_relocation_post_finish)
+                            runtime::before_relocation_post_finish ();
+#endif
                         finish ();
+                    }
                 });
             }
             catch (...) {
@@ -950,6 +955,10 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
         }
 
         lock.unlock ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (runtime::during_relocation_complete_cleanup)
+            runtime::during_relocation_complete_cleanup ();
+#endif
         co_await release_inventory_seals (state, sealed_meshes);
         for (const auto &mesh_name : readiness_meshes) {
             auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh_name);
@@ -960,6 +969,20 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             }
         }
         lock.lock ();
+
+        if (result.outcome != relocation_outcome_t::relocated && operation.shutdown_requested) {
+            result.outcome = relocation_outcome_t::blocked;
+            result.reason = relocation_reason_t::shutdown_requested;
+            rollback_failed = false;
+        }
+        if (rollback_failed) {
+            // Lock order: relocation_operation.mutex -> termination_operation.mutex.
+            // No other path nests these two mutexes. Recording force_teardown_failed
+            // before clearing operation.started ensures an external shutdown entering
+            // before post_finish terminates as ForceStopped/TeardownFailed.
+            std::lock_guard termination_lock (state.termination_operation.mutex);
+            state.termination_operation.force_teardown_failed = true;
+        }
 
         std::vector<std::shared_ptr<detail::app_state_t::relocation_waiter_t>> waiters;
         operation.terminal = result.outcome == relocation_outcome_t::relocated;
