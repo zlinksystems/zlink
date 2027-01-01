@@ -368,12 +368,20 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                                             operationId, relayed, barrierTurn);
                                 }
                                 if (result instanceof ZLinkActorJoinOutcome.Accepted accepted) {
-                                    return notifyCompletion(
-                                            new ZLinkActorJoinCompletion.Accepted(
-                                                    operationId,
-                                                    accepted.actor(),
-                                                    accepted.reply()),
-                                            barrierTurn);
+                                    // A Leave from OnJoinedActor commits before Entry's callback
+                                    // finishes (§4.1). Keep this Join's mailbox barrier until both
+                                    // callbacks finish, without delaying delivery of Accepted.
+                                    var move = context.moveCompletion().toCompletableFuture();
+                                    var callback =
+                                            notifyCompletion(
+                                                    new ZLinkActorJoinCompletion.Accepted(
+                                                            operationId,
+                                                            accepted.actor(),
+                                                            accepted.reply()),
+                                                    barrierTurn);
+                                    return move.isDone()
+                                            ? callback
+                                            : callback.thenCombine(move, (done, ended) -> done);
                                 }
                                 ZLinkActorJoinOutcome.Rejected rejected =
                                         (ZLinkActorJoinOutcome.Rejected) result;

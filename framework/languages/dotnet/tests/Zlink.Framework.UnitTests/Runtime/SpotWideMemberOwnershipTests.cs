@@ -205,6 +205,8 @@ public sealed partial class RelocationBehaviorConformanceTests
                 );
             Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, blocked.Outcome);
             Assert.Equal(ZLinkFrameworkRelocationReason.OperationInProgress, blocked.Reason);
+            // A retry can already be in flight when polling slows down.
+            var beforeRelease = Volatile.Read(ref attempts);
             releaseMarker.TrySetResult();
             var next = await finalTarget
                 .Services.GetRequiredService<IZLinkSpotManager>()
@@ -219,7 +221,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .Async<BehaviorAck>();
             if (drain || loseLease)
                 options.PollingInterval = TimeSpan.FromMinutes(1);
-            var beforeJoin = Volatile.Read(ref attempts);
+            var beforeJoin = drain || loseLease ? beforeRelease : Volatile.Read(ref attempts);
             stages.ScheduleReconciliation();
             await WaitUntilAsync(() => Volatile.Read(ref attempts) > beforeJoin);
             Assert.Single(trace.JoinCompletions);

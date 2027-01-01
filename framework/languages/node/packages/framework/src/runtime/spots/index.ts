@@ -3300,13 +3300,17 @@ export class DefaultZLinkSpotManager {
     if (activation === undefined) {
       await this.options.dispatchEntryActorJoin?.(meshName, actor, [], onJoinedFailure);
     } else {
-      await activation.serial.execute(async () => {
-        try {
-          await activation.spot.onJoinedActor(actor);
-        } catch (error) {
-          onJoinedFailure(error);
-        }
-      });
+      // Leave can yield the Spot gate. Keep the lifecycle item until onJoinedActor
+      // returns so the queued onLeaveActor cannot overtake it.
+      await activation.serial.executeLifecycleOperation(() =>
+        activation.serial.execute(async () => {
+          try {
+            await activation.spot.onJoinedActor(actor);
+          } catch (error) {
+            onJoinedFailure(error);
+          }
+        })
+      );
     }
     try {
       await submitSourceLeave(admission.admission.actorRef.nodeRid);

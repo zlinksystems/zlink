@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * A User Spot leaves two same-node Actors one after the other. Each {@code leaveActor} returns the
@@ -48,6 +49,13 @@ final class ZLinkSpotLeaveToEntryTest {
     private static volatile boolean leaveOnJoined;
     private static final Map<String, ZLinkSpotContext> ROOMS = new ConcurrentHashMap<>();
     private static volatile CountDownLatch entryLeft;
+
+    private static volatile EntryGate entryGate;
+
+    private static final class EntryGate {
+        final CompletableFuture<Void> started = new CompletableFuture<>();
+        final CompletableFuture<Void> release = new CompletableFuture<>();
+    }
 
     private static final class Store implements ZLinkLocationStore {
         private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
@@ -83,6 +91,19 @@ final class ZLinkSpotLeaveToEntryTest {
     @EnumSource(ZLinkUserSpotExecutionMode.class)
     void lifecycleMembershipCompletion(ZLinkUserSpotExecutionMode mode) throws Exception {
         leaveTwoActors(false, false, false, mode, true);
+    }
+
+    @ParameterizedTest
+    @EnumSource(ZLinkUserSpotExecutionMode.class)
+    void rejoinWaitsForEntryCallbackAfterNestedLeave(ZLinkUserSpotExecutionMode mode)
+            throws Exception {
+        entryGate = new EntryGate();
+        try {
+            leaveTwoActors(false, false, false, mode, true);
+        } finally {
+            entryGate.release.complete(null);
+            entryGate = null;
+        }
     }
 
     /** The Bingo cleanup: the first OnLeaveActor yields and the Entry Spot destroys the Actor. */
@@ -229,14 +250,23 @@ final class ZLinkSpotLeaveToEntryTest {
             if (lifecycle) {
                 joined = new CompletableFuture<>();
                 String id = PLAYERS.getLast();
-                assertEquals(
-                        "scheduled",
+                if (entryGate != null) entryGate.started.get(3, TimeUnit.SECONDS);
+                var rejoin =
                         runtime.actorClient()
                                 .requestToActor(id, new JoinRoom())
                                 .timeout(Duration.ofSeconds(3))
                                 .submit(String.class)
-                                .toCompletableFuture()
-                                .get(3, TimeUnit.SECONDS));
+                                .toCompletableFuture();
+                if (entryGate != null) {
+                    try {
+                        assertThrows(
+                                TimeoutException.class,
+                                () -> rejoin.get(100, TimeUnit.MILLISECONDS));
+                    } finally {
+                        entryGate.release.complete(null);
+                    }
+                }
+                assertEquals("scheduled", rejoin.get(3, TimeUnit.SECONDS));
                 joined.get(3, TimeUnit.SECONDS);
                 assertTrue(entryLeft.await(3, TimeUnit.SECONDS), EVENTS.toString());
                 int returned = EVENTS.lastIndexOf("entry-joined:" + id);
@@ -363,6 +393,10 @@ final class ZLinkSpotLeaveToEntryTest {
         public CompletionStage<Void> onJoinedActor(Player actor) {
             String actorId = actor.context().actorId();
             EVENTS.add("entry-joined:" + actorId);
+            if (entryGate != null && actorId.equals(PLAYERS.getLast())) {
+                entryGate.started.complete(null);
+                return entryGate.release;
+            }
             if (!destroyOnEntryJoin) {
                 return CompletableFuture.completedFuture(null);
             }
