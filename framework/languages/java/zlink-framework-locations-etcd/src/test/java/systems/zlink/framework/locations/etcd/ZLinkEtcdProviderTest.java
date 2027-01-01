@@ -96,36 +96,20 @@ class ZLinkEtcdProviderTest {
             int port = backend.server.getPort();
             var store = new ZLinkEtcdLocationStore(backend.options());
             var worker = new CompletableFuture<Thread>();
-            var releaseFirstRead = new CountDownLatch(1);
-            var firstRead = new AtomicBoolean(true);
-            backend.rangeFault =
-                    (request, out) -> {
-                        if (firstRead.compareAndSet(true, false)) {
-                            try {
-                                releaseFirstRead.await();
-                            } catch (InterruptedException interrupted) {
-                                Thread.currentThread().interrupt();
-                                out.onError(Status.CANCELLED.asRuntimeException());
-                                return;
-                            }
-                        }
-                        backend.respondRange(request, out);
-                    };
+            // Keep the first read active until its cancellation watcher has polled.
+            backend.txnFault =
+                    (request, out) -> worker.thenRun(() -> backend.transact(request, out));
             try (store) {
                 ZLinkStoreCancellation cancellation =
                         () -> {
                             Thread current = Thread.currentThread();
-                            if (current.getName().equals("zlink-etcd-cancellation"))
+                            if (current.getName().equals("zlink-etcd-cancellation")) {
                                 worker.complete(current);
+                            }
                             return false;
                         };
-                var pending = store.read(KEY, cancellation);
-                try {
-                    worker.get(2, TimeUnit.SECONDS);
-                } finally {
-                    releaseFirstRead.countDown();
-                }
-                await(pending);
+                await(store.read(KEY, cancellation));
+                backend.txnFault = null;
                 assertInstanceOf(ZLinkStoreReadMissing.class, await(store.read(KEY, null)));
                 assertTrue(backend.server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS));
                 long start = System.nanoTime();
