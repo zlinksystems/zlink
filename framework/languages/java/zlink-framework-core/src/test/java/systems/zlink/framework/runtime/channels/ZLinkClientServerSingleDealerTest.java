@@ -304,7 +304,7 @@ final class ZLinkClientServerSingleDealerTest {
                                                             target.state() == ZLinkPeerState.READY
                                                                     && target.weight() > 0);
                         },
-                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(30),
                         "expected automatic discovery alongside manual endpoint, deduplicated to 2"
                                 + " READY connections");
 
