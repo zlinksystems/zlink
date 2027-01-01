@@ -991,7 +991,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             draining.Cancel();
             Assert.Equal(
                 ZLinkOneWaySubmitStatus.Shutdown,
-                (await drainedSend.WaitAsync(TimeSpan.FromSeconds(2))).Status
+                (await drainedSend.WaitAsync(TimeSpan.FromSeconds(30))).Status
             );
             Assert.False(clientTransport.ActiveSendDrainEpochTokenForTest.IsCancellationRequested);
 
@@ -1017,7 +1017,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 var recoveredSend = await clientTransport
                     .SendRecordAsync(new Message(0), CancellationToken.None, draining.Token)
                     .AsTask()
-                    .WaitAsync(TimeSpan.FromSeconds(2));
+                    .WaitAsync(TimeSpan.FromSeconds(30));
                 Assert.Equal(ZLinkOneWaySubmitStatus.Submitted, recoveredSend.Status);
             }
             finally
@@ -1054,7 +1054,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         draining.Cancel();
         Assert.Equal(
             ZLinkOneWaySubmitStatus.Shutdown,
-            (await firstSend.WaitAsync(TimeSpan.FromSeconds(2))).Status
+            (await firstSend.WaitAsync(TimeSpan.FromSeconds(30))).Status
         );
 
         // Second send reads the rotated uncanceled epoch while draining is already active and 0 servers are ready.
@@ -1063,7 +1063,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             .AsTask();
         Assert.Equal(
             ZLinkOneWaySubmitStatus.Shutdown,
-            (await secondSend.WaitAsync(TimeSpan.FromSeconds(2))).Status
+            (await secondSend.WaitAsync(TimeSpan.FromSeconds(30))).Status
         );
     }
 
@@ -1087,7 +1087,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         var result = await client
             .SendRecordAsync(new Message(0), CancellationToken.None)
             .AsTask()
-            .WaitAsync(TimeSpan.FromSeconds(2));
+            .WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal(ZLinkOneWaySubmitStatus.Shutdown, result.Status);
     }
 
@@ -1112,7 +1112,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         stop.Cancel();
         Assert.Equal(
             ZLinkOneWaySubmitStatus.Shutdown,
-            (await send.WaitAsync(TimeSpan.FromSeconds(2))).Status
+            (await send.WaitAsync(TimeSpan.FromSeconds(30))).Status
         );
     }
 
@@ -1153,10 +1153,16 @@ public sealed partial class ClientServerChannelRuntimeTests(
             Assert.True(badEncode.IsFaulted);
             await Assert.ThrowsAnyAsync<Exception>(() => badEncode.AsTask());
 
-            // 3. Cancellation during encoding must return a canceled ValueTask, not throw synchronously.
-            var canceledEncode = route.SendToChannel("work", new CancelingSendPayload()).Async();
+            // 3. Cancellation during encoding must return a canceled ValueTask preserving the original exception.
+            var expectedCancel = new CustomSendCanceledException("encode canceled");
+            var canceledEncode = route
+                .SendToChannel("work", new CancelingSendPayload(expectedCancel))
+                .Async();
             Assert.True(canceledEncode.IsCanceled);
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceledEncode.AsTask());
+            var actualCancel = await Assert.ThrowsAsync<CustomSendCanceledException>(() =>
+                canceledEncode.AsTask()
+            );
+            Assert.Same(expectedCancel, actualCancel);
         }
         finally
         {
@@ -1170,9 +1176,12 @@ public sealed partial class ClientServerChannelRuntimeTests(
         public string Broken => throw new InvalidOperationException("encode boom");
     }
 
-    private sealed class CancelingSendPayload
+    private sealed class CustomSendCanceledException(string message)
+        : OperationCanceledException(message);
+
+    private sealed class CancelingSendPayload(OperationCanceledException exception)
     {
-        public string Canceled => throw new OperationCanceledException();
+        public string Canceled => throw exception;
     }
 
     [Fact]

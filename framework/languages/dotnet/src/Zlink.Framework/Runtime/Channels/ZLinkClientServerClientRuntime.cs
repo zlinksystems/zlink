@@ -273,30 +273,13 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         public CancellationToken Token { get; } = token;
     }
 
-    internal sealed class SendDrainEpoch
-    {
-        private readonly CancellationTokenSource _source = new();
-
-        internal CancellationToken Token => _source.Token;
-
-        internal void Cancel()
-        {
-            try
-            {
-                if (!_source.IsCancellationRequested)
-                    _source.Cancel();
-            }
-            catch (ObjectDisposedException) { }
-        }
-    }
-
     private readonly object _outboundDrainGate = new();
     private readonly HashSet<SubmissionCancellation> _backpressuredSubmissions = [];
     private CancellationToken _outboundDrainingSignal;
     private CancellationTokenRegistration _outboundDrainingRegistration;
     private CancellationTokenRegistration _stopTokenRegistration;
     private OutboundDrainSignalBox? _publishedDrainSignal;
-    private SendDrainEpoch _activeSendDrainEpoch;
+    private CancellationTokenSource _activeSendDrainEpoch = new();
     private bool _hasOutboundDrainingSignal;
     private bool _outboundDrainDisposed;
     private bool _observingOutboundDrain;
@@ -334,7 +317,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         _dispatchErrors = dispatchErrors;
         _requestDeadlines = new(_lane, _time, _errorSink);
         _receiveStop = CancellationTokenSource.CreateLinkedTokenSource(stopToken);
-        _activeSendDrainEpoch = CreateSendDrainEpoch();
         if (stopToken.CanBeCanceled)
         {
             _stopTokenRegistration = stopToken.UnsafeRegister(
@@ -391,6 +373,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             monitor?.Dispose();
             dealer?.Dispose();
             _receiveStop.Dispose();
+            DisposeOutboundDrainTracking();
             throw;
         }
     }
@@ -816,8 +799,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private bool HasReadyWeightedServer() =>
         SnapshotConnections().Any(static server => server.Ready && server.Weight > 0);
 
-    private static SendDrainEpoch CreateSendDrainEpoch() => new();
-
     internal CancellationToken ActiveSendDrainEpochTokenForTest =>
         Volatile.Read(ref _activeSendDrainEpoch).Token;
 
@@ -995,7 +976,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
     private void OnStopRequested()
     {
-        SendDrainEpoch epochToCancel;
+        CancellationTokenSource epochToCancel;
         lock (_outboundDrainGate)
         {
             epochToCancel = _activeSendDrainEpoch;
@@ -1023,7 +1004,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     {
         CancellationTokenRegistration drainRegistration;
         CancellationTokenRegistration stopRegistration;
-        SendDrainEpoch epochToCancel;
+        CancellationTokenSource epochToCancel;
         lock (_outboundDrainGate)
         {
             _outboundDrainDisposed = true;
@@ -1084,7 +1065,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 var hasReadyWeightedServer = HasReadyWeightedServer();
 
                 SubmissionCancellation[]? drained = null;
-                SendDrainEpoch? epochToCancel = null;
+                CancellationTokenSource? epochToCancel = null;
                 lock (_outboundDrainGate)
                 {
                     if (_outboundDrainRevision != seen)
@@ -1110,7 +1091,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                     // Install a fresh epoch first, then cancel the previous epoch outside the lock.
                     epochToCancel = _activeSendDrainEpoch;
                     if (!_stopToken.IsCancellationRequested)
-                        Volatile.Write(ref _activeSendDrainEpoch, CreateSendDrainEpoch());
+                        Volatile.Write(ref _activeSendDrainEpoch, new CancellationTokenSource());
                 }
                 if (drained is not null)
                 {

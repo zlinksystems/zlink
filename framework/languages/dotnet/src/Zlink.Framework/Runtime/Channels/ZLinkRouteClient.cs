@@ -181,18 +181,16 @@ internal sealed class ZLinkChannelSendCall<TMessage>(
 
             return AwaitChannelSendAsync(pending);
         }
-        catch (OperationCanceledException canceled)
-        {
-            return ValueTask.FromCanceled(
-                canceled.CancellationToken.IsCancellationRequested
-                    ? canceled.CancellationToken
-                    : new CancellationToken(canceled: true)
-            );
-        }
         catch (Exception failure)
         {
-            return ValueTask.FromException(failure);
+            return RethrowAsync(failure);
         }
+    }
+
+    private static async ValueTask RethrowAsync(Exception failure)
+    {
+        await ValueTask.CompletedTask;
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
     private static async ValueTask AwaitChannelSendAsync(ValueTask<ZLinkOneWaySubmitResult> pending)
