@@ -4428,9 +4428,10 @@ public sealed partial class ClientServerChannelRuntimeTests(
             Assert.True(
                 await local.GetRequiredService<ZLinkLocationAutoConnectHost>().MarkDrainingAsync()
             );
-            // ReadyCount alone cannot tell which target remains: a momentary remote drop
-            // also reads 1, and the next request would then hit the draining local server.
-            // Wait until the only ready target is the remote (still Serving) server.
+            // Waiting only on Ready is insufficient: SnapshotConnections flips Ready to false
+            // as soon as Location Store polling delivers the Draining descriptor, while Core
+            // DEALER continues routing to the local server until PeerWeightChanged(0) arrives
+            // over the socket. Wait for both the Draining state and Core weight 0.
             var repository = new ZLinkProviderLocationRepository(locationProvider);
             var descriptors = await repository.ListClientServersAsync(
                 "work",
@@ -4442,20 +4443,20 @@ public sealed partial class ClientServerChannelRuntimeTests(
                     static descriptor => descriptor.State == ZLinkFrameworkRuntimeState.Serving
                 )
                 .ServerRid;
-            Assert.Single(
-                descriptors.Items,
-                static descriptor => descriptor.State == ZLinkFrameworkRuntimeState.Draining
-            );
+            var drainingRid = Assert
+                .Single(
+                    descriptors.Items,
+                    static descriptor => descriptor.State == ZLinkFrameworkRuntimeState.Draining
+                )
+                .ServerRid;
             await WaitUntilAsync(
                 transport,
                 () =>
-                {
-                    var ready = transport
-                        .SnapshotConnections()
-                        .Where(static connection => connection.Ready)
-                        .ToArray();
-                    return ready.Length == 1 && Equals(ready[0].ServerRid, remoteRid);
-                },
+                    IsDrainingTargetExcludedByCore(
+                        transport.SnapshotConnections(),
+                        remoteRid,
+                        drainingRid
+                    ),
                 TimeSpan.FromSeconds(5)
             );
             var afterDrain = await route
@@ -4475,6 +4476,119 @@ public sealed partial class ClientServerChannelRuntimeTests(
             foreach (var provider in providers.Reverse())
                 await provider.GetRequiredService<ZLinkLocationRuntime>().StopAsync();
         }
+    }
+
+    internal static bool IsDrainingTargetExcludedByCore(
+        IReadOnlyList<ZLinkClientServerConnectionSnapshot> connections,
+        RoutingId servingRid,
+        RoutingId drainingRid
+    )
+    {
+        var ready = connections
+            .Where(static connection => connection.Ready && connection.Weight > 0)
+            .ToArray();
+        if (ready.Length != 1 || !Equals(ready[0].ServerRid, servingRid))
+            return false;
+
+        var draining = connections
+            .Where(connection => Equals(connection.ServerRid, drainingRid))
+            .ToArray();
+        return draining.Length == 1
+            && draining[0].State == ZLinkClientServerServerState.Draining
+            && !draining[0].Ready
+            && draining[0].Weight == 0;
+    }
+
+    [Fact]
+    public async Task AutomaticClient_DrainingDescriptorBeforeCorePeerWeightZero_StillLeavesTargetWeightedInCore()
+    {
+        using var routerContext = Systems.Zlink.Zlink.CreateContext();
+        using var localRouter = CreateClientServerRouter(routerContext);
+        using var remoteRouter = CreateClientServerRouter(routerContext);
+        var localRid = RoutingId.From("drain-local");
+        var remoteRid = RoutingId.From("drain-remote");
+        localRouter.SetRoutingId(localRid);
+        remoteRouter.SetRoutingId(remoteRid);
+        localRouter.Options.PeerWeight = 100;
+        remoteRouter.Options.PeerWeight = 100;
+        localRouter.Bind("tcp://127.0.0.1:0");
+        remoteRouter.Bind("tcp://127.0.0.1:0");
+        var localEndpoint = localRouter.Options.LastEndpoint;
+        var remoteEndpoint = remoteRouter.Options.LastEndpoint;
+
+        await using var pollerLease = TestUnderlyingSocketPoller.CreateLease();
+        await using var clientContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        var errors = new ZLinkRuntimeErrorSink();
+        using var stop = new CancellationTokenSource();
+        var taskRunner = new ZLinkRuntimeTaskRunner(errors, stop.Token);
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            clientContext,
+            new ZLinkSocketConfig(),
+            stop.Token,
+            errors,
+            taskRunner
+        );
+
+        var localServing = new ZLinkClientServerServerDescriptor(
+            "work",
+            localRid,
+            1UL,
+            1UL,
+            localEndpoint,
+            100,
+            ZLinkFrameworkRuntimeState.Serving,
+            string.Empty,
+            "owner-local",
+            1L,
+            default
+        );
+        var remoteServing = new ZLinkClientServerServerDescriptor(
+            "work",
+            remoteRid,
+            1UL,
+            1UL,
+            remoteEndpoint,
+            100,
+            ZLinkFrameworkRuntimeState.Serving,
+            string.Empty,
+            "owner-remote",
+            1L,
+            default
+        );
+        await client.ReplaceAutomaticAsync([localServing, remoteServing]);
+        await WaitUntilAsync(client, () => client.ReadyCount == 2, TimeSpan.FromSeconds(5));
+
+        // Deliver the Draining descriptor before the local ROUTER sends PeerWeight=0.
+        // Ready drops to the remote server immediately, but Core DEALER still has local at weight 100.
+        var localDraining = localServing with
+        {
+            DescriptorRevision = 2UL,
+            Weight = 0,
+            State = ZLinkFrameworkRuntimeState.Draining,
+        };
+        await client.ReplaceAutomaticAsync([localDraining, remoteServing]);
+
+        var intermediate = client.SnapshotConnections();
+        var readyOnly = intermediate.Where(static connection => connection.Ready).ToArray();
+        Assert.Single(readyOnly);
+        Assert.Equal(remoteRid, readyOnly[0].ServerRid);
+        var localIntermediate = Assert.Single(
+            intermediate,
+            connection => Equals(connection.ServerRid, localRid)
+        );
+        Assert.Equal(ZLinkClientServerServerState.Draining, localIntermediate.State);
+        Assert.Equal(100, localIntermediate.Weight);
+        Assert.False(IsDrainingTargetExcludedByCore(intermediate, remoteRid, localRid));
+
+        // Only after Core DEALER receives PeerWeight=0 from the local ROUTER is the target excluded.
+        localRouter.Options.PeerWeight = 0;
+        await WaitUntilAsync(
+            client,
+            () => IsDrainingTargetExcludedByCore(client.SnapshotConnections(), remoteRid, localRid),
+            TimeSpan.FromSeconds(5)
+        );
     }
 
     [Fact]
