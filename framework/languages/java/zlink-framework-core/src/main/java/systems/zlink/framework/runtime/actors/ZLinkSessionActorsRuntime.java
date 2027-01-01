@@ -1080,8 +1080,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 () -> {
                     var route = bindingRoutes.get(actor.actorId());
                     if (relocationStopped
-                            || failedRelocations.stream()
-                                    .anyMatch(key -> key.actorId().equals(actor.actorId()))
+                            || !failedRelocations.isEmpty()
                             || route == null
                             || route.objectGeneration() != actor.generation()
                             || !route.nodeRid().equals(actor.nodeRid())
