@@ -271,6 +271,7 @@ export class RawServiceMeshRuntime {
   selectedRoutes = new Map<string, bigint>();
   /** Routes that ended since the socket was last empty; they can still hold records. */
   private endedRoutes = 0;
+  private receiveStartSeq = 0n;
   private connectionAttempts: readonly ConnectionAttempt[] = [];
   private readonly bindingPort: ZLinkRawBindingPort;
   private readonly applicationJobQueue: ApplicationJobQueuePort;
@@ -447,6 +448,7 @@ export class RawServiceMeshRuntime {
       })
     );
     this.topology.discardEndedAdmissionFromPreviousLifecycle(nodeRoutingId, lifecycleGeneration);
+    this.topology.clearAdmittedWithdrawal(nodeRoutingId, lifecycleGeneration);
     this.notifyPeerRouteChanged(nodeRoutingId);
   }
 
@@ -456,11 +458,25 @@ export class RawServiceMeshRuntime {
   }
 
   forgetPeerExpectation(nodeRoutingId: string, lifecycleGeneration: bigint): void {
-    this.topology.forgetEndedAdmission(nodeRoutingId, undefined, lifecycleGeneration);
+    this.topology.retireEndedAdmission(
+      nodeRoutingId,
+      this.receiveStartSeq,
+      undefined,
+      lifecycleGeneration
+    );
     if (this.expectedPeers.get(nodeRoutingId)?.lifecycleGeneration !== lifecycleGeneration) return;
     this.expectedPeers.delete(nodeRoutingId);
     this.notifyPeerRouteChanged(nodeRoutingId);
     this.notifyPeerConnectionIntentRemoved(nodeRoutingId);
+  }
+
+  retireEndedAdmission(nodeRoutingId: string, lifecycleGeneration?: bigint): void {
+    this.topology.retireEndedAdmission(
+      nodeRoutingId,
+      this.receiveStartSeq,
+      undefined,
+      lifecycleGeneration
+    );
   }
 
   connectPeerEndpoint(endpoint: string): void {
@@ -469,7 +485,12 @@ export class RawServiceMeshRuntime {
   }
 
   disconnectPeer(endpoint: string, nodeRoutingId: string, lifecycleGeneration?: bigint): void {
-    this.topology.forgetEndedAdmission(nodeRoutingId, endpoint, lifecycleGeneration);
+    this.topology.retireEndedAdmission(
+      nodeRoutingId,
+      this.receiveStartSeq,
+      endpoint,
+      lifecycleGeneration
+    );
     const current = this.topology.peer(nodeRoutingId);
     const expected = this.expectedPeers.get(nodeRoutingId);
     if (
@@ -513,7 +534,12 @@ export class RawServiceMeshRuntime {
       if (!isAlreadyDisconnectedError(error)) throw error;
     }
     this.endpointOnlyPeers.delete(endpoint);
-    this.topology.forgetEndedAdmissionsAtEndpoint(endpoint, intentRid, intentLifecycle);
+    this.topology.retireEndedAdmissionsAtEndpoint(
+      endpoint,
+      this.receiveStartSeq,
+      intentRid,
+      intentLifecycle
+    );
     const removed = new Set<string>();
     for (const [nodeRoutingId, expected] of this.expectedPeers) {
       if (
@@ -1324,6 +1350,7 @@ export class RawServiceMeshRuntime {
       permit.releaseStorage?.();
       return 'noData';
     }
+    const receiveSeq = ++this.receiveStartSeq;
     let received: ZLinkRawReceivedRecord | undefined;
     try {
       received = router.receive(true);
@@ -1334,6 +1361,7 @@ export class RawServiceMeshRuntime {
     }
     if (received === undefined) {
       this.endedRoutes = 0;
+      this.topology.clearRetiredEndedAdmissionsOnEmptyReceive(receiveSeq);
       this.liveness.recordRead(0, nowMs);
       permit.releaseAfterInternalProcessing();
       permit.releaseStorage?.();
@@ -2387,7 +2415,8 @@ export class RawServiceMeshRuntime {
         ? undefined
         : {
             generation: endedGeneration,
-            expectedLifecycle: this.expectedPeers.get(nodeRoutingId)?.lifecycleGeneration
+            expectedLifecycle: this.expectedPeers.get(nodeRoutingId)?.lifecycleGeneration,
+            receiveSeq: this.receiveStartSeq
           }
     );
     const endedConnectionId = peer.liveness?.connectionId ?? peer.connectionId;

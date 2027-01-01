@@ -191,6 +191,10 @@ bool raw_mesh_node_owner_t::disconnect_peer_owned (
             (void) _liveness.disconnect_owned (admitted->descriptor.node_routing_id,
                                                admitted->connection_id);
             refresh_admission_due_on_lane ();
+        } else {
+            if (auto retired = _topology.retire_ended_admissions_at_endpoint_on_lane (
+                  endpoint, expected_routing_id))
+                notifications.push_back (std::move (retired));
         }
         const auto &ended_routing_id = !expected_routing_id.empty () || !admitted
                                          ? expected_routing_id

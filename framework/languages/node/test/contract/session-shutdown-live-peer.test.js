@@ -1098,10 +1098,17 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
         t.mock.method(socket, 'request', function (...reqArgs) {
           const op = origRequest.apply(this, reqArgs);
           let isDisconnectRequest = false;
+          const wrappedOps = new WeakSet();
           const wrapOp = (target) => {
-            if (target === null || target === undefined || typeof target !== 'object') {
+            if (
+              target === null ||
+              target === undefined ||
+              typeof target !== 'object' ||
+              wrappedOps.has(target)
+            ) {
               return target;
             }
+            wrappedOps.add(target);
             if (typeof target.message === 'function') {
               const origMessage = target.message.bind(target);
               target.message = (part) => {

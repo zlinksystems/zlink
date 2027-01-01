@@ -108,6 +108,9 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     internal readonly Dictionary<RoutingId, Peer> _peersByRid;
     private readonly Dictionary<RoutingId, ZLinkMeshPeerExpectation> _peerExpectations = new();
     private readonly Dictionary<RoutingId, EndedAdmission> _endedAdmissions = new();
+    private readonly Dictionary<RoutingId, ulong> _withdrawnAdmittedLifecycles = new();
+    private long _receiveStartSeq;
+    private int _retiredEndedAdmissionCount;
 
     // Intent removals wait here until the single route observer sees no route.
     private readonly HashSet<RoutingId> _retirePeerWhenRouteEnds = new();
@@ -745,19 +748,109 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             expectedSecurityIdentity,
             expectedLifecycleGeneration
         );
+        _withdrawnAdmittedLifecycles.Remove(peerRid);
         DiscardEndedAdmissionFromPreviousLifecycle(peerRid, expectedLifecycleGeneration);
         SignalChannelSelectionChangedUnderLock();
+    }
+
+    private void SetEndedAdmissionUnderLock(RoutingId peerRid, EndedAdmission ended)
+    {
+        var hadRetired =
+            _endedAdmissions.TryGetValue(peerRid, out var existing)
+            && existing.RetiredAfterReceiveSeq >= 0;
+        var hasRetired = ended.RetiredAfterReceiveSeq >= 0;
+        _endedAdmissions[peerRid] = ended;
+        if (hasRetired && !hadRetired)
+            Interlocked.Increment(ref _retiredEndedAdmissionCount);
+        else if (!hasRetired && hadRetired)
+            Interlocked.Decrement(ref _retiredEndedAdmissionCount);
+    }
+
+    private bool RemoveEndedAdmissionUnderLock(RoutingId peerRid, out EndedAdmission removed)
+    {
+        if (!_endedAdmissions.Remove(peerRid, out removed))
+            return false;
+        if (removed.RetiredAfterReceiveSeq >= 0)
+            Interlocked.Decrement(ref _retiredEndedAdmissionCount);
+        return true;
+    }
+
+    private void ClearAllEndedAdmissionsUnderLock()
+    {
+        _endedAdmissions.Clear();
+        _withdrawnAdmittedLifecycles.Clear();
+        Volatile.Write(ref _retiredEndedAdmissionCount, 0);
+    }
+
+    private bool MarkEndedAdmissionRetiredUnderLock(RoutingId peerRid)
+    {
+        var markedEnded = false;
+        if (
+            _endedAdmissions.TryGetValue(peerRid, out var ended)
+            && ended.RetiredAfterReceiveSeq < 0
+        )
+        {
+            SetEndedAdmissionUnderLock(
+                peerRid,
+                ended with
+                {
+                    RetiredAfterReceiveSeq = Volatile.Read(ref _receiveStartSeq),
+                }
+            );
+            markedEnded = true;
+        }
+        if (
+            _peersByRid.TryGetValue(peerRid, out var peer)
+            && peer.Admitted
+            && peer.RouteGeneration != 0
+        )
+            _withdrawnAdmittedLifecycles[peerRid] = peer.LifecycleGeneration;
+        return markedEnded;
+    }
+
+    private void ClearRetiredEndedAdmissionsOnEmptyReceive(long emptyReceiveSeq)
+    {
+        RunState(() =>
+        {
+            if (_endedAdmissions.Count == 0)
+                return;
+            List<RoutingId>? toRemove = null;
+            foreach (var pair in _endedAdmissions)
+            {
+                if (
+                    pair.Value.RetiredAfterReceiveSeq >= 0
+                    && pair.Value.RetiredAfterReceiveSeq < emptyReceiveSeq
+                )
+                {
+                    toRemove ??= new List<RoutingId>();
+                    toRemove.Add(pair.Key);
+                }
+            }
+            if (toRemove is null)
+                return;
+            foreach (var peerRid in toRemove)
+            {
+                if (RemoveEndedAdmissionUnderLock(peerRid, out var ended))
+                    RetireSourceMembershipNotices(peerRid, ended.LifecycleGeneration);
+            }
+        });
     }
 
     private void DiscardEndedAdmissionFromPreviousLifecycle(RoutingId peerRid, ulong lifecycle)
     {
         if (
             lifecycle != 0
+            && _withdrawnAdmittedLifecycles.TryGetValue(peerRid, out var withdrawnLifecycle)
+            && withdrawnLifecycle != lifecycle
+        )
+            _withdrawnAdmittedLifecycles.Remove(peerRid);
+        if (
+            lifecycle != 0
             && _endedAdmissions.TryGetValue(peerRid, out var ended)
             && ended.LifecycleGeneration != lifecycle
         )
         {
-            _endedAdmissions.Remove(peerRid);
+            RemoveEndedAdmissionUnderLock(peerRid, out _);
             RetireSourceMembershipNotices(peerRid, ended.LifecycleGeneration);
         }
     }
@@ -779,7 +872,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     SignalChannelSelectionChangedUnderLock();
                     RetirePeerConnectionIntent(peerRid, ref notify);
                 }
-                _endedAdmissions.Remove(peerRid);
+                if (MarkEndedAdmissionRetiredUnderLock(peerRid))
+                    SignalReceiveOwner();
             });
         }
         finally
@@ -864,7 +958,11 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         });
 
         if (routeRemains)
+        {
+            if (MarkEndedAdmissionRetiredUnderLock(target))
+                SignalReceiveOwner();
             return;
+        }
 
         RetireHelloSubmissions(target);
         // A selected Core route keeps this peer alive. Once the route observer
@@ -881,14 +979,12 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
 
     private void DisconnectAdmittedPeer(RoutingId target)
     {
-        _endedAdmissions.Remove(target, out var ended);
+        if (MarkEndedAdmissionRetiredUnderLock(target))
+            SignalReceiveOwner();
         _peersByRid.TryGetValue(target, out var peer);
-        RetireSourceMembershipNotices(
-            target,
-            peer?.LifecycleGeneration ?? ended.LifecycleGeneration
-        );
         if (peer is null)
             return;
+        RetireSourceMembershipNotices(target, peer.LifecycleGeneration);
         if (_socket is not null)
             DisconnectTransport(peer, peer.PhysicalRoutingId);
         RemovePeer(peer);
@@ -4909,7 +5005,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         RunState(() =>
         {
             _selectedRoutes.Clear();
-            _endedAdmissions.Clear();
+            ClearAllEndedAdmissionsUnderLock();
             _retirePeerWhenRouteEnds.Clear();
             _connectionAttempts = Array.Empty<ConnectionAttempt>();
         });
@@ -7790,7 +7886,10 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     }
                     if (cancellationToken.IsCancellationRequested)
                         return;
-                    if (receiveReady)
+                    if (
+                        receiveReady
+                        || (!_waitsToReceive && Volatile.Read(ref _retiredEndedAdmissionCount) != 0)
+                    )
                         DrainRawSocket(cancellationToken);
                     var livenessDeadline = await ProcessInfrastructureAsync(now)
                         .ConfigureAwait(false);
@@ -7806,7 +7905,11 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     // The last turn may have taken the socket's last record, which then
                     // reports nothing more. Only a read shows that, and it lets the time of
                     // the peers go on. Without a permit that read waits for one.
-                    readAgain = _receiveClock.IsStopped && !_waitsToReceive;
+                    readAgain =
+                        (
+                            _receiveClock.IsStopped
+                            || Volatile.Read(ref _retiredEndedAdmissionCount) != 0
+                        ) && !_waitsToReceive;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -7911,10 +8014,13 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             ZLinkApplicationJobQueueLease? admission = null;
             try
             {
+                var receiveSeq = Interlocked.Increment(ref _receiveStartSeq);
                 if (!_socket!.Recv(received, RecvFlags.DontWait))
                 {
                     _endedRouteCount = 0;
                     _receiveClock.Resume();
+                    if (Volatile.Read(ref _retiredEndedAdmissionCount) != 0)
+                        ClearRetiredEndedAdmissionsOnEmptyReceive(receiveSeq);
                     return;
                 }
                 // After a wait a peer's time goes on once the socket reached its turn, not
@@ -11893,7 +11999,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                 && previousPeer.RouteGeneration == 0
             )
             {
-                _endedAdmissions.Remove(previousPeer.RoutingId);
+                RemoveEndedAdmissionUnderLock(previousPeer.RoutingId, out _);
+                _withdrawnAdmittedLifecycles.Remove(previousPeer.RoutingId);
                 RetireSourceMembershipNotices(
                     previousPeer.RoutingId,
                     previousPeer.LifecycleGeneration
@@ -11916,7 +12023,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             )
             {
                 var publishNotRequired = peer.State != MeshPeerState.NotRequired;
-                _endedAdmissions.Remove(sourceRid);
+                RemoveEndedAdmissionUnderLock(sourceRid, out _);
+                _withdrawnAdmittedLifecycles.Remove(sourceRid);
                 peer.RoutingId = sourceRid;
                 peer.PhysicalRoutingId = sourceRid;
                 peer.LifecycleGeneration = admission.LifecycleGeneration;
@@ -12084,7 +12192,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         peer.State = peer.Admission is { RuntimeState: ZLinkFrameworkRuntimeState.Draining }
             ? MeshPeerState.Draining
             : MeshPeerState.Admitted;
-        _endedAdmissions.Remove(peer.RoutingId);
+        RemoveEndedAdmissionUnderLock(peer.RoutingId, out _);
+        _withdrawnAdmittedLifecycles.Remove(peer.RoutingId);
         // Admission enables probes; descriptor updates retain that liveness epoch.
         var startLiveness = !peer.Admitted || peer.Liveness is null;
         peer.Admitted = true;
@@ -12485,7 +12594,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     private readonly record struct EndedAdmission(
         ulong RouteGeneration,
         ulong LifecycleGeneration,
-        string Endpoint
+        string Endpoint,
+        long RetiredAfterReceiveSeq = -1
     );
 
     internal RoutingId? EndRouteAdmissionUnderLock(RouterRoute ended, bool retainAdmission = true)
@@ -12498,14 +12608,32 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         if (ended.RouteGeneration != 0)
             PeerClosedCallback?.Invoke(new(routingId, ended.RouteGeneration));
         if (!retainAdmission)
-            _endedAdmissions.Remove(routingId);
+        {
+            RemoveEndedAdmissionUnderLock(routingId, out _);
+            _withdrawnAdmittedLifecycles.Remove(routingId);
+        }
         else if (peer.Admitted && peer.Admission is { } admission)
         {
-            _endedAdmissions[routingId] = new EndedAdmission(
-                ended.RouteGeneration,
-                peer.LifecycleGeneration,
-                admission.AdvertisedEndpoint
+            long retiredAfterReceiveSeq = -1;
+            if (
+                _withdrawnAdmittedLifecycles.TryGetValue(routingId, out var withdrawnLifecycle)
+                && withdrawnLifecycle == peer.LifecycleGeneration
+            )
+            {
+                _withdrawnAdmittedLifecycles.Remove(routingId);
+                retiredAfterReceiveSeq = Volatile.Read(ref _receiveStartSeq);
+            }
+            SetEndedAdmissionUnderLock(
+                routingId,
+                new EndedAdmission(
+                    ended.RouteGeneration,
+                    peer.LifecycleGeneration,
+                    admission.AdvertisedEndpoint,
+                    retiredAfterReceiveSeq
+                )
             );
+            if (retiredAfterReceiveSeq >= 0)
+                SignalReceiveOwner();
             if (_peerExpectations.TryGetValue(routingId, out var expected))
                 DiscardEndedAdmissionFromPreviousLifecycle(routingId, expected.LifecycleGeneration);
         }

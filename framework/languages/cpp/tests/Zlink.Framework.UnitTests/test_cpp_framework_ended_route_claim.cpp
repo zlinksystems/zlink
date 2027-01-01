@@ -350,7 +350,7 @@ TEST_F (EndedRouteClaim, ReplacementRequiresAdmission)
                mesh::raw_mesh_pump_result_t::no_data);
 }
 
-TEST_F (EndedRouteClaim, WithdrawalDiscardsAdmissionBeforeQueuedSendIsClaimed)
+TEST_F (EndedRouteClaim, WithdrawalRetiresAdmissionAfterEmptyReceive)
 {
     zlink::dealer_socket_t source (*context);
     connect (source);
@@ -360,9 +360,33 @@ TEST_F (EndedRouteClaim, WithdrawalDiscardsAdmissionBeforeQueuedSendIsClaimed)
 
     EXPECT_TRUE (ended_is_claimable ());
     node.forget_peer (remote.node_routing_id, remote.advertised_endpoint);
+    EXPECT_TRUE (ended_is_claimable ());
+    EXPECT_EQ (receive (), mesh::raw_mesh_pump_result_t::application);
+    EXPECT_EQ (node.mailbox ().pending_messages (mesh::service_mailbox_domain_t::application), 1u);
+    EXPECT_TRUE (ended_is_claimable ());
+    EXPECT_EQ (node.receive_next (node.begin_receive_turn (), now ()),
+               mesh::raw_mesh_pump_result_t::no_data);
     EXPECT_FALSE (ended_is_claimable ());
-    EXPECT_EQ (receive (), mesh::raw_mesh_pump_result_t::infrastructure);
-    EXPECT_EQ (node.mailbox ().pending_messages (mesh::service_mailbox_domain_t::application), 0u);
+}
+
+TEST_F (EndedRouteClaim, WithdrawalWhileSelectedRetiresAdmissionAfterRouteEndAndEmptyReceive)
+{
+    node.expect_peer (remote);
+    zlink::dealer_socket_t source (*context);
+    connect (source);
+    ASSERT_NO_FATAL_FAILURE (admit (source));
+    node.forget_peer (remote.node_routing_id, remote.advertised_endpoint);
+    EXPECT_EQ (node.receive_next (node.begin_receive_turn (), now ()),
+               mesh::raw_mesh_pump_result_t::no_data);
+    send_order (source);
+    ASSERT_NO_FATAL_FAILURE (end (source));
+
+    EXPECT_TRUE (ended_is_claimable ());
+    EXPECT_EQ (receive (), mesh::raw_mesh_pump_result_t::application);
+    EXPECT_EQ (node.mailbox ().pending_messages (mesh::service_mailbox_domain_t::application), 1u);
+    EXPECT_EQ (node.receive_next (node.begin_receive_turn (), now ()),
+               mesh::raw_mesh_pump_result_t::no_data);
+    EXPECT_FALSE (ended_is_claimable ());
 }
 
 TEST_F (EndedRouteClaim, LifecycleChangeDiscardsEndedAdmission)

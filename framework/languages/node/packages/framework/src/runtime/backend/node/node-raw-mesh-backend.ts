@@ -786,7 +786,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     );
     if (found === undefined) {
       if (admitted === undefined) {
-        runtime?.topology.forgetEndedAdmission(nodeRoutingId, undefined, lifecycleGeneration);
+        runtime?.retireEndedAdmission(nodeRoutingId, lifecycleGeneration);
       } else {
         runtime?.disconnectPeer(
           admitted.descriptor.advertisedEndpoint,
