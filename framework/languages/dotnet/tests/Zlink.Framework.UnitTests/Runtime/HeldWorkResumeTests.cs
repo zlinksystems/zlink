@@ -1978,12 +1978,30 @@ public sealed class HeldWorkResumeTests
             _store.ReleaseRenew.TrySetResult();
             try
             {
-                await Runtime.ForceStopAsync(CancellationToken.None).AsTask().WaitAsync(Limit * 2);
+                await _time
+                    .RunWithRealTimeAdvanceAsync(() =>
+                        Runtime.ForceStopAsync(CancellationToken.None).AsTask().WaitAsync(Limit * 2)
+                    )
+                    .ConfigureAwait(false);
             }
             finally
             {
-                await _locations.StopAsync().AsTask().WaitAsync(Limit);
-                await _services.DisposeAsync().AsTask().WaitAsync(Limit);
+                try
+                {
+                    await _time
+                        .RunWithRealTimeAdvanceAsync(() =>
+                            _locations.StopAsync().AsTask().WaitAsync(Limit)
+                        )
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    await _time
+                        .RunWithRealTimeAdvanceAsync(() =>
+                            _services.DisposeAsync().AsTask().WaitAsync(Limit)
+                        )
+                        .ConfigureAwait(false);
+                }
             }
         }
     }

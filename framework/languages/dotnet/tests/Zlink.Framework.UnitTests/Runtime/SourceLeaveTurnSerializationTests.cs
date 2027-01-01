@@ -276,9 +276,17 @@ public sealed class SourceLeaveTurnSerializationTests
         {
             Probe.ReleaseAll();
             GateMonitor.Dispose();
-            using var deadline = new CancellationTokenSource(Wait);
-            await _app.StopAsync(deadline.Token);
-            _app.Dispose();
+            try
+            {
+                using var deadline = new CancellationTokenSource(Wait);
+                await _time
+                    .RunWithRealTimeAdvanceAsync(() => _app.StopAsync(deadline.Token))
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                _app.Dispose();
+            }
         }
     }
 

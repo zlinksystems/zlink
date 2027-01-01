@@ -243,7 +243,8 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         var heartbeatTimer = time.WaitForNextTimerAsync(
             options.OwnerLeaseRenewInterval - StartupRenewTimeout
         );
-        await using var location = new ZLinkLocationRuntime(options, store, time);
+        var location = new ZLinkLocationRuntime(options, store, time);
+        await using var locationDispose = time.DisposeWithRealTimeAdvance(location);
         using var host = hosted ? CreateStartupClaimHost(location) : null;
         using var cancellation = new CancellationTokenSource();
         store.OnClaimStarted = cancellation.Cancel;
@@ -283,11 +284,12 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     {
         var store = new StartupPendingReleaseStore();
         var time = new ControllableTimeProvider();
-        await using var location = new ZLinkLocationRuntime(
+        var location = new ZLinkLocationRuntime(
             new ZLinkLocationOptions { OwnerLeaseRenewTimeout = StartupRenewTimeout },
             store,
             time
         );
+        await using var locationDispose = time.DisposeWithRealTimeAdvance(location);
         using var cancellation = new CancellationTokenSource();
         location.OwnerLeaseRenewalFailed += cancellation.Cancel;
         var start = location
@@ -331,11 +333,12 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
             : null;
         var store = new StartupPendingReleaseStore { ReleaseFailure = releaseFailure };
         var time = new ControllableTimeProvider();
-        await using var location = new ZLinkLocationRuntime(
+        var location = new ZLinkLocationRuntime(
             new ZLinkLocationOptions { OwnerLeaseRenewTimeout = StartupRenewTimeout },
             store,
             time
         );
+        await using var locationDispose = time.DisposeWithRealTimeAdvance(location);
         using var host = CreateStartupClaimHost(location);
         using var cancellation = new CancellationTokenSource();
         store.OnClaimStarted = cancellation.Cancel;
@@ -385,11 +388,12 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     {
         var store = new StartupPendingReleaseStore();
         var time = new ControllableTimeProvider();
-        await using var location = new ZLinkLocationRuntime(
+        var location = new ZLinkLocationRuntime(
             new ZLinkLocationOptions { OwnerLeaseRenewTimeout = StartupRenewTimeout },
             store,
             time
         );
+        await using var locationDispose = time.DisposeWithRealTimeAdvance(location);
         using var cancellation = new CancellationTokenSource();
         store.OnClaimStarted = cancellation.Cancel;
         var start = location
@@ -459,12 +463,14 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
             store.OnReadCompleted = stopDeadline.Cancel;
         }
 
-        await using var location = new ZLinkLocationRuntime(
+        var time = new ControllableTimeProvider();
+        var location = new ZLinkLocationRuntime(
             new ZLinkLocationOptions(),
             store,
-            new ControllableTimeProvider(),
+            time,
             metricScopes: [new("mesh", scopeName)]
         );
+        await using var locationDispose = time.DisposeWithRealTimeAdvance(location);
         store.OnClaimStarted = cancellation.Cancel;
         var start = location
             .StartAsync(
@@ -502,11 +508,9 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     public async Task Startup_Cancellation_Host_Stop_Deadline_Abandons_Pending_Claim_Once()
     {
         var store = new StartupPendingReleaseStore();
-        await using var location = new ZLinkLocationRuntime(
-            new ZLinkLocationOptions(),
-            store,
-            new ControllableTimeProvider()
-        );
+        var time = new ControllableTimeProvider();
+        var location = new ZLinkLocationRuntime(new ZLinkLocationOptions(), store, time);
+        await using var locationDispose = time.DisposeWithRealTimeAdvance(location);
         using var host = CreateStartupClaimHost(location);
         using var cancellation = new CancellationTokenSource();
         var runtime = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
@@ -544,11 +548,12 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     {
         var store = new StartupPendingReleaseStore();
         var time = new ControllableTimeProvider();
-        await using var location = new ZLinkLocationRuntime(
+        var location = new ZLinkLocationRuntime(
             new ZLinkLocationOptions { OwnerLeaseRenewTimeout = StartupRenewTimeout },
             store,
             time
         );
+        await using var locationDispose = time.DisposeWithRealTimeAdvance(location);
         using var cancellation = new CancellationTokenSource();
         using var stopDeadline = new CancellationTokenSource();
         store.OnClaimStarted = cancellation.Cancel;
@@ -1030,7 +1035,8 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         var clock = new ControllableTimeProvider();
         var store = new StartupPendingReleaseStore(commitBeforeResponse: false);
         var options = new ZLinkLocationOptions { OwnerLeaseRenewTimeout = StartupRenewTimeout };
-        await using var location = new ZLinkLocationRuntime(options, store, clock);
+        var location = new ZLinkLocationRuntime(options, store, clock);
+        await using var locationDispose = clock.DisposeWithRealTimeAdvance(location);
         using var host = CreateStartupClaimHost(location, clock);
         using var cancellation = new CancellationTokenSource();
         store.OnClaimStarted = cancellation.Cancel;

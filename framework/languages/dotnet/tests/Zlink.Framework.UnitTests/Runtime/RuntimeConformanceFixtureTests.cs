@@ -1443,11 +1443,11 @@ public sealed class RuntimeConformanceFixtureTests
             name
         );
         var leaseDeadline = Millis(lease, "renewTimeoutMs");
+        // Only the claim timeout scenario advances the clock shared by the host and store.
+        var time = ownerClaimTimeout?.Time ?? new ControllableTimeProvider();
         var services = new ServiceCollection();
         services.AddZLinkFramework(options =>
         {
-            // Only the claim timeout scenario advances the clock shared by the host and store.
-            var time = ownerClaimTimeout?.Time ?? new ControllableTimeProvider();
             options.UseTestTimeProvider(time);
             if (ownerClaimTimeout is null)
                 options.AddLocationStore(new ZLinkInMemoryProviderLocationStore(time));
@@ -1491,7 +1491,8 @@ public sealed class RuntimeConformanceFixtureTests
                     );
             }
         });
-        await using var provider = services.BuildServiceProvider();
+        var provider = services.BuildServiceProvider();
+        await using var providerDispose = time.DisposeWithRealTimeAdvance(provider);
         var hosted = provider
             .GetServices<IHostedService>()
             .Single(static service => service is ZLinkFrameworkHostedService);
@@ -1638,9 +1639,17 @@ public sealed class RuntimeConformanceFixtureTests
             PlacementHold.Current = null;
             foreach (var (hold, _) in held)
                 hold.Release.TrySetResult();
-            foreach (var (hold, operation) in held)
-                await WithinAsync(operation, $"{name}: released {hold.Kind}");
-            await hosted.StopAsync(CancellationToken.None);
+            try
+            {
+                foreach (var (hold, operation) in held)
+                    await WithinAsync(operation, $"{name}: released {hold.Kind}");
+            }
+            finally
+            {
+                await time.RunWithRealTimeAdvanceAsync(() =>
+                    hosted.StopAsync(CancellationToken.None)
+                );
+            }
         }
     }
 

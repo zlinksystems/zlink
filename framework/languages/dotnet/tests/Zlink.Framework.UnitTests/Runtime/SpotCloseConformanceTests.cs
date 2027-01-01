@@ -3116,15 +3116,19 @@ internal sealed class SpotCloseHost : IAsyncDisposable
     private readonly ServiceProvider _provider;
     private readonly IHostedService _hosted;
 
+    private readonly TimeProvider? _timeProvider;
+
     private SpotCloseHost(
         ServiceProvider provider,
         IHostedService hosted,
         SpotCloseFaultStore store,
-        SpotCloseProbeState state
+        SpotCloseProbeState state,
+        TimeProvider? timeProvider
     )
     {
         _provider = provider;
         _hosted = hosted;
+        _timeProvider = timeProvider;
         Store = store;
         State = state;
         Runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
@@ -3269,11 +3273,16 @@ internal sealed class SpotCloseHost : IAsyncDisposable
         try
         {
             await hosted.StartAsync(CancellationToken.None);
-            return new SpotCloseHost(provider, hosted, store, state);
+            return new SpotCloseHost(provider, hosted, store, state, timeProvider);
         }
         catch
         {
-            await provider.DisposeAsync();
+            await ControllableTimeProvider
+                .RunWithRealTimeAdvanceIfControllableAsync(
+                    timeProvider,
+                    () => provider.DisposeAsync().AsTask()
+                )
+                .ConfigureAwait(false);
             throw;
         }
     }
@@ -3409,9 +3418,25 @@ internal sealed class SpotCloseHost : IAsyncDisposable
     {
         State.ReleaseOnClosing.TrySetResult();
         State.ReleaseJoin.TrySetResult();
-        if (Runtime.IsStarted)
-            await _hosted.StopAsync(CancellationToken.None);
-        await _provider.DisposeAsync();
+        try
+        {
+            if (Runtime.IsStarted)
+                await ControllableTimeProvider
+                    .RunWithRealTimeAdvanceIfControllableAsync(
+                        _timeProvider,
+                        () => _hosted.StopAsync(CancellationToken.None)
+                    )
+                    .ConfigureAwait(false);
+        }
+        finally
+        {
+            await ControllableTimeProvider
+                .RunWithRealTimeAdvanceIfControllableAsync(
+                    _timeProvider,
+                    () => _provider.DisposeAsync().AsTask()
+                )
+                .ConfigureAwait(false);
+        }
     }
 }
 

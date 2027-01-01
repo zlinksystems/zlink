@@ -1454,7 +1454,10 @@ public sealed partial class LocationRuntimeTests
             ValueTask.CompletedTask;
     }
 
-    private sealed class DiscardedAuthorityHost(ServiceProvider provider) : IAsyncDisposable
+    private sealed class DiscardedAuthorityHost(
+        ServiceProvider provider,
+        ControllableTimeProvider time
+    ) : IAsyncDisposable
     {
         internal ServiceProvider Provider => provider;
         internal ZLinkFrameworkRuntime Runtime =>
@@ -1502,7 +1505,7 @@ public sealed partial class LocationRuntimeTests
             });
             services.AddSingleton<IZLinkLocationRepository>(store);
             services.AddSingleton(sp => new ZLinkLocationRuntime(options, store, time));
-            var result = new DiscardedAuthorityHost(services.BuildServiceProvider());
+            var result = new DiscardedAuthorityHost(services.BuildServiceProvider(), time);
             result.Provider.GetRequiredService<ZLinkFrameworkRegistration>().Locations._repository =
                 store;
             await result
@@ -1516,9 +1519,26 @@ public sealed partial class LocationRuntimeTests
         {
             Probe.ReleaseCreating.TrySetResult();
             Probe.ReleaseClosing.TrySetResult();
-            await Runtime.ForceStopAsync(CancellationToken.None);
-            await Locations.StopAsync();
-            await provider.DisposeAsync();
+            try
+            {
+                await time.RunWithRealTimeAdvanceAsync(() =>
+                        Runtime.ForceStopAsync(CancellationToken.None).AsTask()
+                    )
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                try
+                {
+                    await time.RunWithRealTimeAdvanceAsync(() => Locations.StopAsync().AsTask())
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    await time.RunWithRealTimeAdvanceAsync(() => provider.DisposeAsync().AsTask())
+                        .ConfigureAwait(false);
+                }
+            }
         }
     }
 }
