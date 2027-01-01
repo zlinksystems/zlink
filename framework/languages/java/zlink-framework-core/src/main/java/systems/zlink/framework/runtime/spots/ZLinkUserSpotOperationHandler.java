@@ -1074,7 +1074,10 @@ final class ZLinkUserSpotOperationHandler
                         .close()
                         .whenComplete(
                                 (closed, failure) -> {
-                                    if (coordinator.committed()
+                                    // A repeated Close has no activation once an earlier attempt
+                                    // retired it. That attempt also closed its execution.
+                                    if (closeOwner != null
+                                            && coordinator.committed()
                                             && closeOwner.context.execution != null) {
                                         closeOwner.context.execution.close(failure);
                                     }
