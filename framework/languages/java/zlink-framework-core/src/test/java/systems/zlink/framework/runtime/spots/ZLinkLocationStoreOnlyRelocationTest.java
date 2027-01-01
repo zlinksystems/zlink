@@ -167,7 +167,7 @@ final class ZLinkLocationStoreOnlyRelocationTest {
                 try (var client = new Socket(address.getHost(), address.getPort())) {
                     var session = await(connected);
                     var actors = (ZLinkSessionActorsRuntime) session.actors();
-                    awaitGatewayOwner(source, gateway);
+                    awaitGatewayOwner(trace.source, gateway);
                     var binding = trace.awaitBinding(actors.bind(actor), source, gateway);
 
                     assertRelocated(relocate(source));
@@ -215,8 +215,7 @@ final class ZLinkLocationStoreOnlyRelocationTest {
     }
 
     private static void awaitGatewayOwner(
-            ZLinkFrameworkRuntime source, ZLinkFrameworkRuntime gateway) throws Exception {
-        var receiver = ZLinkFrameworkRuntimeTestAccess.meshNode(source, MESH);
+            ZLinkInternalMeshNode receiver, ZLinkFrameworkRuntime gateway) throws Exception {
         var sender = ZLinkFrameworkRuntimeTestAccess.meshNode(gateway, MESH);
         // Session–Actor binding §4 requires a verified session owner.
         long deadline = System.nanoTime() + WAIT.toNanos();
@@ -509,8 +508,10 @@ final class ZLinkLocationStoreOnlyRelocationTest {
      */
     private static final class BindingTrace {
         private volatile String stage = "session owner lease";
+        private volatile ZLinkInternalMeshNode source;
 
         ZLinkInternalMeshNode observe(ZLinkInternalMeshNode mesh) {
+            source = mesh;
             var spot = mesh.spotNode();
             var observed =
                     proxy(
