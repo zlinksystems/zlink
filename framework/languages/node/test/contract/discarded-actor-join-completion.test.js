@@ -16,8 +16,14 @@ const {
   ZLinkActorTransferRuntime
 } = require('../../packages/framework/dist/runtime/host/actor-transfer-runtime');
 const {
-  ZLinkHostServiceRelocationRuntime
+  ZLinkHostServiceRelocationRuntime,
+  classifyPreReadyUnknownActorJoinFailure
 } = require('../../packages/framework/dist/runtime/host/service-relocation-host-runtime');
+const {
+  RequestResult,
+  SubmitResult,
+  ZLinkBackendResultError
+} = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
@@ -336,7 +342,10 @@ for (const status of ['accepted', 'failed']) {
   });
 }
 
-async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery }) {
+async function runSourcePreservedCoordinatorRecovery(
+  t,
+  { discardBeforeRecovery, sendControlOverride, sendRelocationStateChunksOverride, deadlineAtMs }
+) {
   const h = await createDiscardedJoinHarness(t);
   const diagnostics = [];
   t.mock.method(messageFlowDelivery(), 'submit', (_lease, record) => {
@@ -455,21 +464,23 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
   });
   t.after(() => runtime.dispose());
   runtime.waitForRelocationBudgetHeadroom = async () => {};
-  runtime.sendRelocationStateChunks = async () => {};
+  runtime.sendRelocationStateChunks = sendRelocationStateChunksOverride ?? (async () => {});
   const recoveryEntered = deferred();
   const releaseRecovery = deferred();
-  runtime.sendControl = async (_mesh, _targetRid, request, signal, _deadline, onSubmitted) => {
-    await onSubmitted(signal);
-    return {
-      kind: 'ready',
-      relocation: request.relocation,
-      targetAttemptGeneration: request.targetAttemptGeneration,
-      coordinator: request.coordinator,
-      target: request.target,
-      object: request.object,
-      senderRole: 'target'
-    };
-  };
+  runtime.sendControl =
+    sendControlOverride ??
+    (async (_mesh, _targetRid, request, signal, _deadline, onSubmitted) => {
+      await onSubmitted(signal);
+      return {
+        kind: 'ready',
+        relocation: request.relocation,
+        targetAttemptGeneration: request.targetAttemptGeneration,
+        coordinator: request.coordinator,
+        target: request.target,
+        object: request.object,
+        senderRole: 'target'
+      };
+    });
   runtime.settleSourceAuthority = async () => 'source';
   runtime.releaseSourceAuthority = async (_envelope, _primary, onRelease) => {
     recoveryEntered.resolve();
@@ -478,7 +489,7 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
     return true;
   };
 
-  const moved = await runtime.relocateActorJoin({
+  const movedPromise = runtime.relocateActorJoin({
     meshName: 'mesh',
     actor: h.actor,
     state: h.state,
@@ -493,16 +504,23 @@ async function runSourcePreservedCoordinatorRecovery(t, { discardBeforeRecovery 
     relocationId: '00000000-0000-0000-0000-000000000001',
     operationId: { high: 9n, low: discardBeforeRecovery ? 1n : 2n },
     completionRequested: true,
+    deadlineAtMs,
     releaseClaim: () => {
       claimReleased += 1;
     }
   });
+  movedPromise.catch(() => {});
   await recoveryEntered.promise;
   if (discardBeforeRecovery) {
     await h.loseLeaseAndReclaim();
   }
   releaseRecovery.resolve();
-  await assert.rejects(moved.sourceCleanup(), /Relocation aborted\./);
+  if (sendControlOverride === undefined && sendRelocationStateChunksOverride === undefined) {
+    const moved = await movedPromise;
+    await assert.rejects(moved.sourceCleanup(), /Relocation aborted\./);
+  } else {
+    await assert.rejects(movedPromise, (err) => err instanceof ZLinkBackendResultError);
+  }
 
   return { h, diagnostics, claimReleased, sourceAborted };
 }
@@ -537,4 +555,68 @@ test('Location runtime §5.1: source-preserved Join failure before discard invok
   );
   assert.equal(claimReleased, 1);
   assert.equal(sourceAborted, 1);
+});
+
+test('Relocation flow §9: pre-ready connection loss preserved on source reports Unavailable even after deadline', async (t) => {
+  const { h } = await runSourcePreservedCoordinatorRecovery(t, {
+    discardBeforeRecovery: false,
+    deadlineAtMs: performance.now() - 1_000,
+    sendControlOverride: async (_mesh, _targetRid, _request, signal, _deadline, onSubmitted) => {
+      await onSubmitted(signal);
+      throw new ZLinkBackendResultError('request', RequestResult.NotConnected);
+    }
+  });
+  assert.equal(h.completions.length, 1);
+  assert.equal(h.completions[0].status, 'failed');
+  assert.equal(h.completions[0].kind, ZLinkFrameworkErrorKind.Unavailable);
+});
+
+test('Relocation flow §9: pre-ready deadline expiry preserved on source reports DeadlineExceeded', async (t) => {
+  const { h } = await runSourcePreservedCoordinatorRecovery(t, {
+    discardBeforeRecovery: false,
+    deadlineAtMs: performance.now() - 1_000,
+    sendControlOverride: async (_mesh, _targetRid, _request, signal, _deadline, onSubmitted) => {
+      await onSubmitted(signal);
+      throw new ZLinkBackendResultError('request', RequestResult.TimedOut);
+    }
+  });
+  assert.equal(h.completions.length, 1);
+  assert.equal(h.completions[0].status, 'failed');
+  assert.equal(h.completions[0].kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
+});
+
+test('Relocation flow §9: pre-ready chunk disconnect failing before prepare timeout reports Unavailable', async (t) => {
+  const { h } = await runSourcePreservedCoordinatorRecovery(t, {
+    discardBeforeRecovery: false,
+    deadlineAtMs: performance.now() - 1_000,
+    sendRelocationStateChunksOverride: async () => {
+      throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected);
+    },
+    sendControlOverride: async (_mesh, _targetRid, _request, signal, _deadline, onSubmitted) => {
+      await onSubmitted(signal);
+      throw new ZLinkBackendResultError('request', RequestResult.TimedOut);
+    }
+  });
+  assert.equal(h.completions.length, 1);
+  assert.equal(h.completions[0].status, 'failed');
+  assert.equal(h.completions[0].kind, ZLinkFrameworkErrorKind.Unavailable);
+
+  assert.equal(
+    classifyPreReadyUnknownActorJoinFailure(
+      new ZLinkBackendResultError('submit', SubmitResult.NotFound)
+    ),
+    ZLinkFrameworkErrorKind.Unavailable
+  );
+  assert.equal(
+    classifyPreReadyUnknownActorJoinFailure(
+      new ZLinkBackendResultError('request', RequestResult.NotFound)
+    ),
+    ZLinkFrameworkErrorKind.Unavailable
+  );
+  assert.equal(
+    classifyPreReadyUnknownActorJoinFailure(
+      new ZLinkBackendResultError('submit', SubmitResult.NotAdmitted)
+    ),
+    ZLinkFrameworkErrorKind.DeadlineExceeded
+  );
 });

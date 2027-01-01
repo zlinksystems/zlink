@@ -1062,6 +1062,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                         .ConfigureAwait(false);
                 var requestAdmission = new ZLinkRequestAdmission();
                 var relayReady = false;
+                ZLinkFrameworkErrorKind? preReadyUnknownFailureKind = null;
                 try
                 {
                     _ = await canonical
@@ -1081,8 +1082,9 @@ internal sealed class ZLinkActorRemoteJoiner(
                         && error is not ZLinkFrameworkException { FrameworkFailureCode: not 0 }
                     )
                 {
-                    // §9: the admitted request has no matching terminal. Only authority
-                    // settlement may release the capture, without submitting a boundary.
+                    // §9: the admitted request has no matching terminal. Record the first
+                    // cause before Preserve so authority settlement completes with it.
+                    preReadyUnknownFailureKind = ClassifyPreReadyUnknownFailure(error);
                     ZLinkFrameworkDebugLog.TaskFailure("actor-join-prepare-unknown", error);
                 }
                 return new ZLinkActorJoinResult.Relayed(() =>
@@ -1090,7 +1092,8 @@ internal sealed class ZLinkActorRemoteJoiner(
                     var remaining =
                         deadline.Monotonic - registration.TimeProvider.GetElapsedTime(0);
                     return ExecuteWithDeadlineAsync(
-                        token => SettleSourceCleanupAsync(relayReady, token),
+                        token =>
+                            SettleSourceCleanupAsync(relayReady, preReadyUnknownFailureKind, token),
                         remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
                         relayReady ? sourceCancellationToken : runtime.ShutdownToken,
                         registration.TimeProvider
@@ -1100,6 +1103,7 @@ internal sealed class ZLinkActorRemoteJoiner(
 
             async ValueTask<ZLinkSourceSettlementResult> SettleSourceCleanupAsync(
                 bool relayReady,
+                ZLinkFrameworkErrorKind? preReadyUnknownFailureKind,
                 CancellationToken cancellationToken
             )
             {
@@ -1189,12 +1193,24 @@ internal sealed class ZLinkActorRemoteJoiner(
                         )
                         .ConfigureAwait(false);
                 }
+                catch (ZLinkAuthorityUnsettledAtStopException stopFailure)
+                    when (stopFailure.Reason
+                        == ZLinkAuthorityStopFailureReason.SourcePreservedCleanupFailed
+                    )
+                {
+                    actorSessionManager.DiscardSourceMembershipNotice(leave);
+                    var preservedKind =
+                        preReadyUnknownFailureKind ?? ZLinkFrameworkErrorKind.DeadlineExceeded;
+                    if (stopFailure.PreserveFailureKind != preservedKind)
+                        throw stopFailure.WithPreserveFailureKind(preservedKind);
+                    throw;
+                }
                 catch
                 {
                     actorSessionManager.DiscardSourceMembershipNotice(leave);
                     throw;
                 }
-                //  Relocation flow §4.4: a confirmed Preserve returns the retained
+                //  Relocation flow §4.4 & §9: a confirmed Preserve returns the retained
                 //  work to the source (the caller's rollback); an expired source
                 //  lease ends the unit without reopening its dispatch.
                 if (settlement.Outcome == ZLinkSourceSettlement.SourcePreserved)
@@ -1205,7 +1221,11 @@ internal sealed class ZLinkActorRemoteJoiner(
                             settlement.Snapshot!
                         )
                         .ConfigureAwait(false);
-                    return settlement;
+                    return settlement with
+                    {
+                        PreserveFailureKind =
+                            preReadyUnknownFailureKind ?? ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    };
                 }
                 relocationMetric.CompleteSource(settlement.Outcome);
                 if (settlement.Outcome == ZLinkSourceSettlement.SourceLeaseExpired)
@@ -1812,6 +1832,45 @@ internal sealed class ZLinkActorRemoteJoiner(
             // The target authority is confirmed. Finish retiring the local source
             // without submitting further Store cleanup.
         }
+    }
+
+    internal static ZLinkFrameworkErrorKind ClassifyPreReadyUnknownFailure(Exception error)
+    {
+        for (var current = error; current is not null; current = current.InnerException)
+        {
+            if (current is ZLinkFrameworkException framework)
+                return framework.Kind == ZLinkFrameworkErrorKind.Unavailable
+                    ? ZLinkFrameworkErrorKind.Unavailable
+                    : ZLinkFrameworkErrorKind.DeadlineExceeded;
+            if (current is ZlinkSubmitException submit)
+                return
+                    submit.Result
+                        is ZlinkSubmitException.ErrorCode.NotConnected
+                            or ZlinkSubmitException.ErrorCode.NotFound
+                    ? ZLinkFrameworkErrorKind.Unavailable
+                    : ZLinkFrameworkErrorKind.DeadlineExceeded;
+            if (current is ZlinkRequestException request)
+                return
+                    request.Result
+                        is ZlinkRequestException.ErrorCode.NotConnected
+                            or ZlinkRequestException.ErrorCode.NotFound
+                    ? ZLinkFrameworkErrorKind.Unavailable
+                    : ZLinkFrameworkErrorKind.DeadlineExceeded;
+            if (current is ZLinkRequestTerminalException terminal)
+                return terminal.Result is RequestResult.NotConnected or RequestResult.NotFound
+                    ? ZLinkFrameworkErrorKind.Unavailable
+                    : ZLinkFrameworkErrorKind.DeadlineExceeded;
+            if (current is AggregateException aggregate)
+            {
+                foreach (var inner in aggregate.InnerExceptions)
+                    if (
+                        ClassifyPreReadyUnknownFailure(inner) == ZLinkFrameworkErrorKind.Unavailable
+                    )
+                        return ZLinkFrameworkErrorKind.Unavailable;
+                return ZLinkFrameworkErrorKind.DeadlineExceeded;
+            }
+        }
+        return ZLinkFrameworkErrorKind.DeadlineExceeded;
     }
 }
 

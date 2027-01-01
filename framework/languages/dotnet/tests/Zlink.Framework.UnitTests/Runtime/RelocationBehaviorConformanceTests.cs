@@ -1982,7 +1982,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 Assert.Equal("prefix", (await prefix.WaitAsync(TimeSpan.FromSeconds(10))).Marker);
                 Assert.Equal(new[] { "saved", "prefix" }, trace.DeliveredMarkers);
                 Assert.Equal(
-                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    ZLinkFrameworkErrorKind.Unavailable,
                     Assert
                         .IsType<ZLinkActorJoinCompletion.Failed>(
                             Assert.Single(trace.JoinCompletions).Completion

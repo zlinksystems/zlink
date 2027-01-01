@@ -59,6 +59,99 @@ final class ZLinkRelocationHandOffTest {
     }
 
     @Test
+    void sourcePreserveCarriesRecordedPreReadyFailureKindAcrossDeadline() {
+        assertEquals(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
+                runPreserveFailureKind(
+                        ZLinkRelocationTransitionClient.Preparation.UNKNOWN_UNAVAILABLE));
+        assertEquals(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                runPreserveFailureKind(ZLinkRelocationTransitionClient.Preparation.UNKNOWN));
+        assertEquals(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                runPreserveFailureKind(ZLinkRelocationTransitionClient.Preparation.READY));
+    }
+
+    private static systems.zlink.framework.errors.ZLinkFrameworkErrorKind runPreserveFailureKind(
+            ZLinkRelocationTransitionClient.Preparation preparation) {
+        var observed =
+                new java.util.concurrent.atomic.AtomicReference<
+                        ZLinkRelocationTransitionClient.AuthoritySettlement>();
+        var req = request();
+        ZLinkRelocationHandOff.run(
+                        clientWithPreparation(preparation),
+                        req,
+                        settlement -> CompletableFuture.completedFuture(null),
+                        Duration.ofSeconds(1),
+                        Instant.EPOCH,
+                        new ZLinkRelocationMetricOperation(req, System.nanoTime()),
+                        null,
+                        null,
+                        () -> CompletableFuture.completedFuture(null),
+                        () -> CompletableFuture.completedFuture(null),
+                        (restore, cause) -> CompletableFuture.failedFuture(cause),
+                        () -> CompletableFuture.completedFuture(null),
+                        settlement -> {
+                            observed.set(settlement);
+                            return CompletableFuture.completedFuture(null);
+                        },
+                        settled -> settled)
+                .toCompletableFuture()
+                .join();
+        return observed.get().preserveFailureKind();
+    }
+
+    private static ZLinkRelocationTransitionClient clientWithPreparation(
+            ZLinkRelocationTransitionClient.Preparation preparation) {
+        return new ZLinkRelocationTransitionClient() {
+            @Override
+            public CompletionStage<Void> stage(
+                    RoutingId rid,
+                    ZLinkSpotRetireControl.StageRequest value,
+                    Duration timeout,
+                    Instant deadline) {
+                return CompletableFuture.completedFuture(null);
+            }
+
+            @Override
+            public CompletionStage<Preparation> stageForHandoff(
+                    RoutingId rid,
+                    ZLinkSpotRetireControl.StageRequest value,
+                    Duration timeout,
+                    Instant deadline) {
+                return CompletableFuture.completedFuture(preparation);
+            }
+
+            @Override
+            public CompletionStage<Void> relay(
+                    RoutingId rid,
+                    ZLinkSpotRetireControl.Fence value,
+                    WireRecord record,
+                    Duration timeout) {
+                return CompletableFuture.completedFuture(null);
+            }
+
+            @Override
+            public CompletionStage<Void> publish(
+                    RoutingId rid, ZLinkSpotRetireControl.Fence value, Duration timeout) {
+                return CompletableFuture.completedFuture(null);
+            }
+
+            @Override
+            public CompletionStage<Settlement> settle(
+                    RoutingId rid, ZLinkSpotRetireControl.Fence value, Instant preserveAt) {
+                return CompletableFuture.completedFuture(Settlement.SOURCE_PRESERVED);
+            }
+
+            @Override
+            public CompletionStage<Void> abort(
+                    RoutingId rid, ZLinkSpotRetireControl.Fence value, Duration timeout) {
+                return CompletableFuture.completedFuture(null);
+            }
+        };
+    }
+
+    @Test
     void targetCommitOwnsTheCutoverSubmitTerminal() {
         var cutover = new CompletableFuture<Void>();
         var result =

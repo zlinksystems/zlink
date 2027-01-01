@@ -2573,6 +2573,66 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
+    void stageForHandoffClassifiesPreReadyDisconnectAsUnavailable() {
+        var control = new PrepareControl(false, true);
+        Fixture fixture = fixture(new CountingEndpoint(), false, null, null, null, control::wrap);
+        var staged =
+                fixture.source
+                        .stageForHandoff(
+                                fixture.targetRid,
+                                fixture.request(new byte[] {1}),
+                                Duration.ofSeconds(2),
+                                STAGE_DEADLINE)
+                        .toCompletableFuture();
+        control.chunkSubmitted.join();
+        control.reply.completeExceptionally(
+                new ZlinkRequestException(
+                        systems.zlink.contracts.sockets.RequestResult.NOT_CONNECTED));
+        assertEquals(
+                ZLinkRelocationTransitionClient.Preparation.UNKNOWN_UNAVAILABLE, staged.join());
+    }
+
+    @Test
+    void stageForHandoffClassifiesPreReadyDeadlineExpiryAsUnknown() {
+        var control = new PrepareControl(false, true);
+        Fixture fixture = fixture(new CountingEndpoint(), false, null, null, null, control::wrap);
+        var staged =
+                fixture.source
+                        .stageForHandoff(
+                                fixture.targetRid,
+                                fixture.request(new byte[] {1}),
+                                Duration.ofSeconds(2),
+                                STAGE_DEADLINE)
+                        .toCompletableFuture();
+        control.chunkSubmitted.join();
+        control.reply.completeExceptionally(
+                new ZlinkRequestException(systems.zlink.contracts.sockets.RequestResult.TIMED_OUT));
+        assertEquals(ZLinkRelocationTransitionClient.Preparation.UNKNOWN, staged.join());
+    }
+
+    @Test
+    void stageForHandoffRecordsChunkDisconnectWhenChunkFailsBeforePrepareTimeout() {
+        var control = new PrepareControl(false, true);
+        Fixture fixture = fixture(new CountingEndpoint(), false, null, null, null, control::wrap);
+        var staged =
+                fixture.source
+                        .stageForHandoff(
+                                fixture.targetRid,
+                                fixture.request(new byte[] {1}),
+                                Duration.ofSeconds(2),
+                                STAGE_DEADLINE)
+                        .toCompletableFuture();
+        control.chunkSubmitted.join();
+        control.chunk.completeExceptionally(
+                new systems.zlink.contracts.errors.ZlinkSubmitException(
+                        systems.zlink.contracts.sockets.SubmitResult.NOT_CONNECTED));
+        assertEquals(
+                ZLinkRelocationTransitionClient.Preparation.UNKNOWN_UNAVAILABLE, staged.join());
+        control.reply.completeExceptionally(
+                new ZlinkRequestException(systems.zlink.contracts.sockets.RequestResult.TIMED_OUT));
+    }
+
+    @Test
     void targetRejectsChangedCoordinatorOwner() throws Exception {
         assertTargetCoordinatorFence("owner");
     }

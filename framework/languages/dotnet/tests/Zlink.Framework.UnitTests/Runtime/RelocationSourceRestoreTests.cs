@@ -121,6 +121,71 @@ public sealed partial class RelocationBehaviorConformanceTests
     }
 
     [Fact]
+    public void ClassifyPreReadyUnknownFailure_maps_connection_loss_and_keeps_other_causes_deadline()
+    {
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            ZLinkActorRemoteJoiner.ClassifyPreReadyUnknownFailure(
+                new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, "disconnected")
+            )
+        );
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            ZLinkActorRemoteJoiner.ClassifyPreReadyUnknownFailure(
+                new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected)
+            )
+        );
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            ZLinkActorRemoteJoiner.ClassifyPreReadyUnknownFailure(
+                new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotFound)
+            )
+        );
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            ZLinkActorRemoteJoiner.ClassifyPreReadyUnknownFailure(
+                new ZlinkRequestException(ZlinkRequestException.ErrorCode.NotConnected)
+            )
+        );
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            ZLinkActorRemoteJoiner.ClassifyPreReadyUnknownFailure(
+                new ZlinkRequestException(ZlinkRequestException.ErrorCode.NotFound)
+            )
+        );
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            ZLinkActorRemoteJoiner.ClassifyPreReadyUnknownFailure(
+                new ZLinkRequestTerminalException(RequestResult.NotConnected, 0)
+            )
+        );
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            ZLinkActorRemoteJoiner.ClassifyPreReadyUnknownFailure(
+                new ZLinkRequestTerminalException(RequestResult.NotFound, 0)
+            )
+        );
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.DeadlineExceeded,
+            ZLinkActorRemoteJoiner.ClassifyPreReadyUnknownFailure(
+                new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotAdmitted)
+            )
+        );
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.DeadlineExceeded,
+            ZLinkActorRemoteJoiner.ClassifyPreReadyUnknownFailure(
+                new ZlinkRequestException(ZlinkRequestException.ErrorCode.TimedOut)
+            )
+        );
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.DeadlineExceeded,
+            ZLinkActorRemoteJoiner.ClassifyPreReadyUnknownFailure(
+                new ZLinkFrameworkException(ZLinkFrameworkErrorKind.DeadlineExceeded, "timed out")
+            )
+        );
+    }
+
+    [Fact]
     public Task ActorJoin_Entry_preserves_source_after_replaced_prepare_peer() =>
         VerifyPrepareFailureAsync(userSpot: false, replayable: true);
 
@@ -402,6 +467,14 @@ public sealed partial class RelocationBehaviorConformanceTests
                     .Runtime.WaitForAcceptedActorHandoffsAsync(CancellationToken.None)
                     .WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Single(prepares);
+                Assert.Equal(
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    Assert
+                        .IsType<ZLinkActorJoinCompletion.Failed>(
+                            trace.JoinCompletions.Single().Completion
+                        )
+                        .Kind
+                );
                 return;
             }
             if (replayable)
@@ -599,7 +672,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 Assert.Single(prepares.Select(record => record.DeadlineUnixMs).Distinct());
                 Assert.Single(prepares.Select(record => record.TargetAttemptGeneration).Distinct());
                 Assert.Equal(
-                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    ZLinkFrameworkErrorKind.Unavailable,
                     Assert
                         .IsType<ZLinkActorJoinCompletion.Failed>(
                             trace.JoinCompletions.Single().Completion
