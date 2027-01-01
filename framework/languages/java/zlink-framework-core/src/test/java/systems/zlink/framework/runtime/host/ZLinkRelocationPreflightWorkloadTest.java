@@ -35,7 +35,9 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
+import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -69,6 +71,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 
 /**
  * Objects that appear, disappear or change membership while the host preflight runs (spec
@@ -853,13 +856,23 @@ final class ZLinkRelocationPreflightWorkloadTest {
         }
 
         Hosts(Duration defaultRequestTimeout) throws Exception {
+            this(defaultRequestTimeout, null);
+        }
+
+        Hosts(Duration defaultRequestTimeout, UnaryOperator<ZLinkInternalMeshNode> decorateSource)
+                throws Exception {
             var locations = new ZLinkInMemoryLocationStore();
             repository = new ZLinkProviderLocationRepository(locations);
             sourceStore = new HeldStore(locations);
             targetStore = new HeldStore(locations);
+            var sourceOptions = options(SOURCE, sourceStore, null, defaultRequestTimeout);
             source =
-                    ZLinkFrameworkRuntimeTestAccess.start(
-                            options(SOURCE, sourceStore, null, defaultRequestTimeout));
+                    decorateSource == null
+                            ? ZLinkFrameworkRuntimeTestAccess.start(sourceOptions)
+                            : ZLinkFrameworkRuntimeTestAccess.startHost(
+                                    sourceOptions,
+                                    ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
+                                            new ZLinkJavaBackendAdapterFactory(), decorateSource));
             awaitReady(source);
             await(source.spotManager().getOrCreate(ANCHOR, "spot-wide").submit());
             target =
