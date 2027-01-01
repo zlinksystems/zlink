@@ -2506,6 +2506,9 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         Exception? error = null
     )
     {
+        Console.WriteLine(
+            $"{DateTimeOffset.UtcNow:O} actor={prepare.Object.ObjectId} stage={detail} node={_routingId} error={error?.GetType().Name}"
+        );
         var result = error is null
             ? ZLinkMessageFlowResult.Succeeded
             : ZLinkMessageFlowResult.Failed;

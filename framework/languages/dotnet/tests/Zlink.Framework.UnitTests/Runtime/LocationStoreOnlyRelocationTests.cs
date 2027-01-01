@@ -125,7 +125,8 @@ public sealed class LocationStoreOnlyRelocationTests
         var runtime = source.Services.GetRequiredService<IZLinkFrameworkRuntime>();
         using var stop = new CancellationTokenSource();
         var observation = ObserveRelocationAsync(runtime, probe, stop.Token);
-        probe.Record($"preflight start {Snapshot(source, target)}");
+        var peers = ObservePeersAsync(source, target, probe, stop.Token);
+        probe.Record($"actor={actor.ActorId} preflight start {Snapshot(source, target)}");
         var relocated = await runtime.RelocateAsync(
             new ZLinkFrameworkRelocationOptions
             {
@@ -135,7 +136,7 @@ public sealed class LocationStoreOnlyRelocationTests
         );
         probe.Record($"response {relocated.Outcome}, {relocated.Reason}");
         stop.Cancel();
-        await observation;
+        await Task.WhenAll(observation, peers);
         if (
             relocated.Outcome != ZLinkFrameworkRelocationOutcome.Relocated
             || relocated.Reason != ZLinkFrameworkRelocationReason.None
@@ -218,6 +219,28 @@ public sealed class LocationStoreOnlyRelocationTests
         }
 
         return $"source={Describe(source)} target={Describe(target)}";
+    }
+
+    private static async Task ObservePeersAsync(
+        HostHandle source,
+        HostHandle target,
+        Probe probe,
+        CancellationToken token
+    )
+    {
+        try
+        {
+            var previous = Snapshot(source, target);
+            while (true)
+            {
+                await Task.Delay(100, token);
+                var current = Snapshot(source, target);
+                if (current != previous)
+                    probe.Record(current);
+                previous = current;
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
     private static async Task ObserveRelocationAsync(
