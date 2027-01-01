@@ -6874,7 +6874,12 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                         out var authority
                     )
                 )
+                {
+                    Console.Error.WriteLine(
+                        $"actor={actorRef.ActorId} local={_routingId} route={actorRef.NodeRid} remote authority absent"
+                    );
                     return SubmitResult.NotFound;
+                }
                 var peer = RunState(() =>
                 {
                     _peersByRid.TryGetValue(actorRef.NodeRid, out var value);
@@ -6924,7 +6929,12 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                 || actor.Ref.NodeRid != actorRef.NodeRid
                 || actor.Draining
             )
+            {
+                Console.Error.WriteLine(
+                    $"actor={actorRef.ActorId} local={_routingId} route={actorRef.NodeRid} local actor unavailable present={actor is not null} draining={actor?.Draining} actual={actor?.Ref.NodeRid}"
+                );
                 return SubmitResult.NotFound;
+            }
             var hasLocalAuthority = _observedActorAuthorities.TryGetValue(
                 new ObservedActorAuthorityKey(actorRef.NodeRid, actorRef.ActorId),
                 out var localAuthority
@@ -6966,7 +6976,12 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                 if (outcome == StaleActorIngressOutcome.HandledByStalePath)
                     return SubmitResult.Ok;
                 if (outcome == StaleActorIngressOutcome.Rejected)
+                {
+                    Console.Error.WriteLine(
+                        $"actor={actorRef.ActorId} local={_routingId} route={actorRef.NodeRid} stale ingress rejected"
+                    );
                     return SubmitResult.NotFound;
+                }
             }
             if (!hasLocalAuthority)
                 localAuthority = new ObservedAuthority(

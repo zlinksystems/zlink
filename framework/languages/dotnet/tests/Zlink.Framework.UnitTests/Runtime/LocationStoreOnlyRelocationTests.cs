@@ -144,12 +144,21 @@ public sealed class LocationStoreOnlyRelocationTests
                 $"Expected (Relocated, None). {Snapshot(source, target)}{Environment.NewLine}{probe.Timeline}"
             );
 
-        var actorState = await target
-            .Services.GetRequiredService<IZLinkActorClient>()
-            .RequestToActor(actor.ActorId, new GetActorState())
-            .Timeout(Limit)
-            .Async<StateReply>();
-        Assert.Equal(new StateReply("target", "standalone-state"), actorState);
+        try
+        {
+            var actorState = await target
+                .Services.GetRequiredService<IZLinkActorClient>()
+                .RequestToActor(actor.ActorId, new GetActorState())
+                .Timeout(Limit)
+                .Async<StateReply>();
+            Assert.Equal(new StateReply("target", "standalone-state"), actorState);
+        }
+        catch (Exception error)
+        {
+            Assert.Fail(
+                $"actor={actor.ActorId} {Snapshot(source, target)}{Environment.NewLine}{probe.Timeline}{Environment.NewLine}{error}"
+            );
+        }
     }
 
     [Fact]
