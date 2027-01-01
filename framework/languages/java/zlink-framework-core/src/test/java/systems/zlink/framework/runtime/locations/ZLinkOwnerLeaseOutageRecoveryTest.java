@@ -1871,12 +1871,20 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 else target.state.refuseRestore = true;
                 var deadline =
                         prepared ? RetainedHost.REFUSED_COMMIT_DEADLINE : RetainedHost.DEADLINE;
-                assertNotEquals(
-                        ZLinkFrameworkRelocationOutcome.RELOCATED,
-                        source.relocate(target, deadline));
-                assertEquals(prepared, target.refusedCommits.get() > 0);
-                source.awaitSteady(ids);
-                source.expectKept(ids);
+                var trace = new RelocationTrace();
+                source.calls = trace.observe(source.calls);
+                target.calls = trace.observe(target.calls);
+                try {
+                    var outcome = source.relocate(target, deadline);
+                    trace.record("outcome=" + outcome);
+                    assertNotEquals(ZLinkFrameworkRelocationOutcome.RELOCATED, outcome);
+                    assertEquals(prepared, target.refusedCommits.get() > 0);
+                    source.awaitSteady(ids);
+                    trace.record("steady " + objects);
+                    source.expectKept(ids);
+                } catch (Exception | AssertionError failure) {
+                    throw new AssertionError(trace.describe(source, target, ids), failure);
+                }
             }
         }
     }
@@ -2062,6 +2070,92 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 String method,
                 Object[] arguments,
                 java.util.function.Supplier<CompletionStage<?>> call);
+    }
+
+    /**
+     * Store completions observed by the two hosts. Clearing the Store record does not measure route
+     * removal.
+     */
+    private static final class RelocationTrace {
+        private final long start = System.nanoTime();
+        private final java.util.Queue<String> events =
+                new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+        void record(String event) {
+            events.add((System.nanoTime() - start) + "ns " + event);
+        }
+
+        StoreCalls observe(StoreCalls delegate) {
+            return (host, method, arguments, call) -> {
+                var result = delegate.invoke(host, method, arguments, call);
+                if (RetainedHost.isCommit(method, arguments) && host.refusedCommits.get() == 1) {
+                    result.whenComplete(
+                            (reply, error) ->
+                                    record(
+                                            "first refused commit "
+                                                    + (error == null ? reply : error)));
+                } else if (method.equals("compareExchange")
+                        && arguments[2]
+                                instanceof
+                                systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPut
+                                        put
+                        && put.replaceRelocation()) {
+                    var move = put.relocation();
+                    result.whenComplete(
+                            (reply, error) -> {
+                                if (reply
+                                        instanceof
+                                        systems.zlink.framework.runtime.internal.locations
+                                                        .ZLinkAuthorityStored
+                                                stored) {
+                                    var phase =
+                                            move == null
+                                                    ? "Store record cleared"
+                                                    : "%s %s source=%s target=%s"
+                                                            .formatted(
+                                                                    move.relocationId(),
+                                                                    move.phase(),
+                                                                    move.source(),
+                                                                    move.target());
+                                    record(
+                                            "%s %s version=%s object=%d owner=%d"
+                                                    .formatted(
+                                                            arguments[0],
+                                                            phase,
+                                                            stored.storeVersion(),
+                                                            stored.objectGeneration(),
+                                                            stored.authorityOwnerGeneration()));
+                                } else
+                                    record(
+                                            arguments[0]
+                                                    + " write failed: "
+                                                    + (error == null ? reply : error));
+                            });
+                }
+                return result;
+            };
+        }
+
+        String describe(RetainedHost source, RetainedHost target, String[] ids) {
+            var text =
+                    new StringBuilder("Relocation timeline: ")
+                            .append(events)
+                            .append("; refused commits=")
+                            .append(target.refusedCommits.get());
+            for (String id : ids) {
+                text.append("\nsource ").append(snapshot(source, id));
+                text.append("\ntarget ").append(snapshot(target, id));
+            }
+            return text.toString();
+        }
+
+        private String snapshot(RetainedHost host, String id) {
+            try {
+                return host.describe(id);
+            } catch (RuntimeException failure) {
+                return id + " unavailable: " + failure;
+            }
+        }
     }
 
     /**
