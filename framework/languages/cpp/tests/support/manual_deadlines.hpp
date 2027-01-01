@@ -9,6 +9,12 @@ namespace zlink::framework::detail
 {
 struct deadline_scheduler_test_access_t
 {
+    static std::size_t queue_size ()
+    {
+        auto &scheduler = deadline_scheduler_t::instance ();
+        std::lock_guard lock (scheduler._mutex);
+        return scheduler._deadlines.size ();
+    }
     static std::vector<std::function<void ()>> take_due (std::chrono::steady_clock::time_point now)
     {
         auto &scheduler = deadline_scheduler_t::instance ();
@@ -18,6 +24,8 @@ struct deadline_scheduler_test_access_t
             auto deadline = std::move (
               const_cast<deadline_scheduler_t::deadline_t &> (scheduler._deadlines.top ()));
             scheduler._deadlines.pop ();
+            if (deadline.retired_periodic ())
+                --scheduler.retired_count ();
             if (!deadline.state->cancelled.exchange (true, std::memory_order_acq_rel))
                 callbacks.push_back (std::move (deadline.callback));
         }

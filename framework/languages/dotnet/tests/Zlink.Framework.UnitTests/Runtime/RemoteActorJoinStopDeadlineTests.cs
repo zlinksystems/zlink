@@ -290,7 +290,15 @@ public sealed class RemoteActorJoinStopDeadlineTests
             Assert.False(target.Runtime.TryGetActorState(actorId, out _));
             Assert.Null(staged.LiveActivation);
             Assert.Equal(0, admission.Active);
-            Assert.Equal(writesBeforeStop, targetStore.Writes);
+            Assert.Equal(writesBeforeStop + 1, targetStore.Writes);
+            var discarded = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                await new ZLinkProviderLocationRepository(store).ReadAuthorityAsync(key)
+            );
+            Assert.Equal(
+                Zlink.Framework.Runtime.Protocol.ServiceWireV1.RelocationPhase.Aborted,
+                discarded.Snapshot.Relocation!.Phase
+            );
+            Assert.Equal(source.LocalNodeRid, discarded.Snapshot.Allocation.Descriptor.Rid);
             Assert.False(trace.HasTargetAuthorityMutation);
             Assert.DoesNotContain("targetMembershipJoinCallback", trace.Events);
             Assert.DoesNotContain("targetMembershipLeaveCallback", trace.Events);
@@ -416,7 +424,11 @@ public sealed class RemoteActorJoinStopDeadlineTests
                     backlog,
                     source.Runtime,
                     static (runtime, frame) =>
-                        ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(runtime, frame)
+                        ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(
+                            runtime,
+                            "entry",
+                            frame
+                        )
                 )
             );
             var queued = Assert.Single(

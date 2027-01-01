@@ -52,7 +52,7 @@ void verify_actor_commit_is_replayable_until_deadline ()
     coordinator.set_activity_handler ([&] { ++activity; });
     assert (!coordinator.next_activity ());
     const auto source = detail::actor_ref_access_t::make (node_rid_t::from_string ("node-a"),
-                                                          "player", "actor-commit-replay", 7);
+                                                          "player", "actor-commit-replay", 7, {});
     detail::pending_actor_admission_t admission{.actor_key = "player:actor-commit-replay",
                                                 .source_actor = source,
                                                 .source_spot_id = "spot-a",
@@ -547,11 +547,8 @@ void verify_draining_target_relocation_prepare (bool already_accepted)
     auto pending = source->transport ().request_relocation_prepare (
       target_status.routing_id ().to_bytes (), prepare, 2s);
     if (already_accepted) {
-        while (prepares < 2 && std::chrono::steady_clock::now () < deadline) {
-            (void) await_task (target->dispatch_ready (dispatch));
-            (void) source->dispatch_ready (dispatch);
-        }
-        assert (prepares == 2);
+        // The duplicate shares the first PREPARE's result. Send the chunk on
+        // the same route so both requests must observe the assembly failure.
         const auto chunk = stateful::make_relocation_state_chunk (
           prepare.relocation, prepare.target_attempt_generation, prepare.coordinator,
           prepare.object, std::vector<std::uint8_t>{1}, 0, 1);
@@ -571,6 +568,7 @@ void verify_draining_target_relocation_prepare (bool already_accepted)
     const auto response = await_task (std::move (pending));
     assert (!response.ready);
     if (already_accepted) {
+        assert (prepares == 1);
         assert (response.failed);
         const auto accepted = await_task (std::move (*initial));
         assert (accepted.failed);

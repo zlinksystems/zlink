@@ -217,6 +217,22 @@ Peer state는 연결이 없는 두 경우를 구분한다.
 연결 생략과 연결 장애를 구분할 수 있다. 이 상태 하나만으로 RouteMesh를 `degraded`로
 바꾸지 않는다.
 
+**Automatic RouteMesh의 peer 목록에는 admission이 끝난 peer와 descriptor가 있는 peer를 넣는다.** Descriptor가 없다는 것의 뜻은
+[MeshNode §7.1](../03-spot-actor/03-mesh-node.ko.md#71-peer-연결)이 정하며, owner lease가 만료된 것도 든다.
+
+- Host가 종료 절차 없이 멈춰도 owner lease가 만료될 때까지는 descriptor가 있으므로 그 peer는 목록에 남고, 연결이 끊긴 동안의 state는
+  위 표를 따른다.
+- Descriptor가 없고 admission이 끝난 연결도 없는 peer는, descriptor가 없음을 확인한 첫 성공한 Store read를 반영할 때 목록에서 뺀다.
+  Store에서 행이 지워질 때까지 기다리지 않는다. 빠진 peer는 topology의 `degraded` 판정에도 쓰지 않는다.
+- Descriptor가 없어도 admission이 끝난 연결이 남아 있으면 그 연결이 끝날 때까지 목록에 남긴다. 연결이 끝나면 다음 read를 기다리지 않고
+  뺀다.
+- Store를 읽지 못하는 동안에는 마지막으로 성공한 read의 descriptor 판정을 유지한다. 자기 시계로 지난 시간을 세어 빼지 않는다.
+- Store가 복구된 뒤 첫 성공한 read에서도 위와 같이 바로 뺀다. [Location runtime §10](../05-location-relocation/01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)이
+  connection intent를 제거하기 전에 두는 유예는 연결에만 적용하며 상태 목록에는 적용하지 않는다.
+
+상태 조회를 위해 Store를 따로 읽지 않는다. Automatic discovery가 `PollingInterval`마다 확인한 결과를 함께 쓴다. Automatic discovery를
+쓰지 않는 수동 연결의 peer에는 이 규칙을 적용하지 않는다.
+
 **연결이 필요한 RouteMesh peer의 host가 `relocating`·`relocated`·`draining`을 알렸으면 그 peer의 state는 연결과 관계없이 `draining`이다.**
 새 작업을 받지 않는 정상 상태이므로 ready peer 수에 넣지 않고, 이 상태 하나만으로 RouteMesh를 `degraded`로 바꾸거나 `IsReady`를
 `false`로 만들지 않는다. 알리지 않은 peer의 state는 연결 상태로 정하고, 연결이 필요 없는 peer는 언제나 `not_required`다. 알림은 그
@@ -510,6 +526,10 @@ permit을 얻기 전에 receive하지 않으므로 이 수를 늘리지 않는�
 - Placement weight `0`, capacity exhaustion과 recovery가 public status와 일치한다.
 - `serving`인 host에 연결이 필요한 peer가 하나뿐이고 그 peer가 `relocating`이나 `relocated`를 알렸으면, 그 peer는 `draining`, ready peer 수는
   0, RouteMesh는 `ready`, `IsReady`는 `true`다. Location Store를 사용할 수 없는 것처럼 다른 까닭이 있으면 그 판정을 따른다.
+- 다른 조건이 모두 정상인 automatic RouteMesh에서 연결이 필요한 peer의 host가 `relocating`·`relocated`·`draining`을 알리지 않고 종료 절차 없이
+  멈추면, 연결이 끊긴 것을 감지한 뒤부터 owner lease 만료를 확인한 첫 성공한 Store read를 반영하기 전까지 그 peer는 목록에 있고 RouteMesh는
+  `degraded`다. 그 read를 반영하면 descriptor 행이 Store에 남아 있어도 목록에서 빠지고 RouteMesh는 `ready`다.
+- 만료된 peer와의 admitted 연결이 남아 있으면 그 연결이 끝날 때까지 목록에 있다. Store read가 실패한 것만으로는 peer를 빼지 않는다.
 - Automatic fanout의 15초 record timeout은 해당 publisher만 unavailable로 바꾼다.
 
 **변화 관찰**

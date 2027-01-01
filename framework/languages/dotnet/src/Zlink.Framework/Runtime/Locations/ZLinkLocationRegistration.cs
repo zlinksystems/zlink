@@ -38,7 +38,20 @@ internal sealed class ZLinkLocationRegistration
         }
     }
 
+    private sealed record ShutdownClosing(Spots.ZLinkSpotClosingDeadline Deadline);
+
+    private ShutdownClosing? _shutdownClosing;
+
     internal CancellationTokenSource ShutdownDeadline { get; } = new();
+
+    internal void SetShutdownDeadline(DateTimeOffset wallTime, TimeSpan monotonicTime) =>
+        Volatile.Write(
+            ref _shutdownClosing,
+            new ShutdownClosing(new(wallTime, monotonicTime, ShutdownDeadline.Token))
+        );
+
+    internal Spots.ZLinkSpotClosingDeadline? ShutdownClosingDeadline =>
+        Volatile.Read(ref _shutdownClosing)?.Deadline;
 
     internal bool HandedOffStoreCalls
     {

@@ -104,6 +104,7 @@ internal static class ZLinkActorHandoffIngress
                         stage.Envelope.AggregateId.ToString("N"),
                         frame,
                         runtime,
+                        receiverMeshName,
                         out var authorization
                     ) == ZLinkActorHandoffCaptureResult.Captured
                 )
@@ -137,8 +138,13 @@ internal static class ZLinkActorHandoffIngress
 
             var capture = state.Handoff.TryCapture(
                 frame,
-                runtime,
-                static (rt, fr) => ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(rt, fr)
+                (runtime, receiverMeshName),
+                static (ctx, fr) =>
+                    ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(
+                        ctx.runtime,
+                        ctx.receiverMeshName,
+                        fr
+                    )
             );
             if (capture == ZLinkActorHandoffCaptureResult.Captured)
                 return true;
@@ -422,6 +428,7 @@ internal static class ZLinkActorHandoffIngress
     public static ZLinkSpotActorFrameBatch CaptureMovingFrames(
         ZLinkApplicationJobOrigin origin,
         ZLinkFrameworkRuntime runtime,
+        string receiverMeshName,
         IReadOnlyList<ZLinkBackendActorPart> parts,
         IDisposable? payloadOwner = null
     )
@@ -468,9 +475,13 @@ internal static class ZLinkActorHandoffIngress
                     ingress = state.Handoff.ProjectArrivalIngress(
                         state.NativeActorRef,
                         frame,
-                        runtime,
-                        static (rt, fr) =>
-                            ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(rt, fr)
+                        (runtime, receiverMeshName),
+                        static (ctx, fr) =>
+                            ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(
+                                ctx.runtime,
+                                ctx.receiverMeshName,
+                                fr
+                            )
                     );
                 }
                 catch (ZLinkActorHandoffRejectedException)
@@ -518,9 +529,13 @@ internal static class ZLinkActorHandoffIngress
                     if (ingress.Route.Route == ZLinkActorFrameRoute.MessageFollow)
                         capture = state.Handoff.TryCapture(
                             frame,
-                            runtime,
-                            static (rt, fr) =>
-                                ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(rt, fr)
+                            (runtime, receiverMeshName),
+                            static (ctx, fr) =>
+                                ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(
+                                    ctx.runtime,
+                                    ctx.receiverMeshName,
+                                    fr
+                                )
                         );
                 }
 

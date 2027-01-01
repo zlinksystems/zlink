@@ -2,7 +2,6 @@
 
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
-#include "../support/owner_lease_options.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/process_telemetry_delivery.hpp"
@@ -596,9 +595,6 @@ class EmptyProtobufPayload : public testing::Test
                   }
               });
         }
-        options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
         auto mesh = options.add_route_mesh (mesh_name);
         mesh.set_object_role (fw::object_role_t::server)
@@ -875,7 +871,7 @@ TEST (EmptyProtobufAdmissionCodec, RelocationRecoveryPreservesEmptyReplyAndLegac
         const protocol::relocation_coordinator_fence_t coordinator{"owner-a", 17, source_rid, 13,
                                                                    "store-v1"};
         const auto source_actor = fw::detail::actor_ref_access_t::make (
-          fw::node_rid_t::from_string (std::string (first_rid)), member_type, actor_id, 1);
+          fw::node_rid_t::from_string (std::string (first_rid)), member_type, actor_id, 1, {});
         const auto reserved_bytes = protocol::actor_join_reserved_payload_bytes (
           0, protocol::actor_join_recreate_content_type);
 

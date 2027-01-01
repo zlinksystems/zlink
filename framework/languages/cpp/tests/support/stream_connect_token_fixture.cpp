@@ -129,7 +129,7 @@ actor_ref_t fixture_t::actor ()
 {
     return detail::actor_ref_access_t::make (node_rid_t::from_string ("token-actor-owner"),
                                              "PlayerActor", "actor-" + std::to_string (++_actor_id),
-                                             1);
+                                             1, {});
 }
 
 task_t<void> fixture_t::dispatch (stream_t &stream,

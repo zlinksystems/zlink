@@ -18,7 +18,7 @@ class actor_ref_access_t final
                              std::string actor_type,
                              std::string actor_id,
                              std::uint64_t generation,
-                             std::string mesh_name = {})
+                             std::string mesh_name)
     {
         actor_ref_t result (actor_id_t (std::move (actor_id)), generation, std::move (mesh_name),
                             std::move (node_rid));

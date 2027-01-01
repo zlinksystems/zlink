@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/location_reclaim_clock.hpp"
-#include "../support/owner_lease_options.hpp"
 #include "../support/reply_failure_fixture.hpp"
 #include "../support/spot_authority_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -389,9 +388,6 @@ TEST (ZLinkFrameworkInstanceSpotActivation, FirstRequestCountsWithoutWaitingForP
 
     auto app = fw::app_t::create ();
     auto &options = app.add_zlink_framework ();
-    options.configure_locations ().owner_lease_renew_interval = 10ms;
-    options.configure_locations ().owner_lease_fencing_margin =
-      zlink::framework::test::short_owner_lease_fencing_margin;
     options.configure_locations ().polling_interval = 5ms;
     // One waiting job already pauses the peers, and this limit gives 5% to jobs.
     options.configure_inbound_dispatch ()
@@ -572,9 +568,6 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcros
         app.logging ().use_file (routing_id + ".flow").set_min_level (fw::log_level_t::debug);
         auto &options = app.add_zlink_framework ();
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
-        options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.configure_locations ().polling_interval = 5ms;
         options.add_location_store (store);
         auto mesh = options.add_route_mesh ("creating-follow");

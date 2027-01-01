@@ -4,7 +4,7 @@
 #include <zlink/framework/contracts/spots/spot.hpp>
 #include <zlink/framework/contracts/timers/timer.hpp>
 #include "runtime/execution/serial_execution_queue.hpp"
-#include "runtime/timers/core_timer_drain_loop.hpp"
+#include "runtime/host/runtime_failure_collector.hpp"
 
 #include <atomic>
 #include <functional>
@@ -27,22 +27,6 @@ class timer_resource_t
   public:
     virtual ~timer_resource_t () = default;
     virtual result_t<void> cancel () noexcept = 0;
-};
-
-class core_timer_resource_t final : public timer_resource_t
-{
-  public:
-    explicit core_timer_resource_t (
-      std::shared_ptr<runtime::runtime_failure_collector_t> failures) :
-        _loop (std::move (failures))
-    {
-    }
-    result_t<void> cancel () noexcept override;
-
-    core_timer_drain_loop_t &loop () noexcept { return _loop; }
-
-  private:
-    core_timer_drain_loop_t _loop;
 };
 
 class timer_state_t

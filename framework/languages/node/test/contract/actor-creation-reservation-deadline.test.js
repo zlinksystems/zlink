@@ -11,7 +11,10 @@ const {
 } = require('../../packages/framework/dist/runtime/host/actor-placement-coordinator');
 
 for (const expire of [true, false]) {
-  test(`Actor reservation distinguishes ${expire ? 'the deadline' : 'caller cancellation'}`, async () => {
+  test(`Actor reservation distinguishes ${expire ? 'the deadline' : 'caller cancellation'}`, async (t) => {
+    const timeoutMs = 5000;
+    // The deadline passes only after the reservation has started.
+    if (expire) t.mock.timers.enable({ apis: ['setTimeout'] });
     const caller = new AbortController();
     const callerCancellation = new DOMException('Caller cancelled', 'AbortError');
     let reservationAttempts = 0;
@@ -59,6 +62,7 @@ for (const expire of [true, false]) {
           if (signal.aborted) throw signal.reason;
           return await new Promise((_, reject) => {
             signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            if (expire) t.mock.timers.tick(timeoutMs);
           });
         }
       }
@@ -72,7 +76,7 @@ for (const expire of [true, false]) {
           false,
           'play',
           Buffer.from('{}'),
-          expire ? 20 : 5000,
+          timeoutMs,
           caller.signal
         ),
       (failure) =>

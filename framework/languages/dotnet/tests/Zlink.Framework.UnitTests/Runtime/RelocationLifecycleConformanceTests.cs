@@ -1571,9 +1571,8 @@ public sealed class RelocationLifecycleConformanceTests
 
         var recovers = expected == ZLinkFrameworkRelocationReason.None;
         Volatile.Write(ref available, recovers);
-        await clock
-            .AdvanceMonotonicAndFireTimerAsync(recovers ? poll : DefaultTimeout, poll)
-            .WaitAsync(DefaultTimeout);
+        // Mesh observation and relocation can share the same polling deadline.
+        clock.AdvanceMonotonic(recovers ? poll : DefaultTimeout);
 
         var result = await relocation.WaitAsync(DefaultTimeout);
         Assert.Equal(expected, result.Reason);

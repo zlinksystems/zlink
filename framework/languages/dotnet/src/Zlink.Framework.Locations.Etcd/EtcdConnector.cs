@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 
@@ -6,6 +5,7 @@ namespace Zlink.Framework.Locations.Etcd;
 
 internal sealed class EtcdConnector(TimeProvider? clock = null) : DelegatingHandler
 {
+    private readonly TimeProvider clock = clock ?? TimeProvider.System;
     internal static readonly TimeSpan Interval = TimeSpan.FromSeconds(1);
     internal static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(3);
 
@@ -14,9 +14,9 @@ internal sealed class EtcdConnector(TimeProvider? clock = null) : DelegatingHand
     internal static long RetryOrigin(Exception? failure, long started, long now) =>
         failure is SocketException ? started : now;
 
-    internal static TimeSpan RetryDelay(long origin, long now)
+    internal static TimeSpan RetryDelay(long origin, long now, TimeProvider? provider = null)
     {
-        var elapsed = Stopwatch.GetElapsedTime(origin, now);
+        var elapsed = (provider ?? TimeProvider.System).GetElapsedTime(origin, now);
         return elapsed >= Interval ? TimeSpan.Zero : Interval - elapsed;
     }
 
@@ -128,15 +128,15 @@ internal sealed class EtcdConnector(TimeProvider? clock = null) : DelegatingHand
         {
             if (retryFrom is long previous)
             {
-                var remaining = RetryDelay(previous, Stopwatch.GetTimestamp());
+                var remaining = RetryDelay(previous, clock.GetTimestamp(), clock);
                 if (remaining > TimeSpan.Zero)
-                    await Task.Delay(remaining, token).ConfigureAwait(false);
+                    await Task.Delay(remaining, clock, token).ConfigureAwait(false);
             }
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             // A scheduled reconnect belongs to the endpoint, even between requests.
             if (retryFrom is null)
                 attempt.Dialing = timeout;
-            started = Stopwatch.GetTimestamp();
+            started = clock.GetTimestamp();
             timeout.CancelAfter(ConnectTimeout);
             var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
             try
@@ -192,7 +192,7 @@ internal sealed class EtcdConnector(TimeProvider? clock = null) : DelegatingHand
             if ((canceled || (closed && unclaimed)) && attempt.Waiters == 0)
                 pending.Remove(address);
             else
-                Start(address, RetryOrigin(failure, started, Stopwatch.GetTimestamp()));
+                Start(address, RetryOrigin(failure, started, clock.GetTimestamp()));
         }
     }
 

@@ -175,10 +175,10 @@ bool mesh_node_host_service_t::write_mesh_descriptor_state (
     }
 }
 
-task_t<bool> mesh_node_host_service_t::activate_mesh_descriptors (
-  location_write_intent_t intent,
-  std::stop_token cancellation,
-  std::chrono::steady_clock::time_point deadline)
+task_t<bool>
+mesh_node_host_service_t::activate_mesh_descriptors (location_write_intent_t intent,
+                                                     std::stop_token cancellation,
+                                                     std::chrono::steady_clock::time_point deadline)
 {
     {
         std::lock_guard lock (_descriptor_publish_mutex);
@@ -190,7 +190,8 @@ task_t<bool> mesh_node_host_service_t::activate_mesh_descriptors (
             if (descriptor.owner_id != owner->owner_id
                 || descriptor.lease_generation != owner->lease_generation
                 || (descriptor.state == framework_runtime_state_t::preparing
-                    && descriptor.descriptor_revision == std::numeric_limits<std::uint64_t>::max ()))
+                    && descriptor.descriptor_revision
+                         == std::numeric_limits<std::uint64_t>::max ()))
                 co_return false;
         }
         for (auto &descriptor : _published_mesh_descriptors) {
@@ -468,8 +469,7 @@ mesh_node_host_service_t::unchanged_published_descriptor (const mesh_node_descri
                         return value.mesh_name == copied.mesh_name && value.rid == copied.rid;
                     });
     // A concurrent state/weight publication owns its newer descriptor.
-    if (cached == _published_mesh_descriptors.end ()
-        || cached->state != copied.state
+    if (cached == _published_mesh_descriptors.end () || cached->state != copied.state
         || cached->descriptor_revision != copied.descriptor_revision
         || cached->owner_id != copied.owner_id
         || cached->lease_generation != copied.lease_generation)

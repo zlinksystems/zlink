@@ -952,8 +952,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         var executions = new HashSet<object>(_actorSessionManager.SnapshotStates());
         if (_state is { } state)
             foreach (var node in state.SpotNodes.Values)
-            foreach (var spot in node.Spots)
-                executions.Add(spot);
+            {
+                foreach (var spot in node.Spots)
+                    executions.Add(spot);
+            }
         return executions;
     }
 
@@ -1710,31 +1712,21 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal IZLinkRouteClient RouteClient => Services.GetRequiredService<IZLinkRouteClient>();
 
-    internal ZLinkSpotNodeRuntime GetSpotNodeRuntime(RoutingId nodeRid)
+    internal ZLinkSpotNodeRuntime GetSpotNodeRuntime(string meshName, RoutingId nodeRid)
     {
         var state =
             _state ?? throw new InvalidOperationException("The framework runtime is not started.");
-        return AwaitStateLane(
-                state.RunStateAsync(() =>
-                    state.SpotNodes.Values.SingleOrDefault(node => node.Node.RoutingId == nodeRid)
-                )
-            )
+        return state.FindSpotNodeByRoutingId(meshName, nodeRid)
             ?? throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.NotFound,
-                $"MeshNode '{nodeRid}' is not hosted by this runtime."
+                $"MeshNode '{meshName}'/'{nodeRid}' is not hosted by this runtime."
             );
     }
 
-    internal ZLinkSpotNodeRuntime? TryGetSpotNodeRuntime(RoutingId nodeRid)
+    internal ZLinkSpotNodeRuntime? TryGetSpotNodeRuntime(string meshName, RoutingId nodeRid)
     {
         var state = _state;
-        return state is null
-            ? null
-            : AwaitStateLane(
-                state.RunStateAsync(() =>
-                    state.SpotNodes.Values.SingleOrDefault(node => node.Node.RoutingId == nodeRid)
-                )
-            );
+        return state?.FindSpotNodeByRoutingId(meshName, nodeRid);
     }
 
     public bool IsStarted =>
@@ -1783,10 +1775,16 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     internal CancellationToken? ShutdownDeadlineToken =>
         Registration.Locations.ShutdownDeadline.Token;
 
-    internal CancellationTokenSource CreateSourceStopDeadline() =>
+    internal ZLinkSpotClosingDeadline? ShutdownClosingDeadline =>
+        Registration.Locations.ShutdownClosingDeadline;
+
+    internal CancellationTokenSource CreateSourceStopDeadline(
+        CancellationToken stopping = default
+    ) =>
         CancellationTokenSource.CreateLinkedTokenSource(
             Registration.Locations.ShutdownDeadline.Token,
-            ForceStopToken
+            ForceStopToken,
+            stopping
         );
 
     internal void RunDetached(string name, Func<CancellationToken, ValueTask> callback)
@@ -1852,8 +1850,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 ZLinkCreationSettlement settled;
                 try
                 {
+                    using var stop = CreateSourceStopDeadline(stopping);
                     settled = await reservation
-                        .SettleCommitAsync(store, operation, stopping)
+                        .SettleCommitAsync(store, operation, stop.Token)
                         .ConfigureAwait(false);
                 }
                 catch

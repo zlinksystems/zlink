@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/actor_destroy_end.hpp"
-#include "../support/owner_lease_options.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/host_lifecycle_wait.hpp"
@@ -376,9 +375,6 @@ class ActorDestroyAcceptance : public testing::Test
                   authority->failure_reported.set ();
               }
           });
-        options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (std::make_shared<rt::in_memory_location_store_t> ());
         auto mesh = options.add_route_mesh (mesh_name);
         mesh.set_object_role (fw::object_role_t::server)

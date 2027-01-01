@@ -17,6 +17,7 @@ import java.util.concurrent.Executors;
 
 /** A STREAM owner with bindings published explicitly by the test. */
 public final class ZLinkStreamBoundPushTestFixture implements AutoCloseable {
+    public final ZLinkStateLane lane = new ZLinkStateLane();
     public final ZLinkStreamRuntime runtime;
     public final ZLinkStreamBindingIndex index;
     public final ZLinkMessageFlowTracer flow;
@@ -29,7 +30,7 @@ public final class ZLinkStreamBoundPushTestFixture implements AutoCloseable {
         var handlers = ZLinkHandlerActivator.reflection();
         var backend = new ZLinkJavaBackendAdapterFactory();
         var adapterOptions = new ZLinkBackendAdapterOptions(Duration.ofSeconds(1));
-        index = new ZLinkStreamBindingIndex(new ZLinkStateLane());
+        index = new ZLinkStreamBindingIndex(lane);
         flow =
                 new ZLinkMessageFlowTracer(
                         registration.dispatchOptions(), handlers, registration.handlerExecutor());

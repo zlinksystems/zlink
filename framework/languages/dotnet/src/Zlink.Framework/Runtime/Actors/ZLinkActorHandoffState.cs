@@ -556,6 +556,7 @@ internal sealed class ZLinkActorHandoffState(
         string handoffId,
         ZLinkSpotActorFrame frame,
         ZLinkFrameworkRuntime runtime,
+        string receiverMeshName,
         out TaskCompletionSource<bool>? authorization
     )
     {
@@ -568,7 +569,11 @@ internal sealed class ZLinkActorHandoffState(
                         runtime,
                         (rt, fr) =>
                         {
-                            ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(rt, fr);
+                            ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(
+                                rt,
+                                receiverMeshName,
+                                fr
+                            );
                             pendingAuthorization = new TaskCompletionSource<bool>(
                                 TaskCreationOptions.RunContinuationsAsynchronously
                             );

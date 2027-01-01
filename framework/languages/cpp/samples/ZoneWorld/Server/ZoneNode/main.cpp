@@ -335,8 +335,8 @@ class zone_spot_t final : public fw::spot_t<player_actor_t>
             _pending.erase (found);
             actor.entry = std::make_shared<entry_token_t> ();
             g_node_state->residents[actor.player_id] = {actor.entry};
-            _players[actor.player_id] = {{
-              actor.player_id, enter.x, enter.y, _context.spot_id (), enter.is_bot}, actor.entry};
+            _players[actor.player_id] = {
+              {actor.player_id, enter.x, enter.y, _context.spot_id (), enter.is_bot}, actor.entry};
         }
         actor.x = enter.x;
         actor.y = enter.y;

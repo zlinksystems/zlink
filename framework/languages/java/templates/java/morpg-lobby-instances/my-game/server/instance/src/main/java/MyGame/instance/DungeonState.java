@@ -47,6 +47,10 @@ public final class DungeonState {
         return true;
     }
 
+    public void leave(String id) {
+        joined.remove(id);
+    }
+
     public String advance() {
         if (stage >= Rules.MAXIMUM_INTEGER || stage < 0) return Rules.INTEGER_OUT_OF_RANGE;
         if (phase != RunPhase.Active) return Rules.RUN_NOT_ACTIVE;

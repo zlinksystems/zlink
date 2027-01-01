@@ -13,6 +13,8 @@ import java.util.function.Supplier;
 
 public final class ZLinkBackendActorReceived implements AutoCloseable {
     private final Instant receivedAt;
+    // Local-only. A direct remote Actor frame has no ChannelHeader.
+    private Instant localRequestDeadline;
 
     /**
      * Re-routes one arrival that reached the owner Spot after its relocation cut finished. The mesh
@@ -311,6 +313,14 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
         return contentType;
     }
 
+    public void attachLocalRequestDeadline(Instant deadline) {
+        localRequestDeadline = deadline;
+    }
+
+    public Instant localRequestDeadline() {
+        return localRequestDeadline;
+    }
+
     public Instant receivedAt() {
         return receivedAt;
     }
@@ -332,6 +342,7 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
                         () -> {},
                         relocationRedirect,
                         receivedAt);
+        copy.localRequestDeadline = localRequestDeadline;
         if (relocationRedirect != null) copy.redirectOwner = redirectOwner;
         return copy;
     }

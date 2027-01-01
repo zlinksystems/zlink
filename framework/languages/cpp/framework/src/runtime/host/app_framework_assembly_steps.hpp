@@ -35,8 +35,6 @@ class app_state_t::framework_assembly_t
         runtime::location_runtime_t *location_runtime;
         channel_runtime_t &channel_runtime;
         registrations_t &mesh_node_registrations;
-        const registrations_t::iterator &application_mesh_registration;
-        const std::string &application_mesh_name;
     };
 
     using wrap_creation_payload_t = message_t (*) (zlink::message_t,
@@ -67,8 +65,7 @@ class app_state_t::framework_assembly_t
     void bind_channel_core_context ();
     void register_framework_runtime ();
     void register_location_services (
-      const std::shared_ptr<runtime::actor_location_observer_t> &actor_location_observer,
-      const std::shared_ptr<std::string> &actor_mesh_name);
+      const std::shared_ptr<runtime::actor_location_observer_t> &actor_location_observer);
     void bind_mesh_registrations (registrations_t &mesh_node_registrations,
                                   const std::shared_ptr<zlink::context_t> &shared_core_context);
     void bind_manual_service_topology (registrations_t &mesh_node_registrations,
@@ -80,10 +77,11 @@ class app_state_t::framework_assembly_t
     void start_mesh_assembly (const mesh_assembly_t &assembly,
                               mesh_nodes_t &mesh_nodes,
                               runtime::mesh_node_host_service_t *&mesh_node_service);
-    void bind_mesh_membership (const mesh_assembly_t &assembly);
+    void bind_mesh_membership (const mesh_assembly_t &assembly,
+                               runtime::mesh_node_host_service_t *mesh_node_service);
     void
     register_mesh_host_services (std::unique_ptr<runtime::mesh_node_host_service_t> &mesh_service);
-    void bind_mesh_callbacks (const mesh_assembly_t &assembly,
+    void bind_mesh_callbacks (runtime::mesh_node_host_service_t *mesh_node_service,
                               const mesh_nodes_t &mesh_nodes,
                               const registrations_t &callback_registrations,
                               weak_mesh_nodes_t &weak_mesh_nodes);
@@ -98,7 +96,6 @@ class app_state_t::framework_assembly_t
     void bind_actor_gateway (const mesh_assembly_t &assembly,
                              const mesh_nodes_t &mesh_nodes,
                              runtime::mesh_node_host_service_t *mesh_node_service,
-                             weak_mesh_nodes_t &weak_mesh_nodes,
                              wrap_creation_payload_t wrap_creation_payload);
     void register_actor_client (
       const mesh_nodes_t &mesh_nodes,

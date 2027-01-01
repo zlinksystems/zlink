@@ -376,9 +376,10 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
                   result.cleanups.emplace_back (std::make_shared<isolated_cleanup_t> ());
                 claim (cleanup, std::move (authority));
                 executor->queue ()->cancel_pending (status_t::ownership_lost);
-                cleanup->actors.emplace_back (::zlink::framework::detail::actor_ref_access_t::make (
-                                                spot->node_rid, type, id, generation),
-                                              status_t::ownership_lost);
+                cleanup->actors.emplace_back (
+                  ::zlink::framework::detail::actor_ref_access_t::make (
+                    spot->node_rid, type, id, generation, spot->mesh_name),
+                  status_t::ownership_lost);
                 cleanup->handlers.push_back (executor->queue ()->started_handlers_ended ());
             }
             return result;
@@ -631,7 +632,8 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                                   .begin_local_discard (runtime::actor_authority_key (id)));
                           spot->discarded_membership->members.push_back (
                             {::zlink::framework::detail::actor_ref_access_t::make (
-                               spot->node_rid, type, id, state->actor_generations.at (key)),
+                               spot->node_rid, type, id, state->actor_generations.at (key),
+                               spot->mesh_name),
                              instance == state->actor_instances.end () ? nullptr : instance->second,
                              executor ? executor->queue () : nullptr});
                       }
@@ -641,7 +643,8 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                       && allowed (*executor->queue ())
                            != runtime::serial_execution_queue_t::execution_status_t::allowed) {
                       const auto actor = ::zlink::framework::detail::actor_ref_access_t::make (
-                        spot->node_rid, type, id, state->actor_generations.at (key));
+                        spot->node_rid, type, id, state->actor_generations.at (key),
+                        spot->mesh_name);
                       const auto status = allowed (*executor->queue ());
                       if (status == status_t::ownership_lost) {
                           if (auto sealed =
@@ -747,7 +750,7 @@ std::vector<actor_ref_t> spot_node_runtime_t::local_actor_refs () const
     for (const auto &actor : inventory) {
         refs.push_back (::zlink::framework::detail::actor_ref_access_t::make (
           node_rid_t::from_string (actor.owner.node_id), actor.stable_type, actor.owner.key,
-          actor.owner.object_generation));
+          actor.owner.object_generation, actor.owner.mesh_name));
     }
     return refs;
 }
@@ -891,7 +894,7 @@ spot_node_runtime_t::relocation_units_t spot_node_runtime_t::collect_relocation_
     for (const auto &actor : inventory) {
         auto ref = ::zlink::framework::detail::actor_ref_access_t::make (
           node_rid_t::from_string (actor.owner.node_id), actor.stable_type, actor.owner.key,
-          actor.owner.object_generation);
+          actor.owner.object_generation, actor.owner.mesh_name);
         const auto spot =
           std::find_if (units.spots.begin (), units.spots.end (), [&] (const auto &unit) {
               if (unit.spot_id != actor.membership)

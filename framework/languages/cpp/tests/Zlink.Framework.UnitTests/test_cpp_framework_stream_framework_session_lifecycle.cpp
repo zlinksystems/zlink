@@ -277,7 +277,7 @@ int core_session_lifecycle_boundaries (core_lifecycle_case_t scenario)
                 throw std::runtime_error ("STREAM session factory failure");
             return created;
         }}},
-      30s, mesh, {}, listeners);
+      30s, {mesh}, {}, listeners);
     auto draining = std::make_shared<std::atomic_bool> (false);
     host.bind_drain_flag (draining);
     mesh->start ().result ().value ();
@@ -382,7 +382,7 @@ int reader_retirement_is_tracked_until_complete ()
       },
       service_lifetime_t::scoped);
     held_retirement_session_t session (detail::actor_ref_access_t::make (
-      node_rid_t::from_string ("held-actor-node"), "player", "held-actor", 1));
+      node_rid_t::from_string ("held-actor-node"), "player", "held-actor", 1, {}));
     auto connected = session.connected.get_future ();
     zlink_framework_options_t options (services, handlers, serializers, builder);
     options.add_route_mesh ("held-mesh")
@@ -413,7 +413,7 @@ int reader_retirement_is_tracked_until_complete ()
       std::make_shared<runtime::runtime_failure_collector_t> (), runtime, runtime.snapshots (),
       {{"held-session",
         [&session] (service_provider_t &) -> packet_stream_session_t & { return session; }}},
-      30s, mesh, {}, listeners);
+      30s, {mesh}, {}, listeners);
     host.start (provider);
     boost::asio::io_context io;
     boost::beast::websocket::stream<boost::asio::ip::tcp::socket> client (io);

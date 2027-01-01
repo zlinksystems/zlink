@@ -268,9 +268,27 @@ public sealed class EtcdSharedWriteTests
     {
         await using var server = await FakeEtcdServer.StartAsync();
         server.Clock();
-        await using var store = server.CreateStore(timeout: TimeSpan.FromMilliseconds(250));
-        server.BeforeCall = (_, _, context) => Task.Delay(1000, context.CancellationToken);
-        await Assert.ThrowsAnyAsync<IOException>(() => store.WriteAsync(Increment()).AsTask());
+        var clock = new ManualClock();
+        await using var store = server.CreateStore(timeout: TimeSpan.FromSeconds(8), clock: clock);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.BeforeCall = (_, _, _) =>
+        {
+            entered.TrySetResult();
+            return release.Task;
+        };
+        var write = store.WriteAsync(Increment()).AsTask();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            clock.Advance(8000);
+            await Assert.ThrowsAnyAsync<IOException>(() => write);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        await store.DisposeAsync();
         Assert.Equal(0, server.WriteCount);
     }
 
@@ -366,7 +384,8 @@ public sealed class EtcdSharedWriteTests
     {
         await using var server = await FakeEtcdServer.StartAsync();
         server.Clock();
-        await using var store = server.CreateStore(timeout: TimeSpan.FromSeconds(8));
+        var clock = new ManualClock();
+        await using var store = server.CreateStore(timeout: TimeSpan.FromSeconds(8), clock: clock);
         var firstDecisionKeys = new TaskCompletionSource<HashSet<string>>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -380,7 +399,7 @@ public sealed class EtcdSharedWriteTests
         await QueueBatch(
             server,
             store,
-            async () =>
+            () =>
             {
                 expiring = store
                     .WriteAsync(
@@ -400,7 +419,7 @@ public sealed class EtcdSharedWriteTests
                         )
                     )
                     .AsTask();
-                await Task.Delay(TimeSpan.FromSeconds(4));
+                clock.Advance(4000);
                 healthy = store
                     .WriteAsync(
                         new(
@@ -434,7 +453,7 @@ public sealed class EtcdSharedWriteTests
                     }
                     return Task.CompletedTask;
                 };
-                return;
+                return Task.CompletedTask;
             }
         );
 
@@ -449,6 +468,7 @@ public sealed class EtcdSharedWriteTests
             );
             Assert.Contains(expiresMetadata, readKeys);
             Assert.Contains(healthyMetadata, readKeys);
+            clock.Advance(4000);
             await Assert.ThrowsAnyAsync<IOException>(() => expiring);
             Assert.False(healthy.IsCompleted);
         }

@@ -59,7 +59,7 @@ export class ServiceRelocationAuthorityError extends Error {
 const actorJoinSourcePreservedErrors = new WeakSet<object>();
 
 /**
- * Records that an accepted-relay Actor Join already confirmed source ownership
+ * Records that an Actor Join already confirmed source ownership
  * via Preserve and delivered its terminal Failed completion callback before
  * reopening the barrier, without altering the thrown error identity or message.
  */

@@ -550,7 +550,7 @@ test('remote Actor replies and pushes preserve generated Protobuf across two Mes
     await host.start();
     await finishFixedRidHostStartup(host, clock, framework.ZLinkFrameworkRuntimeState.Preparing);
     assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
-    return { host, node: host.requirePrimaryMeshNode(), relay, routedTransport };
+    return { host, node: host.requireMeshNode(undefined), relay, routedTransport };
   }
 
   const sessionOwner = await start('session-owner');

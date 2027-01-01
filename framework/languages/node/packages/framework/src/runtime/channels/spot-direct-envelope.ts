@@ -5,7 +5,7 @@ import {
   selectSerializerWithContentType
 } from '../messaging/payload-codec';
 import {
-  encodeChannelEnvelopeParts,
+  encodeChannelEnvelopePartsAtDeadline,
   newChannelCorrelationId,
   ZLinkChannelMessageKind,
   type ZLinkChannelEnvelopeCodecRegistry
@@ -24,15 +24,16 @@ export function encodeSpotDirectEnvelope(
   packetName: string | undefined,
   payload: unknown,
   metadata?: ReadonlyMap<string, string>,
-  codecs?: ZLinkChannelEnvelopeCodecRegistry
+  codecs?: ZLinkChannelEnvelopeCodecRegistry,
+  deadlineUnixMs?: number
 ): readonly MessageLike[] {
   if (!isJsonPayload(payload, codecsForFrameworkPacket(packetName, codecs))) {
-    return encodeChannelEnvelopeParts(
+    return encodeChannelEnvelopePartsAtDeadline(
       kind,
       channelName,
       packetName,
       payload,
-      undefined,
+      deadlineUnixMs,
       undefined,
       codecs,
       undefined,
@@ -42,6 +43,7 @@ export function encodeSpotDirectEnvelope(
   }
   const head = JSON.stringify({
     marker: SPOT_DIRECT_ENVELOPE,
+    deadline: deadlineUnixMs === undefined ? undefined : new Date(deadlineUnixMs).toISOString(),
     kind,
     channelName,
     packetName,

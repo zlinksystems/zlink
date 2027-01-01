@@ -44,8 +44,16 @@ export interface ZLinkActorJoinRelocation {
     readonly spotGeneration: bigint;
   }>;
   /**
+   * Returns the relocation id currently running `OnJoinedActor` for `actorId`, if any.
+   */
+  activeJoinedActorRelocationId?(actorId: string): string | undefined;
+  /**
    * A same-node Join commits only after the Actor's previous relocation target flow ends,
    * under the same rule as a cross-node Join (Relocation Flow §9).
    */
-  awaitPreviousActorRelocation?(actorId: string, signal?: AbortSignal): Promise<void>;
+  awaitPreviousActorRelocation?(
+    actorId: string,
+    signal?: AbortSignal,
+    exemptRelocationId?: string
+  ): Promise<void>;
 }

@@ -94,6 +94,7 @@ export class ZLinkSpotActivation {
 
   private readonly joinedActors = new Map<string, ZLinkActor>();
   private readonly departedActorIds = new Set<string>();
+  private joiningActorId?: string;
   private readonly externalActorCount: () => number;
   private closeRequested = false;
   private closed = false;
@@ -383,6 +384,20 @@ export class ZLinkSpotActivation {
     this.joinedActors.delete(actorId);
   }
 
+  async runJoinedActor<T>(actorId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.joiningActorId;
+    this.joiningActorId = actorId;
+    try {
+      return await operation();
+    } finally {
+      this.joiningActorId = previous;
+    }
+  }
+
+  isJoiningActor(actorId: string): boolean {
+    return this.joiningActorId === actorId;
+  }
+
   canClose(reason = ZLinkSpotCloseReason.ExplicitClose): boolean {
     // Host shutdown closes scopes while membership remains valid (§14).
     if (reason === ZLinkSpotCloseReason.HostShutdown) return true;
@@ -426,6 +441,16 @@ export class ZLinkSpotActivation {
       !this.closeRequested &&
       !this.serial.isExecuting &&
       !this.serial.hasPendingWork &&
+      !this.serial.workers.hasRunning &&
+      !this.timers.hasActiveTimers &&
+      nowMs - this.serial.lastActivityAt >= timeoutMs
+    );
+  }
+
+  canIdleEvictOnLifecycle(nowMs: number, timeoutMs: number): boolean {
+    return (
+      !this.serial.hasPendingApplicationWork &&
+      !this.serial.workers.hasRunning &&
       !this.timers.hasActiveTimers &&
       nowMs - this.serial.lastActivityAt >= timeoutMs
     );

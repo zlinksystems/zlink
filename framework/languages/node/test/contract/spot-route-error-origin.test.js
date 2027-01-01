@@ -70,12 +70,14 @@ function decodeReplyHeader(replies) {
   return decodeChannelHeader(bytes);
 }
 
-function createDispatch(packetHandlers, dispatchErrors) {
+function createDispatch(packetHandlers, dispatchErrors, admission) {
   return new ZLinkSpotRoutePacketDispatch({
     packetHandlers,
+    admission,
     nativeSpotId: 'spot-1',
     serial: {
       async execute(work) {
+        await Promise.resolve();
         return work();
       }
     },
@@ -83,6 +85,34 @@ function createDispatch(packetHandlers, dispatchErrors) {
     dispatchErrors
   });
 }
+
+test('a held Spot request returns one framework deadline failure before decode', async (t) => {
+  const now = Date.parse('2026-12-25T00:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const gate = { lastReopenedAtMs: now - 1 };
+  let calls = 0;
+  class Probe {
+    handle() {
+      calls++;
+      return 'reply';
+    }
+  }
+  const dispatch = createDispatch(new Map([['Probe', [{ handlerType: Probe }]]]), undefined, gate);
+  const parts = channelEnvelope.encodeChannelEnvelopePartsAtDeadline(
+    1, 'mesh', 'Probe', {}, now + 5000, undefined, undefined, 'corr-origin-1'
+  ).map(fakePart);
+  const { received, replies } = createReceived(parts);
+  const turn = dispatch.dispatch(received);
+  t.mock.timers.tick(5000);
+  gate.lastReopenedAtMs = Date.now();
+  assert.equal(await turn, true);
+  assert.equal(calls, 0);
+  const header = decodeReplyHeader(replies);
+  assert.equal(header.kind, 5);
+  assert.equal(header.correlationId, 'corr-origin-1');
+  assert.equal(header.errorCode, 'deadline_exceeded');
+  assert.equal(header.metadata[ORIGIN_KEY], 'framework');
+});
 
 test('D5 missing spot route handler reply carries the framework origin marker', async () => {
   const dispatch = createDispatch(new Map());
