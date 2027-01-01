@@ -463,25 +463,25 @@ test(
       return origWhenSettled(departed);
     };
 
-    await source.app
-      .get(nest.ZLINK_SPOT_MANAGER)
-      .getOrCreate(objectId, 'room')
-      .inMesh(fixture.mesh)
-      .submit();
-    assert.deepEqual(await fixture.askSpot('source', objectId, initialState), {
-      node: 'source',
-      state: initialState
-    });
-    assert.equal((await fixture.placement('source')).activeSpotCount, 1);
-
-    await fixture.start('target');
-    await fixture.awaitPeers('source', 1);
-
-    assert.equal(await fixture.relocate('source'), 'Relocated/None');
-    await followEnteredPromise;
-    assert.equal(closingFinished, false);
-
     try {
+      await source.app
+        .get(nest.ZLINK_SPOT_MANAGER)
+        .getOrCreate(objectId, 'room')
+        .inMesh(fixture.mesh)
+        .submit();
+      assert.deepEqual(await fixture.askSpot('source', objectId, initialState), {
+        node: 'source',
+        state: initialState
+      });
+      assert.equal((await fixture.placement('source')).activeSpotCount, 1);
+
+      await fixture.start('target');
+      await fixture.awaitPeers('source', 1);
+
+      assert.equal(await fixture.relocate('source'), 'Relocated/None');
+      await followEnteredPromise;
+      assert.equal(closingFinished, false);
+
       assert.equal((await fixture.placement('source')).activeSpotCount, 0);
     } finally {
       releaseFollow();
