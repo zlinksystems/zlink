@@ -236,8 +236,6 @@ public sealed partial class StreamSessionForcedCleanupTests
         await fixture.WaitCreatedAsync(peer);
         await hold.Connected.Task.WaitAsync(PacketOrderWait);
 
-        // AdmitAsync's unidentified sentinel wakes after dequeue, before the receive loop
-        // returns its reservation for the missing routing id.
         await WaitUntilAsync(() => fixture.ApplicationJobQueue.GetStatus().PermitsInUse == 1);
         var capacity = fixture.ApplicationJobQueue.GetStatus();
         Assert.Equal(1UL, capacity.QueuedApplicationJobs);
@@ -548,7 +546,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         private readonly ServiceProvider _provider;
         private readonly ZLinkStreamNodeRuntime _node;
         private TaskCompletionSource? _admitted;
-        private int _packets;
+        private int _targetPacketCount;
 
         internal PacketOrderFixture(TimeProvider? timeProvider = null)
         {
@@ -559,11 +557,12 @@ public sealed partial class StreamSessionForcedCleanupTests
                 .AddSingleton(_ => Runtime!)
                 .BuildServiceProvider();
             Runtime = CreateRuntime(_provider, registration);
-            Socket.BeforeRecvPacket = () =>
+            // The next poll starts after the receive loop releases its reservation.
+            Socket.PollWaitStarted = () =>
             {
-                if (Socket.DequeuedPacketCount >= Volatile.Read(ref _packets))
-                    Interlocked.Exchange(ref _admitted, null)?.TrySetResult();
-                return true;
+                var admitted = Volatile.Read(ref _admitted);
+                if (admitted is not null && Socket.DequeuedPacketCount >= _targetPacketCount)
+                    admitted.TrySetResult();
             };
             _node = new ZLinkStreamNodeRuntime(
                 "packet-order",
@@ -622,12 +621,11 @@ public sealed partial class StreamSessionForcedCleanupTests
                     ZlinkStreamMetadata.Empty
                 )
             );
-            Volatile.Write(ref _packets, _packets + 1);
+            _targetPacketCount = Socket.DequeuedPacketCount + 1;
             Volatile.Write(ref _admitted, admitted);
             Socket.EnqueuePacket(peer, header.Span, []);
-            Socket.EnqueueUnidentifiedPacket(header.Span, []);
             await admitted.Task.WaitAsync(PacketOrderWait);
-            _packets++;
+            Volatile.Write(ref _admitted, null);
         }
 
         internal async Task ConnectAsync(RoutingId peer)
