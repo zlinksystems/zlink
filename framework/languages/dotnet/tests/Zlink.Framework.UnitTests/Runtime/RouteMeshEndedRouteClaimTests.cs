@@ -357,9 +357,22 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         var generation = await fixture.AdmitAndCloseAsync();
         Assert.True(fixture.Claims(generation, WireCommand.ChannelSend));
 
-        Assert.False(fixture.Node.RemovePeerConnectionIfNotAdmitted(intentId));
+        Assert.False(
+            fixture.Node.DisconnectPeerBeforeAdmission(
+                fixture.PeerRid,
+                fixture.PeerEndpoint,
+                Lifecycle
+            )
+        );
         await WaitUntilAsync(() => !fixture.Claims(generation, WireCommand.ChannelSend));
-        Assert.True(fixture.Node.RemovePeerConnectionIfNotAdmitted(intentId));
+        Assert.True(
+            fixture.Node.DisconnectPeerBeforeAdmission(
+                fixture.PeerRid,
+                fixture.PeerEndpoint,
+                Lifecycle
+            )
+        );
+        Assert.DoesNotContain(fixture.Node.Peers(), peer => peer.ConnectionIntentId == intentId);
     }
 
     [Fact]

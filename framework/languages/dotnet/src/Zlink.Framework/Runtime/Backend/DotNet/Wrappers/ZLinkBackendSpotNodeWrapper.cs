@@ -856,26 +856,11 @@ internal sealed class ZLinkBackendSpotNodeWrapper
     {
         try
         {
-            var disconnected = true;
-            foreach (var peer in _node.Peers())
-            {
-                if (
-                    !string.Equals(peer.Endpoint, endpoint, StringComparison.Ordinal)
-                    || (!peer.RoutingId.IsEmpty && !peerRid.IsEmpty && peer.RoutingId != peerRid)
-                    || (
-                        lifecycleGeneration != 0
-                        && peer.LifecycleGeneration != 0
-                        && peer.LifecycleGeneration != lifecycleGeneration
-                    )
-                )
-                    continue;
-                if (!_node.RemovePeerConnectionIfNotAdmitted(peer.ConnectionIntentId))
-                    disconnected = false;
-            }
-            // Keep the reconciler target until an admitted peer loses liveness.
-            // That transition can leave a Connecting intent behind, which the
-            // next tick must still remove after the descriptor has disappeared.
-            return disconnected;
+            // Keep the reconciler target until an admitted peer (or its ended
+            // admission grace) clears. That transition can leave a Connecting
+            // intent behind, which the next tick must still remove after the
+            // descriptor has disappeared.
+            return _node.DisconnectPeerBeforeAdmission(peerRid, endpoint, lifecycleGeneration);
         }
         catch (ZlinkException)
         {

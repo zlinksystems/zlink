@@ -1052,16 +1052,6 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     : intent.ResolvedRid;
                 if (_peersByRid.TryGetValue(target, out var peer) && intent.IsAdmitted(peer))
                     return false;
-                if (
-                    !target.IsEmpty
-                    && _endedAdmissions.TryGetValue(target, out var ended)
-                    && string.Equals(ended.Endpoint, intent.Endpoint, StringComparison.Ordinal)
-                )
-                {
-                    if (MarkEndedAdmissionRetiredUnderLock(target))
-                        SignalReceiveOwner();
-                    return false;
-                }
                 ReleaseEndpointIntent(intent);
                 RetirePeerConnectionIntent(target, ref notify);
                 return true;
@@ -1071,6 +1061,47 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         {
             notify?.Invoke();
         }
+    }
+
+    internal bool DisconnectPeerBeforeAdmission(
+        RoutingId peerRid,
+        string endpoint,
+        ulong lifecycleGeneration
+    )
+    {
+        var deferred = RunState(() =>
+        {
+            if (
+                peerRid.IsEmpty
+                || !_endedAdmissions.TryGetValue(peerRid, out var ended)
+                || (lifecycleGeneration != 0 && ended.LifecycleGeneration != lifecycleGeneration)
+                || !string.Equals(ended.Endpoint, endpoint, StringComparison.Ordinal)
+            )
+                return false;
+            if (MarkEndedAdmissionRetiredUnderLock(peerRid))
+                SignalReceiveOwner();
+            return true;
+        });
+        if (deferred)
+            return false;
+
+        var disconnected = true;
+        foreach (var peer in Peers())
+        {
+            if (
+                !string.Equals(peer.Endpoint, endpoint, StringComparison.Ordinal)
+                || (!peer.RoutingId.IsEmpty && !peerRid.IsEmpty && peer.RoutingId != peerRid)
+                || (
+                    lifecycleGeneration != 0
+                    && peer.LifecycleGeneration != 0
+                    && peer.LifecycleGeneration != lifecycleGeneration
+                )
+            )
+                continue;
+            if (!RemovePeerConnectionIfNotAdmitted(peer.ConnectionIntentId))
+                disconnected = false;
+        }
+        return disconnected;
     }
 
     public void DisconnectPeer(
