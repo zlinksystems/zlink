@@ -1484,11 +1484,13 @@ for (const publicResult of ['submit', 'yield']) {
         };
         const toString = Buffer.prototype.toString;
         t.mock.method(Buffer.prototype, 'toString', function (...args) {
-          if (
-            recordBytes !== undefined &&
-            this.buffer === recordBytes.buffer &&
-            this.byteOffset === recordBytes.byteOffset + 5 + recordBytes.readUInt32BE(1)
-          ) bodyCalls++;
+          if (recordBytes !== undefined && this.buffer === recordBytes.buffer) {
+            const headEnd = 5 + recordBytes.readUInt32BE(1);
+            if (
+              this.byteOffset === recordBytes.byteOffset + headEnd ||
+              (this.byteOffset === recordBytes.byteOffset && args[1] === headEnd)
+            ) bodyCalls++;
+          }
           return toString.apply(this, args);
         });
         parts.forEach((part, index) => {
