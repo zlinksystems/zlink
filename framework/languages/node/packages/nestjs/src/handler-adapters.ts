@@ -31,14 +31,26 @@ export function createDiscoveredRequestHandlers(
     'request',
     moduleRef,
     factories,
-    (metadata, invoke) => ({
-      async handle(payload: Buffer, context: ZLinkMessageContext) {
-        const result = await invoke(payload, context);
-        return metadata.encodeResult === undefined
-          ? result
-          : metadata.encodeResult(result, context);
+    (metadata, invoke) => {
+      const encodeResult = metadata.encodeResult;
+      if (encodeResult === undefined) {
+        return {
+          handle(payload: Buffer, context: ZLinkMessageContext) {
+            return invoke(payload, context) as Promise<unknown>;
+          }
+        };
       }
-    })
+      return {
+        handle(payload: Buffer, context: ZLinkMessageContext) {
+          const result = invoke(payload, context);
+          const pending = pendingCompletion(result);
+          if (pending !== undefined) {
+            return pending.then((value) => encodeResult(value, context));
+          }
+          return encodeResult(result, context) as Promise<unknown>;
+        }
+      };
+    }
   );
 }
 
@@ -55,8 +67,8 @@ export function createDiscoveredSendHandlers(
     moduleRef,
     factories,
     (_metadata, invoke) => ({
-      async handle(payload: Buffer, context: ZLinkRouteMessageContext) {
-        await invoke(payload, context);
+      handle(payload: Buffer, context: ZLinkRouteMessageContext) {
+        return invoke(payload, context) as Promise<void>;
       }
     })
   );
@@ -95,8 +107,8 @@ export function createDiscoveredPublishHandlers(
     moduleRef,
     factories,
     (_metadata, invoke) => ({
-      async handle(payload: Buffer, context: ZLinkPublishMessageContext) {
-        await invoke(payload, context);
+      handle(payload: Buffer, context: ZLinkPublishMessageContext) {
+        return invoke(payload, context) as Promise<void>;
       }
     })
   );
@@ -111,7 +123,7 @@ export function createManualRequestHandlers(
     handlerTypes,
     moduleRef,
     factories,
-    async (invoke, payload, context) => invoke(payload, context)
+    (invoke, payload, context) => invoke(payload, context) as Promise<unknown>
   );
 }
 
@@ -124,9 +136,7 @@ export function createManualPublishHandlers(
     handlerTypes,
     moduleRef,
     factories,
-    async (invoke, payload, context) => {
-      await invoke(payload, context);
-    }
+    (invoke, payload, context) => invoke(payload, context) as Promise<void>
   );
 }
 
@@ -165,7 +175,9 @@ function createManualHandlerRegistrations<TContext extends ManualHandlerContext,
     const messageType = framework.resolveHandlerMessageType(registration.handlerType);
     const invoke = prepareInvocation(
       prepareActivation(moduleRef, factory),
-      registration.handlerType.name
+      registration.handlerType.name,
+      undefined,
+      factory.scopeFree !== undefined
     );
     return {
       packetName: registration.packetName,
@@ -197,18 +209,17 @@ function createDiscoveredHandlerRegistrations<THandler>(
   const descriptors = createDiscoveredHandlerDescriptors(providerRefs, handlerGroups, kind);
   return descriptors.map(({ ref, metadata }) => {
     const messageType = framework.resolveHandlerMessageType(ref.handlerKey as Type);
+    const factory = registeredNestHandlerFactory(factories, ref.handlerKey as Type, moduleRef);
     return {
       packetName: metadata.packetName,
       ...(messageType === undefined ? {} : { messageType }),
       handler: createHandler(
         metadata,
         prepareInvocation(
-          prepareActivation(
-            moduleRef,
-            registeredNestHandlerFactory(factories, ref.handlerKey as Type, moduleRef)
-          ),
+          prepareActivation(moduleRef, factory),
           ref.handlerName,
-          metadata
+          metadata,
+          factory.scopeFree !== undefined
         )
       )
     };
@@ -269,7 +280,8 @@ function prepareActivation(moduleRef: ModuleRef, factory: NestHandlerFactory): A
 function prepareInvocation(
   activate: ActivateHandler,
   handlerName: string,
-  metadata?: ZLinkNestHandlerMetadata
+  metadata?: ZLinkNestHandlerMetadata,
+  syncActivation = false
 ) {
   const methodName = metadata?.methodName ?? 'handle';
   const invalidMethod =
@@ -301,6 +313,12 @@ function prepareInvocation(
       return settleHandler(instance, error, true);
     }
     return settleHandler(instance, result, false);
+  }
+
+  if (syncActivation) {
+    const activateSync = activate as () => HandlerInstance;
+    return (payload: Buffer, context: ManualHandlerContext) =>
+      invoke(activateSync(), payload, context);
   }
 
   return (payload: Buffer, context: ManualHandlerContext) => {
@@ -342,7 +360,7 @@ function decodePayload(
   payload: Buffer | Uint8Array | string | unknown,
   context: ManualHandlerContext
 ): unknown {
-  if (Buffer.isBuffer(payload) || payload instanceof Uint8Array) {
+  if (payload instanceof Uint8Array) {
     if (metadata?.decodePayload !== undefined) {
       return metadata.decodePayload(Buffer.from(payload), context);
     }

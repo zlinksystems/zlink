@@ -375,3 +375,308 @@ test('synchronous Nest sends yield to a timer and another connection after the o
   assert.equal(count, 1000);
   assert.ok(observations.every((n) => n > 0 && n < 1000));
 });
+
+const { Injectable, Scope } = require('@nestjs/common');
+const {
+  GUARDS_METADATA,
+  INTERCEPTORS_METADATA,
+  PARAMTYPES_METADATA,
+  PIPES_METADATA,
+  PROPERTY_DEPS_METADATA
+} = require('@nestjs/common/constants');
+const {
+  createDiscoveredPublishHandlers,
+  createDiscoveredRequestHandlers,
+  createDiscoveredSendHandlers,
+  createManualPublishHandlers,
+  createManualRequestHandlers
+} = require('../../packages/nestjs/dist/handler-adapters');
+
+test('request-scoped handler receives a fresh instance and per-dispatch DI context per message', async () => {
+  class RequestDep {
+    constructor(id) {
+      this.id = id;
+    }
+  }
+  class RequestHandler {
+    constructor(dep) {
+      this.dep = dep;
+    }
+    handle(payload) {
+      return { payload, depId: this.dep.id, instance: this };
+    }
+  }
+  Injectable({ scope: Scope.REQUEST })(RequestDep);
+  Injectable({ scope: Scope.REQUEST })(RequestHandler);
+  Reflect.defineMetadata(PARAMTYPES_METADATA, [RequestDep], RequestHandler);
+
+  let registeredContexts = 0;
+  let depSeq = 0;
+  const ref = {
+    introspect(token) {
+      return {
+        scope: token === RequestDep || token === RequestHandler ? Scope.REQUEST : Scope.DEFAULT
+      };
+    },
+    registerRequestByContextId() {
+      registeredContexts++;
+    },
+    get() {
+      throw new Error('Request-scoped dependency must use resolve()');
+    },
+    async resolve(token) {
+      assert.equal(token, RequestDep);
+      return new RequestDep(++depSeq);
+    }
+  };
+  const [entry] = createManualRequestHandlers(
+    [{ handlerType: RequestHandler, packetName: 'req' }],
+    ref
+  );
+  const first = await entry.handler.handle(Buffer.from('"a"'), {});
+  const second = await entry.handler.handle(Buffer.from('"b"'), {});
+  assert.equal(registeredContexts, 2);
+  assert.equal(first.depId, 1);
+  assert.equal(second.depId, 2);
+  assert.notEqual(first.instance, second.instance);
+});
+
+test('transient handler and transient dependency receive fresh instances on every message', async () => {
+  class TransientDep {
+    constructor(id) {
+      this.id = id;
+    }
+  }
+  class TransientHandler {
+    constructor(dep) {
+      this.dep = dep;
+    }
+    handle(payload) {
+      return { payload, depId: this.dep.id, instance: this };
+    }
+  }
+  Injectable({ scope: Scope.TRANSIENT })(TransientDep);
+  Injectable({ scope: Scope.TRANSIENT })(TransientHandler);
+  Reflect.defineMetadata(PARAMTYPES_METADATA, [TransientDep], TransientHandler);
+
+  let registeredContexts = 0;
+  let depSeq = 0;
+  const ref = {
+    introspect(token) {
+      return {
+        scope:
+          token === TransientDep || token === TransientHandler ? Scope.TRANSIENT : Scope.DEFAULT
+      };
+    },
+    registerRequestByContextId() {
+      registeredContexts++;
+    },
+    get() {
+      throw new Error('Transient dependency must use resolve()');
+    },
+    async resolve(token) {
+      assert.equal(token, TransientDep);
+      return new TransientDep(++depSeq);
+    }
+  };
+  const [entry] = createManualRequestHandlers(
+    [{ handlerType: TransientHandler, packetName: 'tr' }],
+    ref
+  );
+  const first = await entry.handler.handle(Buffer.from('"x"'), {});
+  const second = await entry.handler.handle(Buffer.from('"y"'), {});
+  assert.equal(registeredContexts, 2);
+  assert.equal(first.depId, 1);
+  assert.equal(second.depId, 2);
+  assert.notEqual(first.instance, second.instance);
+});
+
+test('handler with NestJS interceptor, guard, or pipe metadata bypasses scope-free fast path', () => {
+  class Dep {}
+  const dep = new Dep();
+  const ref = {
+    introspect: () => ({ scope: Scope.DEFAULT }),
+    get: () => dep,
+    resolve: () => Promise.resolve(dep),
+    registerRequestByContextId() {}
+  };
+  for (const [label, key, onMethod] of [
+    ['class interceptor', INTERCEPTORS_METADATA, false],
+    ['method guard', GUARDS_METADATA, true],
+    ['method pipe', PIPES_METADATA, true]
+  ]) {
+    class EnhancedHandler {
+      constructor(d) {
+        this.d = d;
+      }
+      handle() {}
+    }
+    Reflect.defineMetadata(PARAMTYPES_METADATA, [Dep], EnhancedHandler);
+    Reflect.defineMetadata(key, [{}], onMethod ? EnhancedHandler.prototype.handle : EnhancedHandler);
+    const factory = prepareNestHandlerFactory(EnhancedHandler, ref);
+    assert.equal(factory.scopeFree, undefined, `${label} must not use scopeFree fast path`);
+  }
+});
+
+test('singleton handler with default dependencies preserves exceptions, async results, cancellation, and order', async () => {
+  class SharedService {
+    constructor() {
+      this.log = [];
+    }
+  }
+  const service = new SharedService();
+  class OrderHandler {
+    constructor(svc) {
+      this.svc = svc;
+    }
+    handle(msg, context) {
+      if (context.signal?.aborted) throw new Error('aborted');
+      this.svc.log.push(msg.step);
+      if (msg.mode === 'sync-throw') throw new Error('sync-boom');
+      if (msg.mode === 'async-throw') return Promise.reject(new Error('async-boom'));
+      if (msg.mode === 'async-ok') return Promise.resolve({ ok: msg.step });
+      return { ok: msg.step };
+    }
+  }
+  Reflect.defineMetadata(PARAMTYPES_METADATA, [SharedService], OrderHandler);
+  const ref = {
+    introspect: () => ({ scope: Scope.DEFAULT }),
+    get: () => service,
+    registerRequestByContextId() {}
+  };
+  const [entry] = createManualRequestHandlers(
+    [{ handlerType: OrderHandler, packetName: 'ord' }],
+    ref
+  );
+  assert.deepEqual(await entry.handler.handle({ step: 1, mode: 'sync-ok' }, {}), { ok: 1 });
+  assert.deepEqual(await entry.handler.handle({ step: 2, mode: 'async-ok' }, {}), { ok: 2 });
+  await assert.rejects(
+    async () => entry.handler.handle({ step: 3, mode: 'sync-throw' }, {}),
+    /sync-boom/
+  );
+  await assert.rejects(
+    async () => entry.handler.handle({ step: 4, mode: 'async-throw' }, {}),
+    /async-boom/
+  );
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    async () =>
+      entry.handler.handle({ step: 5, mode: 'sync-ok' }, { signal: controller.signal }),
+    /aborted/
+  );
+  assert.deepEqual(service.log, [1, 2, 3, 4]);
+});
+
+test('singleton handler with default dependencies skips registerRequestByContextId and caches singleton lookup', () => {
+  class SingletonDep {}
+  const dep = new SingletonDep();
+  const instances = new Set();
+  const disposed = [];
+  class SingletonHandler {
+    constructor(d) {
+      this.d = d;
+    }
+    handle(payload) {
+      assert.equal(this.d, dep);
+      assert.equal(this.prop, dep);
+      instances.add(this);
+      return payload;
+    }
+    dispose() {
+      disposed.push(this);
+    }
+  }
+  Reflect.defineMetadata(PARAMTYPES_METADATA, [SingletonDep], SingletonHandler);
+  Reflect.defineMetadata(
+    PROPERTY_DEPS_METADATA,
+    [{ key: 'prop', type: SingletonDep }],
+    SingletonHandler
+  );
+  let gets = 0;
+  let contextRegistrations = 0;
+  const ref = {
+    introspect: () => ({ scope: Scope.DEFAULT }),
+    get(token) {
+      assert.equal(token, SingletonDep);
+      gets++;
+      return dep;
+    },
+    registerRequestByContextId() {
+      contextRegistrations++;
+    }
+  };
+  const [entry] = createManualSendHandlers(
+    [{ handlerType: SingletonHandler, packetName: 's' }],
+    ref
+  );
+  assert.equal(entry.handler.handle('"first"', {}), 'first');
+  assert.equal(entry.handler.handle('"second"', {}), 'second');
+  assert.equal(
+    contextRegistrations,
+    0,
+    'Singleton-dependency handler must not register per-message ContextId'
+  );
+  assert.equal(gets, 1, 'Singleton dependency should be resolved once and cached');
+  assert.equal(instances.size, 2);
+  assert.deepEqual(disposed, [...instances]);
+});
+
+test('manual and discovered request/send/publish adapters avoid extra async wrapper promises for sync handlers', () => {
+  class Dep {}
+  const dep = new Dep();
+  class SyncHandler {
+    constructor(d) {
+      this.d = d;
+    }
+    handle(payload) {
+      return payload;
+    }
+  }
+  Reflect.defineMetadata(PARAMTYPES_METADATA, [Dep], SyncHandler);
+  const ref = {
+    introspect: () => ({ scope: Scope.DEFAULT }),
+    get: () => dep,
+    registerRequestByContextId() {
+      throw new Error('Should not register context for singleton handler');
+    }
+  };
+  const [manualReq] = createManualRequestHandlers(
+    [{ handlerType: SyncHandler, packetName: 'r' }],
+    ref
+  );
+  assert.equal(manualReq.handler.handle({ v: 1 }, {}) instanceof Promise, false);
+
+  const [manualPub] = createManualPublishHandlers(
+    [{ handlerType: SyncHandler, packetName: 'p' }],
+    ref
+  );
+  assert.equal(manualPub.handler.handle({ v: 1 }, {}) instanceof Promise, false);
+
+  const providerRefs = [
+    {
+      handlerKey: SyncHandler,
+      handlerName: 'SyncHandler',
+      metadata: { groupName: 'g', kind: 'request', packetName: 'r', methodName: 'handle' }
+    },
+    {
+      handlerKey: SyncHandler,
+      handlerName: 'SyncHandler',
+      metadata: { groupName: 'g', kind: 'send', packetName: 's', methodName: 'handle' }
+    },
+    {
+      handlerKey: SyncHandler,
+      handlerName: 'SyncHandler',
+      metadata: { groupName: 'g', kind: 'publish', packetName: 'p', methodName: 'handle' }
+    }
+  ];
+  const [discReq] = createDiscoveredRequestHandlers(providerRefs, ['g'], ref);
+  assert.equal(discReq.handler.handle({ v: 1 }, {}) instanceof Promise, false);
+
+  const [discSend] = createDiscoveredSendHandlers(providerRefs, ['g'], ref);
+  assert.equal(discSend.handler.handle({ v: 1 }, {}) instanceof Promise, false);
+
+  const [discPub] = createDiscoveredPublishHandlers(providerRefs, ['g'], ref);
+  assert.equal(discPub.handler.handle({ v: 1 }, {}) instanceof Promise, false);
+});
+
