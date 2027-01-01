@@ -213,6 +213,30 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
             assertTrue(dedicated.isAlive());
             assertNotNull(laneThread.get());
             assertFalse(laneThread.get().isVirtual(), "renewal continuation must not use a virtual thread");
+            assertEquals("zlink-location-renewal-completion", laneThread.get().getName());
+            var holdLane = new CountDownLatch(1);
+            var laneHeld = new CountDownLatch(1);
+            runtime.stateLane.runAsync(
+                    () -> {
+                        laneHeld.countDown();
+                        try {
+                            holdLane.await(2, TimeUnit.SECONDS);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return null;
+                    });
+            assertTrue(laneHeld.await(2, TimeUnit.SECONDS));
+            var nonRenewalCompletion =
+                    runtime.stateLane
+                            .runAsync(() -> "ok")
+                            .thenApply(ignored -> Thread.currentThread())
+                            .toCompletableFuture();
+            holdLane.countDown();
+            Thread nonRenewalCompletionThread = nonRenewalCompletion.get(2, TimeUnit.SECONDS);
+            assertTrue(
+                    nonRenewalCompletionThread.isVirtual(),
+                    "non-renewal completions must stay on the default virtual-thread executor");
 
             runtime.stop().toCompletableFuture().get(2, TimeUnit.SECONDS);
             assertTrue(released.get(), "stop must release the owner lease before close");
@@ -225,6 +249,46 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
             assertFalse(dedicated.isAlive(), "close must terminate the dedicated state lane thread");
             assertDoesNotThrow(runtime::close, "close must be idempotent");
         } finally {
+            runtime.close();
+        }
+    }
+
+    @Test
+    void closeDoesNotWaitForBlockedOwnerLeaseRenewalProviderCall() throws Exception {
+        var enteredProvider = new CountDownLatch(1);
+        var releaseProvider = new CountDownLatch(1);
+        var store =
+                new LeaseStore() {
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+                            ZLinkLocationOwnerToken token, Duration ttl) {
+                        enteredProvider.countDown();
+                        try {
+                            releaseProvider.await(30, TimeUnit.SECONDS);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return CompletableFuture.completedFuture(
+                                new ZLinkOwnerLeaseRenewed(Instant.EPOCH.plus(ttl), Instant.EPOCH));
+                    }
+                };
+        var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(store),
+                        Duration.ofSeconds(15),
+                        Duration.ofSeconds(5));
+        try {
+            runtime.start(RoutingId.from("node")).toCompletableFuture().join();
+            runtime.renewOwnerLeaseOnce();
+            assertTrue(
+                    enteredProvider.await(2, TimeUnit.SECONDS),
+                    "renewal must enter the provider call");
+            var closeDone = CompletableFuture.runAsync(runtime::close);
+            assertDoesNotThrow(
+                    () -> closeDone.get(2, TimeUnit.SECONDS),
+                    "close() must not wait for a blocked provider renewOwnerLease call");
+        } finally {
+            releaseProvider.countDown();
             runtime.close();
         }
     }

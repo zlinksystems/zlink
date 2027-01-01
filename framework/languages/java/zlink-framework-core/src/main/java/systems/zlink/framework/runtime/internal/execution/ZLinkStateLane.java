@@ -77,35 +77,21 @@ public final class ZLinkStateLane {
     private volatile CompletableFuture<Void> completed;
     private volatile ActiveTurn activeTurn;
     final Executor executor;
-    private final Executor completionExecutor;
 
     public ZLinkStateLane() {
         this(DEFAULT_EXECUTOR);
     }
 
     public ZLinkStateLane(Executor executor) {
-        this(executor, DEFAULT_EXECUTOR, null);
-    }
-
-    public ZLinkStateLane(Executor executor, Executor completionExecutor) {
-        this(executor, completionExecutor, null);
+        this(executor, null);
     }
 
     ZLinkStateLane(ConcurrentLinkedQueue<WorkItem> mailbox) {
-        this(DEFAULT_EXECUTOR, DEFAULT_EXECUTOR, mailbox);
+        this(DEFAULT_EXECUTOR, mailbox);
     }
 
     ZLinkStateLane(Executor executor, ConcurrentLinkedQueue<WorkItem> mailbox) {
-        this(executor, DEFAULT_EXECUTOR, mailbox);
-    }
-
-    ZLinkStateLane(
-            Executor executor,
-            Executor completionExecutor,
-            ConcurrentLinkedQueue<WorkItem> mailbox) {
         this.executor = Objects.requireNonNull(executor, "executor");
-        this.completionExecutor =
-                Objects.requireNonNull(completionExecutor, "completionExecutor");
         this.mailbox = mailbox;
     }
 
@@ -138,6 +124,11 @@ public final class ZLinkStateLane {
 
     public <T> CompletionStage<T> runAsync(Supplier<T> work) {
         return publishOutsideLane(submit(work, false));
+    }
+
+    public <T> CompletionStage<T> runAsync(Supplier<T> work, Executor completionExecutor) {
+        Objects.requireNonNull(completionExecutor, "completionExecutor");
+        return publishOutsideLane(submit(work, false), completionExecutor);
     }
 
     public <T> CompletionStage<T> runNowOrQueue(Supplier<T> work) {
@@ -247,6 +238,11 @@ public final class ZLinkStateLane {
     }
 
     private <T> CompletionStage<T> publishOutsideLane(CompletableFuture<T> result) {
+        return publishOutsideLane(result, DEFAULT_EXECUTOR);
+    }
+
+    private <T> CompletionStage<T> publishOutsideLane(
+            CompletableFuture<T> result, Executor completionExecutor) {
         // No caller can observe the private result before submission returns.
         // A completed turn needs no completion task; a pending turn must still
         // publish outside the lane so a dependent can reenter it and wait.

@@ -76,7 +76,6 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -127,7 +126,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     final ScheduledExecutorService heartbeatExecutor;
     final LongSupplier monotonicNow;
     private final ExecutorService stateLaneExecutor;
-    private final ExecutorService stateLaneCompletionExecutor;
+    private final ExecutorService renewalCompletionExecutor;
     final ZLinkStateLane stateLane;
     private final AtomicBoolean closed = new AtomicBoolean();
     private ScheduledFuture<?> heartbeatTask;
@@ -232,8 +231,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 hostsObjects,
                 ZLinkElapsedTime.SYSTEM,
                 newHeartbeatExecutor(),
-                null,
-                true);
+                null);
     }
 
     ZLinkLocationRuntime(
@@ -312,8 +310,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 true,
                 ZLinkElapsedTime.of(monotonicNow),
                 heartbeatExecutor,
-                null,
-                true);
+                null);
     }
 
     ZLinkLocationRuntime(
@@ -350,32 +347,6 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             ZLinkElapsedTime clock,
             ScheduledExecutorService heartbeatExecutor,
             ZLinkStateLane stateLane) {
-        this(
-                stores,
-                ownerId,
-                ownerLeaseTtl,
-                heartbeatInterval,
-                ownerLeaseRenewTimeout,
-                ownerIsolationTimeout,
-                hostsObjects,
-                clock,
-                heartbeatExecutor,
-                Objects.requireNonNull(stateLane, "stateLane"),
-                false);
-    }
-
-    private ZLinkLocationRuntime(
-            ZLinkRegisteredLocationStores stores,
-            String ownerId,
-            Duration ownerLeaseTtl,
-            Duration heartbeatInterval,
-            Duration ownerLeaseRenewTimeout,
-            Duration ownerIsolationTimeout,
-            boolean hostsObjects,
-            ZLinkElapsedTime clock,
-            ScheduledExecutorService heartbeatExecutor,
-            ZLinkStateLane stateLane,
-            boolean createDedicatedStateLane) {
         this.stores = Objects.requireNonNull(stores, "stores");
         this.ownerId = requireText(ownerId, "ownerId");
         ownOwnerIds.add(ownerId);
@@ -395,15 +366,14 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         requirePositive(ownerIsolationTimeout, "ownerIsolationTimeout"),
                         hostsObjects,
                         this::followRight);
-        if (createDedicatedStateLane) {
+        if (stateLane == null) {
             this.stateLaneExecutor = newStateLaneExecutor();
-            this.stateLaneCompletionExecutor = newStateLaneCompletionExecutor();
-            this.stateLane =
-                    new ZLinkStateLane(this.stateLaneExecutor, this.stateLaneCompletionExecutor);
+            this.renewalCompletionExecutor = newRenewalCompletionExecutor();
+            this.stateLane = new ZLinkStateLane(this.stateLaneExecutor);
         } else {
             this.stateLaneExecutor = null;
-            this.stateLaneCompletionExecutor = null;
-            this.stateLane = Objects.requireNonNull(stateLane, "stateLane");
+            this.renewalCompletionExecutor = null;
+            this.stateLane = stateLane;
         }
     }
 
@@ -434,17 +404,19 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 });
     }
 
-    private static ExecutorService newStateLaneCompletionExecutor() {
-        var count = new AtomicInteger(1);
-        return Executors.newCachedThreadPool(
+    private static ExecutorService newRenewalCompletionExecutor() {
+        return Executors.newSingleThreadExecutor(
                 task -> {
-                    Thread thread =
-                            new Thread(
-                                    task,
-                                    "zlink-location-state-completion-" + count.getAndIncrement());
+                    Thread thread = new Thread(task, "zlink-location-renewal-completion");
                     thread.setDaemon(true);
                     return thread;
                 });
+    }
+
+    private <T> CompletionStage<T> runRenewalInStateLane(Supplier<T> work) {
+        return renewalCompletionExecutor == null
+                ? stateLane.runAsync(work)
+                : stateLane.runAsync(work, renewalCompletionExecutor);
     }
 
     /**
@@ -2118,8 +2090,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     public CompletionStage<Boolean> renewOwnerLeaseOnce() {
         if (closed.get()) return CompletableFuture.completedFuture(false);
         try {
-            return stateLane
-                    .runAsync(() -> ownerLeaseRenewalCore(startupCompletion(), ownerToken))
+            return runRenewalInStateLane(
+                            () -> ownerLeaseRenewalCore(startupCompletion(), ownerToken))
                     .thenCompose(Supplier::get)
                     .thenCompose(Supplier::get);
         } catch (IllegalStateException laneClosed) {
@@ -2189,7 +2161,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         }
         return renewal.handle(
                         (result, failure) ->
-                                stateLane.runAsync(
+                                runRenewalInStateLane(
                                         () ->
                                                 settleRenewalCore(
                                                         token,
@@ -2242,8 +2214,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 .exceptionallyCompose(
                         failure ->
                                 unwrap(failure) instanceof StoreChangedException changed
-                                        ? stateLane
-                                                .runAsync(
+                                        ? runRenewalInStateLane(
                                                         () -> {
                                                             requireStoreJoinValidCore(
                                                                     lifecycle,
@@ -2257,7 +2228,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                                 claimInPreparedStore(
                                                                         lifecycle, attemptEpoch))
                                         : CompletableFuture.failedFuture(failure))
-                .thenCompose(ignored -> stateLane.runAsync(() -> leaseWorkCore(lifecycle)));
+                .thenCompose(ignored -> runRenewalInStateLane(() -> leaseWorkCore(lifecycle)));
     }
 
     private CompletionStage<Void> claimInPreparedStore(
@@ -2285,7 +2256,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         prepareDeadline)
                 .thenCompose(
                         joined ->
-                                stateLane.runAsync(
+                                runRenewalInStateLane(
                                         () -> {
                                             requireStoreJoinValidCore(
                                                     lifecycle, start.epoch(), prepareDeadline);
@@ -2393,11 +2364,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     public void meshNodesListed(String meshName, List<ZLinkMeshNodeDescriptor> nodes) {
         if (!hostsObjects) return;
         boolean present = namesOtherObjectHost(nodes);
-        stateLane.runAsync(
+        stateLane.tryPost(
                 () -> {
                     listedObjectHosts.put(meshName, present);
                     if (present) right.otherObjectHostsListed(true);
-                    return null;
+                    return CompletableFuture.completedFuture(null);
                 });
     }
 
@@ -2422,18 +2393,22 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                 () -> locationStore().listAllMeshNodes(),
                                                 deadlineNanos))
                         .whenComplete(
-                                (nodes, failure) ->
-                                        stateLane.runAsync(
-                                                () -> {
-                                                    if (failure == null
-                                                            && started
-                                                            && storeJoinEpoch == scannedEpoch
-                                                            && Objects.equals(scanned, storeId))
-                                                        right.otherObjectHostsListed(
-                                                                namesOtherObjectHost(nodes));
-                                                    scan.complete(null);
-                                                    return null;
-                                                }));
+                                (nodes, failure) -> {
+                                    boolean posted =
+                                            stateLane.tryPost(
+                                                    () -> {
+                                                        if (failure == null
+                                                                && started
+                                                                && storeJoinEpoch == scannedEpoch
+                                                                && Objects.equals(scanned, storeId))
+                                                            right.otherObjectHostsListed(
+                                                                    namesOtherObjectHost(nodes));
+                                                        scan.complete(null);
+                                                        return CompletableFuture.completedFuture(
+                                                                null);
+                                                    });
+                                    if (!posted) scan.complete(null);
+                                });
     }
 
     CompletionStage<Void> objectHostScanCompletion() {
@@ -2994,7 +2969,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             T failedResult) {
         return renewal.exceptionallyCompose(
                 failure ->
-                        stateLane.runAsync(
+                        runRenewalInStateLane(
                                 () -> {
                                     boolean superseded =
                                             unwrap(failure) instanceof CancellationException
@@ -3592,16 +3567,14 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             stateLaneExecutor.shutdown();
             stateLaneExecutor.close();
         }
-        if (stateLaneCompletionExecutor != null) {
-            stateLaneCompletionExecutor.shutdown();
-            stateLaneCompletionExecutor.close();
+        if (renewalCompletionExecutor != null) {
+            renewalCompletionExecutor.shutdown();
         }
     }
 
     private void renewOwnerLeaseOnHeartbeat(CompletableFuture<Void> lifecycle, long scheduledAt) {
         long firedNanos = monotonicNow.getAsLong();
-        stateLane
-                .<Supplier<CompletionStage<Supplier<CompletionStage<Boolean>>>>>runAsync(
+        this.<Supplier<CompletionStage<Supplier<CompletionStage<Boolean>>>>>runRenewalInStateLane(
                         () -> {
                             if (!started || !ownsStartupCore(lifecycle)) {
                                 return () ->
@@ -3614,20 +3587,20 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                 // The sink belongs to the application: time the renewal after it.
                                 recordLeaseLateness(
                                         Duration.ofNanos(Math.max(0L, firedNanos - scheduledAt)));
-                                return stateLane
-                                        .runAsync(() -> ownerLeaseRenewalCore(lifecycle, token))
+                                return runRenewalInStateLane(
+                                                () -> ownerLeaseRenewalCore(lifecycle, token))
                                         .thenCompose(Supplier::get);
                             };
                         })
                 .thenCompose(Supplier::get)
                 .whenComplete(
                         (ignored, failure) ->
-                                stateLane.runAsync(
+                                stateLane.tryPost(
                                         () -> {
                                             if (ownsStartupCore(lifecycle)) {
                                                 startHeartbeatCore();
                                             }
-                                            return null;
+                                            return CompletableFuture.completedFuture(null);
                                         }))
                 .thenCompose(Supplier::get);
     }
