@@ -59,6 +59,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -429,12 +430,59 @@ final class ZLinkClientServerReplyWaitTest {
             await(() -> server.jobs().jobMemoryBytes() >= limit, "the limit was not reached");
 
             // Only the replacement returns this memory, because the Client never reads.
-            other.request("during", null).get(20, TimeUnit.SECONDS);
+            var requests = new ArrayList<CompletableFuture<Void>>();
+            awaitReply(server, other, requests, "during", 20);
             await(() -> server.handled.get() == BURST + 1, "a request was not received");
             await(() -> !dropped.isEmpty(), "the replacement did not record a drop");
             for (int index = 0; index < 32; index++) {
-                other.request("after-" + index, null).get(10, TimeUnit.SECONDS);
+                awaitReply(server, other, requests, "after-" + index, 10);
             }
+        }
+    }
+
+    private void awaitReply(
+            Server server,
+            Client client,
+            List<CompletableFuture<Void>> requests,
+            String name,
+            int seconds)
+            throws Exception {
+        var reply = client.request(name, null);
+        requests.add(reply);
+        try {
+            reply.get(seconds, TimeUnit.SECONDS);
+        } catch (TimeoutException timeout) {
+            var reader = client.reader;
+            var stack =
+                    Stream.of(reader.getStackTrace())
+                            .limit(8)
+                            .map(StackTraceElement::toString)
+                            .toList();
+            String diagnostic =
+                    """
+                    Timed out waiting for %s after %ds
+                    other submitted=%d, completed=%d
+                    LargeReply.handle entered=%d, completed=%d, handledCurrent=%s
+                    jobMemoryBytes=%d, drops=%d, firstDrop=%s
+                    reply-reader alive=%s, state=%s, stack=%s\
+                    """
+                            .formatted(
+                                    name,
+                                    seconds,
+                                    requests.size(),
+                                    requests.stream().filter(CompletableFuture::isDone).count(),
+                                    server.handled.get(),
+                                    server.completed.get(),
+                                    server.handledNames.contains(name),
+                                    server.jobs().jobMemoryBytes(),
+                                    dropped.size(),
+                                    dropped.stream().findFirst().orElse("none"),
+                                    reader.isAlive(),
+                                    reader.getState(),
+                                    stack);
+            var failure = new TimeoutException(diagnostic);
+            failure.initCause(timeout);
+            throw failure;
         }
     }
 
@@ -702,6 +750,7 @@ final class ZLinkClientServerReplyWaitTest {
         final List<String> handledNames = new CopyOnWriteArrayList<>();
         final DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         final AtomicInteger handled = new AtomicInteger();
+        final AtomicInteger completed = new AtomicInteger();
         volatile int replyBytes = REPLY_BYTES;
         // Time that the monotonic clock of the channels passed without waiting.
         final AtomicLong skippedNanos = new AtomicLong();
@@ -806,7 +855,11 @@ final class ZLinkClientServerReplyWaitTest {
             server.handled.incrementAndGet();
             var reply = new Pong(request.value() + "|" + "x".repeat(server.replyBytes));
             var end = request.value().equals("held") ? server.held : server.gate;
-            return end.thenApply(ignored -> reply);
+            return end.thenApply(
+                    ignored -> {
+                        server.completed.incrementAndGet();
+                        return reply;
+                    });
         }
     }
 
