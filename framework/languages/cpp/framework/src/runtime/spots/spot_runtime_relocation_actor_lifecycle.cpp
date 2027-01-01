@@ -460,7 +460,8 @@ spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
         std::shared_ptr<spot_serial_executor_t> executor;
         spot_serial_executor_t::actor_executor_ptr_t mailbox;
     };
-    const auto blocked = co_await state->actor_transfer_coordinator->blocks_dispatch_async (key);
+    const auto blocked = co_await state->actor_transfer_coordinator->blocks_destroy_async (
+      key, actor.object_generation ());
     const auto selected = co_await state->lane.run_task ([&] () -> result_t<selection_t> {
         const auto pending = state->destroying_actors.find (key);
         if (pending != state->destroying_actors.end ()
@@ -688,7 +689,8 @@ task_t<actor_ref_t> spot_node_runtime_t::return_actor_to_entry_spot (
     const auto committed = ::zlink::framework::detail::actor_ref_access_t::make (
       node_rid_t::from_string (plan.node_rid),
       std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor)),
-      std::string (actor.actor_id ().value ()), actor.object_generation ());
+      std::string (actor.actor_id ().value ()), actor.object_generation (),
+      std::string (actor.mesh_name ()));
     if (plan.services && plan.native)
         co_await detail::await_actor_relocation_publication (
           plan.services->get_required<location_repository_t> (), *plan.native, committed, deadline);
@@ -902,7 +904,8 @@ task_t<void> entry_spot_context_t::destroy_actor_instance_erased (const void *in
             return ::zlink::framework::detail::actor_ref_access_t::make (
               _state->node_rid, found->second.first, found->second.second,
               found_generation != _state->node->actor_generations.end () ? found_generation->second
-                                                                         : 1);
+                                                                         : 1,
+              _state->mesh_name);
         })
         .get ();
     if (!actor) {

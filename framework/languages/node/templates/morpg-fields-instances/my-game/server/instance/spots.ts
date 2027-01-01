@@ -59,11 +59,12 @@ export class Dungeon implements ZLinkSpot<Player> {
     }
   }
   async onLeaveActor(actor: Player): Promise<void> {
-    this.state.entered = this.state.entered.filter((id) => id !== actor.context.actorId);
+    this.state.leave(actor.context.actorId);
   }
 
   async leave(actor: Player): Promise<DungeonLeft> {
     await this.context.leaveActor(actor);
+    this.state.leave(actor.context.actorId);
     return new DungeonLeft(
       String(this.context.spotId),
       this.context.objectGeneration,

@@ -452,6 +452,8 @@ final class ZLinkAutoConnectReconcilerTest {
                                     if (method.getName().equals("isManual")) return false;
                                     if (method.getName().equals("observeAdmissionExpectation"))
                                         return CompletableFuture.completedFuture(null);
+                                    if (method.getName().equals("updateLiveDiscoveryPeers"))
+                                        return null;
                                     connectionOperations.add(method.getName());
                                     return method.getReturnType() == boolean.class ? true : null;
                                 });

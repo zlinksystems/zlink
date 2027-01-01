@@ -245,7 +245,11 @@ final class ZLinkActorDispatchSerials {
             QueuedTurn resolved) {
         QueuedTurn current = currentTurn(actorId, snapshot.target(), snapshot.incarnation());
         if (current == null && teardowns.containsKey(actorId)) current = actorTargets.get(actorId);
-        if (current != null || resolved == null) return current;
+        if (current != null) {
+            installMoveBarrierOnRegistry(current, true);
+            return current;
+        }
+        if (resolved == null) return null;
         QueuedTurn turn = initializeOnRegistry(resolved);
         actorTargets.put(actorId, turn);
         return turn;
@@ -263,7 +267,13 @@ final class ZLinkActorDispatchSerials {
                             context));
             context.relocationLane(turn.activation().relocationLane());
         }
+        installMoveBarrierOnRegistry(turn, false);
+        return turn;
+    }
+
+    private void installMoveBarrierOnRegistry(QueuedTurn turn, boolean existingTurn) {
         CompletionStage<Void> barrier = lifecycleBarriers.get(turn.actorId());
+        if (barrier != null && existingTurn) return;
         if (barrier == null
                 && turn.incarnation() instanceof ZLinkActorRuntime.DefaultActorContext context) {
             CompletionStage<Void> moving = context.moveCompletion();
@@ -282,7 +292,6 @@ final class ZLinkActorDispatchSerials {
                     .executeLifecycleNext(
                             () -> ZLinkSerialExecutionQueue.yieldCurrent(lifecycle), null);
         }
-        return turn;
     }
 
     private record IncarnationExecution(

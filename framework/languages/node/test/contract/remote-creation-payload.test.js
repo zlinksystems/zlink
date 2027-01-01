@@ -23,6 +23,8 @@ for (const kind of ['Actor', 'User Spot']) {
   test(`remote ${kind} creation decodes protobuf with the callback's declared type`, {
     timeout: 15_000
   }, async (t) => {
+    const started = performance.now();
+    const phase = (label) => t.diagnostic(`${label} +${Math.round(performance.now() - started)}ms`);
     const hostClock = fixedRidHostClock(t);
     const mesh = 'remote-creation-payload';
     const store = new ZLinkInMemoryProviderLocationStore();
@@ -52,6 +54,7 @@ for (const kind of ['Actor', 'User Spot']) {
     }
 
     async function start(role, ownerEndpoint) {
+      phase(`start ${role}`);
       const builder = nest.zlinkFramework().addLocationStore(store);
       builder.configureDispatch().messageFlow('normal');
       builder.configureLocations().pollingIntervalMs(20).ownerLeaseFencingMarginMs(1_100);
@@ -74,6 +77,7 @@ for (const kind of ['Actor', 'User Spot']) {
         logger: false,
         abortOnError: false
       });
+      phase(`started ${role}`);
       apps.push(app);
       return app;
     }
@@ -83,6 +87,7 @@ for (const kind of ['Actor', 'User Spot']) {
       const owner = await start('owner');
       await finishFixedRidHostStartup(
         owner.get(nest.ZLINK_FRAMEWORK_RUNTIME), hostClock, ZLinkFrameworkRuntimeState.Preparing);
+      phase('owner lease recovered');
       const query = owner.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);
       let descriptor;
       for (let attempt = 0; attempt < 250; attempt++) {
@@ -104,8 +109,10 @@ for (const kind of ['Actor', 'User Spot']) {
           break;
         }
       }
+      phase('owner observed');
       assert.ok(ownerReady, 'caller must admit the owner');
       for (const name of [kind, '']) {
+        phase(`submit ${name || 'empty'}`);
         const payload = CreateRequest.create(name === '' ? {} : { name });
         const id = name === '' ? 'empty-payload' : 'named-payload';
         if (kind === 'Actor') {
@@ -122,7 +129,11 @@ for (const kind of ['Actor', 'User Spot']) {
       }
       assert.deepEqual(received, [kind, '']);
     } finally {
-      for (const app of apps.reverse()) await app.close();
+      for (const app of apps.reverse()) {
+        phase('closing host');
+        await app.close();
+        phase('closed host');
+      }
     }
   });
 }

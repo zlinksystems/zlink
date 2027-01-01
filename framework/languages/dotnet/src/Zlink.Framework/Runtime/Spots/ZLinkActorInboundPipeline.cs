@@ -360,6 +360,7 @@ internal sealed class ZLinkActorInboundPipeline(
         // owner accepted the frame. A frame without them ends Unavailable (binding §4).
         if (
             allowCapture
+            && !frame.RouteContext.IsDisconnectNotification
             && ZLinkRequestSourceFenceResolver.LacksRecordedSource(runtime, frame.RequestSource)
         )
         {
@@ -389,8 +390,9 @@ internal sealed class ZLinkActorInboundPipeline(
                 state.NativeActorRef,
                 frame,
                 allowCapture,
-                runtime,
-                static (rt, fr) => EnsureRelocationReplyRoute(rt, fr)
+                (runtime, receiverMeshName),
+                static (ctx, fr) =>
+                    EnsureRelocationReplyRoute(ctx.runtime, ctx.receiverMeshName, fr)
             );
             capture = ingress.Capture;
         }
@@ -608,8 +610,9 @@ internal sealed class ZLinkActorInboundPipeline(
                 var retry = state.Handoff.ProjectArrivalIngress(
                     state.NativeActorRef,
                     frame,
-                    runtime,
-                    static (rt, fr) => EnsureRelocationReplyRoute(rt, fr)
+                    (runtime, receiverMeshName),
+                    static (ctx, fr) =>
+                        EnsureRelocationReplyRoute(ctx.runtime, ctx.receiverMeshName, fr)
                 );
                 if (
                     retry.Capture == ZLinkActorHandoffCaptureResult.Captured
@@ -734,9 +737,14 @@ internal sealed class ZLinkActorInboundPipeline(
 
     internal static void EnsureRelocationReplyRoute(
         ZLinkFrameworkRuntime runtime,
+        string receiverMeshName,
         ZLinkSpotActorFrame frame
     )
     {
+        if (frame.RouteContext.IsDisconnectNotification && frame.RequestSource is null)
+            frame.BindDisconnectRelay(
+                runtime.LocalRelaySource(receiverMeshName, frame.Actor.NodeRid)
+            );
         EnsureRelocationReplyRoute(frame);
         if (
             frame.Header.Kind != ZlinkStreamMessageKind.Request

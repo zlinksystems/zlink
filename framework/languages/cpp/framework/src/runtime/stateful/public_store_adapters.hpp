@@ -316,8 +316,14 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
     }
 
     task_t<bool> record_target_prepared (const object_ref_t &source,
-                                         const protocol::relocation_prepare_t &prepare) override
+                                         const protocol::relocation_prepare_t &prepare,
+                                         std::string *version = nullptr) override
     {
+        const auto prepared = [version] (const authority_snapshot_t &row) {
+            if (version)
+                *version = row.store_version;
+            return true;
+        };
         const auto key = relocation_authority_key (source);
         auto read = co_await _store->read_authority (key);
         auto *snapshot = std::get_if<authority_snapshot_t> (&read);
@@ -331,7 +337,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
         auto record = snapshot->aggregate->encoded.at (location_record_fields::relocation);
         if (snapshot->aggregate->relocation->phase == "prepared") {
             if (prepared_target_matches (*snapshot, fence))
-                co_return true;
+                co_return prepared (*snapshot);
             record["target"]["attemptGeneration"] =
               std::to_string (prepare.target_attempt_generation);
         } else {
@@ -339,8 +345,8 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
         }
         const auto written =
           co_await write_relocation (key, std::move (*snapshot), std::move (record));
-        if (std::holds_alternative<authority_stored_t> (written))
-            co_return true;
+        if (const auto *stored = std::get_if<authority_stored_t> (&written))
+            co_return prepared (stored->snapshot);
         const auto *conflict = std::get_if<authority_conflict_t> (&written);
         const auto *current =
           conflict ? std::get_if<authority_snapshot_t> (&conflict->current) : nullptr;
@@ -348,7 +354,34 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
           && current->authority_owner_generation == source.authority_owner_generation
           && current->aggregate && current->aggregate->relocation
           && current->aggregate->relocation->phase == "prepared"
-          && holds_target_precommit_fence (*current, fence);
+          && holds_target_precommit_fence (*current, fence) && prepared (*current);
+    }
+
+    task_t<relocation_authority_t> abort_prepared_actor (const relocation_authority_fence_t &fence,
+                                                         const std::string &version,
+                                                         std::stop_token stop) override
+    {
+        const auto key = actor_authority_key (fence.key);
+        auto read = co_await _store->read_authority (key, stop);
+        const auto *row = std::get_if<authority_snapshot_t> (&read);
+        const auto observed = settlement_of (read, fence);
+        if (!row || observed != relocation_authority_t::unsettled)
+            co_return observed;
+        if (row->store_version != version)
+            co_return relocation_authority_t::source_preserved;
+        if (stop.stop_requested () || !row->aggregate || !row->aggregate->relocation
+            || row->aggregate->relocation->phase != "prepared"
+            || !holds_target_precommit_fence (*row, fence))
+            co_return relocation_authority_t::unsettled;
+        authority_put_t put{row->payload};
+        put.replace_aggregate = authority_aggregate_codec::read (
+          authority_aggregate_codec::aborted_participant_record (*row->aggregate));
+        const auto result =
+          co_await _store->compare_exchange_authority (key, version, std::move (put), stop);
+        if (std::holds_alternative<authority_stored_t> (result))
+            co_return relocation_authority_t::source_preserved;
+        // A conflict can be auxiliary. Reconcile against the exact version on retry.
+        co_return relocation_authority_t::unsettled;
     }
 
     task_t<bool> cancel_source_capture (const relocation_authority_fence_t &fence) override
@@ -536,12 +569,59 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
 
     relocation_authority_t observe_relocation (const relocation_authority_fence_t &fence) override
     {
+        return observe_target (fence, false);
+    }
+    relocation_authority_t
+    observe_contended_relocation (const relocation_authority_fence_t &fence) override
+    {
+        return observe_target (fence, true);
+    }
+    relocation_authority_t observe_target (const relocation_authority_fence_t &fence,
+                                           bool contended)
+    {
         try {
-            const auto read = infrastructure_result ([&] {
-                                  return _store->read_authority (relocation_authority_key (
-                                    object_ref_t{.kind = fence.kind, .key = fence.key}));
-                              }).value ();
-            return settlement_of (read, fence);
+            const auto key =
+              relocation_authority_key (object_ref_t{.kind = fence.kind, .key = fence.key});
+            const auto primary = [&] {
+                return infrastructure_result ([&] { return _store->read_authority (key); })
+                  .value ();
+            };
+            const auto read = primary ();
+            const auto observed = settlement_of (read, fence);
+            if (!contended || observed != relocation_authority_t::unsettled
+                || fence.kind != object_kind_t::user_spot)
+                return observed;
+            const auto &row = std::get<authority_snapshot_t> (read);
+            if (!row.aggregate || !row.aggregate->relocation
+                || row.aggregate->relocation->phase != "prepared")
+                return observed;
+            const auto &digest = row.aggregate->encoded.at (location_record_fields::relocation)
+                                   .at (location_record_fields::sourceInventorySha256)
+                                   .get_ref<const std::string &> ();
+            const auto sealed = infrastructure_result ([&] {
+                                    return _store->read_relocation_inventory (
+                                      sealed_inventory_fence (fence.relocation), digest);
+                                }).value ();
+            if (!sealed)
+                return observed;
+            for (const auto &member : *sealed) {
+                if (member.key.value == key.value)
+                    continue;
+                const auto current = infrastructure_result ([&] {
+                                         return _store->read_authority (member.key);
+                                     }).value ();
+                const auto *actor = std::get_if<authority_snapshot_t> (&current);
+                if (actor && actor->store_version == member.expected_store_version)
+                    continue;
+                // An aggregate commit can fall between the two reads.
+                const auto latest = primary ();
+                const auto *confirmed = std::get_if<authority_snapshot_t> (&latest);
+                if (!confirmed || confirmed->store_version != row.store_version)
+                    return settlement_of (latest, fence);
+                return actor ? relocation_authority_t::source_preserved
+                             : relocation_authority_t::source_lease_expired;
+            }
+            return observed;
         }
         catch (...) {
             return relocation_authority_t::unsettled;

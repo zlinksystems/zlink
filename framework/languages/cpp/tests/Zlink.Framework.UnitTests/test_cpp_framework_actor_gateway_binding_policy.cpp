@@ -362,7 +362,7 @@ int session_bound_callback_policy ()
           gateway.weak_state (), {}, spot_state, wire_actor, bind, incoming_owner,
           test_case == case_t::same ? 5 : 9, incoming_owner_token,
           std::move (submit_terminal_reply), delays,
-          std::chrono::milliseconds (test_case == case_t::timeout ? 25 : 2000));
+          std::chrono::milliseconds (test_case == case_t::timeout ? 25 : 2000), {}, {});
         std::optional<decltype (pending)> queued;
         if (test_case == case_t::queued) {
             auto next = bind;
@@ -371,7 +371,7 @@ int session_bound_callback_policy ()
             queued.emplace (apply_bound_session_bind_async (
               gateway.weak_state (), {}, spot_state, wire_actor, next, incoming_owner, 9,
               incoming_owner_token, [] (auto, auto, auto) { return true; }, delays,
-              std::chrono::milliseconds (2000)));
+              std::chrono::milliseconds (2000), {}, {}));
         }
         const bool waited_for_gate = !pending.result_for (std::chrono::milliseconds (10));
         gate_release->complete (result_t<void>::success ());
@@ -685,7 +685,7 @@ int duplicate_bind_callback_policy ()
         auto pending = apply_bound_session_bind_async (
           gateway.weak_state (), {}, spot_state, wire_actor, bind, incoming_owner,
           test_case == case_t::same_session ? 5 : 9, incoming_owner_token,
-          std::move (submit_terminal_reply), delays, std::chrono::milliseconds (25));
+          std::move (submit_terminal_reply), delays, std::chrono::milliseconds (25), {}, {});
         if (hold_disconnect && !gate_free) {
             const bool waited_for_gate =
               !pending.await_ready () && observation->callback_calls.load () == 0;

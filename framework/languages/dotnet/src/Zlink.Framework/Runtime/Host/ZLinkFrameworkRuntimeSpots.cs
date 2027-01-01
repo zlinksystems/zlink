@@ -294,6 +294,52 @@ internal sealed partial class ZLinkFrameworkRuntime
             ? nodeRuntime
             : throw new ZLinkConfigurationException($"RouteMesh '{meshName}' is not registered.");
 
+    internal ZLinkServiceWireCodec.RequestSourceFence LocalRelaySource(
+        string meshName,
+        RoutingId nodeRid
+    )
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(meshName);
+        var state = GetOrStartState();
+        var node =
+            state.SpotNodes.TryGetValue(meshName, out var byKey)
+            && ResolveSpotNodeMeshName(byKey) == meshName
+            && byKey.Node.RoutingId == nodeRid
+                ? byKey
+                : state.SpotNodes.Values.SingleOrDefault(candidate =>
+                    ResolveSpotNodeMeshName(candidate) == meshName
+                    && candidate.Node.RoutingId == nodeRid
+                );
+        return node is not null
+            ? node.LocalRequestSource
+            : throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.NotFound,
+                $"MeshNode '{meshName}'/'{nodeRid}' is not hosted by this runtime."
+            );
+    }
+
+    internal ZLinkSpotNodeRuntime? TryFindMeshNodeRuntime(string? meshName)
+    {
+        var state = GetOrStartState();
+        if (string.IsNullOrWhiteSpace(meshName))
+            return state.SpotNodes.Count == 1 ? state.SpotNodes.Values.First() : null;
+        return state.SpotNodes.TryGetValue(meshName, out var nodeRuntime) ? nodeRuntime : null;
+    }
+
+    internal ZLinkSpotNodeRuntime FindMeshNodeRuntime(string? meshName)
+    {
+        if (TryFindMeshNodeRuntime(meshName) is { } nodeRuntime)
+            return nodeRuntime;
+        if (!string.IsNullOrWhiteSpace(meshName))
+            throw new ZLinkConfigurationException($"RouteMesh '{meshName}' is not registered.");
+        var state = GetOrStartState();
+        throw new ZLinkConfigurationException(
+            state.SpotNodes.Count == 0
+                ? "No MeshNode is registered on this host."
+                : "MeshName is required when multiple MeshNodes are registered on this host."
+        );
+    }
+
     internal ZLinkRelocationReplyCompletion CompleteRelocationReply(
         ZLinkSpotNodeRuntime physicalSource,
         ZLinkServiceWireCodec.ReplyRelayRecord relay,

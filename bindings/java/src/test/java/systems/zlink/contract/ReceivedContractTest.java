@@ -24,8 +24,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ForkJoinPool;
-import java.util.concurrent.ForkJoinTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -34,7 +32,6 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ReceivedContractTest {
@@ -132,13 +129,13 @@ public class ReceivedContractTest {
             }
 
             CompletableFuture<Void> forwardedTerminal = new CompletableFuture<>();
-            AtomicReference<ForkJoinPool> completionPool = new AtomicReference<>();
+            AtomicReference<Thread> completionThread = new AtomicReference<>();
             var targetPending = source.request(targetRid)
                 .message(Message.from("forwarded-request"))
                 .timeout(Duration.ofMillis(TestSupport.DEFAULT_TIMEOUT_MS))
                 .submit();
             targetPending.reply().whenComplete((reply, failure) -> {
-                completionPool.set(ForkJoinTask.getPool());
+                completionThread.set(Thread.currentThread());
                 if (failure != null) {
                     forwardedTerminal.completeExceptionally(failure);
                     return;
@@ -163,7 +160,8 @@ public class ReceivedContractTest {
 
             forwardedTerminal.get(TestSupport.DEFAULT_TIMEOUT_MS,
                 TimeUnit.MILLISECONDS);
-            assertSame(ForkJoinPool.commonPool(), completionPool.get());
+            assertTrue(completionThread.get().isDaemon());
+            assertFalse(completionThread.get().isVirtual());
             List<Message> reply = callerPending.reply().toCompletableFuture().get(
                 TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             try {

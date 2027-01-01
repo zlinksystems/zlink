@@ -24,6 +24,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActorContext;
@@ -60,6 +61,7 @@ import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest
 import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.WideRoom;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -80,6 +82,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 
 /**
  * Membership admission while a host relocates (spec 05-host-relocation-flow §4, §7, §15): accepted
@@ -905,6 +908,89 @@ final class ZLinkRelocationMembershipAdmissionTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void shutdownDrainsAcceptedJoinThroughReplySubmission(boolean failSubmission) throws Exception {
+        var gate = new JoinReplyGate(failSubmission);
+        try (var hosts = new Hosts(null, gate::observe)) {
+            String room = hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "room", "");
+            String incoming = hosts.createOnTarget(Kind.ACTOR, "incoming", "");
+            var node = ZLinkFrameworkRuntimeTestAccess.meshNode(hosts.source, MESH);
+            var join = hosts.beginJoinFromTarget(incoming, room);
+            try {
+                assertTrue(await(gate.submitting));
+                var shutdown = hosts.source.shutdown(WAIT);
+                var drains = ZLinkFrameworkRuntimeTestAccess.meshDrains(hosts.source);
+                awaitCondition(() -> node.status().state() == MeshNodeState.DRAINING);
+                var drained = drains.awaitZero(MESH);
+                assertFalse(drained.toCompletableFuture().isDone());
+                assertFalse(shutdown.toCompletableFuture().isDone());
+                gate.release.complete(null);
+                await(gate.submitted);
+                await(drained);
+                await(shutdown);
+                if (!failSubmission) {
+                    var failed =
+                            assertInstanceOf(ZLinkActorJoinCompletion.Failed.class, await(join));
+                    assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failed.kind());
+                }
+                assertEquals(ZLinkFrameworkRuntimeState.STOPPED, hosts.source.status().state());
+                assertEquals(MeshNodeState.STOPPED, node.status().state());
+            } finally {
+                gate.release.complete(null);
+            }
+        }
+    }
+
+    private static final class JoinReplyGate {
+        final CompletableFuture<Boolean> submitting = new CompletableFuture<>();
+        final CompletableFuture<Void> release = new CompletableFuture<>();
+        final CompletableFuture<Void> submitted = new CompletableFuture<>();
+        final boolean failSubmission;
+
+        JoinReplyGate(boolean failSubmission) {
+            this.failSubmission = failSubmission;
+        }
+
+        ZLinkInternalMeshNode observe(ZLinkInternalMeshNode node) {
+            return (ZLinkInternalMeshNode)
+                    Proxy.newProxyInstance(
+                            ZLinkInternalMeshNode.class.getClassLoader(),
+                            new Class<?>[] {ZLinkInternalMeshNode.class},
+                            (proxy, method, args) -> {
+                                if (method.getName().equals("setCanonicalActorJoinReceiver")) {
+                                    var receiver =
+                                            (ZLinkInternalMeshNode.CanonicalActorJoinReceiver)
+                                                    args[0];
+                                    node.setCanonicalActorJoinReceiver(
+                                            (rid, join, payload, reply) ->
+                                                    receiver.receive(
+                                                            rid, join, payload, hold(reply)));
+                                    return null;
+                                }
+                                try {
+                                    return method.invoke(node, args);
+                                } catch (InvocationTargetException failure) {
+                                    throw failure.getCause();
+                                }
+                            });
+        }
+
+        private BiConsumer<ZLinkInternalMeshNode.CanonicalActorJoinResponse, Throwable> hold(
+                BiConsumer<ZLinkInternalMeshNode.CanonicalActorJoinResponse, Throwable> reply) {
+            return (response, failure) -> {
+                submitting.complete(failure == null && response != null && response.accepted());
+                release.join();
+                try {
+                    if (failSubmission) throw new IllegalStateException("reply rejected");
+                    reply.accept(response, failure);
+                } finally {
+                    submitted.complete(null);
+                }
+            };
+        }
+    }
+
     /**
      * When Shutdown starts after relocation closed admission and is waiting for an already-accepted
      * inbound Join, admission stays sealed with {@code ShuttingDown}, host state never regresses to
@@ -1014,7 +1100,12 @@ final class ZLinkRelocationMembershipAdmissionTest {
                     ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                     assertInstanceOf(ZLinkFrameworkException.class, leaveError.getCause()).kind());
 
+            // Keep the accepted Join pending until the target has withdrawn its descriptor.
+            var beforePrepare = hosts.holdBeforePrepareOnTarget(incoming);
             joinAdmission.release.complete(null);
+            await(beforePrepare.entered);
+            await(shutdown);
+            beforePrepare.release.complete(null);
             var joinCompletion = await(acceptedJoin);
             var failedAccepted =
                     assertInstanceOf(
@@ -1026,7 +1117,6 @@ final class ZLinkRelocationMembershipAdmissionTest {
             assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failedAccepted.kind());
             assertEquals(TARGET, hosts.owner(Kind.ACTOR, incoming));
 
-            await(shutdown);
             var sub = subscription.get();
             if (sub != null) sub.cancel();
             assertEquals(ZLinkFrameworkRuntimeState.STOPPED, hosts.source.status().state());
@@ -1128,6 +1218,46 @@ final class ZLinkRelocationMembershipAdmissionTest {
             assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, failed.kind());
             assertEquals(0, joinCallbackCount(room));
             assertEquals(TARGET, hosts.owner(Kind.ACTOR, incoming));
+        }
+    }
+
+    static CompletionStage<ZLinkFrameworkRelocationResult> beginRelocationAndAwaitAdmissionsClosed(
+            Hosts hosts) throws Exception {
+        return beginRelocationAndAwaitAdmissionsClosed(hosts, () -> {});
+    }
+
+    static CompletionStage<ZLinkFrameworkRelocationResult> beginRelocationAndAwaitAdmissionsClosed(
+            Hosts hosts, Runnable onOperationInProgress) throws Exception {
+        long deadlineNanos = System.nanoTime() + WAIT.toNanos();
+        while (true) {
+            var relocation = hosts.relocate(WAIT);
+            var future = relocation.toCompletableFuture();
+            while (System.nanoTime() < deadlineNanos) {
+                if (hosts.allAdmissionsClosed()) {
+                    return relocation;
+                }
+                if (future.isDone()) {
+                    ZLinkFrameworkRelocationResult result = future.join();
+                    if (result.outcome() == ZLinkFrameworkRelocationOutcome.BLOCKED
+                            && result.reason()
+                                    == ZLinkFrameworkRelocationReason.OPERATION_IN_PROGRESS) {
+                        onOperationInProgress.run();
+                        Thread.sleep(10);
+                        break;
+                    }
+                    throw new AssertionError(
+                            "relocation finished before closing admission: " + result);
+                }
+                Thread.sleep(10);
+            }
+            if (System.nanoTime() >= deadlineNanos) {
+                if (hosts.allAdmissionsClosed()) {
+                    return relocation;
+                }
+                throw new AssertionError(
+                        "admissions did not close before deadline; last relocation done="
+                                + future.isDone());
+            }
         }
     }
 
@@ -1281,10 +1411,22 @@ final class ZLinkRelocationMembershipAdmissionTest {
                                 WAIT.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS),
                         "all continuous Join senders must start");
 
-                relocation = hosts.relocate(WAIT);
-                awaitCondition(hosts::allAdmissionsClosed);
-                admissionsClosed.countDown();
-                awaitCondition(() -> unavailableCount.get() > 0);
+                try {
+                    relocation = beginRelocationAndAwaitAdmissionsClosed(hosts);
+                    admissionsClosed.countDown();
+                    awaitCondition(() -> unavailableCount.get() > 0);
+                } catch (AssertionError timeout) {
+                    throw new AssertionError(
+                            "source admissions closed="
+                                    + hosts.allAdmissionsClosed()
+                                    + ", relocation="
+                                    + (relocation == null ? null : relocation.toCompletableFuture())
+                                    + ", unavailable="
+                                    + unavailableCount.get()
+                                    + ", unexpected="
+                                    + unexpectedCompletion.get(),
+                            senderFailure.get() == null ? timeout : senderFailure.get());
+                }
                 unavailableBeforeRelease = unavailableCount.get();
                 inventoryDoneBeforeRelease = inventory.entered.isDone();
                 assertTrue(

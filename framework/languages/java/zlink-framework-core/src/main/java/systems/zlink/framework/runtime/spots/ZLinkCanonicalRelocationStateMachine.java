@@ -468,6 +468,24 @@ final class ZLinkCanonicalRelocationStateMachine
             ZLinkSpotRetireControl.StageRequest request,
             Duration timeout,
             Instant deadline) {
+        return stage(targetNodeRid, request, timeout, deadline, false).thenApply(ignored -> null);
+    }
+
+    @Override
+    public CompletionStage<Preparation> stageForHandoff(
+            RoutingId targetNodeRid,
+            ZLinkSpotRetireControl.StageRequest request,
+            Duration timeout,
+            Instant deadline) {
+        return stage(targetNodeRid, request, timeout, deadline, true);
+    }
+
+    private CompletionStage<Preparation> stage(
+            RoutingId targetNodeRid,
+            ZLinkSpotRetireControl.StageRequest request,
+            Duration timeout,
+            Instant deadline,
+            boolean settleUnknown) {
         Objects.requireNonNull(targetNodeRid, "targetNodeRid");
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(deadline, "deadline");
@@ -504,7 +522,23 @@ final class ZLinkCanonicalRelocationStateMachine
                                                 "duplicate canonical relocation prepare differs"));
                             }
                             attempt.activeWaiters().incrementAndGet();
-                            return awaitReady(targetNodeRid, attempt, timeout)
+                            var admission = new CompletableFuture<Void>();
+                            return awaitReady(targetNodeRid, attempt, timeout, admission)
+                                    .handle(
+                                            (ignored, failure) -> {
+                                                if (failure == null) return Preparation.READY;
+                                                Throwable cause = unwrap(failure);
+                                                if (settleUnknown
+                                                        && admission.isDone()
+                                                        && !admission.isCompletedExceptionally()
+                                                        && !(cause
+                                                                instanceof
+                                                                ZLinkRelocationHandOff
+                                                                        .ExplicitFailure)) {
+                                                    return Preparation.UNKNOWN;
+                                                }
+                                                throw new CompletionException(cause);
+                                            })
                                     .whenComplete(
                                             (ignored, failure) -> {
                                                 int remaining =
@@ -672,6 +706,8 @@ final class ZLinkCanonicalRelocationStateMachine
         stopDeadline = Objects.requireNonNull(deadline, "deadline");
         var active = inStateLane(() -> List.copyOf(settleRuns));
         active.forEach(run -> armStop(run, deadline));
+        inStateLane(() -> List.copyOf(targets.values()))
+                .forEach(attempt -> armDiscardDeadline(attempt.discard, deadline));
     }
 
     private void armStop(SettleRun run, ZLinkDrainDeadline deadline) {
@@ -1230,6 +1266,14 @@ final class ZLinkCanonicalRelocationStateMachine
                         Level.WARNING,
                         () -> "Late or duplicate canonical PREPARE is a no-op: " + fence.id(),
                         null);
+                if (terminal.encodedCutover() == null) {
+                    return CompletableFuture.completedFuture(
+                            encodeFailed(
+                                    prepare,
+                                    new ZLinkFrameworkException(
+                                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                            "The prepared target has been discarded.")));
+                }
                 return CompletableFuture.completedFuture(encodeReady(prepare));
             }
             return CompletableFuture.completedFuture(
@@ -1240,7 +1284,7 @@ final class ZLinkCanonicalRelocationStateMachine
             created.ready().completeExceptionally(rejected);
             created.request().completeExceptionally(rejected);
             created.prepared().completeExceptionally(rejected);
-            return replyReady(fence, created);
+            return replyReady(created);
         }
         TargetAttempt attempt = current == null ? created : (TargetAttempt) current;
         if (!attempt.prepare().equals(prepare)) {
@@ -1248,7 +1292,7 @@ final class ZLinkCanonicalRelocationStateMachine
                     prepareMismatchReply(attempt.prepare(), prepare));
         }
         if (current != null) {
-            return replyReady(fence, attempt);
+            return replyReady(attempt);
         }
 
         withTargetPreparationStage(
@@ -1261,6 +1305,7 @@ final class ZLinkCanonicalRelocationStateMachine
                         (ignored, failure) -> {
                             if (failure == null) {
                                 attempt.completePreparation();
+                                scheduleCutoverWarning(fence, attempt);
                             } else {
                                 TargetPreparationFailure preparationFailure =
                                         targetPreparationFailure(failure);
@@ -1287,7 +1332,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                 }
                             }
                         });
-        return replyReady(fence, attempt);
+        return replyReady(attempt);
     }
 
     private void reportTargetPreparationFailure(
@@ -1398,6 +1443,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                                             "store_prepare"))
                                     .thenAccept(
                                             prepared -> {
+                                                attempt.predecessor = null;
                                                 attempt.prepared().complete(prepared);
                                                 if (stopDeadlineReached()) {
                                                     throw new CompletionException(
@@ -1531,12 +1577,23 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private void replaceTarget(
             TargetAttempt attempt, TargetAttempt previous, CompletableFuture<Void> wait) {
-        // The next generation reuses the prepared Store fence. Only release local staging.
-        if (!discardTarget(
-                previous.fence(),
-                previous,
-                new TargetSettlementEnded(TargetAuthority.SUPERSEDED),
-                attempt)) {
+        // Publish the handover before checking cancellation. The successor can fail
+        // while the predecessor still owns its local rollback.
+        var handover = new CompletableFuture<TargetAttempt>();
+        attempt.predecessor = handover;
+        boolean claimed = false;
+        try {
+            if (wait.isDone()) return;
+            claimed =
+                    discardTarget(
+                            previous.fence(),
+                            previous,
+                            new TargetSettlementEnded(TargetAuthority.SUPERSEDED),
+                            attempt);
+        } finally {
+            handover.complete(claimed ? previous : null);
+        }
+        if (!claimed) {
             wait.completeExceptionally(
                     new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
@@ -1674,15 +1731,13 @@ final class ZLinkCanonicalRelocationStateMachine
                         ZLinkCanonicalRelocationProtocol.TARGET));
     }
 
-    private CompletionStage<ServiceWireV1.ServiceRecord> replyReady(
-            Fence fence, TargetAttempt attempt) {
+    private CompletionStage<ServiceWireV1.ServiceRecord> replyReady(TargetAttempt attempt) {
         return attempt.ready()
                 .handleAsync(
                         (ignored, failure) -> {
                             if (failure != null) {
                                 return encodeFailed(attempt.prepare(), failure);
                             }
-                            scheduleCutoverWarning(fence, attempt);
                             return encodeReady(attempt.prepare());
                         },
                         ZLinkExecutionSubmission.infrastructureExecutor());
@@ -1994,44 +2049,66 @@ final class ZLinkCanonicalRelocationStateMachine
         return publication;
     }
 
+    private static void armDiscardDeadline(
+            CompletableFuture<?> discard, ZLinkDrainDeadline deadline) {
+        if (discard == null || deadline == null || discard.isDone()) return;
+        ZLinkExecutionSubmission.orTimeout(
+                discard,
+                deadline.remainingNanos(),
+                TimeUnit.NANOSECONDS,
+                CancellationException::new);
+    }
+
+    private CompletionStage<ZLinkAggregateRelocationCoordinator.Published> settleDiscard(
+            TargetAttempt attempt, TargetAttempt owner) {
+        if (owner == null || stopDeadlineReached()) return CompletableFuture.completedFuture(null);
+        var prepared = owner.prepared().getNow(null);
+        var result = new CompletableFuture<ZLinkAggregateRelocationCoordinator.Published>();
+        attempt.discard = result;
+        armDiscardDeadline(result, stopDeadline);
+        submitUntilSettled(
+                owner, prepared, () -> coordinator.abort(prepared, targetStoreSignal), result);
+        return result;
+    }
+
     private CompletionStage<Void> abortTarget(Fence fence, TargetAttempt attempt, Throwable cause) {
         if (cause instanceof TargetSettlementEnded) {
             return discardStagedTarget(fence, attempt, cause);
         }
         return attempt.prepared()
-                .handle((prepared, prepareFailure) -> prepared)
-                .thenCompose(
-                        prepared ->
-                                prepared == null
-                                        ? CompletableFuture
-                                                .<ZLinkAggregateRelocationCoordinator.Published>
-                                                        completedFuture(null)
-                                        : stopDeadlineReached()
-                                                ? CompletableFuture.completedFuture(null)
-                                                : submitUntilSettled(
-                                                        attempt,
-                                                        prepared,
-                                                        () ->
-                                                                coordinator.abort(
-                                                                        prepared,
-                                                                        targetStoreSignal)))
+                .handle(
+                        (prepared, failure) -> {
+                            var previous = attempt.predecessor;
+                            return prepared == null && previous != null
+                                    ? previous
+                                    : CompletableFuture.completedFuture(
+                                            prepared == null ? null : attempt);
+                        })
+                .thenCompose(owner -> owner)
+                .thenCompose(owner -> settleDiscard(attempt, owner))
                 .handle(
                         (published, failure) -> {
                             if (failure == null && published != null) {
                                 return publishCommittedTarget(fence, attempt, published);
                             }
-                            if (failure == null
-                                    || unwrap(failure) instanceof TargetSettlementEnded) {
-                                return discardStagedTarget(fence, attempt, cause);
+                            var error = failure == null ? null : unwrap(failure);
+                            if (error instanceof TargetSettlementEnded
+                                    || error instanceof CancellationException
+                                            && stopDeadlineReached()) {
+                                error = null;
                             }
-                            completeTargetTerminal(fence, attempt, unwrap(failure));
-                            return ZLinkCanonicalRelocationStateMachine.<Void>failed(cause);
+                            return discardStagedTarget(fence, attempt, cause, error);
                         })
                 .thenCompose(settlement -> settlement);
     }
 
     private CompletionStage<Void> discardStagedTarget(
             Fence fence, TargetAttempt attempt, Throwable cause) {
+        return discardStagedTarget(fence, attempt, cause, null);
+    }
+
+    private CompletionStage<Void> discardStagedTarget(
+            Fence fence, TargetAttempt attempt, Throwable cause, Throwable settlementFailure) {
         return attempt.request()
                 .handle((request, stageFailure) -> request)
                 .thenCompose(
@@ -2041,10 +2118,15 @@ final class ZLinkCanonicalRelocationStateMachine
                                         : target.abort(request))
                 .handle(
                         (discarded, discardFailure) -> {
-                            if (discardFailure == null) {
-                                retainTerminalTarget(fence, attempt);
+                            if (discardFailure != null) {
+                                var error = unwrap(discardFailure);
+                                if (settlementFailure != null && settlementFailure != error)
+                                    error.addSuppressed(settlementFailure);
+                                completeTargetTerminal(fence, attempt, error);
+                            } else if (settlementFailure != null) {
+                                completeTargetTerminal(fence, attempt, settlementFailure);
                             } else {
-                                completeTargetTerminal(fence, attempt, unwrap(discardFailure));
+                                retainTerminalTarget(fence, attempt, null);
                             }
                             return null;
                         })
@@ -2163,7 +2245,8 @@ final class ZLinkCanonicalRelocationStateMachine
                                                                 != unwrap(failure)) {
                                                     failure.addSuppressed(unwrap(cleanupFailure));
                                                 }
-                                                retainTerminalTarget(fence, attempt);
+                                                retainTerminalTarget(
+                                                        fence, attempt, attempt.receivedCutover());
                                             })
                                     .<Void>handle(
                                             (r, cleanupFailure) -> {
@@ -2428,10 +2511,13 @@ final class ZLinkCanonicalRelocationStateMachine
                                 && !attempt.terminal().isDone());
     }
 
-    private void retainTerminalTarget(Fence fence, TargetAttempt attempt) {
+    private void retainTerminalTarget(
+            Fence fence,
+            TargetAttempt attempt,
+            ZLinkCanonicalRelocationProtocol.Cutover committedCutover) {
         var prepare = attempt.prepare();
         TerminalTarget terminal =
-                new TerminalTarget(prepare.sourceNodeRid(), prepare, attempt.receivedCutover());
+                new TerminalTarget(prepare.sourceNodeRid(), prepare, committedCutover);
         TerminalTarget current =
                 inStateLane(
                         () -> {
@@ -2502,6 +2588,7 @@ final class ZLinkCanonicalRelocationStateMachine
             ZLinkAggregateRelocationCoordinator.Prepared prepared,
             Supplier<CompletionStage<ZLinkAggregateRelocationCoordinator.Published>> submit,
             CompletableFuture<ZLinkAggregateRelocationCoordinator.Published> result) {
+        if (result.isDone()) return;
         CompletableFuture.completedFuture(null)
                 .thenCompose(
                         ignored ->
@@ -2510,6 +2597,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                         : submit.get())
                 .whenComplete(
                         (published, failure) -> {
+                            if (result.isDone()) return;
                             if (failure == null) {
                                 result.complete(published);
                                 return;
@@ -3249,7 +3337,10 @@ final class ZLinkCanonicalRelocationStateMachine
 
     /** The PREPARE request owns its deadline and is submitted once (Actor model §8.1). */
     private CompletionStage<Void> awaitReady(
-            RoutingId targetNodeRid, SourceAttempt attempt, Duration timeout) {
+            RoutingId targetNodeRid,
+            SourceAttempt attempt,
+            Duration timeout,
+            CompletableFuture<Void> admission) {
         if (attempt.ready().isDone()) {
             return attempt.ready()
                     .exceptionallyCompose(failure -> failed(readyFailure(unwrap(failure))));
@@ -3266,7 +3357,6 @@ final class ZLinkCanonicalRelocationStateMachine
                     completion.completeExceptionally(readyFailure(unwrap(failure)));
                 };
         attempt.ready().whenComplete(finish);
-        var admission = new CompletableFuture<Void>();
         CompletionStage<ServiceWireV1.ServiceRecord> reply =
                 node.requestCanonicalRelocationPrepare(
                         targetNodeRid,
@@ -3578,7 +3668,9 @@ final class ZLinkCanonicalRelocationStateMachine
         private final ZLinkRelocationPayloadTransfer.Assembler assembler;
         private Set<String> keys = Set.of();
         private TargetAttempt replacement;
+        private volatile CompletableFuture<TargetAttempt> predecessor;
         private volatile CompletableFuture<Void> waiting;
+        private volatile CompletableFuture<ZLinkAggregateRelocationCoordinator.Published> discard;
 
         private Fence fence() {
             return new Fence(prepare.id(), prepare.targetAttemptGeneration());

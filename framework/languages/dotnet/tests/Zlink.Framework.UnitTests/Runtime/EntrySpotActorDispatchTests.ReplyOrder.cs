@@ -142,6 +142,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 ZLinkActorHandoffIngress.CaptureMovingFrames(
                     ZLinkApplicationJobOrigin.Remote,
                     runtime,
+                    "entry",
                     CreateActorRequestParts(actorRef, "ordered", value, 0, 0, kind: kind)
                 );
 
@@ -318,11 +319,13 @@ public sealed partial class EntrySpotActorDispatchTests
             using var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
                 ZLinkApplicationJobOrigin.Remote,
                 runtime,
+                "entry",
                 CreateActorRequestParts(actorRef, packet, "entry", 0, 0)
             );
             using var sends = ZLinkActorHandoffIngress.CaptureMovingFrames(
                 ZLinkApplicationJobOrigin.Remote,
                 runtime,
+                "entry",
                 CreateActorRequestParts(
                     actorRef,
                     "second",
@@ -432,6 +435,7 @@ public sealed partial class EntrySpotActorDispatchTests
             using var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
                 ZLinkApplicationJobOrigin.Remote,
                 runtime,
+                "entry",
                 CreateActorRequestParts(actorRef, "blocked-reply", "entry", 0, 0)
             );
             using var caller = new CancellationTokenSource();
@@ -514,6 +518,7 @@ public sealed partial class EntrySpotActorDispatchTests
             using var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
                 ZLinkApplicationJobOrigin.Remote,
                 runtime,
+                "entry",
                 CreateActorRequestParts(actorRef, "ordered", ReplyOrderSpot.BlockedRequest, 0, 0)
             );
             var frame = frames[0];
@@ -578,6 +583,7 @@ public sealed partial class EntrySpotActorDispatchTests
             using var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
                 ZLinkApplicationJobOrigin.Remote,
                 runtime,
+                "entry",
                 CreateActorRequestParts(actorRef, "missing", "context", 0, 0)
             );
             var frame = frames[0];

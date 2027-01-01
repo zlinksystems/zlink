@@ -84,25 +84,27 @@ bool wait_monitor_event_routing_id (void *monitor_,
                                     int timeout_ms_);
 
 typedef void (*test_monitor_event_sink_fn) (const zlink_monitor_event_t *, void *);
+typedef void (*test_monitor_userdata_cleanup_fn) (void *);
 
 //  Test-side adapter for scenarios that need a background consumer while
 //  driving another socket. The Core surface exercised here is still the
 //  public pull API; this helper owns and joins its receiver thread.
+struct test_monitor_pull_dispatch_state_t;
+
 class test_monitor_pull_dispatch_t
 {
   public:
     test_monitor_pull_dispatch_t ();
     ~test_monitor_pull_dispatch_t ();
 
-    bool start (void *monitor_, test_monitor_event_sink_fn sink_, void *userdata_);
+    bool start (void *monitor_,
+                test_monitor_event_sink_fn sink_,
+                void *userdata_,
+                test_monitor_userdata_cleanup_fn teardown_cleanup_ = NULL);
     void stop ();
 
   private:
-    void *monitor;
-    test_monitor_event_sink_fn sink;
-    void *userdata;
-    std::atomic<bool> stop_requested;
-    std::thread receiver;
+    test_monitor_pull_dispatch_state_t *state;
 
     test_monitor_pull_dispatch_t (const test_monitor_pull_dispatch_t &);
     test_monitor_pull_dispatch_t &operator= (const test_monitor_pull_dispatch_t &);

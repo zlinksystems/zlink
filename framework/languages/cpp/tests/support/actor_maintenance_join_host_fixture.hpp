@@ -41,17 +41,16 @@ enum class entry_kind_t
     none,
     other
 };
-void configure (
-  host_t &host,
-  const std::shared_ptr<observations_t> &observations,
-  const std::string &rid,
-  std::shared_ptr<fw::location_store_t> store,
-  std::chrono::milliseconds follow_duration = default_follow_duration,
-  int spot_limit = 0,
-  bool application_signaled = false,
-  entry_kind_t entry = entry_kind_t::member,
-  std::optional<int> placement_weight = std::nullopt,
-  std::chrono::milliseconds owner_lease_renew_interval = std::chrono::milliseconds (10));
+void configure (host_t &host,
+                const std::shared_ptr<observations_t> &observations,
+                const std::string &rid,
+                std::shared_ptr<fw::location_store_t> store,
+                std::chrono::milliseconds follow_duration = default_follow_duration,
+                int spot_limit = 0,
+                bool application_signaled = false,
+                entry_kind_t entry = entry_kind_t::member,
+                std::optional<int> placement_weight = std::nullopt,
+                std::optional<std::chrono::milliseconds> owner_lease_renew_interval = std::nullopt);
 // Application turns this node's kernel has accepted for `actor_id` so far. The count does not fall
 // when a turn is handed out or relayed.
 fw::task_t<std::size_t> kernel_accepted (fw::runtime::host::public_host_runtime_t &node);

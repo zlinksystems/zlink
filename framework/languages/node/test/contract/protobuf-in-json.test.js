@@ -467,12 +467,19 @@ test('source Spot send and request keep their JSON bytes and carry Protobuf by i
   ]) {
     assert.equal(submitted[index].length, 1);
     const bytes = submitted[index][0].data();
-    const { correlationId } = JSON.parse(bytes.toString());
-    // The bytes that JSON.stringify of the whole envelope wrote before the shared encoder.
+    const { correlationId, deadline } = JSON.parse(bytes.toString());
+    if (index === 1) {
+      assert.equal(typeof deadline, 'string');
+      assert.equal(new Date(deadline).toISOString(), deadline);
+    } else {
+      assert.equal(deadline, undefined);
+    }
+    // Compare every byte, including field order, using the captured UTC instant.
     assert.equal(
       bytes.toString(),
       JSON.stringify({
         marker: SPOT_DIRECT_ENVELOPE,
+        deadline,
         kind,
         channelName: 'mesh',
         packetName: 'Ask',
@@ -972,7 +979,7 @@ test(
         routeRequestHandlers: requestHandlers,
         meshChannels: { work: { server: true, requestHandlers } }
       });
-      const endpoint = target.host.requirePrimaryMeshNode().status().localEndpoint;
+      const endpoint = target.host.requireMeshNode(undefined).status().localEndpoint;
       const { host, registration } = await start({
         router: {
           routingId: 'caller',

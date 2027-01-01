@@ -382,7 +382,7 @@ int stream_listener_cases (metric_test::provider_t &metric_provider)
       {{"stream-monitor-budget-session",
         [&monitor_budget_session] (zlink::framework::service_provider_t &)
           -> zlink::framework::packet_stream_session_t & { return monitor_budget_session; }}},
-      std::chrono::milliseconds{30'000}, nullptr, {}, monitor_budget_listeners, {}, {},
+      std::chrono::milliseconds{30'000}, {}, {}, monitor_budget_listeners, {}, {},
       monitor_budget_context);
     monitor_budget_host.start (monitor_budget_provider);
     const bool monitor_budget_applied =
@@ -417,7 +417,7 @@ int stream_listener_cases (metric_test::provider_t &metric_provider)
       {{"mutual-tls-listener-session",
         [&mutual_tls_session] (zlink::framework::service_provider_t &)
           -> zlink::framework::packet_stream_session_t & { return mutual_tls_session; }}},
-      std::chrono::milliseconds{30'000}, nullptr, {}, mutual_tls_listeners);
+      std::chrono::milliseconds{30'000}, {}, {}, mutual_tls_listeners);
     mutual_tls_host.start (mutual_tls_provider);
     const auto mutual_tls_port = endpoint_port (listener_endpoint (
       *mutual_tls_listeners, zlink::framework::listener_kind_t::stream, "mutual-tls-listener"));
@@ -607,7 +607,7 @@ int stream_listener_cases (metric_test::provider_t &metric_provider)
       {{"transport-session",
         [&transport_session] (zlink::framework::service_provider_t &)
           -> zlink::framework::packet_stream_session_t & { return transport_session; }}},
-      std::chrono::milliseconds{30'000}, nullptr, {}, transport_listeners);
+      std::chrono::milliseconds{30'000}, {}, {}, transport_listeners);
     auto transport_drain = std::make_shared<std::atomic_bool> (false);
     transport_host.bind_drain_flag (transport_drain);
     transport_host.bind_monitoring (zlink::framework::test::runtime_failure_monitoring ());
@@ -931,7 +931,7 @@ int stream_listener_cases (metric_test::provider_t &metric_provider)
           {{permit_session_name,
             [&permit_session] (zlink::framework::service_provider_t &)
               -> zlink::framework::packet_stream_session_t & { return permit_session; }}},
-          permit_options.session_replacement_callback_timeout (), nullptr, {}, permit_listeners,
+          permit_options.session_replacement_callback_timeout (), {}, {}, permit_listeners,
           application_jobs);
         permit_host.start (transport_provider);
         const auto permit_port = endpoint_port (listener_endpoint (
@@ -985,7 +985,7 @@ int stream_listener_cases (metric_test::provider_t &metric_provider)
       {{"limited-session",
         [&limited_session] (zlink::framework::service_provider_t &)
           -> zlink::framework::packet_stream_session_t & { return limited_session; }}},
-      std::chrono::milliseconds{30'000}, nullptr, {}, limited_listeners);
+      std::chrono::milliseconds{30'000}, {}, {}, limited_listeners);
     limited_host.start (transport_provider);
     const auto limited_port = endpoint_port (listener_endpoint (
       *limited_listeners, zlink::framework::listener_kind_t::stream, "limited-stream"));
@@ -1026,7 +1026,7 @@ int stream_listener_cases (metric_test::provider_t &metric_provider)
       {{"rejected-session",
         [&rejected_session] (zlink::framework::service_provider_t &)
           -> zlink::framework::packet_stream_session_t & { return rejected_session; }}},
-      std::chrono::milliseconds{30'000}, nullptr, {}, rejected_listeners);
+      std::chrono::milliseconds{30'000}, {}, {}, rejected_listeners);
     rejected_host.start (transport_provider);
     const auto rejected_port = endpoint_port (listener_endpoint (
       *rejected_listeners, zlink::framework::listener_kind_t::stream, "rejected-stream"));

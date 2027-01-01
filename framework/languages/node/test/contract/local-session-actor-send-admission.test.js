@@ -135,7 +135,7 @@ test('local session Actor SEND completes at FIFO admission', { timeout: 30000 },
   await client.connect();
   assert.deepEqual(await client.request({}).packetName('Bind').submit(), { bound: true });
 
-  const entry = runtime.spotNodeRuntime.primaryEntryActivation();
+  const entry = runtime.spotNodeRuntime.resolveEntryActivation(undefined);
   const scheduler = entry.spotSerialExecutor.actorExecutor(actorId).scheduler;
   const admit = scheduler.admit.bind(scheduler);
   let admissions = 0;

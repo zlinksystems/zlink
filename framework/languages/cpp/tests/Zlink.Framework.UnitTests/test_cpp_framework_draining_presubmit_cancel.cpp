@@ -1871,7 +1871,7 @@ void verify_source_reserved_cancel_preserves_queued_messages ()
       runtime::serial_lane_policy_t::spot_wide ());
 
     const auto actor =
-      detail::actor_ref_access_t::make (context->node_rid, "player", "reserved-1", 1);
+      detail::actor_ref_access_t::make (context->node_rid, "player", "reserved-1", 1, {});
     const std::string reserved_key = "player:reserved-1";
     const std::string inflight_key = "player:inflight-1";
     auto actor_instance = std::make_shared<int> (7);

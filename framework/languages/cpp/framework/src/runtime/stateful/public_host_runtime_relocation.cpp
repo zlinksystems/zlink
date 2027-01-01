@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/protocol/service_record_codec.hpp"
+#include "runtime/timers/async_delay.hpp"
 
 #include "runtime/protocol/actor_join_recovery_codec.hpp"
 #include "runtime/stateful/public_host_runtime_internal.hpp"
@@ -701,6 +702,7 @@ public_host_runtime_t::take_relocation_target_discard (relocation_target_attempt
     auto discarded = std::move (attempt);
     // Keep the same request identity and completion while cleanup runs.
     attempt = relocation_target_attempt_t{};
+    attempt.participants = std::move (discarded.participants);
     attempt.prepare = discarded.prepare;
     attempt.pending = discarded.pending;
     attempt.restore_identity = discarded.restore_identity;
@@ -719,6 +721,9 @@ task_t<void> public_host_runtime_t::discard_unverified_relocation_targets (
         const auto sealed = _options.mesh.shutdown_admission_seal->load (std::memory_order_acquire);
         for (auto &[key, attempt] : _relocation_target_attempts) {
             if (attempt.phase != relocation_target_phase_t::waiting_cutover)
+                continue;
+            // Before Ready the assembly owns rollback, including any pending prepared write.
+            if (attempt.pending && !relocation_target_wire_ready (attempt))
                 continue;
             if (sealed || std::find (observed.begin (), observed.end (), key) != observed.end ())
                 if (auto staging = take_relocation_target_discard (attempt))
@@ -813,12 +818,74 @@ task_t<void> public_host_runtime_t::seal_relocation_targets ()
                 stage_failure = std::current_exception ();
         }
     }
+    std::vector<task_t<void>> discards;
+    {
+        std::lock_guard lock (_actor_discard_mutex);
+        for (const auto &done : _actor_discards)
+            discards.push_back (done->task ());
+    }
+    const auto stop = _delay_owner ? _delay_owner->relocation_stop_token () : std::stop_token{};
+    for (auto &discard : discards)
+        (void) co_await observe_until (std::move (discard),
+                                       std::chrono::steady_clock::time_point::max (), stop);
     if (_discard_unclaimed_actor_join_admissions)
         co_await _discard_unclaimed_actor_join_admissions ();
     if (stage_failure)
         std::rethrow_exception (stage_failure);
     for (const auto &[spot_id, operation] : activations)
         co_await operation->terminal.task ();
+}
+
+void public_host_runtime_t::register_actor_discard (relocation_target_attempt_t &attempt)
+{
+    if (!attempt.prepared_actor)
+        return;
+    auto done = std::make_shared<task_completion_source_t<void>> ();
+    {
+        std::lock_guard lock (_actor_discard_mutex);
+        _actor_discards.insert (done);
+    }
+    const auto stop = _delay_owner ? _delay_owner->relocation_stop_token () : std::stop_token{};
+    auto settling =
+      settle_actor_discard (std::move (attempt.prepared_actor), attempt.terminal->task (), stop);
+    detail::observe_task_terminal (
+      settling, [self = shared_from_this (), done, stop] (const auto &result) {
+          if (!result && !stop.stop_requested ())
+              self->_options.mesh.runtime_failures->report (result.exception ());
+          {
+              std::lock_guard lock (self->_actor_discard_mutex);
+              self->_actor_discards.erase (done);
+          }
+          done->complete (result_t<void>::success ());
+      });
+}
+
+task_t<void> public_host_runtime_t::settle_actor_discard (
+  std::shared_ptr<prepared_actor_t> prepared, task_t<void> released, std::stop_token stop)
+{
+    (void) co_await await_result (std::move (released));
+    const auto &[fence, version] = *prepared;
+    while (!stop.stop_requested ()) {
+        try {
+            const auto result =
+              co_await _relocation_authority->abort_prepared_actor (fence, version, stop);
+            if (result != stateful::relocation_authority_t::unsettled)
+                co_return;
+            if (stop.stop_requested ())
+                co_return;
+            const auto live = _relocation_authority->owner_lease_live (fence.target_owner, stop);
+            if (live && !*live)
+                co_return;
+        }
+        catch (const framework_exception_t &error) {
+            if (!detail::is_transient_error (error.kind ()))
+                throw;
+        }
+        if (stop.stop_requested () || !_delay_owner)
+            co_return;
+        co_await detail::delay (*_delay_owner, dispatch_limits::management_retry_interval, stop,
+                                true);
+    }
 }
 
 task_t<void> public_host_runtime_t::discard_relocation_target_attempts (
@@ -884,13 +951,28 @@ task_t<void> public_host_runtime_t::discard_relocation_target_attempts (
                                   messaging::request_failure_mapper_t{}.target_failure_code (
                                     cause.kind (), detail::failure_code (cause))));
         }
+        const auto hidden =
+          co_await _objects.has_hidden_restore (attempt.targets, attempt.restore_identity);
+        register_actor_discard (attempt);
         co_await _relocation_session_terminal_lane.run_task ([&] {
             const auto found = _relocation_target_attempts.find (key);
-            if (found != _relocation_target_attempts.end ()
-                && found->second.terminal == attempt.terminal)
-                _relocation_target_attempts.erase (found);
+            if (found == _relocation_target_attempts.end ()
+                || found->second.terminal != attempt.terminal)
+                return;
+            if (hidden) {
+                // A failed handover leaves the original attempt responsible for the keys.
+                for (const auto &participant : found->second.participants)
+                    _relocation_participants.insert_or_assign (participant, key);
+                return;
+            }
+            release_participants_on_lane (key, found->second);
+            _relocation_target_attempts.erase (found);
         });
-        attempt.terminal->complete (result_t<void>::success ());
+        if (hidden)
+            attempt.terminal->complete (result_t<void>::failure (
+              framework_error_kind_t::unavailable, "Relocation rollback left hidden participants"));
+        else
+            attempt.terminal->complete (result_t<void>::success ());
     }
 }
 
@@ -903,13 +985,15 @@ public_host_runtime_t::relocation_target_fence (const relocation_target_attempt_
 
 public_host_runtime_t::relocation_target_settlement_t
 public_host_runtime_t::observe_relocation_target (
-  const stateful::relocation_authority_fence_t &fence) const noexcept
+  const stateful::relocation_authority_fence_t &fence, bool contended) const noexcept
 {
     if (!_relocation_authority)
         return relocation_target_settlement_t::retry;
     auto outcome = relocation_target_settlement_t::retry;
     try {
-        const auto observed = _relocation_authority->observe_relocation (fence);
+        const auto observed = contended
+                                ? _relocation_authority->observe_contended_relocation (fence)
+                                : _relocation_authority->observe_relocation (fence);
         if (observed == stateful::relocation_authority_t::target_committed)
             return relocation_target_settlement_t::committed;
         if (observed == stateful::relocation_authority_t::source_preserved)
@@ -940,7 +1024,7 @@ task_t<void> public_host_runtime_t::poll_relocation_target_attempts ()
      * cutover submit their target CAS; the others only read the authority
      * that ends their staging (01 §10). */
     std::vector<relocation_attempt_key_t> pending;
-    std::vector<std::pair<relocation_attempt_key_t, stateful::relocation_authority_fence_t>>
+    std::vector<std::tuple<relocation_attempt_key_t, stateful::relocation_authority_fence_t, bool>>
       unverified;
     std::size_t cutover_warnings = 0;
     const auto now = std::chrono::steady_clock::now ();
@@ -955,15 +1039,16 @@ task_t<void> public_host_runtime_t::poll_relocation_target_attempts ()
             }
             /* RelocationCutoverWaitTimeout is a Warning threshold only
                * (28 §4.4): it never starts the CAS or dispatch. */
-            if (!attempt.cutover_warned) {
+            if (!attempt.cutover_warned && now >= attempt.warning_at) {
                 attempt.cutover_warned = true;
                 ++cutover_warnings;
                 if (_relocation_metrics && !attempt.sources.empty ())
                     _relocation_metrics->timeout (attempt.sources.front ().kind);
             }
-            set_relocation_finalize_at_on_lane (attempt,
-                                                now + dispatch_limits::management_retry_interval);
-            unverified.emplace_back (key, relocation_target_fence (attempt));
+            const auto retry = now + dispatch_limits::management_retry_interval;
+            set_relocation_finalize_at_on_lane (
+              attempt, attempt.cutover_warned ? retry : std::min (retry, attempt.warning_at));
+            unverified.emplace_back (key, relocation_target_fence (attempt), attempt.waiters != 0);
         }
     });
     for (std::size_t index = 0; index != cutover_warnings; ++index) {
@@ -972,10 +1057,31 @@ task_t<void> public_host_runtime_t::poll_relocation_target_attempts ()
             _relocation_target_metrics.cutover_timeout ();
     }
     std::vector<relocation_attempt_key_t> observed;
-    // Missing alone cannot end staging before verification (§4.4).
-    for (const auto &[key, fence] : unverified)
-        if (observe_relocation_target (fence) == relocation_target_settlement_t::discard)
+    for (const auto &[key, fence, contended] : unverified) {
+        const auto result = observe_relocation_target (fence, contended);
+        if (result == relocation_target_settlement_t::discard)
             observed.push_back (key);
+        else if (result == relocation_target_settlement_t::authority_missing
+                 || result == relocation_target_settlement_t::committed) {
+            co_await _relocation_session_terminal_lane.run_task ([&] {
+                const auto found = _relocation_target_attempts.find (key);
+                if (found == _relocation_target_attempts.end () || !found->second.waiters
+                    || found->second.phase != relocation_target_phase_t::waiting_cutover
+                    || !relocation_target_wire_ready (found->second))
+                    return;
+                if (result == relocation_target_settlement_t::authority_missing) {
+                    observed.push_back (key);
+                    return;
+                }
+                // This path may adopt an existing publication, never submit NewOwner.
+                found->second.adoption_only = true;
+                found->second.phase = relocation_target_phase_t::cutover_received;
+                set_relocation_finalize_at_on_lane (found->second,
+                                                    std::chrono::steady_clock::now ());
+                pending.push_back (key);
+            });
+        }
+    }
     co_await discard_unverified_relocation_targets (observed);
     for (const auto &key : pending)
         start_relocation_target_finalize (key);
@@ -1210,12 +1316,9 @@ void public_host_runtime_t::observe_relocation_ready (
           auto submitted = std::make_shared<task_t<bool>> (
             self->submit_relocation_ready_reply (prepare, *request));
           detail::observe_task_completion (
-            *submitted, [submitted, failed] (const result_t<bool> &sent) {
-                if (!sent || !sent.value ())
-                    failed (sent.error () ? *sent.error ()
-                                          : framework_exception_t (
-                                              framework_error_kind_t::unavailable,
-                                              "Relocation readiness reply could not be submitted"));
+            *submitted, [self, submitted] (const result_t<bool> &sent) {
+                if (!sent)
+                    self->_options.mesh.runtime_failures->report (sent.exception ());
             });
       });
 }
@@ -1364,10 +1467,11 @@ task_t<bool> public_host_runtime_t::activate_relocation_assembly (
     if (!co_await *register_indexes)
         throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                      "Relocation target Actor identity is already registered");
-    if (!co_await submit_relocation_ready_reply (pending->prepare, pending->request))
-        co_return false;
+    const auto submitted =
+      co_await submit_relocation_ready_reply (pending->prepare, pending->request);
+    // Duplicates await the shared Restore, independent of each request's reply leg.
     pending->ready->complete (result_t<void>::success ());
-    co_return true;
+    co_return submitted;
 }
 
 task_t<void> public_host_runtime_t::reply_relocation_assembly_failure (
@@ -1385,8 +1489,12 @@ task_t<void> public_host_runtime_t::reply_relocation_assembly_failure (
         reply_relocation_assembly_failure (*pending, code);
     co_await _relocation_session_terminal_lane.run_task ([&] {
         const auto found = _relocation_target_attempts.find (key);
-        if (found != _relocation_target_attempts.end () && found->second.pending == pending)
+        if (found != _relocation_target_attempts.end () && found->second.pending == pending
+            && !relocation_target_terminal (found->second)) {
+            register_actor_discard (found->second);
+            release_participants_on_lane (key, found->second);
             _relocation_target_attempts.erase (found);
+        }
     });
     if (terminal)
         terminal->complete (result_t<void>::success ());

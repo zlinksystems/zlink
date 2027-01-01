@@ -352,7 +352,7 @@ public final class ZLinkSpotRuntimeTestAccess {
 
     public static java.util.concurrent.CompletionStage<Void> leaveActor(
             ZLinkSpotRuntime runtime, systems.zlink.framework.actors.ZLinkActor actor) {
-        return runtime.leaveActor(actor, actor.context().spotId().orElse(null), false);
+        return runtime.leaveActor(actor, actor.context().spotId().orElse(null), false, null);
     }
 
     public static int pendingApplicationCount(ZLinkSpotRuntime runtime, String spotId) {
@@ -379,5 +379,14 @@ public final class ZLinkSpotRuntimeTestAccess {
         }
         return systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess.activeRecord(
                 context.serials.spotQueue);
+    }
+
+    public static systems.zlink.framework.execution.ZLinkSerialExecutionQueue spotQueue(
+            ZLinkSpotRuntime runtime, String spotId) {
+        ZLinkSpot<?> spot = runtime.spotFor(spotId);
+        if (spot == null || !(spot.context() instanceof DefaultSpotContext context)) {
+            return null;
+        }
+        return context.serials.spotQueue;
     }
 }

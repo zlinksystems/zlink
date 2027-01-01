@@ -140,7 +140,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         return result_t<actor_create_result_t>::success (
           actor_create_existing_t{::zlink::framework::detail::actor_ref_access_t::make (
             current.allocation.target.node_rid, current.allocation.stable_type,
-            std::string (actor_id.value ()), current.object_generation)});
+            std::string (actor_id.value ()), current.object_generation,
+            current.allocation.target.mesh_name)});
     };
 
     const auto authority_key = actor_authority_key (actor_id.value ());
@@ -185,7 +186,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         if (terminal)
             co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
               *terminal, snapshot ? snapshot->allocation.target.node_rid : node_rid_t{},
-              stable_type, [this] (zlink::message_t raw) {
+              snapshot ? snapshot->allocation.target.mesh_name : selected_mesh, stable_type,
+              [this] (zlink::message_t raw) {
                   return message_t::from_raw (std::move (raw), _serializers);
               }));
         if (snapshot) {
@@ -359,8 +361,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                   framework_error_kind_t::shutting_down, "Actor creation was cancelled");
             if (lookup.status == stored_terminal_status_t::found && lookup.terminal)
                 co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
-                  *lookup.terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
-                  [this] (zlink::message_t raw) {
+                  *lookup.terminal, node_rid_t::from_string (target.rid.to_string ()),
+                  target.mesh_name, stable_type, [this] (zlink::message_t raw) {
                       return message_t::from_raw (std::move (raw), _serializers);
                   }));
             co_return detail::propagate_failure<actor_create_result_t> (
@@ -370,8 +372,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         const auto &reserved = reserved_outcome.value ().result;
         if (const auto *already = std::get_if<target_reserve_already_completed_t> (&reserved))
             co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
-              already->terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
-              [this] (zlink::message_t raw) {
+              already->terminal, node_rid_t::from_string (target.rid.to_string ()),
+              target.mesh_name, stable_type, [this] (zlink::message_t raw) {
                   return message_t::from_raw (std::move (raw), _serializers);
               }));
         if (const auto *existing = std::get_if<object_already_exists_t> (&reserved)) {
@@ -431,8 +433,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
                   framework_error_kind_t::shutting_down, "Actor creation was cancelled");
             if (lookup.status == stored_terminal_status_t::found && lookup.terminal)
                 co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
-                  *lookup.terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
-                  [this] (zlink::message_t raw) {
+                  *lookup.terminal, node_rid_t::from_string (target.rid.to_string ()),
+                  target.mesh_name, stable_type, [this] (zlink::message_t raw) {
                       return message_t::from_raw (std::move (raw), _serializers);
                   }));
             co_return detail::propagate_failure<actor_create_result_t> (

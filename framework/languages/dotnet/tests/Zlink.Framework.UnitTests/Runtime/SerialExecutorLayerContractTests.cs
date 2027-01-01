@@ -717,58 +717,80 @@ public sealed class SerialExecutorLayerContractTests
     public async Task OwnerTimeBudget_YieldsAnOverloadedActorBeforeItsRemainingRecordsRun()
     {
         using var errorSink = new ZLinkRuntimeErrorSink();
+        using var releaseFirst = new ManualResetEventSlim();
+        var budget = TimeSpan.FromTicks(1);
         await using var executor = CreateSpotExecutor(
             errorSink,
             ZLinkUserSpotExecutionMode.PerActor,
-            actorLanePolicy: CreatePolicy(ownerTimeBudget: TimeSpan.FromMilliseconds(1))
+            actorLanePolicy: CreatePolicy(ownerTimeBudget: budget)
         );
-        using var releaseFirst = new ManualResetEventSlim();
+
+        // Keep B ready on the same worker that must yield A after its first record.
+        var blockerCount = ZLinkProcessExecutionPool.ApplicationWorkerCount - 1;
+        using var blockersStarted = new CountdownEvent(blockerCount);
+        using var releaseBlockers = new ManualResetEventSlim();
+        var failures = new ConcurrentQueue<Exception>();
+        await using var blockers = ZLinkProcessExecutionPool.CreateApplicationSource(
+            _ =>
+            {
+                blockersStarted.Signal();
+                Assert.True(releaseBlockers.Wait(TestTimeout));
+                return ValueTask.CompletedTask;
+            },
+            failures.Enqueue,
+            maximumConcurrentTurns: blockerCount
+        );
         var firstStarted = NewSignal();
         var events = new ConcurrentQueue<string>();
+        try
+        {
+            blockers.Signal(blockerCount);
+            Assert.True(blockersStarted.Wait(TestTimeout));
+            var first = ExecuteActorAsync(
+                executor,
+                "actor-a",
+                () =>
+                {
+                    var startedAt = Stopwatch.GetTimestamp();
+                    events.Enqueue("A0");
+                    firstStarted.TrySetResult();
+                    Assert.True(releaseFirst.Wait(TestTimeout));
+                    while (Stopwatch.GetElapsedTime(startedAt) < budget) { }
+                    return ValueTask.CompletedTask;
+                }
+            );
+            await firstStarted.Task.WaitAsync(TestTimeout);
 
-        var first = ExecuteActorAsync(
-            executor,
-            "actor-a",
-            () =>
-            {
-                firstStarted.TrySetResult();
-                Assert.True(releaseFirst.Wait(TestTimeout));
-                BusyWait(TimeSpan.FromMilliseconds(2));
-                events.Enqueue("actor-a:0");
-                return ValueTask.CompletedTask;
-            }
-        );
-        await firstStarted.Task.WaitAsync(TestTimeout);
+            var remaining = ExecuteActorAsync(
+                executor,
+                "actor-a",
+                () =>
+                {
+                    events.Enqueue("A1");
+                    return ValueTask.CompletedTask;
+                }
+            );
+            var otherActor = ExecuteActorAsync(
+                executor,
+                "actor-b",
+                () =>
+                {
+                    events.Enqueue("B");
+                    return ValueTask.CompletedTask;
+                }
+            );
+            releaseFirst.Set();
 
-        var remaining = Enumerable
-            .Range(1, 7)
-            .Select(index =>
-                ExecuteActorAsync(
-                    executor,
-                    "actor-a",
-                    () =>
-                    {
-                        BusyWait(TimeSpan.FromMilliseconds(2));
-                        events.Enqueue($"actor-a:{index}");
-                        return ValueTask.CompletedTask;
-                    }
-                )
-            )
-            .ToArray();
-        var otherActor = ExecuteActorAsync(
-            executor,
-            "actor-b",
-            () =>
-            {
-                events.Enqueue("actor-b");
-                return ValueTask.CompletedTask;
-            }
-        );
-        releaseFirst.Set();
-
-        await Task.WhenAll(remaining.Append(first).Append(otherActor)).WaitAsync(TestTimeout);
-        var recorded = events.ToArray();
-        Assert.True(Array.IndexOf(recorded, "actor-b") < Array.IndexOf(recorded, "actor-a:7"));
+            await Task.WhenAll(first, remaining, otherActor).WaitAsync(TestTimeout);
+            Assert.Equal(new[] { "A0", "B", "A1" }, events.ToArray());
+        }
+        finally
+        {
+            releaseFirst.Set();
+            releaseBlockers.Set();
+        }
+        await blockers.DisposeAsync();
+        Assert.Empty(failures);
     }
 
     [Fact]
@@ -862,12 +884,6 @@ public sealed class SerialExecutorLayerContractTests
                 CancellationToken.None
             )
             .AsTask();
-    }
-
-    private static void BusyWait(TimeSpan duration)
-    {
-        var startedAt = Stopwatch.GetTimestamp();
-        while (Stopwatch.GetElapsedTime(startedAt) < duration) { }
     }
 
     private static TaskCompletionSource NewSignal() =>

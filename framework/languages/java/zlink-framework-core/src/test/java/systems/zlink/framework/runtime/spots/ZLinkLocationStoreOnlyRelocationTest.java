@@ -21,6 +21,7 @@ import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
+import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOptions;
@@ -29,6 +30,9 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationReason;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationResult;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.streams.ZLinkSession;
@@ -36,6 +40,7 @@ import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.framework.testsupport.ZLinkStatusAwait;
 
+import java.lang.reflect.Proxy;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -46,6 +51,8 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
 
 /**
  * Hosts that register one Location Store and nothing else move every kind of object. Each host has
@@ -85,8 +92,9 @@ final class ZLinkLocationStoreOnlyRelocationTest {
             assertEquals(new Held(SOURCE, STATE), ask(source, moved, new Write(STATE)));
             assertEquals(moved == Moved.ACTOR ? 1 : 0, source.activeActorCount(MESH));
             assertEquals(moved == Moved.USER_SPOT ? 1 : 0, source.activeSpotCount(MESH));
-            try (var target = host(objects(TARGET, etcd, source))) {
+            try (var target = host(objects(TARGET, etcd))) {
                 awaitPeers(source, 1);
+                awaitPeers(target, 1);
 
                 assertRelocated(relocate(source));
 
@@ -109,7 +117,7 @@ final class ZLinkLocationStoreOnlyRelocationTest {
             ((ZLinkRouteMeshRuntimeOptions) source.routeMeshRuntime())
                     .mesh(MESH)
                     .setPlacementWeight(0);
-            try (var target = host(objects(TARGET, etcd, source))) {
+            try (var target = host(objects(TARGET, etcd))) {
                 awaitPeers(source, 1);
                 awaitPeers(target, 1);
                 var room = await(target.spotManager().getOrCreate("target-room", "room").submit());
@@ -139,13 +147,20 @@ final class ZLinkLocationStoreOnlyRelocationTest {
 
     @Test
     void sessionStaysBoundToTheActorThatMoved() throws Exception {
+        var trace = new BindingTrace();
         try (var etcd = EtcdTestServer.running();
-                var source = host(objects(SOURCE, etcd))) {
+                var source =
+                        start(
+                                objects(SOURCE, etcd),
+                                new ZLinkFrameworkRuntimeTestAccess.Construction(),
+                                trace::observe)) {
+            serve(source);
             var actor = createActor(source);
             assertEquals(new Held(SOURCE, STATE), ask(source, Moved.ACTOR, new Write(STATE)));
-            try (var target = host(objects(TARGET, etcd, source));
-                    var gateway = host(gateway(etcd, source, target))) {
+            try (var target = host(objects(TARGET, etcd));
+                    var gateway = host(gateway(etcd))) {
                 awaitPeers(source, 2);
+                awaitPeers(target, 2);
                 awaitPeers(gateway, 2);
                 var address =
                         URI.create(
@@ -154,7 +169,8 @@ final class ZLinkLocationStoreOnlyRelocationTest {
                 try (var client = new Socket(address.getHost(), address.getPort())) {
                     var session = await(connected);
                     var actors = (ZLinkSessionActorsRuntime) session.actors();
-                    var binding = await(actors.bind(actor));
+                    awaitGatewayOwner(trace.source, gateway);
+                    var binding = trace.awaitBinding(actors.bind(actor), source, gateway);
 
                     assertRelocated(relocate(source));
 
@@ -200,6 +216,19 @@ final class ZLinkLocationStoreOnlyRelocationTest {
         return host;
     }
 
+    private static void awaitGatewayOwner(
+            ZLinkInternalMeshNode receiver, ZLinkFrameworkRuntime gateway) throws Exception {
+        var sender = ZLinkFrameworkRuntimeTestAccess.meshNode(gateway, MESH);
+        // Session–Actor binding §4 requires a verified session owner.
+        long deadline = System.nanoTime() + WAIT.toNanos();
+        while (System.nanoTime() < deadline) {
+            var owner =
+                    await(ZLinkJavaRawMeshNodeTestAccess.resolveSourceAuthority(receiver, sender));
+            if (owner.isPresent()) return;
+        }
+        throw new AssertionError("The source did not verify the gateway owner before binding");
+    }
+
     private static void awaitPeers(ZLinkFrameworkRuntime host, int count) throws Exception {
         await(
                 ZLinkStatusAwait.matching(
@@ -228,15 +257,13 @@ final class ZLinkLocationStoreOnlyRelocationTest {
                                 .submit(Held.class));
     }
 
-    private static DefaultZLinkFrameworkOptions objects(
-            String rid, EtcdTestServer etcd, ZLinkFrameworkRuntime... peers) {
+    private static DefaultZLinkFrameworkOptions objects(String rid, EtcdTestServer etcd) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store(etcd));
         var node =
                 options.addRouteMesh(MESH)
                         .listen("tcp://127.0.0.1:0")
                         .setRoutingId(RoutingId.from(rid));
-        for (var peer : peers) node.peerConnections().connect(endpoint(peer));
         var objects = node.objects().server();
         objects.addEntrySpot(Lobby.class);
         objects.addActorFactory(
@@ -249,15 +276,13 @@ final class ZLinkLocationStoreOnlyRelocationTest {
         return options;
     }
 
-    private static DefaultZLinkFrameworkOptions gateway(
-            EtcdTestServer etcd, ZLinkFrameworkRuntime... peers) {
+    private static DefaultZLinkFrameworkOptions gateway(EtcdTestServer etcd) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store(etcd));
         var node =
                 options.addRouteMesh(MESH)
                         .listen("tcp://127.0.0.1:0")
                         .setRoutingId(RoutingId.from("store-gateway"));
-        for (var peer : peers) node.peerConnections().connect(endpoint(peer));
         node.objects().client();
         var stream = options.addStreamNode("gateway");
         stream.bind("tcp://127.0.0.1:0");
@@ -271,10 +296,6 @@ final class ZLinkLocationStoreOnlyRelocationTest {
                 new ZLinkEtcdLocationOptions()
                         .setEndpoints(List.of(etcd.endpoint()))
                         .setNamespace(EtcdTestServer.NAMESPACE));
-    }
-
-    private static String endpoint(ZLinkFrameworkRuntime host) {
-        return host.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
     }
 
     /** Writes the state unless it is empty; the reply names the node and the state it holds. */
@@ -472,6 +493,111 @@ final class ZLinkLocationStoreOnlyRelocationTest {
         @Override
         public CompletionStage<Void> onError(ZLinkStreamError error) {
             return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    /**
+     * The same wire error can come from three checks. The first bind has no duplicate callback, so
+     * once admission calls acceptBinding the remaining fence check is the commit.
+     */
+    private static final class BindingTrace {
+        private volatile String stage = "session owner lease";
+        private volatile ZLinkInternalMeshNode source;
+
+        ZLinkInternalMeshNode observe(ZLinkInternalMeshNode mesh) {
+            source = mesh;
+            var spot = mesh.spotNode();
+            var observed =
+                    proxy(
+                            ZLinkInternalSpotNode.class,
+                            spot,
+                            (method, args) -> {
+                                if (method.equals("setRemoteSessionBindingOwner")) {
+                                    var owner =
+                                            (ZLinkInternalSpotNode.RemoteSessionBindingOwner)
+                                                    args[0];
+                                    args[0] =
+                                            proxy(
+                                                    ZLinkInternalSpotNode.RemoteSessionBindingOwner
+                                                            .class,
+                                                    owner,
+                                                    (operation, parameters) -> {
+                                                        if (operation.equals("apply"))
+                                                            observeTransition(parameters);
+                                                    });
+                                }
+                            });
+            return (ZLinkInternalMeshNode)
+                    Proxy.newProxyInstance(
+                            ZLinkInternalMeshNode.class.getClassLoader(),
+                            new Class<?>[] {ZLinkInternalMeshNode.class},
+                            (instance, method, args) ->
+                                    method.getName().equals("spotNode")
+                                            ? observed
+                                            : invoke(mesh, method, args));
+        }
+
+        @SuppressWarnings("unchecked")
+        private void observeTransition(Object[] args) {
+            stage = "actor admission";
+            Function<ZLinkInternalSpotNode.RemoteSessionBindingTransition, CompletionStage<Boolean>>
+                    original =
+                            (Function<
+                                            ZLinkInternalSpotNode.RemoteSessionBindingTransition,
+                                            CompletionStage<Boolean>>)
+                                    args[2];
+            Function<ZLinkInternalSpotNode.RemoteSessionBindingTransition, CompletionStage<Boolean>>
+                    traced =
+                            turn ->
+                                    original.apply(
+                                            proxy(
+                                                    ZLinkInternalSpotNode
+                                                            .RemoteSessionBindingTransition.class,
+                                                    turn,
+                                                    (method, parameters) -> {
+                                                        if (method.equals("acceptBinding"))
+                                                            stage = "actor commit";
+                                                    }));
+            args[2] = traced;
+        }
+
+        private static <T> T proxy(Class<T> type, T target, BiConsumer<String, Object[]> before) {
+            return type.cast(
+                    Proxy.newProxyInstance(
+                            type.getClassLoader(),
+                            new Class<?>[] {type},
+                            (instance, method, args) -> {
+                                before.accept(method.getName(), args);
+                                return invoke(target, method, args);
+                            }));
+        }
+
+        <T> T awaitBinding(
+                CompletionStage<T> bind,
+                ZLinkFrameworkRuntime source,
+                ZLinkFrameworkRuntime gateway)
+                throws Exception {
+            try {
+                return await(bind);
+            } catch (java.util.concurrent.ExecutionException failure) {
+                int code = ZLinkRequestFailureMapping.causeCode(failure);
+                throw new AssertionError(
+                        "bind failed at "
+                                + stage
+                                + ", code="
+                                + code
+                                + ", source="
+                                + source.monitoringLocationRuntimeQuery()
+                                        .getStatus()
+                                        .toCompletableFuture()
+                                        .getNow(null)
+                                + ", gateway="
+                                + gateway.monitoringLocationRuntimeQuery()
+                                        .getStatus()
+                                        .toCompletableFuture()
+                                        .getNow(null),
+                        failure);
+            }
         }
     }
 }

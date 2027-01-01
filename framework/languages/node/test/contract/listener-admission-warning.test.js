@@ -16,7 +16,7 @@ test('RID-fenced admission warning reports rejection reason, intended endpoint, 
 
   try {
     await target.start();
-    const advertisedEndpoint = target.requirePrimaryMeshNode().status().localEndpoint;
+    const advertisedEndpoint = target.requireMeshNode(undefined).status().localEndpoint;
     assert.match(advertisedEndpoint, /^tcp:\/\/127\.0\.0\.2:\d+$/);
     const remoteEndpoint = advertisedEndpoint.replace('127.0.0.2', '127.0.0.1');
     caller = createRuntime('node-a', 'tcp://127.0.0.1:*', undefined, mesh => {

@@ -59,13 +59,17 @@ final class ZLinkSpotSerialExecutorAsyncTest {
                             return CompletableFuture.completedFuture(null);
                         },
                         () -> {});
-        workers.take().run();
-        CompletableFuture.allOf(
+        var completed =
+                CompletableFuture.allOf(
                         prepared.toCompletableFuture(),
                         finishing.toCompletableFuture(),
                         boundary.toCompletableFuture(),
-                        held.toCompletableFuture())
-                .get(5, TimeUnit.SECONDS);
+                        held.toCompletableFuture());
+        // A worker can hand pending turns back to the executor at its time budget.
+        while (!completed.isDone()) {
+            workers.take().run();
+        }
+        completed.join();
         serials.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
         assertEquals(java.util.List.of("continued", "held"), events);
     }

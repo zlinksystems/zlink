@@ -261,8 +261,8 @@ final class ZLinkActorLocationCoordinator {
             RoutingId nodeRid,
             String entrySpotId,
             long entrySpotGeneration,
-            systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation
-                    cancellation) {
+            systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation cancellation,
+            java.util.function.Supplier<java.util.UUID> exemptRelocationId) {
         if (lifecycle == null) {
             return CompletableFuture.completedFuture(null);
         }
@@ -276,7 +276,8 @@ final class ZLinkActorLocationCoordinator {
                 nodeRid,
                 entrySpotId,
                 entrySpotGeneration,
-                cancellation);
+                cancellation,
+                exemptRelocationId);
     }
 
     CompletionStage<Void> releaseActor(String actorType, String actorId) {

@@ -101,7 +101,7 @@ export class ZLinkSpotRuntimeOptionsFactory {
         onLeaveActor: (actor, signal, actorRef, membershipEpoch) =>
           this.options
             .spotNodeRuntime()
-            ?.notifyPrimaryEntrySpotActorLeft(actor, signal, actorRef, membershipEpoch) ??
+            ?.notifyEntrySpotActorLeft(actor, signal, actorRef, membershipEpoch) ??
           Promise.resolve()
       },
       dispatchEntryActorDelivery: (delivery, preparation) => {
@@ -345,7 +345,7 @@ export class ZLinkSpotRuntimeOptionsFactory {
   }
 
   private primaryNode(): ZLinkBackendMeshNode | undefined {
-    return this.options.spotNodeRuntime()?.primaryMeshNode;
+    return this.options.spotNodeRuntime()?.resolveMeshNode(undefined);
   }
 
   private primaryNodeRoutingId(): string | undefined {

@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <gtest/gtest.h>
-#include "../support/owner_lease_options.hpp"
 #include "native_call_counter.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
@@ -416,9 +415,6 @@ TEST (RequestNativeCounts, AppRelayMovesItsOwnedPayloadIntoDelivery)
     app.add_hosted_service (std::move (capture));
     app.use_metric_provider (opentelemetry::metrics::Provider::GetMeterProvider ());
     auto &options = app.add_zlink_framework ();
-    options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-    options.configure_locations ().owner_lease_fencing_margin =
-      zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (std::make_shared<fw::runtime::in_memory_location_store_t> ());
     options.add_route_mesh ("relay-copy-count")
       .set_object_role (fw::object_role_t::none)
@@ -445,7 +441,7 @@ TEST (RequestNativeCounts, AppRelayMovesItsOwnedPayloadIntoDelivery)
     ASSERT_TRUE (app.is_ready ());
     ASSERT_TRUE (service->relay);
     const auto actor = fw::detail::actor_ref_access_t::make (
-      fw::node_rid_t::from_string ("missing-copy-target"), "count-actor", "a", 1);
+      fw::node_rid_t::from_string ("missing-copy-target"), "count-actor", "a", 1, {});
     fw::detail::stream_header_t header;
     auto payload = zlink::message_t::from (std::string (128, 'r'));
     native_call_scope_t calls (service_control_message);

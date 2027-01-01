@@ -64,6 +64,7 @@ struct publisher_probe_t
 };
 
 static const char k_pubsub_topic[] = "bench";
+static const char k_pubsub_sync_topic[] = "__sync__";
 
 void set_timeout_opts (void *socket_)
 {
@@ -182,7 +183,9 @@ bool open_delivery_ready_monitor (void *socket_, uint64_t events_, delivery_read
         return false;
     }
 
-    if (!out_->dispatch.start (monitor, &delivery_ready_monitor_handler, state)) {
+    if (!out_->dispatch.start (monitor, &delivery_ready_monitor_handler, state, [] (void *ptr_) {
+            delete static_cast<delivery_ready_monitor_state_t *> (ptr_);
+        })) {
         (void) zlink_monitor_close (&monitor);
         delete state;
         return false;
@@ -246,6 +249,143 @@ void close_delivery_ready_monitor (delivery_ready_monitor_t *monitor_)
     delete state;
 }
 
+bool try_recv_pubsub_sync_seq (void *sub_, const char *expected_topic_, uint64_t *seq_out_)
+{
+    char topic[32];
+    memset (topic, 0, sizeof (topic));
+    size_t topic_len = sizeof (topic);
+    zlink_msg_t *parts = NULL;
+    size_t part_count = 0;
+
+    const zlink_recv_result_t rc =
+      zlink_subscribe (sub_, NULL, &parts, &part_count, topic, &topic_len, ZLINK_DONTWAIT);
+    if (rc == ZLINK_RECV_NO_DATA) {
+        TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
+        return false;
+    }
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
+    TEST_ASSERT_EQUAL_UINT64 (std::strlen (expected_topic_), topic_len);
+    TEST_ASSERT_EQUAL_MEMORY (expected_topic_, topic, topic_len);
+    TEST_ASSERT_EQUAL_UINT64 (1, part_count);
+    TEST_ASSERT_NOT_NULL (parts);
+
+    const std::string payload (static_cast<const char *> (zlink_msg_data (&parts[0])),
+                               zlink_msg_size (&parts[0]));
+    zlink_multipart_close (parts, part_count);
+
+    unsigned long long parsed = 0;
+    TEST_ASSERT_EQUAL_INT (1, std::sscanf (payload.c_str (), "SYNC:%llu", &parsed));
+    *seq_out_ = static_cast<uint64_t> (parsed);
+    return true;
+}
+
+void publish_pubsub_sync_seq (void *pub_, const char *sync_topic_, uint64_t seq_)
+{
+    char payload[32];
+    const int len = std::snprintf (payload, sizeof (payload), "SYNC:%llu",
+                                   static_cast<unsigned long long> (seq_));
+    TEST_ASSERT_TRUE (len > 0);
+
+    zlink_msg_t part;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&part, static_cast<size_t> (len)));
+    memcpy (zlink_msg_data (&part), payload, static_cast<size_t> (len));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_publish (pub_, sync_topic_, &part, 1, 0));
+}
+
+void drain_pubsub_sync_seq (void *sub_,
+                            const char *sync_topic_,
+                            uint64_t published_seq_,
+                            uint64_t *last_seq_)
+{
+    uint64_t seq = 0;
+    while (try_recv_pubsub_sync_seq (sub_, sync_topic_, &seq)) {
+        TEST_ASSERT_TRUE (seq > *last_seq_);
+        TEST_ASSERT_TRUE (seq <= published_seq_);
+        *last_seq_ = seq;
+    }
+}
+
+void wait_pubsub_subscribers_ready (void *pub_,
+                                    delivery_ready_monitor_t *pub_monitor_,
+                                    void *const *subs_,
+                                    delivery_ready_monitor_t *const *sub_monitors_,
+                                    size_t sub_count_,
+                                    const char *sync_topic_,
+                                    int timeout_ms_)
+{
+    TEST_ASSERT_TRUE (sub_count_ > 0);
+    TEST_ASSERT_TRUE (
+      wait_delivery_ready_count (pub_monitor_, static_cast<uint32_t> (sub_count_), timeout_ms_));
+    for (size_t i = 0; i < sub_count_; ++i)
+        TEST_ASSERT_TRUE (wait_delivery_ready_count (sub_monitors_[i], 1, timeout_ms_));
+
+    const std::chrono::steady_clock::time_point deadline =
+      std::chrono::steady_clock::now ()
+      + std::chrono::milliseconds (timeout_ms_ > 0 ? timeout_ms_ : 1);
+    std::vector<uint64_t> last_seq (sub_count_, 0);
+    uint64_t published_seq = 0;
+
+    auto all_seen_any = [&last_seq] () {
+        for (size_t i = 0; i < last_seq.size (); ++i) {
+            if (last_seq[i] == 0)
+                return false;
+        }
+        return true;
+    };
+
+    auto all_drained_to = [&last_seq] (uint64_t target_) {
+        for (size_t i = 0; i < last_seq.size (); ++i) {
+            if (last_seq[i] < target_)
+                return false;
+        }
+        return true;
+    };
+
+    while (!all_seen_any () && std::chrono::steady_clock::now () < deadline) {
+        publish_pubsub_sync_seq (pub_, sync_topic_, ++published_seq);
+
+        std::vector<zlink_pollitem_t> items (sub_count_);
+        for (size_t i = 0; i < sub_count_; ++i) {
+            items[i].socket = subs_[i];
+            items[i].fd = 0;
+            items[i].events = ZLINK_POLLIN;
+            items[i].revents = 0;
+        }
+        const int poll_rc = zlink_poll (items.data (), static_cast<int> (sub_count_), 10, NULL);
+        TEST_ASSERT_TRUE (poll_rc >= 0);
+
+        for (size_t i = 0; i < sub_count_; ++i)
+            drain_pubsub_sync_seq (subs_[i], sync_topic_, published_seq, &last_seq[i]);
+    }
+    TEST_ASSERT_TRUE (all_seen_any ());
+
+    while (!all_drained_to (published_seq) && std::chrono::steady_clock::now () < deadline) {
+        std::vector<zlink_pollitem_t> items;
+        std::vector<size_t> pending_indices;
+        for (size_t i = 0; i < sub_count_; ++i) {
+            if (last_seq[i] < published_seq) {
+                zlink_pollitem_t item = {subs_[i], 0, ZLINK_POLLIN, 0};
+                items.push_back (item);
+                pending_indices.push_back (i);
+            }
+        }
+        const int poll_rc = zlink_poll (items.data (), static_cast<int> (items.size ()), 10, NULL);
+        TEST_ASSERT_TRUE (poll_rc >= 0);
+
+        if (poll_rc == 0) {
+            // Re-issue a fresh barrier sequence in case an earlier sync probe
+            // was dropped on a subscriber pipe at HWM.
+            publish_pubsub_sync_seq (pub_, sync_topic_, ++published_seq);
+            continue;
+        }
+
+        for (size_t j = 0; j < pending_indices.size (); ++j) {
+            const size_t idx = pending_indices[j];
+            drain_pubsub_sync_seq (subs_[idx], sync_topic_, published_seq, &last_seq[idx]);
+        }
+    }
+    TEST_ASSERT_TRUE (all_drained_to (published_seq));
+}
 
 
 void publish_phase_message (void *pub_, char phase_, size_t seq_)
@@ -659,9 +799,10 @@ void test_pubsub_callback_is_supported_on_raw_sub_sockets ()
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (sub_a, endpoint));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (sub_b, endpoint));
 
-    TEST_ASSERT_TRUE (wait_delivery_ready (&pub_monitor, 5000));
-    TEST_ASSERT_TRUE (wait_delivery_ready (&sub_a_monitor, 5000));
-    TEST_ASSERT_TRUE (wait_delivery_ready (&sub_b_monitor, 5000));
+    void *const subs[] = {sub_a, sub_b};
+    delivery_ready_monitor_t *const sub_monitors[] = {&sub_a_monitor, &sub_b_monitor};
+    wait_pubsub_subscribers_ready (pub, &pub_monitor, subs, sub_monitors, 2, k_pubsub_sync_topic,
+                                   5000);
 
     publish_phase_message (pub, 'W', 1);
     publish_phase_message (pub, 'A', 1);
@@ -737,9 +878,10 @@ void test_pubsub_subscribe_preserves_topic_and_payload_shape_across_warmup ()
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (sub_a, endpoint));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (sub_b, endpoint));
 
-    TEST_ASSERT_TRUE (wait_delivery_ready (&pub_monitor, 5000));
-    TEST_ASSERT_TRUE (wait_delivery_ready (&sub_a_monitor, 5000));
-    TEST_ASSERT_TRUE (wait_delivery_ready (&sub_b_monitor, 5000));
+    void *const subs[] = {sub_a, sub_b};
+    delivery_ready_monitor_t *const sub_monitors[] = {&sub_a_monitor, &sub_b_monitor};
+    wait_pubsub_subscribers_ready (pub, &pub_monitor, subs, sub_monitors, 2, k_pubsub_sync_topic,
+                                   5000);
 
     for (size_t i = 0; i < 8; ++i) {
         const std::string payload = make_fixed_size_payload ('W', i, 64);
@@ -798,9 +940,10 @@ void test_pubsub_subscribe_dontwait_preserves_perf_contract_during_burst ()
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (sub_a, endpoint));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (sub_b, endpoint));
 
-    TEST_ASSERT_TRUE (wait_delivery_ready (&pub_monitor, 5000));
-    TEST_ASSERT_TRUE (wait_delivery_ready (&sub_a_monitor, 5000));
-    TEST_ASSERT_TRUE (wait_delivery_ready (&sub_b_monitor, 5000));
+    void *const subs[] = {sub_a, sub_b};
+    delivery_ready_monitor_t *const sub_monitors[] = {&sub_a_monitor, &sub_b_monitor};
+    wait_pubsub_subscribers_ready (pub, &pub_monitor, subs, sub_monitors, 2, k_pubsub_sync_topic,
+                                   5000);
 
     std::vector<std::string> payloads;
     payloads.reserve (64);
@@ -850,9 +993,9 @@ void test_pubsub_repeated_topic_stops_delivery_after_unsubscribe ()
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (sub_a, endpoint));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (sub_b, endpoint));
 
-    TEST_ASSERT_TRUE (wait_delivery_ready_count (&pub_monitor, 2, 5000));
-    TEST_ASSERT_TRUE (wait_delivery_ready_count (&sub_a_monitor, 1, 5000));
-    TEST_ASSERT_TRUE (wait_delivery_ready_count (&sub_b_monitor, 1, 5000));
+    void *const subs[] = {sub_a, sub_b};
+    delivery_ready_monitor_t *const sub_monitors[] = {&sub_a_monitor, &sub_b_monitor};
+    wait_pubsub_subscribers_ready (pub, &pub_monitor, subs, sub_monitors, 2, k_pubsub_topic, 5000);
 
     for (size_t i = 0; i < 4; ++i) {
         const std::string payload = make_fixed_size_payload ('W', i, 64);
@@ -914,9 +1057,9 @@ void test_pubsub_repeated_topic_keeps_delivering_after_peer_disconnect ()
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (sub_a, endpoint));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (sub_b, endpoint));
 
-    TEST_ASSERT_TRUE (wait_delivery_ready_count (&pub_monitor, 2, 5000));
-    TEST_ASSERT_TRUE (wait_delivery_ready_count (&sub_a_monitor, 1, 5000));
-    TEST_ASSERT_TRUE (wait_delivery_ready_count (&sub_b_monitor, 1, 5000));
+    void *const subs[] = {sub_a, sub_b};
+    delivery_ready_monitor_t *const sub_monitors[] = {&sub_a_monitor, &sub_b_monitor};
+    wait_pubsub_subscribers_ready (pub, &pub_monitor, subs, sub_monitors, 2, k_pubsub_topic, 5000);
 
     for (size_t i = 0; i < 4; ++i) {
         const std::string payload = make_fixed_size_payload ('W', i, 64);
@@ -960,8 +1103,9 @@ void test_pubsub_subscribe_can_query_topic_size_and_keep_multipart_payload ()
     test_bind (pub, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (sub, endpoint));
 
-    TEST_ASSERT_TRUE (wait_delivery_ready_count (&pub_monitor, 1, 5000));
-    TEST_ASSERT_TRUE (wait_delivery_ready_count (&sub_monitor, 1, 5000));
+    void *const subs[] = {sub};
+    delivery_ready_monitor_t *const sub_monitors[] = {&sub_monitor};
+    wait_pubsub_subscribers_ready (pub, &pub_monitor, subs, sub_monitors, 1, k_pubsub_topic, 5000);
 
     const std::string single = make_fixed_size_payload ('S', 1, 64);
     publish_payload (pub, single);
@@ -998,8 +1142,9 @@ void test_pubsub_publish_is_safe_from_multiple_threads ()
     test_bind (pub, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (sub, endpoint));
 
-    TEST_ASSERT_TRUE (wait_delivery_ready_count (&pub_monitor, 1, 5000));
-    TEST_ASSERT_TRUE (wait_delivery_ready_count (&sub_monitor, 1, 5000));
+    void *const subs[] = {sub};
+    delivery_ready_monitor_t *const sub_monitors[] = {&sub_monitor};
+    wait_pubsub_subscribers_ready (pub, &pub_monitor, subs, sub_monitors, 1, k_pubsub_topic, 5000);
 
     publish_start_gate_t gate;
     const int per_publisher = 64;

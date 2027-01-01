@@ -26,7 +26,7 @@ public sealed class LocationStoreOnlyRelocationTests
     {
         var locationStore = new ZLinkInMemoryProviderLocationStore();
         var probe = new Probe();
-        await using var source = await StartHostAsync("source", locationStore, probe, peer: null);
+        await using var source = await StartHostAsync("source", locationStore, probe);
         var actor = await CreateActorAsync(source);
         var spot = await CreateSpotAsync(source);
 
@@ -51,7 +51,6 @@ public sealed class LocationStoreOnlyRelocationTests
             "target",
             locationStore,
             probe,
-            peer: source,
             registerRoom: true
         );
         await WaitForPeerAsync(source, target);
@@ -90,7 +89,7 @@ public sealed class LocationStoreOnlyRelocationTests
     {
         var locationStore = new ZLinkInMemoryProviderLocationStore();
         var probe = new Probe();
-        await using var source = await StartHostAsync("source", locationStore, probe, peer: null);
+        await using var source = await StartHostAsync("source", locationStore, probe);
         var actor = await CreateActorAsync(source);
 
         await source
@@ -103,24 +102,31 @@ public sealed class LocationStoreOnlyRelocationTests
             "target",
             locationStore,
             probe,
-            peer: source,
             registerRoom: true
         );
         await WaitForPeerAsync(source, target);
 
-        var relocated = await source
-            .Services.GetRequiredService<IZLinkFrameworkRuntime>()
-            .RelocateAsync(
-                new ZLinkFrameworkRelocationOptions
-                {
-                    Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
-                    Deadline = Limit,
-                }
-            );
-        Assert.Equal(
-            (ZLinkFrameworkRelocationOutcome.Relocated, ZLinkFrameworkRelocationReason.None),
-            (relocated.Outcome, relocated.Reason)
+        var runtime = source.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+        using var stop = new CancellationTokenSource();
+        var observation = ObserveRelocationAsync(runtime, probe, stop.Token);
+        probe.Record($"preflight start {Snapshot(source, target)}");
+        var relocated = await runtime.RelocateAsync(
+            new ZLinkFrameworkRelocationOptions
+            {
+                Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                Deadline = Limit,
+            }
         );
+        probe.Record($"response {relocated.Outcome}, {relocated.Reason}");
+        stop.Cancel();
+        await observation;
+        if (
+            relocated.Outcome != ZLinkFrameworkRelocationOutcome.Relocated
+            || relocated.Reason != ZLinkFrameworkRelocationReason.None
+        )
+            Assert.Fail(
+                $"Expected (Relocated, None). {Snapshot(source, target)}{Environment.NewLine}{probe.Timeline}"
+            );
 
         var actorState = await target
             .Services.GetRequiredService<IZLinkActorClient>()
@@ -139,7 +145,6 @@ public sealed class LocationStoreOnlyRelocationTests
             "source",
             locationStore,
             probe,
-            peer: null,
             registerRoom: false
         );
         var actor = await CreateActorAsync(source);
@@ -154,7 +159,6 @@ public sealed class LocationStoreOnlyRelocationTests
             "target",
             locationStore,
             probe,
-            peer: source,
             registerRoom: true
         );
         await WaitForPeerAsync(source, target);
@@ -177,11 +181,42 @@ public sealed class LocationStoreOnlyRelocationTests
         Assert.Equal(new StateReply("target", "moving-state"), actorState);
     }
 
+    private static string Snapshot(HostHandle source, HostHandle target)
+    {
+        static string Describe(HostHandle host)
+        {
+            var mesh = host.Services.GetRequiredService<IZLinkRouteMeshRuntime>().GetStatus(Mesh);
+            var state = host.Services.GetRequiredService<IZLinkFrameworkRuntime>().Status.State;
+            return $"{state} ReadyPeerCount={mesh.ReadyPeerCount}";
+        }
+
+        return $"source={Describe(source)} target={Describe(target)}";
+    }
+
+    private static async Task ObserveRelocationAsync(
+        IZLinkFrameworkRuntime runtime,
+        Probe probe,
+        CancellationToken token
+    )
+    {
+        try
+        {
+            await foreach (var update in runtime.ObserveAsync(token))
+            {
+                if (update.Status.State == ZLinkFrameworkRuntimeState.Relocating)
+                {
+                    probe.Record("preflight complete, Relocating observed");
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
     private static async Task<HostHandle> StartHostAsync(
         string name,
         ZLinkInMemoryProviderLocationStore locationStore,
         Probe probe,
-        HostHandle? peer,
         bool registerRoom = true
     )
     {
@@ -194,12 +229,6 @@ public sealed class LocationStoreOnlyRelocationTests
             options.AddLocationStore(locationStore);
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
             var mesh = options.AddRouteMesh(Mesh).Listen("tcp://127.0.0.1:0");
-            if (peer is not null)
-                mesh.PeerConnections.Connect(
-                    peer.Services.GetRequiredService<IZLinkFrameworkRuntime>()
-                        .GetListenerStatus(ZLinkListenerKind.RouteMesh, Mesh)
-                        .Endpoint
-                );
             var objects = mesh.Objects().Server();
             objects.AddEntrySpot<EntrySpot>();
             objects.AddActorFactory<MovingActor, MovingActorFactory>(
@@ -281,6 +310,12 @@ public sealed class LocationStoreOnlyRelocationTests
 
     public sealed class Probe
     {
+        private readonly ConcurrentQueue<string> _events = new();
+
+        public void Record(string step) => _events.Enqueue($"{DateTimeOffset.UtcNow:O} {step}");
+
+        public string Timeline => string.Join(Environment.NewLine, _events);
+
         private readonly ConcurrentDictionary<string, Channel<string>> _joins = new(
             StringComparer.Ordinal
         );
@@ -322,6 +357,8 @@ public sealed class LocationStoreOnlyRelocationTests
 
     public sealed class MovingActor(IZLinkActorContext context, Probe probe) : IZLinkActor
     {
+        public Probe Trace => probe;
+
         public IZLinkActorContext Context { get; } = context;
 
         public string State { get; set; } = string.Empty;
@@ -354,7 +391,13 @@ public sealed class LocationStoreOnlyRelocationTests
         public ValueTask<byte[]> CaptureAsync(
             MovingActor actor,
             CancellationToken cancellationToken
-        ) => ValueTask.FromResult(System.Text.Encoding.UTF8.GetBytes(actor.State));
+        )
+        {
+            actor.Trace.Record("source CaptureAsync enter");
+            var payload = System.Text.Encoding.UTF8.GetBytes(actor.State);
+            actor.Trace.Record("source CaptureAsync exit, handoff pending");
+            return ValueTask.FromResult(payload);
+        }
 
         public ValueTask RestoreAsync(
             MovingActor actor,
@@ -362,7 +405,9 @@ public sealed class LocationStoreOnlyRelocationTests
             CancellationToken cancellationToken
         )
         {
+            actor.Trace.Record("target RestoreAsync enter");
             actor.State = System.Text.Encoding.UTF8.GetString(payload.Span);
+            actor.Trace.Record("target RestoreAsync exit");
             return ValueTask.CompletedTask;
         }
     }

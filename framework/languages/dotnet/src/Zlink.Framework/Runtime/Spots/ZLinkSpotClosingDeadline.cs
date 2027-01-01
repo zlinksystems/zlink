@@ -25,6 +25,12 @@ internal readonly record struct ZLinkSpotClosingDeadline(
         using var local = HostSignal is null
             ? new ZLinkDeadlineDelay.Cancellation(MonotonicTime, clock)
             : null;
-        await close(HostSignal ?? local!.Token).ConfigureAwait(false);
+        var signal = HostSignal ?? local!.Token;
+        if (
+            !signal.IsCancellationRequested
+            && clock.GetElapsedTime(0, clock.GetTimestamp()) >= MonotonicTime
+        )
+            signal = new CancellationToken(canceled: true);
+        await close(signal).ConfigureAwait(false);
     }
 }

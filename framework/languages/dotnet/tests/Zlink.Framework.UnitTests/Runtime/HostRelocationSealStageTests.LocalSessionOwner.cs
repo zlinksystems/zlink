@@ -113,6 +113,8 @@ public sealed partial class HostRelocationSealStageTests
         var moved = await moving.WaitAsync(TimeSpan.FromSeconds(20));
         Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, moved.Outcome);
         Assert.True(target.Runtime.TryGetActorState(actorId, out var targetState));
+        // Host relocation confirms authority before the target necessarily publishes its binding.
+        await WaitUntilAsync(() => targetState.TryGetBoundSession(out _));
         Assert.True(targetState.TryGetBoundSession(out var binding));
         Assert.Equal(target.LocalNodeRid, binding.SessionNodeRid);
         Assert.True(

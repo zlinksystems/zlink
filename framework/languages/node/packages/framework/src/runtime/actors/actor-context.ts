@@ -172,13 +172,15 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
   async [ZLINK_ACTOR_RETURN_TO_LOCAL_ENTRY](
     nodeRid: RoutingId | undefined,
     request: unknown,
-    ensureSource: () => void
+    ensureSource: () => void,
+    insideJoin?: () => boolean
   ): Promise<boolean> {
     return new Promise<boolean>((resolve, reject) => {
-      this.returnToEntry(nodeRid, request, { ensureSource, committed: () => resolve(true) }).then(
-        resolve,
-        reject
-      );
+      this.returnToEntry(nodeRid, request, {
+        ensureSource,
+        committed: () => resolve(true),
+        insideJoin
+      }).then(resolve, reject);
     });
   }
 
@@ -329,6 +331,7 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall, ZLinkActo
             const admission = pending ?? start();
             result = await (turn === undefined ? admission : turn.yieldFrameworkPromise(admission));
           } catch (error) {
+            if (isActorJoinSourcePreserved(error)) return;
             await coordinator.abortDeferredJoin?.(actor, state).catch(reportFailure);
             await notifyJoinFailure(state, actor, operationId, error, coordinator, releaseClaim);
             return;

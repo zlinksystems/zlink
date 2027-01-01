@@ -211,24 +211,35 @@ internal sealed class ZLinkRuntimeTaskRunner
         );
     }
 
-    internal ExecutionLease RegisterSource(string name, Task lifetime)
+    internal ExecutionLease RegisterSource(
+        string name,
+        ZLinkProcessExecutionPool.ApplicationSource source
+    )
     {
+        var lifetime = source.Completion;
         if (!TryAdmit(lifetime))
             throw new InvalidOperationException("The runtime runner no longer accepts a source.");
         var sourceLease = new ExecutionLease(this);
-        _ = ObserveSourceAsync(name, lifetime, sourceLease);
+        _ = ObserveSourceAsync(name, source, sourceLease);
         return sourceLease;
     }
 
-    private async Task ObserveSourceAsync(string name, Task lifetime, ExecutionLease sourceLease)
+    private async Task ObserveSourceAsync(
+        string name,
+        ZLinkProcessExecutionPool.ApplicationSource source,
+        ExecutionLease sourceLease
+    )
     {
+        var lifetime = source.Completion;
         try
         {
             await lifetime.ConfigureAwait(false);
         }
         catch (Exception error)
         {
-            Report(this, name, error);
+            // Pool failures were already delivered through the source reporter.
+            if (!ReferenceEquals(error, source.PoolFailure))
+                Report(this, name, error);
         }
         finally
         {
