@@ -5,6 +5,10 @@ import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEW
 import com.google.protobuf.ByteString;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkRequestException;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.contracts.sockets.RequestResult;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
@@ -549,7 +553,9 @@ final class ZLinkCanonicalRelocationStateMachine
                                                                 instanceof
                                                                 ZLinkRelocationHandOff
                                                                         .ExplicitFailure)) {
-                                                    return Preparation.UNKNOWN;
+                                                    return isConnectionUnavailableFailure(cause)
+                                                            ? Preparation.UNKNOWN_UNAVAILABLE
+                                                            : Preparation.UNKNOWN;
                                                 }
                                                 throw new CompletionException(cause);
                                             })
@@ -3462,6 +3468,28 @@ final class ZLinkCanonicalRelocationStateMachine
                                                                                             chunk.length))));
         }
         return chain;
+    }
+
+    private static boolean isConnectionUnavailableFailure(Throwable failure) {
+        Set<Throwable> seen =
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        ZLinkFrameworkErrorKind frameworkFallback = null;
+        Throwable current = failure;
+        while (current != null && seen.add(current)) {
+            if (current instanceof ZlinkRequestException request) {
+                RequestResult result = request.getResult();
+                return result == RequestResult.NOT_CONNECTED || result == RequestResult.NOT_FOUND;
+            }
+            if (current instanceof ZlinkSubmitException submit) {
+                SubmitResult result = submit.getResult();
+                return result == SubmitResult.NOT_CONNECTED || result == SubmitResult.NOT_FOUND;
+            }
+            if (current instanceof ZLinkFrameworkException framework && frameworkFallback == null) {
+                frameworkFallback = framework.kind();
+            }
+            current = current.getCause();
+        }
+        return frameworkFallback == ZLinkFrameworkErrorKind.UNAVAILABLE;
     }
 
     static Throwable unwrap(Throwable failure) {

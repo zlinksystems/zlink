@@ -39,7 +39,8 @@ interface ZLinkRelocationTransitionClient {
 
     enum Preparation {
         READY,
-        UNKNOWN
+        UNKNOWN,
+        UNKNOWN_UNAVAILABLE
     }
 
     /** An admitted request without a reply still owns its source authority settlement (§9). */
@@ -96,7 +97,23 @@ interface ZLinkRelocationTransitionClient {
 
     record AuthoritySettlement(
             Settlement outcome,
-            systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot target) {}
+            systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot target,
+            systems.zlink.framework.errors.ZLinkFrameworkErrorKind preserveFailureKind) {
+        public AuthoritySettlement(
+                Settlement outcome,
+                systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot target) {
+            this(
+                    outcome,
+                    target,
+                    systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED);
+        }
+
+        AuthoritySettlement withPreserveFailureKind(
+                systems.zlink.framework.errors.ZLinkFrameworkErrorKind kind) {
+            return new AuthoritySettlement(
+                    outcome, target, java.util.Objects.requireNonNull(kind, "kind"));
+        }
+    }
 
     CompletionStage<Void> abort(
             RoutingId targetNodeRid, ZLinkSpotRetireControl.Fence fence, Duration timeout);
