@@ -625,6 +625,20 @@ function contextRef(parts, options = {}) {
   );
 }
 
+test('Actor request preserves wire deadline across relay', () => {
+  const route = {
+    actor: { nodeRid: zlink.RoutingId.from('target'), actorId: 'alice', generation: 1n },
+    targetNodeGeneration: 1n,
+    authorityOwnerGeneration: 1n,
+    ownerLeaseGeneration: 1n
+  };
+  for (const deadlineUnixMs of [undefined, 1n, 5000n, 2n ** 64n - 1n]) {
+    const wire = { kind: 'actorRequest', operation: {high: 1n, low: 2n}, hopCount: 1, deadlineUnixMs };
+    const { record } = decodeFollowRelay(route, [Buffer.from('a'), Buffer.from('b')], wire, {id: 1n});
+    assert.equal(record.deadlineUnixMs, deadlineUnixMs);
+  }
+});
+
 function decodeFollowRelay(route, parts, wire, requestOperation) {
   const head = encodeActorHeader(
     wire.kind,
@@ -637,7 +651,8 @@ function decodeFollowRelay(route, parts, wire, requestOperation) {
     {
       packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
       contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-    }
+    },
+    wire.deadlineUnixMs
   );
   const { value, payload } = decodeServiceWireFields([head, encodeMultipartPayload(parts)]);
   return {

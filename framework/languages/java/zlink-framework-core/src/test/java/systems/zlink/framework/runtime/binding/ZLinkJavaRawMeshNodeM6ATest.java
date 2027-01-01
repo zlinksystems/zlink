@@ -798,6 +798,25 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                 new ZLinkServiceM6BWireCodec.SpotMessage(true, correlation, "source", target));
     }
 
+    @Test
+    void actorRequestPreservesDeadlineAcrossRelay() {
+        var target =
+                new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                        new ZLinkBackendActorRef(RoutingId.from("target"), "alice", 1), 1, 1, 1);
+        var request = actorRequest(7, target);
+        assertNull(ZLinkRouteMeshApplicationWire.actor(request).deadlineUnixMs());
+        var body = request.getActorRequest().toBuilder();
+        var received =
+                ZLinkRouteMeshApplicationWire.actor(
+                        request.toBuilder().setActorRequest(body.setDeadlineUnixMs(5000)).build());
+        var forwarded = ZLinkRouteMeshApplicationWire.actor(received, MetadataFrame.getDefaultInstance());
+        assertEquals(5000L, forwarded.getActorRequest().getDeadlineUnixMs());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ZLinkRouteMeshApplicationWire.actor(
+                        request.toBuilder().setActorRequest(body.setDeadlineUnixMs(0)).build()));
+    }
+
     private static ServiceRecord actorRequest(
             long correlation, ZLinkServiceM6BWireCodec.ActorRouteFence target) {
         return ZLinkRouteMeshApplicationWire.actor(
