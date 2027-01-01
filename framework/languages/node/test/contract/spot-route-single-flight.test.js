@@ -254,9 +254,9 @@ test('late older-version read does not overwrite newer cached route', async () =
   gateA.release.resolve();
   await callA;
 
-  const cached = await h.resolver.resolve('spot-1');
-  assert.equal(cached.targetOwnerId, 'owner-b');
-  assert.equal(h.reads, 2);
+  const followUp = await h.resolver.resolve('spot-1');
+  assert.equal(followUp.targetOwnerId, 'owner-b');
+  assert.equal(h.reads, 3);
 });
 
 test('joiner receiving Missing re-reads after join and finds newly created Spot', async () => {
@@ -637,4 +637,49 @@ test('ZLinkStoreLocationResolvers.resolveSpotRow checks requireRouteLookup befor
   const r1 = await call1;
   assert.equal(r1.ownerId, 'owner-a');
   assert.equal(reads, 1);
+});
+
+test('expired in-flight read is not joined after routeCacheMaxAgeMs', async () => {
+  const h = createHarness();
+  const gate = h.enqueueGate({ pauseAfterRead: true });
+  const callB = h.resolver.resolve('spot-1');
+  await gate.entered.promise;
+
+  // Publish owner-b and advance past routeCacheMaxAgeMs while B is still in flight.
+  h.setCurrent(makeReadySnapshot('spot-1', 'owner-b', 'v2', 2n));
+  h.advanceMs(15_000);
+
+  // A must not join B because B is older than routeCacheMaxAgeMs; A reads owner-b directly.
+  const resA = await h.resolver.resolve('spot-1');
+  assert.equal(resA.targetOwnerId, 'owner-b');
+  assert.equal(h.reads, 2);
+
+  gate.release.resolve();
+  await callB;
+});
+
+test('cached route age is measured from read start not read end', async () => {
+  const h = createHarness();
+  const gate = h.enqueueGate({ pauseAfterRead: true });
+  const call1 = h.resolver.resolve('spot-1');
+  await gate.entered.promise;
+
+  // Read takes 10s before completing; routeCacheMaxAgeMs is 15s from read start.
+  h.advanceMs(10_000);
+  gate.release.resolve();
+  const r1 = await call1;
+  assert.equal(r1.targetOwnerId, 'owner-a');
+  assert.equal(h.reads, 1);
+
+  // At t = 14s from start (4s after end): still fresh cache hit.
+  h.advanceMs(4_000);
+  const r2 = await h.resolver.resolve('spot-1');
+  assert.equal(r2.targetOwnerId, 'owner-a');
+  assert.equal(h.reads, 1);
+
+  // At t = 15s from start (5s after end): expired, must re-read from Store.
+  h.advanceMs(1_000);
+  const r3 = await h.resolver.resolve('spot-1');
+  assert.equal(r3.targetOwnerId, 'owner-a');
+  assert.equal(h.reads, 2);
 });

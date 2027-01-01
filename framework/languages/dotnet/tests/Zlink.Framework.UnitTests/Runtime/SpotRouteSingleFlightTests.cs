@@ -143,13 +143,14 @@ public sealed class SpotRouteSingleFlightTests
         var callB = await fixture.Resolvers.ResolveSpotRowAsync(key);
         Assert.Equal(OwnerB, callB?.OwnerId);
 
-        // Now late Read A finishes; cache must still serve OwnerB without another Store read.
+        // Now late Read A finishes with opaque v1 != cached v2: it must not overwrite the cache
+        // with OwnerA, and opaque version mismatch evicts the cache so follow-up reads OwnerB cleanly.
         gateA.Release.TrySetResult();
         await callA;
 
-        var cached = await fixture.Resolvers.ResolveSpotRowAsync(key);
-        Assert.Equal(OwnerB, cached?.OwnerId);
-        Assert.Equal(2, fixture.Store.AuthorityReadCount);
+        var followUp = await fixture.Resolvers.ResolveSpotRowAsync(key);
+        Assert.Equal(OwnerB, followUp?.OwnerId);
+        Assert.Equal(3, fixture.Store.AuthorityReadCount);
     }
 
     [Fact]
@@ -330,6 +331,72 @@ public sealed class SpotRouteSingleFlightTests
 
     private static ValueTask WaitForLaneDrainAsync(ZLinkStoreLocationResolvers resolvers) =>
         resolvers.Lane.RunAsync(static () => { });
+
+    [Fact]
+    public async Task Expired_InFlight_Read_Is_Not_Joined_After_RouteCacheMaxAge()
+    {
+        var fixture = await CreateFixtureAsync();
+        var spotA = InMemoryLocationStoreTests.Spot(OwnerA, "spot-sf-age-join");
+        await AuthorityLocationTestFixture.PublishSpotAsync(fixture.Inner, spotA);
+        var key = new ZLinkSpotLocationKey(spotA.SpotId);
+
+        var gate = fixture.Store.EnqueueGate(pauseAfterRead: true);
+        var callB = fixture.Resolvers.ResolveSpotRowWithStatusAsync(key).AsTask();
+        await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Publish owner-b and advance past RouteCacheMaxAge while B is still in flight.
+        var spotB = InMemoryLocationStoreTests.Spot(OwnerB, spotA.SpotId) with
+        {
+            OwnerNodeRid = RoutingId.From("node-b"),
+            SpotGeneration = 2,
+        };
+        await AuthorityLocationTestFixture.PublishSpotAsync(fixture.Inner, spotB, replace: true);
+        fixture.Time.Advance(TimeSpan.FromSeconds(15));
+
+        // A must not join B because B is older than RouteCacheMaxAge; A reads owner-b directly.
+        var resA = await fixture
+            .Resolvers.ResolveSpotRowWithStatusAsync(key)
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(ZLinkLocationResolutionKind.Ready, resA.Kind);
+        Assert.Equal(OwnerB, resA.Row?.OwnerId);
+        Assert.Equal(2, fixture.Store.AuthorityReadCount);
+
+        gate.Release.TrySetResult();
+        await callB.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task Cached_Route_Age_Is_Measured_From_Read_Start_Not_Read_End()
+    {
+        var fixture = await CreateFixtureAsync();
+        var spotA = InMemoryLocationStoreTests.Spot(OwnerA, "spot-sf-age-start");
+        await AuthorityLocationTestFixture.PublishSpotAsync(fixture.Inner, spotA);
+        var key = new ZLinkSpotLocationKey(spotA.SpotId);
+
+        var gate = fixture.Store.EnqueueGate(pauseAfterRead: true);
+        var call1 = fixture.Resolvers.ResolveSpotRowWithStatusAsync(key).AsTask();
+        await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Read takes 10s before completing; RouteCacheMaxAge is 15s from read start.
+        fixture.Time.Advance(TimeSpan.FromSeconds(10));
+        gate.Release.TrySetResult();
+        var r1 = await call1.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(OwnerA, r1.Row?.OwnerId);
+        Assert.Equal(1, fixture.Store.AuthorityReadCount);
+
+        // At t = 14s from start (4s after end): still fresh cache hit.
+        fixture.Time.Advance(TimeSpan.FromSeconds(4));
+        var r2 = await fixture.Resolvers.ResolveSpotRowAsync(key);
+        Assert.Equal(OwnerA, r2?.OwnerId);
+        Assert.Equal(1, fixture.Store.AuthorityReadCount);
+
+        // At t = 15s from start (5s after end): expired, must re-read from Store.
+        fixture.Time.Advance(TimeSpan.FromSeconds(1));
+        var r3 = await fixture.Resolvers.ResolveSpotRowAsync(key);
+        Assert.Equal(OwnerA, r3?.OwnerId);
+        Assert.Equal(2, fixture.Store.AuthorityReadCount);
+    }
 
     private static async Task<Fixture> CreateFixtureAsync(ZLinkLocationOptions? options = null)
     {
