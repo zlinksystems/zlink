@@ -1416,6 +1416,7 @@ PerfResult {
   metricOwners: Text[]                  // Primary original relative paths
   ownerWindows: Object                 // Original filename → its window
   measuredSeconds: Number | null       // Value for one primary owner; null+MULTIPLE_OWNERS for multiple CS owners
+  setupSeconds: Number | null          // Seconds from writing the endpoints file to the end of §4 preparation; until the failure if preparation fails, null if it never starts
   aggregation: {
     rateMethod: "single-owner" | "sum-owner-rates"  // Primary echo rate
     applicationRateMethod: "sum-role-rates"

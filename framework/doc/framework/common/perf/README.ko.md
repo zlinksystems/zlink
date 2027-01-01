@@ -1442,6 +1442,7 @@ PerfResult {
   metricOwners: Text[]                  // primary 원본 상대 경로
   ownerWindows: Object                 // 원본 파일명 → 그 window
   measuredSeconds: Number | null       // primary owner 하나일 때만 값; CS 복수 owner는 null+MULTIPLE_OWNERS
+  setupSeconds: Number | null          // endpoints 파일을 쓴 뒤 §4 준비가 끝날 때까지 걸린 초. 준비 중 실패하면 그때까지, 시작 전이면 null
   aggregation: {
     rateMethod: "single-owner" | "sum-owner-rates"  // primary echo rate
     applicationRateMethod: "sum-role-rates"
