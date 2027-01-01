@@ -1180,6 +1180,51 @@ final class ZLinkSerialExecutionQueueTest {
     }
 
     @Test
+    void withdrawingBoundaryWhileHandlerYieldedWakesQueuedApplicationTurn() throws Exception {
+        CountingExecutor executor = new CountingExecutor();
+        ZLinkSerialExecutionQueue queue =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.actorDelivery());
+        var yielded = new CompletableFuture<Void>();
+        var resume = new CompletableFuture<Void>();
+        var secondRan = new CompletableFuture<Void>();
+        var first =
+                queue.enqueue(
+                                () -> {
+                                    yielded.complete(null);
+                                    return ZLinkSerialExecutionQueue.yieldCurrent(resume);
+                                })
+                        .toCompletableFuture();
+        try {
+            executor.runUntil(yielded);
+            while (!executor.pending.isEmpty()) {
+                executor.pending.take().run();
+            }
+            ZLinkSerialExecutionQueue.RelocationBoundary boundary =
+                    queue.reserveRelocationTurnBoundary().orElseThrow();
+            var second =
+                    queue.enqueue(
+                                    () -> {
+                                        secondRan.complete(null);
+                                        return CompletableFuture.completedFuture(null);
+                                    })
+                            .toCompletableFuture();
+            while (!executor.pending.isEmpty()) {
+                executor.pending.take().run();
+            }
+            assertFalse(secondRan.isDone());
+            assertTrue(
+                    boundary.withdrawBeforeTurn().toCompletableFuture().get(3, TimeUnit.SECONDS));
+            executor.runUntil(second);
+            assertTrue(secondRan.isDone());
+            resume.complete(null);
+            executor.runUntil(first);
+        } finally {
+            resume.complete(null);
+        }
+        queue.close();
+    }
+
+    @Test
     void boundaryThatHoldsTheSharedSpotGateSealsFromAnotherThread() throws Exception {
         CountingExecutor executor = new CountingExecutor();
         ZLinkSerialExecutionQueue spot =

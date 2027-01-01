@@ -4003,6 +4003,7 @@ public final class ZLinkSerialExecutionQueue {
             return owner.underSharedSpotGateAsync(
                     () -> {
                         List<CompletableFuture<Void>> quiescent;
+                        boolean schedule;
                         synchronized (owner) {
                             if (!owner.lifecyclePending.remove(entry)
                                     && (owner.sharedSpotGate == null
@@ -4011,11 +4012,13 @@ public final class ZLinkSerialExecutionQueue {
                             }
                             owner.decrementOutstanding();
                             quiescent = owner.takeQuiescenceWaitersIfReady();
+                            schedule = owner.requestDrainLocked();
                         }
                         release();
                         entry.result.complete(null);
                         finished.complete(null);
                         quiescent.forEach(waiter -> waiter.complete(null));
+                        owner.scheduleDrainIfNeeded(schedule, null);
                         return true;
                     });
         }
