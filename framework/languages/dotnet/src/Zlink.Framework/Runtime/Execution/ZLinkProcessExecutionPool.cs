@@ -49,6 +49,7 @@ internal sealed class ZLinkProcessExecutionPool
     private nuint _nextSlot = 1;
     private int _references;
     private int _remainingWorkers;
+    private long _stallCheckDeadline = long.MaxValue;
     private bool _stopping;
     private Exception? _failure;
 #if DEBUG
@@ -72,10 +73,18 @@ internal sealed class ZLinkProcessExecutionPool
 #endif
 
     private static readonly TimeSpan ReceiveWakeInterval = TimeSpan.FromTicks(1);
+    private static readonly long StallCheckIntervalTicks = Math.Max(1L, Stopwatch.Frequency / 1000);
     private const int WakeFireCount = 1;
     private const int MinimumApplicationWorkers = 2;
+    private const int DefaultCoreIoThreads = 4; // ZLINK_IO_THREADS_DFLT
+
+    internal static int ResolveApplicationWorkerCount(
+        int availableCpus,
+        int coreIoThreads = DefaultCoreIoThreads
+    ) => Math.Max(MinimumApplicationWorkers, availableCpus - Math.Max(0, coreIoThreads));
+
     internal static int ApplicationWorkerCount =>
-        Math.Max(MinimumApplicationWorkers, Environment.ProcessorCount);
+        ResolveApplicationWorkerCount(Environment.ProcessorCount);
     internal static int WorkerCount => 1 + ApplicationWorkerCount;
 
     private ZLinkProcessExecutionPool(Func<IPoller>? factory, Task previousGeneration)
@@ -193,6 +202,7 @@ internal sealed class ZLinkProcessExecutionPool
             return null;
         _failure ??= failure;
         _stopping = true;
+        _stallCheckDeadline = long.MaxValue;
         foreach (var application in _applications)
             if (application.ReserveFailureReportUnderLock())
                 continuations.Add(
@@ -340,6 +350,7 @@ internal sealed class ZLinkProcessExecutionPool
         if (_stopping)
             return;
         _stopping = true;
+        _stallCheckDeadline = long.MaxValue;
         ResolveAllRegistrationWaitersUnderLock();
         WakeUnderLock();
         NotifyAllUnderLock();
@@ -360,6 +371,30 @@ internal sealed class ZLinkProcessExecutionPool
     }
 
     private void WakeUnderLock() => _wake?.Start(ReceiveWakeInterval, WakeFireCount);
+
+    private void ArmStallCheckUnderLock()
+    {
+        if (_stopping || _stallCheckDeadline != long.MaxValue)
+            return;
+        _stallCheckDeadline = Stopwatch.GetTimestamp() + StallCheckIntervalTicks;
+        if (!ReferenceEquals(_receiving, this))
+            WakeUnderLock();
+    }
+
+    private void CheckStalledApplicationsUnderLock(long now)
+    {
+        if (_stopping || _stallCheckDeadline > now)
+            return;
+        _stallCheckDeadline = long.MaxValue;
+        var rearm = false;
+        foreach (var application in _applications)
+        {
+            if (application.EscalateIfStalledUnderLock())
+                rearm = true;
+        }
+        if (rearm)
+            _stallCheckDeadline = now + StallCheckIntervalTicks;
+    }
 
     private void NotifyWorkerUnderLock(Worker worker)
     {
@@ -417,6 +452,7 @@ internal sealed class ZLinkProcessExecutionPool
     {
         worker.Thread = Thread.CurrentThread;
         _currentTurn = worker.Turn;
+        ApplicationSource? completed = null;
         try
         {
             while (true)
@@ -425,6 +461,17 @@ internal sealed class ZLinkProcessExecutionPool
                 bool park;
                 lock (_gate)
                 {
+                    if (completed is not null)
+                    {
+                        var finished = completed;
+                        completed = null;
+                        worker.Turn.Handler = null;
+                        worker.Turn.Started = 0;
+                        worker.Turn.Source = null;
+                        if (!_stopping && !worker.Receiving && worker.IdleEntry.List is null)
+                            _idle.AddFirst(worker.IdleEntry);
+                        finished.CompleteUnderLock(worker);
+                    }
                     if (_stopping && (!worker.Receiving || _poller is null))
                         return;
                     if (!worker.Receiving && worker.Application is null)
@@ -481,7 +528,8 @@ internal sealed class ZLinkProcessExecutionPool
                     }
                     return;
                 }
-                application?.Run(worker.Turn);
+                if (application is not null && application.RunInline(worker.Turn))
+                    completed = application;
             }
         }
         catch (Exception failure)
@@ -492,7 +540,26 @@ internal sealed class ZLinkProcessExecutionPool
         {
             _currentTurn = null;
             lock (_gate)
-                ReleaseWorkerUnderLock(worker);
+            {
+                if (completed is not null)
+                {
+                    var finished = completed;
+                    completed = null;
+                    worker.Turn.Handler = null;
+                    worker.Turn.Started = 0;
+                    worker.Turn.Source = null;
+                    try
+                    {
+                        finished.CompleteUnderLock();
+                    }
+                    finally
+                    {
+                        ReleaseWorkerUnderLock(worker);
+                    }
+                }
+                else
+                    ReleaseWorkerUnderLock(worker);
+            }
             try
             {
                 worker.Turn.Dispose();
@@ -562,16 +629,22 @@ internal sealed class ZLinkProcessExecutionPool
                 }
                 if (!terminating)
                 {
-                    CollectReadySourcesUnderLock(readySources);
+                    var now = Stopwatch.GetTimestamp();
+                    CheckStalledApplicationsUnderLock(now);
+                    CollectReadySourcesUnderLock(readySources, now);
                     if (readySources.Count != 0)
                         timeout = TimeSpan.Zero;
-                    else if (_deadlines.Count != 0)
+                    else
                     {
-                        var remaining = Stopwatch.GetElapsedTime(
-                            Stopwatch.GetTimestamp(),
-                            _deadlines[0].Deadline
-                        );
-                        timeout = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+                        var earliest =
+                            _deadlines.Count != 0 ? _deadlines[0].Deadline : long.MaxValue;
+                        if (_stallCheckDeadline < earliest)
+                            earliest = _stallCheckDeadline;
+                        if (earliest != long.MaxValue)
+                        {
+                            var remaining = Stopwatch.GetElapsedTime(now, earliest);
+                            timeout = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+                        }
                     }
                     if (_events.Length != _registrations.Count + 1)
                         _events = new PollEvent[_registrations.Count + 1];
@@ -603,7 +676,9 @@ internal sealed class ZLinkProcessExecutionPool
                     );
                     readySources.Add(source);
                 }
-                CollectReadySourcesUnderLock(readySources);
+                var now = Stopwatch.GetTimestamp();
+                CheckStalledApplicationsUnderLock(now);
+                CollectReadySourcesUnderLock(readySources, now);
             }
             // Completing these waits resumes only the finite source turn. Every source
             // reaches its next readiness/permit/management await on this receive resource.
@@ -651,12 +726,11 @@ internal sealed class ZLinkProcessExecutionPool
         }
     }
 
-    private void CollectReadySourcesUnderLock(HashSet<ReceiveSource> ready)
+    private void CollectReadySourcesUnderLock(HashSet<ReceiveSource> ready, long now)
     {
         foreach (var source in _resuming)
             ready.Add(source);
         _resuming.Clear();
-        var now = Stopwatch.GetTimestamp();
         while (_deadlines.Count != 0 && _deadlines[0].Deadline <= now)
         {
             var due = _deadlines[0];
@@ -782,7 +856,7 @@ internal sealed class ZLinkProcessExecutionPool
         source.ResolveRegistrationWaiterUnderLock();
     }
 
-    private sealed class Worker
+    internal sealed class Worker
     {
         internal Thread? Thread;
         internal readonly ApplicationTurn Turn = new();
@@ -1305,7 +1379,8 @@ internal sealed class ZLinkProcessExecutionPool
             _currentTurn = worker;
             try
             {
-                Run(worker);
+                if (RunInline(worker))
+                    Complete();
             }
             finally
             {
@@ -1328,10 +1403,9 @@ internal sealed class ZLinkProcessExecutionPool
             }
         }
 
-        // Signals up to count concurrent turns (capped at MaximumConcurrentTurns)
-        // under a single lock acquisition so a multi-worker batch can wake
-        // additional workers without per-record Signal() calls.
-        internal void Signal(int count)
+        // Bounded batch wake-up (spec 08 §4.5 S2): wake at most 1 worker when idle,
+        // or at most +1 when a prior batch left queued backlog below the concurrency cap.
+        internal void Signal(int count, bool backlogPresent = false)
         {
             if (count <= 0)
                 return;
@@ -1339,7 +1413,51 @@ internal sealed class ZLinkProcessExecutionPool
             {
                 if (_closing)
                     return;
-                _pendingSignals = Math.Min(MaximumConcurrentTurns, _pendingSignals + count);
+                if (hasMoreWork is null)
+                {
+                    _pendingSignals = Math.Min(MaximumConcurrentTurns, _pendingSignals + count);
+                    if (ReadyEntry.List is null)
+                    {
+                        ReadyEntry.Value = this;
+                        pool._ready.AddLast(ReadyEntry);
+                    }
+                    pool.DispatchApplicationsUnderLock();
+                    return;
+                }
+                var effectiveLimit = Math.Min(MaximumConcurrentTurns, ApplicationWorkerCount);
+                var wasRunning = Running > 0;
+                if (
+                    _pendingSignals == 0
+                    && (!wasRunning || (backlogPresent && Running < effectiveLimit))
+                )
+                {
+                    _pendingSignals = 1;
+                    if (ReadyEntry.List is null)
+                    {
+                        ReadyEntry.Value = this;
+                        pool._ready.AddLast(ReadyEntry);
+                    }
+                    pool.DispatchApplicationsUnderLock();
+                }
+                if (
+                    effectiveLimit > 1
+                    && Running < effectiveLimit
+                    && (count > 1 || wasRunning || backlogPresent)
+                )
+                    pool.ArmStallCheckUnderLock();
+            }
+        }
+
+        internal bool EscalateIfStalledUnderLock()
+        {
+            if (_closing || pool._stopping || hasMoreWork is null)
+                return false;
+            var effectiveLimit = Math.Min(MaximumConcurrentTurns, ApplicationWorkerCount);
+            if (Running == 0 || Running >= effectiveLimit || !hasMoreWork())
+                return false;
+            if (_pendingSignals == 0)
+            {
+                _pendingSignals = 1;
                 if (ReadyEntry.List is null)
                 {
                     ReadyEntry.Value = this;
@@ -1347,9 +1465,10 @@ internal sealed class ZLinkProcessExecutionPool
                 }
                 pool.DispatchApplicationsUnderLock();
             }
+            return Running < effectiveLimit;
         }
 
-        internal void Run(ApplicationTurn worker)
+        internal bool RunInline(ApplicationTurn worker)
         {
             try
             {
@@ -1357,15 +1476,15 @@ internal sealed class ZLinkProcessExecutionPool
                 if (result.IsCompleted)
                 {
                     result.GetAwaiter().GetResult();
-                    Complete(worker);
+                    return true;
                 }
-                else
-                    _ = ObserveAsync(result);
+                _ = ObserveAsync(result);
+                return false;
             }
             catch (Exception error)
             {
                 Report(error);
-                Complete(worker);
+                return true;
             }
         }
 
@@ -1477,21 +1596,13 @@ internal sealed class ZLinkProcessExecutionPool
                 _drained.TrySetResult();
         }
 
-        private void Complete(ApplicationTurn? worker = null)
+        private void Complete()
         {
             lock (pool._gate)
-            {
-                if (worker is not null)
-                {
-                    worker.Handler = null;
-                    worker.Started = 0;
-                    worker.Source = null;
-                }
                 CompleteUnderLock();
-            }
         }
 
-        internal void CompleteUnderLock()
+        internal void CompleteUnderLock(Worker? currentWorker = null)
         {
             Running--;
             if (hasMoreWork is not null)
@@ -1510,9 +1621,7 @@ internal sealed class ZLinkProcessExecutionPool
                 }
             }
             CompleteDrainedUnderLock();
-            pool.DispatchApplicationsUnderLock();
-            if (ReadyEntry.List is not null)
-                pool.WakeUnderLock();
+            pool.DispatchApplicationsUnderLock(currentWorker);
         }
 
         public ValueTask DisposeAsync()
