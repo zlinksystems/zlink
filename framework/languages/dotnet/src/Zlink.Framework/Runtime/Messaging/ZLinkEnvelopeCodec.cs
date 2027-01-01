@@ -253,13 +253,13 @@ internal static class ZLinkEnvelopeCodec
             var message = ZLinkRecordCodec.Allocate(
                 ZLinkRecordKind.Channel,
                 headSize,
-                payload.Length
+                payload.Length,
+                out var body
             );
             try
             {
-                var bytes = message.AsSpan()[ZLinkRecordCodec.PrefixSize..];
-                head.WriteTo(bytes[..headSize]);
-                payload.CopyTo(bytes[headSize..]);
+                head.WriteTo(body[..headSize]);
+                payload.CopyTo(body[headSize..]);
                 return message;
             }
             catch
