@@ -371,7 +371,6 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                                     // A Leave from OnJoinedActor commits before Entry's callback
                                     // finishes (§4.1). Keep this Join's mailbox barrier until both
                                     // callbacks finish, without delaying delivery of Accepted.
-                                    var move = context.moveCompletion().toCompletableFuture();
                                     var callback =
                                             notifyCompletion(
                                                     new ZLinkActorJoinCompletion.Accepted(
@@ -379,9 +378,8 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                                                             accepted.actor(),
                                                             accepted.reply()),
                                                     barrierTurn);
-                                    return move.isDone()
-                                            ? callback
-                                            : callback.thenCombine(move, (done, ended) -> done);
+                                    return callback.thenCompose(
+                                            done -> awaitMoveCompletionInBarrier());
                                 }
                                 ZLinkActorJoinOutcome.Rejected rejected =
                                         (ZLinkActorJoinOutcome.Rejected) result;
@@ -392,6 +390,14 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                             })
                     .thenCompose(stage -> stage);
         }
+    }
+
+    private CompletionStage<Void> awaitMoveCompletionInBarrier() {
+        CompletionStage<Void> moving = context.moveCompletion();
+        if (moving.toCompletableFuture().isDone()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return ZLinkSerialExecutionQueue.yieldCurrent(moving).handle((ignored, failure) -> null);
     }
 
     CompletionStage<Void> finishRelayedCompletion(

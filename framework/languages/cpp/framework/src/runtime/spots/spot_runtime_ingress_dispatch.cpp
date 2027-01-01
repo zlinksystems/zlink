@@ -49,7 +49,8 @@ spot_node_runtime_t::notify_actor_disconnected_erased (void *instance,
               return result_t<std::optional<disconnect_plan_t>>::success (std::nullopt);
           return result_t<std::optional<disconnect_plan_t>>::success (disconnect_plan_t{
             actor_ref_access_t::make (context_state->node_rid, indexed->second.first,
-                                      indexed->second.second, generation->second),
+                                      indexed->second.second, generation->second,
+                                      context_state->mesh_name),
             context_state, context_state->spot_instance, actor->second,
             admission->second.on_disconnect_actor});
       });

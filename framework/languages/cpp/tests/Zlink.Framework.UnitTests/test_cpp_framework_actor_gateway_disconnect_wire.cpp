@@ -95,7 +95,7 @@ int common_session_disconnect_uses_actor_packet_route ()
     const auto empty_success = [] (const auto &result) {
         return result && result.value () && result.value ()->is_empty ();
     };
-    if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("node-a"),
+    if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("node-a"), {},
                                              zlink::routing_id_t::from ("session-a"), 2, 1, 1, 7))
         return 2;
     for (const auto offset : {1u, 14u, 22u}) {
@@ -203,7 +203,7 @@ int common_session_disconnect_uses_actor_packet_route ()
     }
     const bool premature = queued.await_ready () || callbacks != 2;
     const auto replaced =
-      gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("node-a"),
+      gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("node-a"), {},
                                           zlink::routing_id_t::from ("session-b"), 2, 1, 1, 8);
     release->complete (result_t<void>::success ());
     const auto held_result = held.result ();
@@ -278,7 +278,7 @@ int common_session_disconnect_uses_actor_packet_route ()
         co_await callback_terminal->task ();
     };
     current_body[22] = 9;
-    if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("node-a"),
+    if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("node-a"), {},
                                              zlink::routing_id_t::from ("session-c"), 2, 1, 1, 9))
         return 12;
     auto awaiting_callback = spots.relay_actor_packet (
@@ -293,7 +293,7 @@ int common_session_disconnect_uses_actor_packet_route ()
     const bool began = callback_started.get ();
     const bool acknowledged_before_callback = awaiting_callback.await_ready ();
     const auto rebound =
-      gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("node-a"),
+      gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("node-a"), {},
                                           zlink::routing_id_t::from ("session-d"), 2, 1, 1, 10);
     callback_terminal->complete (result_t<void>::success ());
     const auto callback_reply = awaiting_callback.result ();

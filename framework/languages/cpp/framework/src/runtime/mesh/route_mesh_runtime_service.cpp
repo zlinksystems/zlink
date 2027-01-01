@@ -3,6 +3,7 @@
 #include "runtime/mesh/route_mesh_runtime_service.hpp"
 #include "runtime/diagnostics/topology_projection.hpp"
 #include <runtime/locations/location_repository.hpp>
+#include "runtime/locations/live_location_reader.hpp"
 #include "runtime/mesh/route_mesh_connection_policy.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/diagnostics/runtime_observation.hpp"
@@ -255,6 +256,8 @@ struct route_mesh_runtime_service_t::state_t
         std::shared_ptr<const mesh_node_snapshot_t> last_snapshot;
         bool location_store_healthy = false;
         std::shared_ptr<const location_descriptor_publication_t> location_descriptors;
+        std::uint64_t location_generation = 0;
+        std::chrono::steady_clock::time_point next_listing{};
         std::atomic_bool stopped{false};
         std::thread pump;
     };
@@ -262,6 +265,8 @@ struct route_mesh_runtime_service_t::state_t
     std::map<std::string, std::shared_ptr<hub_t>> hubs;
     location_runtime_query_t *location_runtime = nullptr;
     location_repository_t *location_store = nullptr;
+    live_location_reader_t *reader = nullptr;
+    std::chrono::milliseconds polling_interval{};
     std::shared_ptr<detail::monitoring_runtime_state_t> monitoring;
     std::function<framework_runtime_state_t ()> host_state;
     mutable std::mutex drain_mutex;
@@ -383,13 +388,30 @@ struct route_mesh_runtime_service_t::state_t
         publish_current_snapshot (hub);
     }
 
-    void refresh_location_descriptors (hub_t &hub)
+    void refresh_location_descriptors (
+      hub_t &hub, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now ())
     {
         if (location_store == nullptr)
             return;
 
-        std::vector<mesh_node_descriptor_t> descriptors;
         try {
+            if (reader) {
+                // Auto-connect owns the paged scan. Keep the last complete view on failure.
+                const auto scan = reader->mesh_observation (mesh_name_for (hub));
+                if (!scan || scan->generation == hub.location_generation)
+                    return;
+                auto publication = std::make_shared<const location_descriptor_publication_t> (
+                  scan->listed_descriptors);
+                std::lock_guard lock (hub.mutex);
+                hub.location_descriptors = std::move (publication);
+                hub.location_generation = scan->generation;
+                return;
+            }
+            // Standalone monitors have no auto-connect owner.
+            if (now < hub.next_listing)
+                return;
+            hub.next_listing = now + polling_interval;
+            std::vector<mesh_node_descriptor_t> descriptors;
             location_page_request_t page;
             for (;;) {
                 auto listed = location_store->list_mesh_nodes_core (mesh_name_for (hub), page);
@@ -442,6 +464,12 @@ class observation_t final : public mesh_runtime_observation_t
 } // namespace
 
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+void route_mesh_runtime_service_t::test_poll_descriptors (const std::string &name,
+                                                          std::chrono::steady_clock::time_point at)
+{
+    _state->refresh_location_descriptors (*_state->require_hub (name), at);
+}
+
 std::shared_ptr<detail::mesh_node_runtime_t>
 route_mesh_runtime_service_t::test_node (const std::string &mesh_name) const
 {
@@ -454,11 +482,15 @@ route_mesh_runtime_service_t::route_mesh_runtime_service_t (
   location_runtime_query_t *location_runtime,
   location_repository_t *location_store,
   std::shared_ptr<detail::monitoring_runtime_state_t> monitoring,
-  std::function<framework_runtime_state_t ()> host_state) :
+  std::function<framework_runtime_state_t ()> host_state,
+  live_location_reader_t *reader,
+  std::chrono::milliseconds polling_interval) :
     _state (std::make_shared<state_t> ())
 {
     _state->location_runtime = location_runtime;
     _state->location_store = location_store;
+    _state->reader = reader;
+    _state->polling_interval = polling_interval;
     _state->monitoring = std::move (monitoring);
     _state->host_state = std::move (host_state);
     for (auto &node : nodes)
@@ -488,7 +520,7 @@ void route_mesh_runtime_service_t::start ()
           });
         hub->stopped.store (false, std::memory_order_release);
         const auto state = _state;
-        // Prime Store capacity and remote descriptor observations before
+        // Prime capacity and any completed discovery scan before
         // exposing the runtime, without a Store read on every query.
         state->poll_location (*hub);
         state->poll_location_descriptors (*hub);

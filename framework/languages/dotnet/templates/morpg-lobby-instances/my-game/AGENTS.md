@@ -79,7 +79,7 @@ An Actor is a game state object addressed by ID; `PlayerActor` in `server/MyGame
 
 `server/MyGame.Instance/Program.cs` registers the Dungeon factory, and `server/MyGame.Instance/DungeonSpot.cs` owns the admitted roster and the stage of one Dungeon, accepts only roster members, and answers the typed preparation request. `server/MyGame.Instance/Handlers.cs` holds the Dungeon handlers, including `Advance` and the delivery handler. `DungeonSpot` is an application-created User Spot, distinct from the Framework Instance Spot with its separate creation and initialization contract. Add encounters, rewards, and Dungeon lifecycle behavior in your game project.
 
-`LeaveDungeonRequest` runs in the Dungeon Actor handler. The Dungeon reports `remainingPlayers` from its joined players after the public membership leave. Only when the count is zero does the Session ask the public Spot manager to close the same Spot generation from outside the Dungeon turn. The Session then replies with `DungeonLeft`. Disconnect preserves Dungeon membership for reconnect.
+`LeaveDungeonRequest` runs in the Dungeon Actor handler. Because `LeaveActorAsync` completes once membership commit is confirmed without waiting for `OnLeaveActorAsync`, the Dungeon removes the departing player from its joined set right after `LeaveActorAsync` succeeds (with `OnLeaveActorAsync` performing the same idempotent removal) and reports `remainingPlayers` from that set. Only when the count is zero does the Session ask the public Spot manager to close the same Spot generation from outside the Dungeon turn. The Session then replies with `DungeonLeft`. Disconnect preserves Dungeon membership for reconnect.
 
 ### Shared contracts and hosting
 

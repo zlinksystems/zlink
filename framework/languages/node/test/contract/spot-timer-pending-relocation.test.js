@@ -532,3 +532,79 @@ test('an aborted source delivers its pending tick once and keeps one schedule', 
   assert.deepEqual(source.failures, []);
   await source.timers.dispose();
 });
+
+test('Spot timer §4 shared scheduler', async () => {
+  const clock = createClock(0, SOURCE_UNIX_ORIGIN);
+  const first = createTimer('first', policies[0][1], clock, []);
+  assert.equal(clock.live, 1);
+  for (let round = 0; round < 3; ++round) {
+    const timers = Array.from({ length: 10000 }, (_, i) =>
+      createTimer(String(i), policies[0][1], clock, [])
+    );
+    assert.equal(clock.live, 1);
+    await Promise.all(timers.map((timer) => timer.cancel()));
+    assert.equal(clock.live, 1);
+  }
+  await first.cancel();
+  assert.equal(clock.live, 0);
+});
+
+test('Spot timer §4 shared deadline order', async () => {
+  const clock = createClock(0, SOURCE_UNIX_ORIGIN);
+  const deliveries = [];
+  const add = (name, period) =>
+    new ZLinkManagedTimer(
+      name,
+      period,
+      policies[0][1],
+      async () => deliveries.push(name),
+      undefined,
+      () => true,
+      clock
+    );
+  const longPeriod = 2_147_483_648;
+  const last = add('last', longPeriod);
+  const first = add('first', 100);
+  const cancelled = add('cancelled', 200);
+  const second = add('second', 100);
+  await cancelled.cancel();
+  assert.equal(clock.live, 1);
+  clock.fireNext();
+  await settle();
+  assert.deepEqual(deliveries, ['first', 'second']);
+  await Promise.all([first.cancel(), second.cancel()]);
+  assert.equal(clock.elapsed, 100);
+  clock.fireNext();
+  await settle();
+  assert.deepEqual(deliveries, ['first', 'second', 'last']);
+  await last.cancel();
+  assert.equal(clock.live, 0);
+});
+
+test('Spot timer §4 shared deadline segments', (t) => {
+  const {
+    scheduleDeadline
+  } = require('../../packages/framework/dist/runtime/execution/deadline-timer');
+  const {
+    schedulerFor
+  } = require('../../packages/framework/dist/runtime/spots/spot-timer-scheduler');
+  const clock = createClock(0, SOURCE_UNIX_ORIGIN);
+  t.mock.method(globalThis, 'setTimeout', clock.setTimeout);
+  t.mock.method(globalThis, 'clearTimeout', clock.clearTimeout);
+  t.mock.method(performance, 'now', clock.now);
+  const scheduler = schedulerFor({
+    now: clock.now,
+    setTimeout: scheduleDeadline,
+    clearTimeout: (alarm) => alarm.cancel()
+  });
+  const fired = [];
+  scheduler.schedule(() => fired.push('long'), 2_147_483_748);
+  scheduler.schedule(() => fired.push('short'), 10);
+  clock.fireNext();
+  assert.deepEqual(fired, ['short']);
+  clock.fireNext();
+  assert.equal(clock.elapsed, 2_147_483_657);
+  assert.deepEqual(fired, ['short']);
+  clock.fireNext();
+  assert.deepEqual(fired, ['short', 'long']);
+});

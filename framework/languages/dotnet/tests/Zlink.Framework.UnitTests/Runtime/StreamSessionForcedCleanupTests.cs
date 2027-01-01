@@ -5502,19 +5502,25 @@ public sealed partial class StreamSessionForcedCleanupTests
             new();
         private TestStreamSocketPoller? _poller;
         private int _waitCount;
-        private int _emptyPollCount;
         private int _receivedCount;
 
         public Action? EventRead;
 
         public int WaitCount => Volatile.Read(ref _waitCount);
 
-        public int EmptyPollCount => Volatile.Read(ref _emptyPollCount);
+        internal readonly TaskCompletionSource WaitingAfterRead = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
 
         public IZLinkBackendSocketPoller CreateReceivePoller() =>
             _poller = new TestStreamSocketPoller(
                 () => !_events.IsEmpty,
-                () => Interlocked.Increment(ref _waitCount)
+                () =>
+                {
+                    Interlocked.Increment(ref _waitCount);
+                    if (Volatile.Read(ref _receivedCount) != 0 && _events.IsEmpty)
+                        WaitingAfterRead.TrySetResult();
+                }
             );
 
         public void Emit(ZLinkBackendSocketMonitorEvent monitorEvent, bool wake = true)
@@ -5543,7 +5549,6 @@ public sealed partial class StreamSessionForcedCleanupTests
                 Interlocked.Increment(ref _receivedCount);
                 return true;
             }
-            Interlocked.Increment(ref _emptyPollCount);
             return false;
         }
 

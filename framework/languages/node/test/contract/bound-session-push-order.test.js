@@ -469,8 +469,8 @@ for (const path of ['relayed', 'local reliable', 'local unreliable']) {
     const selection = t.mock.method(registry, select, async (actorId) => {
       const selected = await selectRoute(actorId);
       assert.equal(selected.actor.ref.bindingGeneration, 1n);
-      await registry.replace(
-        selected, context, { actorId, ref: { actorId, bindingGeneration: 2n } }, 'replacement'
+      await registry.bind(
+        context, { actorId, ref: { actorId, bindingGeneration: 2n } }, 'replacement'
       );
       const current = await selectRoute(actorId);
       assert.equal(current.actor.ref.bindingGeneration, 2n);

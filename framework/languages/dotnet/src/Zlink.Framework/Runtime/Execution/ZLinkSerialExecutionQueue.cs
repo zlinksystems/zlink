@@ -25,6 +25,10 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     private Func<ZLinkSerialExecutionQueue?>? _executionOwnerProvider;
     private ZLinkSerialWorkItem? _readyItem;
     private readonly Func<CancellationToken, ValueTask> _notifyShared;
+
+    // A dispatch worker can run the reservation directly. PublishDrain instead
+    // schedules that same turn on the queue's execution source.
+    private readonly Func<CancellationToken, ValueTask> _standaloneReservation;
     private readonly Action<ZLinkSerialWorkItem> _importSharedApplication;
     private readonly Action<ZLinkSerialWorkItem> _importSharedLifecycle;
     private readonly IZLinkRuntimeFailureReporter _errorSink;
@@ -44,6 +48,10 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     private ZLinkProcessExecutionPool.ApplicationSource? _drainSource;
     internal ZLinkSerialWorkItem? _active;
     private ZLinkSerialWorkItem? _activeLifecycle;
+    private const int CompletedOpen = 0;
+    private const int CompletedClosed = 1;
+    private const int CompletedOwnershipLost = 2;
+
     private int _completed;
     private bool _applicationAdmissionClosed;
     private int _disposed;
@@ -199,6 +207,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         _drainGate = _sharedOwner is null ? new SemaphoreSlim(1, 1) : null;
         _readyItem = sharedOwner is null ? null : new ZLinkSerialWorkItem(this);
         _notifyShared = NotifySharedAsync;
+        _standaloneReservation = RunReservedDrain;
         _importSharedApplication = ImportSharedApplication;
         _importSharedLifecycle = ImportSharedLifecycle;
         _applicationStartAllowed = applicationStartAllowed;
@@ -255,7 +264,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             if (IsApplicationAdmissionClosed)
             {
                 item = null!;
-                return ZLinkSerialPostAdmission.Closed;
+                return CompletedAdmission;
             }
             item = candidate;
             CommitWorkItemUnderLock(_applicationQueue, candidate, ZLinkSerialWorkLane.Application);
@@ -500,7 +509,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             // Close follows the mailbox across placement changes, just like
             // terminal controls. Its terminal release participates in drain.
             CommitControlUnderLock(CloseOnGate);
-            Volatile.Write(ref _completed, 1);
+            Volatile.Write(ref _completed, ResolveCompletedStateUnderLock());
             drain = ReserveDrainUnderLock();
         }
         PublishDrain(drain);
@@ -649,7 +658,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             if (!CanAcceptApplicationUnderLock(candidate))
             {
                 item = null!;
-                return ZLinkSerialPostAdmission.Closed;
+                return CompletedAdmission;
             }
             // Publication and durable inheritance use the same admission boundary.
             // A returned initial reservation uses the FIFO's existing preparation path.
@@ -727,7 +736,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             if (Volatile.Read(ref _completed) != 0)
             {
                 item = null!;
-                return ZLinkSerialPostAdmission.Closed;
+                return CompletedAdmission;
             }
             CommitWorkItemUnderLock(
                 _lifecycleQueue,
@@ -914,7 +923,7 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                         AbortRelocationUnderLock();
                 };
             CommitWorkItemUnderLock(_applicationQueue, candidate, ZLinkSerialWorkLane.Application);
-            Volatile.Write(ref _completed, 1);
+            Volatile.Write(ref _completed, ResolveCompletedStateUnderLock());
             item = candidate;
             drain = ReserveDrainUnderLock();
         }
@@ -1473,15 +1482,32 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         return new ValueTask(item.Completion.WaitAsync(cancellationToken));
     }
 
+    private ZLinkSerialPostAdmission CompletedAdmission =>
+        Volatile.Read(ref _completed) == CompletedOwnershipLost
+            ? ZLinkSerialPostAdmission.OwnershipLost
+            : ZLinkSerialPostAdmission.Closed;
+
+    private int ResolveCompletedStateUnderLock() =>
+        !_relocated
+        && _relocation is null
+        && _executionAllowed?.Invoke() == ZLinkObjectExecutionStatus.OwnershipLost
+            ? CompletedOwnershipLost
+            : CompletedClosed;
+
     private static ZLinkFrameworkException CreateAdmissionException(
         string lane,
         ZLinkSerialPostAdmission admission
     )
     {
-        return new ZLinkFrameworkException(
-            ZLinkFrameworkErrorKind.ShuttingDown,
-            $"The serial {lane} queue is closed."
-        );
+        return admission == ZLinkSerialPostAdmission.OwnershipLost
+            ? new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.NotFound,
+                $"The object no longer owns execution for the serial {lane} queue."
+            )
+            : new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                $"The serial {lane} queue is closed."
+            );
     }
 
     private Func<CancellationToken, ValueTask>? ReserveDrainUnderLock()
@@ -1498,19 +1524,24 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         )
             return null;
         Volatile.Write(ref _drainScheduled, 1);
-        return DrainAsync;
+        return _standaloneReservation;
+    }
+
+    private ValueTask RunReservedDrain(CancellationToken token)
+    {
+        var source =
+            ZLinkProcessExecutionPool.CurrentApplicationSource ?? Volatile.Read(ref _drainSource);
+        return DrainAsync(token, source);
     }
 
     internal void PublishDrain(Func<CancellationToken, ValueTask>? drain)
     {
         if (drain is null)
             return;
-        if (_sharedOwner is not null)
-        {
+        if (ReferenceEquals(drain, _standaloneReservation))
+            ScheduleSharedDrain();
+        else
             _ = drain(CancellationToken.None);
-            return;
-        }
-        ScheduleSharedDrain();
     }
 
     internal void SchedulePendingWork()
@@ -1579,11 +1610,11 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     private ValueTask RunScheduledDrain(ZLinkProcessExecutionPool.ApplicationSource source)
     {
         var drain = _taskRunner.RunQueuedTurn(
-            static (self, token) =>
-                ReferenceEquals(self._sharedOwner, self)
-                    ? self.DrainSharedAsync(token)
-                    : self.DrainAsync(token),
-            this
+            static (state, token) =>
+                ReferenceEquals(state.Queue._sharedOwner, state.Queue)
+                    ? state.Queue.DrainSharedAsync(token, state.Source)
+                    : state.Queue.DrainAsync(token, state.Source),
+            (Queue: this, Source: source)
         );
         if (drain.IsCompleted)
             drain.GetAwaiter().GetResult();
@@ -1674,7 +1705,10 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
             _sharedOwner!._applicationQueue.Enqueue(ready);
     }
 
-    private async ValueTask DrainSharedAsync(CancellationToken cancellationToken)
+    private async ValueTask DrainSharedAsync(
+        CancellationToken cancellationToken,
+        ZLinkProcessExecutionPool.ApplicationSource source
+    )
     {
         var sliceStartedAt = Stopwatch.GetTimestamp();
         while (true)
@@ -1709,7 +1743,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 var result = await item.InvokeAsync(
                         mailbox._reportHandlerException,
                         mailbox.GetExecutionToken(item),
-                        turn
+                        turn,
+                        source.PoolFailure
                     )
                     .ConfigureAwait(false);
                 if (result == ZLinkSerialWorkItemResult.Paused)
@@ -1828,7 +1863,10 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         TrySignalDrained();
     }
 
-    private async ValueTask DrainAsync(CancellationToken cancellationToken)
+    private async ValueTask DrainAsync(
+        CancellationToken cancellationToken,
+        ZLinkProcessExecutionPool.ApplicationSource? source
+    )
     {
         _ = cancellationToken;
         if (!await _drainGate!.WaitAsync(0, CancellationToken.None).ConfigureAwait(false))
@@ -1857,7 +1895,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 var result = await item.InvokeAsync(
                         _reportHandlerException,
                         GetExecutionToken(item),
-                        turn
+                        turn,
+                        source?.PoolFailure
                     )
                     .ConfigureAwait(false);
                 if (result == ZLinkSerialWorkItemResult.Paused)
@@ -2602,16 +2641,8 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         CancellationToken executionToken
     )
     {
-        var queueStatus = _executionAllowed?.Invoke() ?? ZLinkObjectExecutionStatus.Allowed;
-        var recordStatus = turn.Item.ExecutionStatus;
-        if (
-            queueStatus == ZLinkObjectExecutionStatus.OwnershipLost
-            || recordStatus == ZLinkObjectExecutionStatus.OwnershipLost
-        )
-            return ZLinkSerialPostAdmission.OwnershipLost;
-
         if (Volatile.Read(ref _completed) != 0)
-            return ZLinkSerialPostAdmission.Closed;
+            return CompletedAdmission;
         if (
             _relocated
             || _relocation is { } relocation
@@ -2625,6 +2656,13 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         if (turn.LifecycleOwner is { } owner && !ReferenceEquals(_activeLifecycle, owner))
             return ZLinkSerialPostAdmission.Closed;
 
+        var queueStatus = _executionAllowed?.Invoke() ?? ZLinkObjectExecutionStatus.Allowed;
+        var recordStatus = turn.Item.ExecutionStatus;
+        if (
+            queueStatus == ZLinkObjectExecutionStatus.OwnershipLost
+            || recordStatus == ZLinkObjectExecutionStatus.OwnershipLost
+        )
+            return ZLinkSerialPostAdmission.OwnershipLost;
         if (queueStatus == ZLinkObjectExecutionStatus.Stopped)
             return ZLinkSerialPostAdmission.Closed;
         if (

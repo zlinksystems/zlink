@@ -84,6 +84,41 @@ internal sealed class ZLinkLocationRuntimeQueryService
         return PageInMemory(live, Normalize(page));
     }
 
+    // Only status monitoring shares discovery. Operational queries always read the Store.
+    internal sealed class MeshStatusQuery(
+        IZLinkLocationDescriptorQuery direct,
+        ZLinkLocationAutoConnectHost discovery,
+        ZLinkStoreLocationResolvers resolvers
+    ) : IZLinkLocationDescriptorQuery
+    {
+        public ValueTask<Task?> ObservationChangedAsync(
+            string meshName,
+            CancellationToken cancellationToken
+        ) =>
+            discovery.ObservesMesh(meshName)
+                ? resolvers.MeshObservationChangedAsync(meshName, cancellationToken)
+                : ValueTask.FromResult<Task?>(null);
+
+        public async ValueTask<
+            ZLinkLocationPage<ZLinkMeshNodeDescriptor>
+        > ListMeshNodeDescriptorsAsync(
+            string meshName,
+            ZLinkPageRequest page = default,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (!discovery.ObservesMesh(meshName))
+                return await direct
+                    .ListMeshNodeDescriptorsAsync(meshName, page, cancellationToken)
+                    .ConfigureAwait(false);
+
+            var nodes = await resolvers
+                .ObservedMeshNodesAsync(meshName, cancellationToken)
+                .ConfigureAwait(false);
+            return PageInMemory(nodes, Normalize(page));
+        }
+    }
+
     public async ValueTask<ZLinkLocationPage<ZLinkLocationTopologyEntry>> ListTopologyAsync(
         ZLinkLocationTopologyFilter filter,
         ZLinkPageRequest page = default,

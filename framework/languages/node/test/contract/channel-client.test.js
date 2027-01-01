@@ -4555,7 +4555,7 @@ test('RouteMesh send uses the started node RID after configured RID changes and 
     const container = await resolveModuleProviders(module, [nestjs.ZLINK_FRAMEWORK_RUNTIME]);
     const runtime = container.get(nestjs.ZLINK_FRAMEWORK_RUNTIME);
     await runtime.start();
-    return { runtime, nodeBuilder, node: runtime.requirePrimaryMeshNode() };
+    return { runtime, nodeBuilder, node: runtime.requireMeshNode(undefined) };
   };
   const createTransport = (node, localSubmissions) =>
     new framework.ZLinkRuntimeRouteTransport(
@@ -4732,7 +4732,7 @@ test('Node direct deadline reports the last route request stage once', async (t)
       boundMeshEndpoint(runtime)
     );
     await waitForRouteMeshPeerReady(runtime, 'mesh', 'node-b');
-    const node = runtime.requirePrimaryMeshNode();
+    const node = runtime.requireMeshNode(undefined);
     const raw = node.requireRuntime();
     const generation = raw.selectedRoutes.get('node-b');
     assert.equal(typeof generation, 'bigint');
@@ -4840,7 +4840,7 @@ test('Node direct deadline reports the last route request stage once', async (t)
     assert.deepEqual(records(), []);
 
     await disabled.runtime.start();
-    t.mock.method(disabled.runtime.requirePrimaryMeshNode(), 'requestToNode', () => undefined);
+    t.mock.method(disabled.runtime.requireMeshNode(undefined), 'requestToNode', () => undefined);
     await assert.rejects(
       disabled.client
         .requestToNode('mesh', 'node-b', typedPacket('RoutePing', { value: 'ping' }))
@@ -6351,7 +6351,7 @@ async function recvRoutedEnvelopeMessage(router) {
 
 /** The endpoint a started runtime's RouteMesh node bound and advertises. */
 function boundMeshEndpoint(runtime) {
-  return runtime.requirePrimaryMeshNode().status().localEndpoint;
+  return runtime.requireMeshNode(undefined).status().localEndpoint;
 }
 
 async function startRouteMeshPeer(mode, bind, peer) {

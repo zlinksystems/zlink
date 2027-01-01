@@ -51,7 +51,7 @@ class host_fixture_t
                     return websocket_session;
                 }}},
               1s,
-              nullptr,
+              {},
               {},
               listeners)
     {
@@ -252,7 +252,7 @@ void shared_record_committed ()
                     throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                                  "Authentication failed.");
                 const auto actor = detail::actor_ref_access_t::make (
-                  node_rid_t::from_string ("token-actor-owner"), "PlayerActor", actor_id, 1);
+                  node_rid_t::from_string ("token-actor-owner"), "PlayerActor", actor_id, 1, {});
                 co_await active.actors ().bind (actor).async ();
             }
             co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();

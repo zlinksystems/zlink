@@ -974,7 +974,7 @@ TEST_F (ActorProtobufContentType, MessageFollowForUnhostedActorDoesNotCreateEntr
       fw::detail::mesh_node_runtime_t::registrations (caller.app.advanced ().zlink ()).front ();
     const std::string id = "unhosted-follow-member";
     const auto actor = fw::detail::actor_ref_access_t::make (
-      fw::node_rid_t::from_string (first_rid), std::string (member_type), id, 1);
+      fw::node_rid_t::from_string (first_rid), std::string (member_type), id, 1, {});
     const fw::runtime::protocol::actor_route_fence_t follow_fence{
       id, 1, zlink::routing_id_t::from (first_rid).to_bytes (), 1, 1, 1};
     fw::serializer_registry_t serializers;

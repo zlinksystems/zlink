@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../utils/available_processor_count.hpp"
+#include "runtime/dispatch/process_executor.hpp"
 
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
@@ -60,8 +61,8 @@ std::vector<std::unique_ptr<coroutine_executor_t>> &retired_executors ()
 
 std::unique_ptr<coroutine_executor_t> &executor_instance ()
 {
-    static std::unique_ptr<coroutine_executor_t> executor;
-    return executor;
+    static runtime::process_executor_t<std::unique_ptr<coroutine_executor_t>> executor;
+    return executor.get ();
 }
 
 std::atomic<coroutine_executor_t *> &executor_fast_path ()

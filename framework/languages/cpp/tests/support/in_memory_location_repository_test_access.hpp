@@ -10,6 +10,12 @@ namespace zlink::framework::runtime
 {
 struct in_memory_location_repository_test_access_t
 {
+    static void set_store_time (in_memory_location_repository_t &store,
+                                std::chrono::system_clock::time_point now)
+    {
+        store._lane.run_sync ([&] { store._store_now = [now] { return now; }; });
+    }
+
     static void seed (in_memory_location_repository_t &store,
                       const authority_key_t &key,
                       const authority_snapshot_t &record)

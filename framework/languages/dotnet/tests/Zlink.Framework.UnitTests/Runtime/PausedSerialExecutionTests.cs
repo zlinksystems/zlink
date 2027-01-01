@@ -867,4 +867,115 @@ public sealed class PausedSerialExecutionTests
             queue.NotifyReadiness();
         }
     }
+
+    public enum YieldResumeTerminal
+    {
+        OwnershipLostThenComplete,
+        NormalCloseThenOwnershipLost,
+        RelocatedSource,
+        RelocatedSourceThenComplete,
+    }
+
+    [Theory]
+    [InlineData(false, YieldResumeTerminal.OwnershipLostThenComplete)]
+    [InlineData(true, YieldResumeTerminal.OwnershipLostThenComplete)]
+    [InlineData(false, YieldResumeTerminal.NormalCloseThenOwnershipLost)]
+    [InlineData(true, YieldResumeTerminal.NormalCloseThenOwnershipLost)]
+    [InlineData(false, YieldResumeTerminal.RelocatedSource)]
+    [InlineData(true, YieldResumeTerminal.RelocatedSource)]
+    [InlineData(false, YieldResumeTerminal.RelocatedSourceThenComplete)]
+    [InlineData(true, YieldResumeTerminal.RelocatedSourceThenComplete)]
+    public async Task Yielded_turn_resume_preserves_ownership_loss_close_and_relocation_outcomes(
+        bool shared,
+        YieldResumeTerminal terminal
+    )
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        var status = ZLinkObjectExecutionStatus.Allowed;
+        await using var queue = new ZLinkSerialExecutionQueue(
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None),
+            errors,
+            CancellationToken.None,
+            ZLinkExecutionLanePolicy.Default,
+            applicationStartAllowed: item =>
+                item.ExecutionStatus != ZLinkObjectExecutionStatus.Paused,
+            sharedGate: shared,
+            executionAllowed: () => status
+        );
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completeIo = new TaskCompletionSource();
+        var resumed = false;
+        try
+        {
+            var useLifecycle = terminal == YieldResumeTerminal.OwnershipLostThenComplete;
+            Func<CancellationToken, ValueTask> body = async ct =>
+            {
+                started.TrySetResult();
+                await ZLinkSerialTurn
+                    .Current!.YieldFrameworkCallAsync(_ => new ValueTask(completeIo.Task), ct)
+                    .ConfigureAwait(false);
+                resumed = true;
+            };
+            var running = (
+                useLifecycle
+                    ? queue.RunLifecycleAsync(body, CancellationToken.None)
+                    : queue.RunAsync(body, CancellationToken.None)
+            ).AsTask();
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await (
+                useLifecycle
+                    ? queue.RunAsync(_ => ValueTask.CompletedTask, CancellationToken.None)
+                    : queue.RunLifecycleAsync(_ => ValueTask.CompletedTask, CancellationToken.None)
+            )
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5));
+
+            switch (terminal)
+            {
+                case YieldResumeTerminal.OwnershipLostThenComplete:
+                    status = ZLinkObjectExecutionStatus.OwnershipLost;
+                    queue.Complete();
+                    break;
+                case YieldResumeTerminal.NormalCloseThenOwnershipLost:
+                    queue.Complete();
+                    status = ZLinkObjectExecutionStatus.OwnershipLost;
+                    break;
+                case YieldResumeTerminal.RelocatedSource:
+                    await queue.SealRelocationAsync(CancellationToken.None);
+                    status = ZLinkObjectExecutionStatus.OwnershipLost;
+                    break;
+                case YieldResumeTerminal.RelocatedSourceThenComplete:
+                    await queue.SealRelocationAsync(CancellationToken.None);
+                    status = ZLinkObjectExecutionStatus.OwnershipLost;
+                    queue.Complete();
+                    break;
+            }
+
+            completeIo.TrySetResult();
+            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                running.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            var expectedKind =
+                terminal == YieldResumeTerminal.OwnershipLostThenComplete
+                    ? ZLinkFrameworkErrorKind.NotFound
+                    : ZLinkFrameworkErrorKind.ShuttingDown;
+            Assert.Equal(expectedKind, error.Kind);
+            Assert.Contains(
+                terminal switch
+                {
+                    YieldResumeTerminal.OwnershipLostThenComplete => "no longer owns execution",
+                    YieldResumeTerminal.RelocatedSource => "sealed for relocation",
+                    _ => "Spot is closed",
+                },
+                error.Message
+            );
+            Assert.False(resumed);
+        }
+        finally
+        {
+            status = ZLinkObjectExecutionStatus.Allowed;
+            completeIo.TrySetResult();
+            queue.NotifyReadiness();
+        }
+    }
 }

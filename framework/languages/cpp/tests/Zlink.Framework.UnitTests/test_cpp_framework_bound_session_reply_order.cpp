@@ -2187,8 +2187,8 @@ TEST (BoundSessionDestroyUnboundTest, DestroyDrainsQueuedPushBeforeUnbound57AndR
     serializer_registry_t serializers;
     state->serializers = &serializers;
     actor_gateway_runtime_t gateway (state);
-    const auto actor =
-      actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player", "drain-actor", 3);
+    const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player",
+                                                 "drain-actor", 3, mesh_name);
     const auto session_owner = zlink::routing_id_t::from ("session-owner");
     const auto session_rid = zlink::routing_id_t::from ("session-rid");
 
@@ -2260,7 +2260,7 @@ TEST (BoundSessionDestroyUnboundTest, HostShutdownFailsDrainingQueueAndClearsUnb
     state->serializers = &serializers;
     actor_gateway_runtime_t gateway (state);
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player",
-                                                 "shutdown-actor", 1);
+                                                 "shutdown-actor", 1, mesh_name);
     const auto session_owner = zlink::routing_id_t::from ("session-owner");
     const auto session_rid = zlink::routing_id_t::from ("session-rid");
 
@@ -2319,10 +2319,10 @@ TEST (BoundSessionDestroyUnboundTest, RecreateRebindEmitsUnboundBeforeBoundWhen5
           co_return;
       });
 
-    const auto gen1 =
-      actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player", "recreated", 1);
-    const auto gen2 =
-      actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player", "recreated", 2);
+    const auto gen1 = actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player",
+                                                "recreated", 1, mesh_name);
+    const auto gen2 = actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player",
+                                                "recreated", 2, mesh_name);
 
     ASSERT_TRUE (session_manager.bind (gen1).async ().result ().has_value ());
     {
@@ -2360,7 +2360,7 @@ TEST (BoundSessionDestroyUnboundTest, RepeatedCreateDestroyLeavesNoBoundSessionQ
     for (std::uint64_t i = 1; i <= 8; ++i) {
         unbound_done = std::make_shared<task_completion_source_t<void>> ();
         const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
-                                                     "player", "churn-actor", i);
+                                                     "player", "churn-actor", i, mesh_name);
         state->sync ([&] {
             actor_record_t rec{actor};
             rec.bound = true;
@@ -2402,7 +2402,7 @@ TEST (BoundSessionDestroyUnboundTest, SessionTakeoverReleasesPreviousStream)
     auto runtime = stream_runtime_t::from (builder);
 
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("actor-node"), "player",
-                                                 "takeover-actor", 1);
+                                                 "takeover-actor", 1, mesh_name);
 
     auto manager_2 = gateway.manager ();
     auto stream_2 = runtime.open_session ("takeover-stream");

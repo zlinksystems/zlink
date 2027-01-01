@@ -78,7 +78,7 @@ async function startMeshPair(t, onWork) {
       const mesh = builder.addRouteMesh('mesh').listen(ANY_LOOPBACK_PORT).routingId('sender');
       mesh
         .peerConnections()
-        .connect('receiver', receiver.requirePrimaryMeshNode().status().localEndpoint);
+        .connect('receiver', receiver.requireMeshNode(undefined).status().localEndpoint);
       mesh.channel('work').client();
     })
   );

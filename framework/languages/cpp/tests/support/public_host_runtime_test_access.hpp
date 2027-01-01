@@ -48,6 +48,58 @@ struct public_host_runtime_test_access_t
           -> task_t<serial_execution_queue_t::ready_confirmation_t> { co_return confirm; };
     }
 
+    static void cancel_target_prepare (public_host_runtime_t &host, protocol::relocation_id_t id)
+    {
+        auto stop = host._relocation_session_terminal_lane.run_sync ([&] {
+            return host._relocation_target_attempts.at ({id.high, id.low, 1}).pending->cancellation;
+        });
+        stop->request_stop ();
+    }
+
+    static bool waiting_for_cutover_warning (public_host_runtime_t &host,
+                                             protocol::relocation_id_t id)
+    {
+        return host._relocation_session_terminal_lane.run_sync ([&] {
+            const auto &attempt = host._relocation_target_attempts.at ({id.high, id.low, 1});
+            return attempt.waiters == 0 && attempt.next_finalize_at == attempt.warning_at;
+        });
+    }
+
+    static void advance_target_generation (public_host_runtime_t &host,
+                                           protocol::relocation_id_t id)
+    {
+        host._relocation_session_terminal_lane.run_sync ([&] {
+            auto &attempt = host._relocation_target_attempts.at ({id.high, id.low, 1});
+            ++attempt.targets.front ().object_generation;
+        });
+    }
+
+    static void discard_target (public_host_runtime_t &host,
+                                std::shared_ptr<stateful::authority_relocation_port_t> authority,
+                                const protocol::relocation_prepare_t &prepare,
+                                const stateful::object_ref_t &source,
+                                const stateful::object_ref_t &target)
+    {
+        host._relocation_authority = std::move (authority);
+        public_host_runtime_t::relocation_target_attempt_t attempt;
+        attempt.prepare = prepare;
+        std::string version;
+        if (!host._relocation_authority->record_target_prepared (source, prepare, &version)
+               .result ()
+               .value ())
+            throw std::logic_error ("Target preparation was rejected");
+        attempt.sources = {source};
+        attempt.targets = {target};
+        attempt.terminal = std::make_shared<task_completion_source_t<void>> ();
+        attempt.prepared_actor = std::make_shared<public_host_runtime_t::prepared_actor_t> (
+          public_host_runtime_t::prepared_actor_t{host.relocation_target_fence (attempt), version});
+        host._relocation_target_attempts.emplace (
+          public_host_runtime_t::relocation_attempt_key_t{
+            prepare.relocation.high, prepare.relocation.low, prepare.target_attempt_generation},
+          std::move (attempt));
+        host.seal_relocation_targets ().result ().value ();
+    }
+
     static void hold_spot_admission (public_host_runtime_t &host,
                                      std::shared_ptr<task_completion_source_t<void>> prepared,
                                      std::shared_ptr<task_completion_source_t<void>> release)

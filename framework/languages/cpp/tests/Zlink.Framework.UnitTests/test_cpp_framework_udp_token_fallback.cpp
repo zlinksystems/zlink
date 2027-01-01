@@ -118,7 +118,7 @@ class session_t final : public packet_stream_session_t
                 throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                              "Authentication failed.");
             const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("node"), "player",
-                                                         "token-actor", 1);
+                                                         "token-actor", 1, {});
             co_await stream.actors ().bind (actor).async ();
         }
         if (context.packet_name == "UnreliableContract") {
@@ -388,7 +388,7 @@ try {
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (), runtime,
       runtime.snapshots (),
       {{"game", [&] (service_provider_t &) -> packet_stream_session_t & { return session; }}}, 1s,
-      nullptr, {}, statuses);
+      {}, {}, statuses);
     host.bind_monitoring (zlink::framework::test::runtime_failure_monitoring ());
     host.start (provider).result ().value ();
     const auto actual = statuses->find (listener_kind_t::stream, "game").value ().endpoint;

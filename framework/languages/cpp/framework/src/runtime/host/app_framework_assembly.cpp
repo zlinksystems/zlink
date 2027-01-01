@@ -77,8 +77,7 @@ void app_t::_apply_zlink_framework ()
       _state->services.contains (std::type_index (typeid (location_store_t)));
     detail::configure_app_store_repositories (_state.get ());
     const auto actor_location_observer = std::make_shared<runtime::actor_location_observer_t> ();
-    const auto actor_mesh_name = std::make_shared<std::string> ();
-    assembly.register_location_services (actor_location_observer, actor_mesh_name);
+    assembly.register_location_services (actor_location_observer);
     detail::bind_zlink_monitoring (_state->zlink, _state->monitoring);
     detail::bind_stream_serializers (_state->zlink, _state->serializers);
     auto &actor_gateway_runtime =
@@ -108,22 +107,8 @@ void app_t::_apply_zlink_framework ()
     assembly.bind_manual_service_topology (mesh_node_registrations, channel_runtime,
                                            channel_runtime_manager);
     auto monitoring_state = _state->monitoring;
-    auto application_mesh_registration =
-      std::find_if (mesh_node_registrations.begin (), mesh_node_registrations.end (),
-                    [] (const auto &registration) {
-                        return registration->spot_state->snapshot.entry_spot_name.has_value ();
-                    });
-    if (application_mesh_registration == mesh_node_registrations.end ()
-        && !mesh_node_registrations.empty ())
-        application_mesh_registration = mesh_node_registrations.begin ();
-    const auto application_mesh_name =
-      application_mesh_registration != mesh_node_registrations.end ()
-        ? (*application_mesh_registration)->mesh_name
-        : std::string{};
-    *actor_mesh_name = application_mesh_name;
     const detail::app_state_t::framework_assembly_t::mesh_assembly_t mesh{
-      actor_gateway_runtime,         location_runtime,     channel_runtime, mesh_node_registrations,
-      application_mesh_registration, application_mesh_name};
+      actor_gateway_runtime, location_runtime, channel_runtime, mesh_node_registrations};
     assembly.bind_spot_runtime (mesh, monitoring_state);
     assembly.register_spot_services (mesh);
     const auto location_owner = detail::location_owner_node_rid (mesh_node_registrations);
@@ -139,14 +124,14 @@ void app_t::_apply_zlink_framework ()
     assembly.start_mesh_assembly (mesh, mesh_nodes, mesh_node_service);
     std::vector<std::weak_ptr<detail::mesh_node_runtime_t>> weak_mesh_nodes (mesh_nodes.begin (),
                                                                              mesh_nodes.end ());
-    assembly.bind_mesh_callbacks (mesh, mesh_nodes, callback_registrations, weak_mesh_nodes);
+    assembly.bind_mesh_callbacks (mesh_node_service, mesh_nodes, callback_registrations,
+                                  weak_mesh_nodes);
     assembly.register_route_mesh_services (mesh_nodes);
     assembly.configure_instance_spot (mesh, mesh_node_service, weak_mesh_nodes);
     const auto spot_router_channels = options.location_options ().spot_router_channels;
     assembly.bind_mesh_transport (channel_runtime, mesh_nodes, mesh_node_service,
                                   spot_router_channels);
-    assembly.bind_actor_gateway (mesh, mesh_nodes, mesh_node_service, weak_mesh_nodes,
-                                 &message_t::from_raw);
+    assembly.bind_actor_gateway (mesh, mesh_nodes, mesh_node_service, &message_t::from_raw);
     assembly.register_actor_client (mesh_nodes, actor_location_observer);
     assembly.bind_channel_endpoint_connections ();
     assembly.register_transport_services (location_runtime, location_provider, channel_snapshot,

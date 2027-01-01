@@ -447,7 +447,7 @@ task_t<void> spot_node_runtime_t::discard_actor_join_recovery_async (
         if (discarded) {
             const auto actor =
               actor_ref_access_t::make (node_rid_t::from_string (target.node_id), stable_type,
-                                        target.key, target.object_generation);
+                                        target.key, target.object_generation, target.mesh_name);
             auto terminal = fail_handoff_backlog (node, std::move (*discarded), &actor);
             detail::observe_task_completion (terminal, [] (const result_t<void> &) {});
         }
@@ -484,8 +484,9 @@ task_t<void> spot_node_runtime_t::retire_relocation_source_in (
     for (const auto &source : sources) {
         if (source.kind != runtime::stateful::object_kind_t::actor)
             continue;
-        auto actor = actor_ref_access_t::make (node_rid_t::from_string (source.node_id), {},
-                                               source.key, source.object_generation);
+        auto actor =
+          actor_ref_access_t::make (node_rid_t::from_string (source.node_id), {}, source.key,
+                                    source.object_generation, source.mesh_name);
         try {
             const auto released = co_await self._state->lane.run_task ([&self, &actor, source] {
                 const auto type = self._state->actor_types_by_id.find (source.key);
@@ -493,7 +494,7 @@ task_t<void> spot_node_runtime_t::retire_relocation_source_in (
                     return result_t<bool>::success (false);
                 actor =
                   actor_ref_access_t::make (node_rid_t::from_string (source.node_id), type->second,
-                                            source.key, source.object_generation);
+                                            source.key, source.object_generation, source.mesh_name);
                 return self.release_local_actor_on_lane (actor,
                                                          framework_error_kind_t::unavailable);
             });
@@ -541,15 +542,46 @@ task_t<void> spot_node_runtime_t::retire_relocation_source_in (
         catch (...) {
             report_failure (source);
         }
+        auto closed = std::make_shared<task_completion_source_t<bool>> ();
+        std::uint64_t cleanup_id = 0;
+        const auto release_detached = [state = self._state, closed] (std::uint64_t id) {
+            {
+                std::lock_guard lock (state->detached_relocation_mutex);
+                state->detached_relocation_cleanups.erase (id);
+            }
+            closed->complete (result_t<bool>::success (true));
+        };
         try {
-            auto closed = std::make_shared<task_completion_source_t<bool>> ();
+            auto close_task = closed->task ();
+            {
+                std::lock_guard lock (self._state->detached_relocation_mutex);
+                cleanup_id = ++self._state->next_detached_relocation_id;
+                self._state->detached_relocation_cleanups.emplace (
+                  cleanup_id, std::make_pair (source.key, std::move (close_task)));
+            }
             context->request_close (
               spot_context_state_t::local_close_step (),
-              [closed] (result_t<bool> result) { closed->complete (std::move (result)); },
+              [self, source, cleanup_id, release_detached] (result_t<bool> result) mutable {
+                  if (!result) {
+                      try {
+                          std::rethrow_exception (result.exception ());
+                      }
+                      catch (...) {
+                          self._state->runtime_failures ()->report (std::current_exception ());
+                          report_spot_dispatch_trace (
+                            self._state, message_flow_outcome_t::completed,
+                            dispatch_error_surface_t::actor_relocation,
+                            dispatch_message_kind_t::control, "relocation_cleanup", {}, source.key,
+                            {}, {}, message_flow_result_t::failed, std::nullopt,
+                            "source_cleanup_failed", std::current_exception ());
+                      }
+                  }
+                  release_detached (cleanup_id);
+              },
               spot_close_reason_t::relocation_out);
-            (void) co_await closed->task ();
         }
         catch (...) {
+            release_detached (cleanup_id);
             report_failure (source);
         }
     }

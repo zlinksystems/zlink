@@ -32,10 +32,27 @@ const framework = require('../../packages/framework/dist/internal');
 const connector = require('../../packages/stream-connector/dist');
 const { createBrowserSafeStreamApp } = require('./helpers/browser-safe-stream-app');
 
-for (const remote of [false, true])
-  for (const join of [false, true]) {
+const { holdObjectTurn } = require('./helpers/hold-object-turn');
+const { decodeStreamHeader } = require('../../packages/framework/dist/runtime/streams/protocol');
+const { ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET } =
+  require('../../packages/framework/dist/runtime/actors/actor-packet-relay-wire');
+
+function isSessionDisconnect(record) {
+  if (record.kind !== framework.ReceiveKind.ActorRequest && record.kind !== framework.ReceiveKind.ActorSend) return false;
+  return decodeStreamHeader(record.parts[0].data(), false).name === ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET;
+}
+
+for (const [remote, join, hold] of [
+  [false, false],
+  [false, true],
+  [true, false],
+  [true, true],
+  [true, true, true]
+]) {
     test(
-      `Actor handler disconnect closes client connection (remote=${remote}, join=${join})`,
+      hold
+        ? 'Remote joined Actor disconnect follows Location runtime §5'
+        : `Actor handler disconnect closes client connection (remote=${remote}, join=${join})`,
       { timeout: 20000 },
       async (t) => {
         const provider = new framework.ZLinkInMemoryProviderLocationStore();
@@ -53,6 +70,8 @@ for (const remote of [false, true])
           finishDisconnect = resolve;
         });
         let disconnectCount = 0;
+        let room;
+        let heldDisconnect;
         class Player {
           constructor(context) {
             this.context = context;
@@ -76,6 +95,7 @@ for (const remote of [false, true])
         class Room {
           constructor(context) {
             this.context = context;
+            room = this;
           }
           configure() {}
           async onActorJoin() {
@@ -98,6 +118,12 @@ for (const remote of [false, true])
         }
         class DropRoom {
           async handle(_spot, actor) {
+            if (hold) {
+              heldDisconnect = holdObjectTurn(t, owner.get(nestjs.ZLINK_FRAMEWORK_RUNTIME), {
+                matches: isSessionDisconnect,
+                owner: room
+              });
+            }
             await actor.context.boundSession.disconnect();
             return { closed: true };
           }
@@ -227,6 +253,14 @@ for (const remote of [false, true])
           { closed: true }
         );
         await physical;
+        if (hold) {
+          try {
+            await heldDisconnect.held;
+            assert.equal(disconnectCount, 0);
+          } finally {
+            heldDisconnect.release();
+          }
+        }
         await notified;
         assert.equal(disconnectCount, 1);
       }

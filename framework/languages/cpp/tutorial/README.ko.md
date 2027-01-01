@@ -127,9 +127,10 @@ $client = Start-Process -NoNewWindow .\build\Release\tutorial_client.exe -Redire
 $client.Id | Set-Content client.pid
 $ready = $false
 foreach ($i in 1..60) {
-  curl.exe -sf http://127.0.0.1:5180/ops/ready | Out-Null
+  if ($server.HasExited -or $client.HasExited) { throw "Tutorial exited: server=$($server.ExitCode), client=$($client.ExitCode). See server.log and client.log." }
+  curl.exe --max-time 2 -sf http://127.0.0.1:5180/ops/ready | Out-Null
   if ($LASTEXITCODE -eq 0) {
-    curl.exe -sf http://127.0.0.1:5181/ops/ready | Out-Null
+    curl.exe --max-time 2 -sf http://127.0.0.1:5181/ops/ready | Out-Null
     if ($LASTEXITCODE -eq 0) {
       $ready = $true
       break
@@ -158,10 +159,16 @@ STREAM 단계의 외부 client는 `tutorial_stream_client`이고 HTTP client 단
 정리할 때는 Server·Client process와 Location server container를 종료한다.
 
 ```powershell
-Get-Content client.pid, server.pid | ForEach-Object {
-  if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
+foreach ($file in 'client.pid', 'server.pid') {
+  if (-not (Test-Path $file)) { continue }
+  $processId = Get-Content $file
+  if ($processId -match '^[0-9]+$' -and (Get-Process -Id $processId -ErrorAction SilentlyContinue)) {
+    taskkill /PID $processId /T /F | Out-Null
+    if ($LASTEXITCODE -ne 0) { continue }
+  }
+  Remove-Item $file
 }
-docker stop zlink-tutorial-location
+docker rm -f zlink-tutorial-location *>$null || $null
 ```
 
 ```bash
@@ -169,7 +176,7 @@ for pid in "$(cat client.pid)" "$(cat server.pid)"; do
   pkill -TERM -P "$pid" 2>/dev/null || true
   kill "$pid" 2>/dev/null || true
 done
-docker stop zlink-tutorial-location
+docker rm -f zlink-tutorial-location 2>/dev/null || true
 ```
 
 쓰는 port는 아래와 같다. 다른 언어의 tutorial과 같은 기계에서 함께 돌릴 수 있도록
@@ -240,10 +247,15 @@ docker rm -f zlink-tutorial-location 2>/dev/null || true
 **Windows — PowerShell 7**
 
 ```powershell title="windows"
-Get-Content client.pid, server.pid | ForEach-Object {
-  if ($_ -match '^\d+$') { taskkill /PID $_ /T /F 2>$null | Out-Null }
+foreach ($file in 'client.pid', 'server.pid') {
+  if (-not (Test-Path $file)) { continue }
+  $processId = Get-Content $file
+  if ($processId -match '^[0-9]+$' -and (Get-Process -Id $processId -ErrorAction SilentlyContinue)) {
+    taskkill /PID $processId /T /F | Out-Null
+    if ($LASTEXITCODE -ne 0) { continue }
+  }
+  Remove-Item $file
 }
-Get-Job | Stop-Job -ErrorAction SilentlyContinue
 # Linux 블록의 `|| true`와 같다. 지울 컨테이너가 없어도 종료는 성공이다.
 docker rm -f zlink-tutorial-location *>$null || $null
 ```

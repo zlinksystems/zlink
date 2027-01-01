@@ -432,7 +432,7 @@ for (const kind of ['Send', 'Request']) {
     const events = [];
     let submitted = 0;
     const sender = new ZLinkBoundActorRelaySender({
-      route: async () => ({ actor, context, bindingToken: actor.bindingToken }),
+      currentRoute: async () => ({ actor, context, bindingToken: actor.bindingToken }),
       unbind: async () => {}
     }, undefined, {
       dispatchErrors: {
@@ -473,6 +473,7 @@ for (const physical of [false, true]) {
       {
         requireCurrentToken: async () => {},
         requireRoute: async () => route,
+        currentRoute: async () => route,
         route: async () => route,
         unbind: async () => {
           current = undefined;
