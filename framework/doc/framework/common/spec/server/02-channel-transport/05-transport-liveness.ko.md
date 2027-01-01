@@ -334,6 +334,7 @@ Orderly close와 transport disconnect는 15초를 기다리지 않는다. 이전
 connection에서 늦게 도착한 ACK나 frame은 새 connection의 상태를 바꾸지 못한다. Core가 반환한
 Spot·Actor·Channel message는 Framework가 generation으로 다시 판정하지 않는다.
 
+<a id="ended-admitted-generation"></a>
 선택 route가 끝나도 Framework는 그 route에서 확인한 admission을 그 RID의 **종료된 admitted
 generation**으로 남긴다. Core가 끝난 route에서 이미 받은 application record를 반환하면, 그 record의
 route generation이 현재 admitted route이거나 그 RID의 종료된 admitted generation일 때 전달한다.
@@ -348,7 +349,9 @@ Framework는 이 기록을 다음 때에 지운다.
 | Descriptor 철회, 연결 의도 제거 | 그 뒤에 시작한 수신에서 Core가 반환할 record가 없을 때 |
 
 Peer가 descriptor를 철회하기 전에 보낸 record를 Core가 이미 받아 두었을 수 있다. 그래서 철회와 연결
-의도 제거에서는 그 record를 모두 전달한 뒤에 기록을 지운다. Framework가 수신을 미뤄 Core에서 읽지
+의도 제거에서는 그 record를 모두 전달한 뒤에 기록을 지운다. Descriptor가 없는 peer의 연결 의도는 이 기록이 지워진 뒤에
+제거하며, 전달을 기다리지 않고 바로 제거하는 경우는 [MeshNode §7.1](../03-spot-actor/03-mesh-node.ko.md#71-peer-연결)이
+정한다. Framework가 수신을 미뤄 Core에서 읽지
 않은 것은 반환할 record가 없는 것으로 보지 않는다.
 
 만료 peer의 물리 disconnect가 실패해도 runtime은 그 peer의 로컬 admission과 pending

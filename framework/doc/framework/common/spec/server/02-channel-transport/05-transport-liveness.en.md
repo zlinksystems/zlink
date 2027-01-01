@@ -379,6 +379,7 @@ generation. It does not reconstruct the selected route from the order of monitor
 
 Orderly close and transport disconnect don't wait 15 seconds. A late ACK or frame from a previous physical connection cannot change the new connection state. The framework processes Spot, Actor, and Channel messages as Core returns them without a second generation decision.
 
+<a id="ended-admitted-generation"></a>
 When a selected route ends, the framework keeps the admission it confirmed on that route as the RID's
 **ended admitted generation**. When Core returns an application record it already received on the ended
 route, the framework delivers it if the record's route generation is the current admitted route or that
@@ -395,8 +396,10 @@ The framework clears the ended admitted generation at the following time.
 
 Core can already hold records that the peer sent before it withdrew its descriptor. So on a withdrawal or
 the removal of a connection intent, the framework delivers those records first and then clears the ended
-admitted generation. When the framework holds back a receive and doesn't read from Core, that doesn't count
-as having no record to return.
+admitted generation. The connection intent of a peer that has no descriptor is removed after this
+generation is cleared; [MeshNode §7.1](../03-spot-actor/03-mesh-node.en.md#71-peer-connection) defines the
+cases that remove an intent at once without waiting for delivery. When the framework holds back a
+receive and doesn't read from Core, that doesn't count as having no record to return.
 
 Even if the physical disconnect of an expired peer fails, the runtime completes that peer's
 local admission and pending-operation cleanup and notifications, then processes the remaining
