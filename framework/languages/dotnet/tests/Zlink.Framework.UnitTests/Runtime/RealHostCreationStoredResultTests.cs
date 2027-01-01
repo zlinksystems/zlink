@@ -1308,18 +1308,18 @@ public sealed class RealHostCreationStoredResultTests
     {
         var rawStore = new ZLinkInMemoryProviderLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
+        var deadline = TimeSpan.FromMilliseconds(500);
+        var targetClock = new CreationDeadlineClock(deadline);
         await using var harness = await RelocatableTwoServerHarness.StartAsync(
             targetStore,
-            rawStore
+            rawStore,
+            targetTimeProvider: targetClock
         );
         var repository = new ZLinkProviderLocationRepository(rawStore);
         LookupEntrySpot.Reset(true);
 
         var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
         var targetStatus = harness.TargetRuntime.GetSpotNodeRuntime(Mesh).Node.MeshStatus();
-        var deadlineMs = checked(
-            (ulong)DateTimeOffset.UtcNow.AddMilliseconds(500).ToUnixTimeMilliseconds()
-        );
         var encodedReq = ZLinkMessage
             .From(new LookupRequest("detached-actor"))
             .Encode(harness.SourceRuntime.Registration.Codecs);
@@ -1343,7 +1343,9 @@ public sealed class RealHostCreationStoredResultTests
                 971,
                 972
             );
-            using var callerCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            var deadlineMs = checked(
+                (ulong)(targetClock.GetUtcNow() + deadline).ToUnixTimeMilliseconds()
+            );
             var createTask = sourceNode
                 .CreateActorRemoteAsync(
                     harness.TargetRid,
@@ -1354,12 +1356,13 @@ public sealed class RealHostCreationStoredResultTests
                     encodedReq.ContentType,
                     encodedReq.Payload.Bytes,
                     deadlineMs,
-                    TimeSpan.FromMilliseconds(500),
-                    callerCts.Token
+                    TimeSpan.FromSeconds(10),
+                    CancellationToken.None
                 )
                 .AsTask();
 
             await readyEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            targetClock.Advance(deadline + TimeSpan.FromMilliseconds(100));
             var callerError = await Assert.ThrowsAnyAsync<Exception>(() =>
                 createTask.WaitAsync(TimeSpan.FromSeconds(5))
             );
@@ -1517,9 +1520,12 @@ public sealed class RealHostCreationStoredResultTests
     {
         var rawStore = new ZLinkInMemoryProviderLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
+        var deadline = TimeSpan.FromSeconds(3);
+        var targetClock = new CreationDeadlineClock(deadline);
         await using var harness = await RelocatableTwoServerHarness.StartAsync(
             targetStore,
-            rawStore
+            rawStore,
+            targetTimeProvider: targetClock
         );
         var repository = new ZLinkProviderLocationRepository(rawStore);
         LookupUserSpot.Reset(true);
@@ -1549,12 +1555,9 @@ public sealed class RealHostCreationStoredResultTests
                 981,
                 982
             );
-            // The target checks UTC directly before committing Ready.
-            var timeout = TimeSpan.FromSeconds(3);
             var deadlineMs = checked(
-                (ulong)(DateTimeOffset.UtcNow + timeout).ToUnixTimeMilliseconds()
+                (ulong)(targetClock.GetUtcNow() + deadline).ToUnixTimeMilliseconds()
             );
-            using var callerCts = new CancellationTokenSource();
             var createTask = sourceNode
                 .CreateUserSpotAsync(
                     harness.TargetRid,
@@ -1565,20 +1568,13 @@ public sealed class RealHostCreationStoredResultTests
                     encodedReq.ContentType,
                     encodedReq.Payload.Bytes,
                     deadlineMs,
-                    timeout,
-                    callerCts.Token
+                    TimeSpan.FromSeconds(10),
+                    CancellationToken.None
                 )
                 .AsTask();
 
             await readyEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var remaining = (long)deadlineMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            Assert.True(remaining > 0);
-            while (remaining > 0)
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(remaining));
-                remaining = (long)deadlineMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            }
-            callerCts.Cancel();
+            targetClock.Advance(deadline + TimeSpan.FromMilliseconds(100));
             var callerError = await Assert.ThrowsAnyAsync<Exception>(() =>
                 createTask.WaitAsync(TimeSpan.FromSeconds(5))
             );
@@ -3024,6 +3020,31 @@ public sealed class RealHostCreationStoredResultTests
         }
     }
 
+    private sealed class CreationDeadlineClock(TimeSpan controlledDeadline) : TimeProvider
+    {
+        private readonly ControllableTimeProvider _controlled = new(DateTimeOffset.UtcNow);
+
+        public override DateTimeOffset GetUtcNow() => _controlled.GetUtcNow();
+
+        public override long GetTimestamp() => _controlled.GetTimestamp();
+
+        public override long TimestampFrequency => _controlled.TimestampFrequency;
+
+        public override ITimer CreateTimer(
+            TimerCallback callback,
+            object? state,
+            TimeSpan dueTime,
+            TimeSpan period
+        ) =>
+            period == Timeout.InfiniteTimeSpan
+            && dueTime >= controlledDeadline - TimeSpan.FromMilliseconds(5)
+            && dueTime <= controlledDeadline + TimeSpan.FromMilliseconds(5)
+                ? _controlled.CreateTimer(callback, state, dueTime, period)
+                : TimeProvider.System.CreateTimer(callback, state, dueTime, period);
+
+        internal void Advance(TimeSpan delta) => _controlled.Advance(delta);
+    }
+
     private sealed class RelocatableTwoServerHarness : IAsyncDisposable
     {
         internal required ServiceProvider SourceProvider { get; init; }
@@ -3040,7 +3061,8 @@ public sealed class RealHostCreationStoredResultTests
 
         internal static async Task<RelocatableTwoServerHarness> StartAsync(
             IZLinkLocationStore targetStore,
-            IZLinkLocationStore sharedStore
+            IZLinkLocationStore sharedStore,
+            TimeProvider? targetTimeProvider = null
         )
         {
             var suffix = Guid.NewGuid().ToString("N");
@@ -3094,6 +3116,9 @@ public sealed class RealHostCreationStoredResultTests
             try
             {
                 targetProvider = Build($"adm-target-{suffix}", true, targetStore);
+                if (targetTimeProvider is not null)
+                    targetProvider.GetRequiredService<ZLinkFrameworkRegistration>().TimeProvider =
+                        targetTimeProvider;
                 peerProvider = Build($"adm-peer-{suffix}", true, sharedStore);
                 sourceProvider = Build($"adm-source-{suffix}", false, sharedStore);
 

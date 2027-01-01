@@ -16,31 +16,36 @@ internal sealed class ZLinkDotNetBackendRuntimeContext : IZLinkBackendRuntimeCon
     private readonly ILogger<ZLinkManagedMeshNode>? _meshNodeLogger;
     private readonly ZLinkTelemetrySubmission? _telemetrySubmission;
     private readonly ZLinkDrainAdmissionGate? _drainAdmission;
+    private readonly TimeProvider? _deadlineTimeProvider;
     private ZLinkApplicationJobQueue? _applicationJobQueue;
     private Task? _disposeTask;
 
     public ZLinkDotNetBackendRuntimeContext(
         ILogger<ZLinkManagedMeshNode>? meshNodeLogger = null,
         ZLinkTelemetrySubmission? telemetrySubmission = null,
-        ZLinkDrainAdmissionGate? drainAdmission = null
+        ZLinkDrainAdmissionGate? drainAdmission = null,
+        TimeProvider? deadlineTimeProvider = null
     )
         : this(
             Systems.Zlink.Zlink.CreateContext(),
             meshNodeLogger,
             telemetrySubmission,
-            drainAdmission
+            drainAdmission,
+            deadlineTimeProvider
         ) { }
 
     internal ZLinkDotNetBackendRuntimeContext(
         IContext context,
         ILogger<ZLinkManagedMeshNode>? meshNodeLogger = null,
         ZLinkTelemetrySubmission? telemetrySubmission = null,
-        ZLinkDrainAdmissionGate? drainAdmission = null
+        ZLinkDrainAdmissionGate? drainAdmission = null,
+        TimeProvider? deadlineTimeProvider = null
     )
     {
         _meshNodeLogger = meshNodeLogger;
         _telemetrySubmission = telemetrySubmission;
         _drainAdmission = drainAdmission;
+        _deadlineTimeProvider = deadlineTimeProvider;
         _context = context;
         try
         {
@@ -123,7 +128,8 @@ internal sealed class ZLinkDotNetBackendRuntimeContext : IZLinkBackendRuntimeCon
                 getOutboundDrainingToken: _drainAdmission is null
                     ? null
                     : () => _drainAdmission.OutboundDrainingToken,
-                drainAdmission: _drainAdmission
+                drainAdmission: _drainAdmission,
+                deadlineTimeProvider: _deadlineTimeProvider
             ),
             _applicationJobQueue
         );
@@ -154,7 +160,8 @@ internal sealed class ZLinkDotNetBackendRuntimeContext : IZLinkBackendRuntimeCon
             standaloneMeshName,
             applicationJobQueue: _applicationJobQueue,
             logger: _meshNodeLogger,
-            telemetrySubmission: _telemetrySubmission
+            telemetrySubmission: _telemetrySubmission,
+            deadlineTimeProvider: _deadlineTimeProvider
         );
         var completions = new ZLinkMeshCompletionTable();
         var completionPump = new ZLinkMeshDispatchPump(node, completions, _applicationJobQueue);
