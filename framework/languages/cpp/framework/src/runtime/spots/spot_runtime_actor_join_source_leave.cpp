@@ -132,7 +132,7 @@ spot_node_runtime_t::receive_actor_left (runtime::protocol::actor_left_command_t
                     return std::nullopt;
                 return detail::actor_ref_access_t::make (
                   node_rid_t::from_string (detail::effective_spot_node_rid (state->snapshot)),
-                  type->second, command.actor_id, command.object_generation);
+                  type->second, command.actor_id, command.object_generation, state->snapshot.name);
             });
             if (!actor) {
                 report_unmatched ();

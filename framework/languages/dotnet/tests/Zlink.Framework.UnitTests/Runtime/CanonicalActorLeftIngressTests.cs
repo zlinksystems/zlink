@@ -30,7 +30,8 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
                     recipient.RoutingId,
                     recipient.Status().LifecycleGeneration,
                     new ZLinkDrainAdmissionGate(),
-                    new()
+                    new(),
+                    "mesh"
                 )
             );
         }

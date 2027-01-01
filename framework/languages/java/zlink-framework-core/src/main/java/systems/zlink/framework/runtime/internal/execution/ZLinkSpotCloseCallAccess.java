@@ -5,6 +5,7 @@ import systems.zlink.framework.execution.ZLinkWorkerPool;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
+import java.lang.invoke.MethodHandles;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -116,6 +117,8 @@ public final class ZLinkSpotCloseCallAccess {
 
         void ensureAllowed(ZLinkSerialExecutionQueue queue);
 
+        boolean isLifecycleCurrent(ZLinkSerialExecutionQueue queue);
+
         void executionPolicy(ZLinkSerialExecutionQueue queue, ExecutionPolicy policy);
 
         void requireExecution(ZLinkSerialExecutionQueue queue, boolean application);
@@ -181,6 +184,11 @@ public final class ZLinkSpotCloseCallAccess {
     /** Enforces the queue's Spot Close execution gate check. */
     public static void ensureAllowed(ZLinkSerialExecutionQueue queue) {
         selectedAccess().ensureAllowed(Objects.requireNonNull(queue, "queue"));
+    }
+
+    /** Returns whether {@code queue} currently owns the calling thread's lifecycle serial turn. */
+    public static boolean isLifecycleCurrent(ZLinkSerialExecutionQueue queue) {
+        return selectedAccess().isLifecycleCurrent(Objects.requireNonNull(queue, "queue"));
     }
 
     public static void executionPolicy(ZLinkSerialExecutionQueue queue, ExecutionPolicy policy) {
@@ -407,8 +415,16 @@ public final class ZLinkSpotCloseCallAccess {
     private static SpotCloseCallAccess selectedAccess() {
         SpotCloseCallAccess selected = access;
         if (selected == null) {
-            // The queue instance implies its class initializer registered this bridge.
-            throw new IllegalStateException("Spot Close access is not registered");
+            // A host can wait for workers during shutdown without ever creating a queue.
+            try {
+                MethodHandles.lookup().ensureInitialized(ZLinkSerialExecutionQueue.class);
+            } catch (IllegalAccessException failure) {
+                throw new IllegalStateException("Cannot initialize the execution queue", failure);
+            }
+            selected = access;
+            if (selected == null) {
+                throw new IllegalStateException("Spot Close access is not registered");
+            }
         }
         return selected;
     }

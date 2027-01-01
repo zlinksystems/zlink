@@ -2,7 +2,6 @@
 
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
-#include "../support/owner_lease_options.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
 #include "runtime/actors/actor_client.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -664,9 +663,6 @@ class ActorProtobufContentType : public testing::Test
         host.app.advanced ().services ().add_singleton<evidence_service_t> (
           std::make_unique<evidence_service_t> (evidence_service_t{evidence}));
         auto &options = host.app.add_zlink_framework ();
-        options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
         options.add_route_mesh (mesh_name)
           .set_object_role (fw::object_role_t::server)
@@ -974,7 +970,7 @@ TEST_F (ActorProtobufContentType, MessageFollowForUnhostedActorDoesNotCreateEntr
       fw::detail::mesh_node_runtime_t::registrations (caller.app.advanced ().zlink ()).front ();
     const std::string id = "unhosted-follow-member";
     const auto actor = fw::detail::actor_ref_access_t::make (
-      fw::node_rid_t::from_string (first_rid), std::string (member_type), id, 1);
+      fw::node_rid_t::from_string (first_rid), std::string (member_type), id, 1, {});
     const fw::runtime::protocol::actor_route_fence_t follow_fence{
       id, 1, zlink::routing_id_t::from (first_rid).to_bytes (), 1, 1, 1};
     fw::serializer_registry_t serializers;

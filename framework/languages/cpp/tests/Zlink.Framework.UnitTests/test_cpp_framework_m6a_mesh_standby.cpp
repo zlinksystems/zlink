@@ -2,6 +2,7 @@
 
 #include "m6a_runtime_tests.hpp"
 #include "../support/m6a_mesh_fixture.hpp"
+#include "../support/raw_mesh_node_owner_test_access.hpp"
 
 
 #include "../support/runtime_failure_fixture.hpp"
@@ -185,7 +186,30 @@ void verify_stale_rid_disconnect_preserves_same_endpoint_replacement ()
     old_target->start ();
     const auto old_descriptor = old_target->topology ().local_descriptor ();
     const auto endpoint = old_target->endpoint ();
-    admit_pair (source, *old_target, old_descriptor);
+    const auto connect = [&] (const auto &remote) {
+        source.expect_peer_async (remote).result ().value ();
+        source
+          .connect_peer_intent_async (endpoint, zlink::routing_id_t::from (remote.node_routing_id),
+                                      remote.lifecycle_generation, remote.security_identity, true)
+          .result ()
+          .value ();
+    };
+    const auto local_id = source.topology ().local_descriptor ().node_routing_id;
+    const auto admit = [&] (auto &target, const auto &remote) {
+        connect (remote);
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        while ((!peer_ready (source, remote.node_routing_id) || !peer_ready (target, local_id))
+               && std::chrono::steady_clock::now () < deadline) {
+            const auto now = mesh::service_liveness_registry_t::clock_t::now ();
+            (void) source.observe_routes ();
+            (void) target.observe_routes ();
+            (void) await_task (source.pump_one (now));
+            (void) await_task (target.pump_one (now));
+            std::this_thread::yield ();
+        }
+        assert (peer_ready (source, remote.node_routing_id) && peer_ready (target, local_id));
+    };
+    admit (*old_target, old_descriptor);
 
     old_target->close ();
     old_target.reset ();
@@ -207,21 +231,30 @@ void verify_stale_rid_disconnect_preserves_same_endpoint_replacement ()
         std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()});
     replacement->start ();
     const auto replacement_descriptor = replacement->topology ().local_descriptor ();
-    admit_pair (source, *replacement, replacement_descriptor);
-
-    assert (source.disconnect_peer (old_descriptor.node_routing_id, endpoint));
-    assert (source.topology ().peer (replacement_descriptor.node_routing_id));
-
-    const auto stable_deadline = std::chrono::steady_clock::now () + 500ms;
-    while (std::chrono::steady_clock::now () < stable_deadline) {
-        const auto now = mesh::service_liveness_registry_t::clock_t::now ();
-        (void) source.observe_routes ();
-        (void) replacement->observe_routes ();
-        (void) await_task (source.pump_one (now));
-        (void) await_task (replacement->pump_one (now));
-        assert (source.topology ().peer (replacement_descriptor.node_routing_id));
-        std::this_thread::sleep_for (1ms);
-    }
+    using access = mesh::raw_mesh_node_owner_test_access_t;
+    const auto &remote_id = replacement_descriptor.node_routing_id;
+    const auto deadline = std::chrono::steady_clock::now () + 5s;
+    while (!access::selected_generation (*replacement, local_id)
+           && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::yield ();
+    const auto previous = access::selected_generation (*replacement, local_id);
+    assert (previous != 0);
+    source
+      .disconnect_peer_intent_async (zlink::routing_id_t::from (old_descriptor.node_routing_id),
+                                     endpoint, true)
+      .result ()
+      .value ();
+    source.forget_peer_async (old_descriptor.node_routing_id, endpoint).result ().value ();
+    admit (*replacement, replacement_descriptor);
+    const auto selected = access::selected_generation (*replacement, local_id);
+    assert (selected != 0 && selected != previous);
+    auto &topology = replacement->topology ();
+    const auto admitted = topology.peer (local_id);
+    assert (admitted && admitted->ready);
+    assert (!topology.disconnect (local_id, detail::backend::route_connection_id (previous)));
+    assert (topology.peer (local_id)->connection_id == admitted->connection_id);
+    assert (!source.topology ().peer (old_descriptor.node_routing_id));
+    assert (source.topology ().peer (remote_id)->ready);
 
     source.close ();
     replacement->close ();

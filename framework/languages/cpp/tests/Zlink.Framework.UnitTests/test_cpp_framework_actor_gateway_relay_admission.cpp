@@ -50,8 +50,8 @@ int bound_session_relay_admission_is_exact_and_monotonic ()
     }
     const auto session_owner = zlink::routing_id_t::from (std::string ("session-owner"));
     const auto session_rid = zlink::routing_id_t::from (std::string ("session-rid"));
-    if (!gateway.record_bound_session_route (actor, session_owner, session_rid, 7, 11, 13, 17, 0,
-                                             0)) {
+    if (!gateway.record_bound_session_route (actor, session_owner, {}, session_rid, 7, 11, 13, 17,
+                                             0, 0)) {
         return 2;
     }
     if (!gateway.admit_session_relay (actor, &session_owner, session_rid, 17, 1))
@@ -232,11 +232,10 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
     auto &gateway = provider.get_required<actor_gateway_runtime_t> ();
     const auto session_owner = zlink::routing_id_t::from (std::string ("session-owner"));
     const auto session_rid = zlink::routing_id_t::from (std::string ("session-rid"));
-    if (!gateway.record_bound_session_route (actor, session_owner, session_rid,
-                                             /*session owner generation=*/11,
-                                             /*authority owner generation=*/13,
-                                             /*target owner lease generation=*/17,
-                                             /*binding generation=*/19, 0, 0)) {
+    if (!gateway.record_bound_session_route (
+          actor, session_owner, {}, session_rid, /*session owner generation=*/11,
+          /*authority owner generation=*/13, /*target owner lease generation=*/17,
+          /*binding generation=*/19, 0, 0)) {
         return 1;
     }
 

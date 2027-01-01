@@ -37,6 +37,21 @@ interface ZLinkRelocationTransitionClient {
             Duration timeout,
             Instant deadline);
 
+    enum Preparation {
+        READY,
+        UNKNOWN
+    }
+
+    /** An admitted request without a reply still owns its source authority settlement (§9). */
+    default CompletionStage<Preparation> stageForHandoff(
+            RoutingId targetNodeRid,
+            ZLinkSpotRetireControl.StageRequest request,
+            Duration timeout,
+            Instant deadline) {
+        return stage(targetNodeRid, request, timeout, deadline)
+                .thenApply(ignored -> Preparation.READY);
+    }
+
     CompletionStage<Void> relay(
             RoutingId targetNodeRid,
             ZLinkSpotRetireControl.Fence fence,

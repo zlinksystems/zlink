@@ -3540,6 +3540,43 @@ public sealed class SerialExecutorTests
     }
 
     [Fact]
+    public async Task ReservedTurnFollowsMailboxPlacement()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        var runner = new ZLinkRuntimeTaskRunner(errors, CancellationToken.None);
+        await using var parent = new ZLinkSerialExecutionQueue(
+            runner,
+            errors,
+            CancellationToken.None,
+            ZLinkExecutionLanePolicy.Default,
+            sharedGate: true
+        );
+        await using var mailbox = new ZLinkSerialExecutionQueue(
+            runner,
+            errors,
+            CancellationToken.None
+        );
+        var calls = 0;
+        var completion = mailbox.RunAsync(
+            _ =>
+            {
+                Interlocked.Increment(ref calls);
+                return ValueTask.CompletedTask;
+            },
+            default,
+            out var reservation
+        );
+        Assert.NotNull(reservation);
+        mailbox.BindExecutionOwner(() => parent);
+        await mailbox.ReleaseExecutionPlacementAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(mailbox.HasSharedConsumer);
+        mailbox.PublishDrain(reservation);
+        await completion.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, calls);
+        Assert.True(mailbox.HasExecutionSource);
+    }
+
+    [Fact]
     public async Task CompleteFollowsMailboxWhenPlacementReturnsToStandalone()
     {
         using var errors = new ZLinkRuntimeErrorSink();

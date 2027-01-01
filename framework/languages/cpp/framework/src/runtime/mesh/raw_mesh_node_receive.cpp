@@ -317,18 +317,12 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                   detail::message_flow_tracer_t (_options.dispatch).flow_tracing ()))
                 return reject ();
             if (!send.channel.has_value ()) {
-                std::function<std::pair<task_t<void>, std::shared_ptr<void>> (
-                  const std::string &, std::uint64_t, std::uint64_t)>
-                  reserve_slot;
-                {
-                    std::lock_guard lock (_bound_session_outbound_order_mutex);
-                    reserve_slot = _bound_session_outbound_order.reserve_slot;
-                }
-                if (reserve_slot) {
+                const auto *order = _bound_session_outbound_order.load (std::memory_order_acquire);
+                if (order && order->reserve_slot) {
                     if (auto *push = received->application.bound_session_push ()) {
                         auto [ready, ticket] =
-                          reserve_slot (send.actor.actor_id, send.actor.object_generation,
-                                        send.expected_binding_generation);
+                          order->reserve_slot (send.actor.actor_id, send.actor.object_generation,
+                                               send.expected_binding_generation);
                         push->outbound_ready.emplace (std::move (ready));
                         push->outbound_ticket = std::move (ticket);
                     }
@@ -348,17 +342,8 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
               protocol::read_bound_session_reply (control.bound_session_reply ());
             const auto op_key =
               std::make_pair (wire_reply.operation.high, wire_reply.operation.low);
-            std::optional<pending_bound_session_request_t> pending;
-            {
-                std::lock_guard lock (*_bound_session_requests_mutex);
-                const auto found = _bound_session_requests->find (op_key);
-                if (found != _bound_session_requests->end ()
-                    && found->second.binding_generation == wire_reply.source_binding_generation
-                    && found->second.session_sequence == wire_reply.source_session_sequence) {
-                    pending = std::move (found->second);
-                    _bound_session_requests->erase (found);
-                }
-            }
+            auto pending = remote_request ({wire_reply.operation.high, wire_reply.operation.low},
+                                           true, &wire_reply);
             if (!pending) {
                 std::lock_guard lock (*_local_hop_bound_session_requests_mutex);
                 const auto found = _local_hop_bound_session_requests->find (op_key);
@@ -405,15 +390,10 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                 const auto relay = protocol::read_reply_relay (control.reply_relay ());
                 std::optional<std::tuple<std::string, std::uint64_t, std::uint64_t>> target_binding;
                 const auto op_key = std::make_pair (relay.operation.high, relay.operation.low);
-                {
-                    std::lock_guard lock (*_bound_session_requests_mutex);
-                    const auto found = _bound_session_requests->find (op_key);
-                    if (found != _bound_session_requests->end ()) {
-                        target_binding.emplace (found->second.actor_id,
-                                                found->second.object_generation,
-                                                found->second.binding_generation);
-                    }
-                }
+                if (auto pending =
+                      remote_request ({relay.operation.high, relay.operation.low}, false))
+                    target_binding.emplace (pending->actor_id, pending->object_generation,
+                                            pending->binding_generation);
                 if (!target_binding) {
                     std::lock_guard lock (*_local_hop_bound_session_requests_mutex);
                     const auto found = _local_hop_bound_session_requests->find (op_key);
@@ -424,17 +404,12 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                     }
                 }
                 if (target_binding) {
-                    std::function<std::pair<task_t<void>, std::shared_ptr<void>> (
-                      const std::string &, std::uint64_t, std::uint64_t)>
-                      reserve_slot;
-                    {
-                        std::lock_guard lock (_bound_session_outbound_order_mutex);
-                        reserve_slot = _bound_session_outbound_order.reserve_slot;
-                    }
-                    if (reserve_slot) {
-                        auto [ready, ticket] = reserve_slot (std::get<0> (*target_binding),
-                                                             std::get<1> (*target_binding),
-                                                             std::get<2> (*target_binding));
+                    const auto *order =
+                      _bound_session_outbound_order.load (std::memory_order_acquire);
+                    if (order && order->reserve_slot) {
+                        auto [ready, ticket] = order->reserve_slot (std::get<0> (*target_binding),
+                                                                    std::get<1> (*target_binding),
+                                                                    std::get<2> (*target_binding));
                         received->outbound_ready.emplace (std::move (ready));
                         received->outbound_ticket = std::move (ticket);
                     }
@@ -594,16 +569,11 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             if (control.has_bound_session_close ()) {
                 const auto close =
                   protocol::read_bound_session_close (control.bound_session_close ());
-                std::function<std::pair<task_t<void>, std::shared_ptr<void>> (
-                  const std::string &, std::uint64_t, std::uint64_t)>
-                  reserve_slot;
-                {
-                    std::lock_guard lock (_bound_session_outbound_order_mutex);
-                    reserve_slot = _bound_session_outbound_order.reserve_slot;
-                }
-                if (reserve_slot) {
-                    auto [ready, ticket] = reserve_slot (close.actor_id, close.object_generation,
-                                                         close.session.retired_binding_generation);
+                const auto *order = _bound_session_outbound_order.load (std::memory_order_acquire);
+                if (order && order->reserve_slot) {
+                    auto [ready, ticket] =
+                      order->reserve_slot (close.actor_id, close.object_generation,
+                                           close.session.retired_binding_generation);
                     received->outbound_ready.emplace (std::move (ready));
                     received->outbound_ticket = std::move (ticket);
                 }

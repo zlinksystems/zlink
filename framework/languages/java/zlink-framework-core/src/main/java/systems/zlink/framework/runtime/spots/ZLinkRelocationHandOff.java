@@ -200,9 +200,18 @@ final class ZLinkRelocationHandOff {
         Objects.requireNonNull(restoreDeadline, "restoreDeadline");
         RoutingId targetRid = request.targetNodeRid();
         metrics.envelope(request);
-        return client.stage(targetRid, request, timeout, restoreDeadline)
+        return client.stageForHandoff(targetRid, request, timeout, restoreDeadline)
                 .thenApply(
                         ready -> {
+                            if (ready == ZLinkRelocationTransitionClient.Preparation.UNKNOWN) {
+                                // A missing reply authorizes neither relay nor CUTOVER (§9).
+                                return client.settleAuthority(
+                                        targetRid,
+                                        request.fence(),
+                                        restoreDeadline,
+                                        onStopDeadline,
+                                        receipt);
+                            }
                             var committed =
                                     new CompletableFuture<
                                             ZLinkRelocationTransitionClient.AuthoritySettlement>();
@@ -292,34 +301,28 @@ final class ZLinkRelocationHandOff {
                                                     null);
                                         }
                                     });
-                            return settlement
-                                    .thenCompose(
-                                            result ->
-                                                    result.outcome()
-                                                                    == ZLinkRelocationTransitionClient
-                                                                            .Settlement
-                                                                            .TARGET_COMMITTED
-                                                            ? boundary.handle(
-                                                                    (ignored, failure) -> result)
-                                                            : CompletableFuture.completedFuture(
-                                                                    result))
-                                    .whenComplete(
-                                            (result, failure) -> {
-                                                // Preserve is recorded by the source owner after
-                                                // its
-                                                // retained work has resumed, not at the Store
-                                                // fence.
-                                                var outcome =
-                                                        result == null ? null : result.outcome();
-                                                if (outcome
-                                                        != ZLinkRelocationTransitionClient
-                                                                .Settlement.SOURCE_PRESERVED)
-                                                    metrics.complete(
-                                                            outcome,
-                                                            failure != null
-                                                                    && client.sourceStopped());
-                                            });
+                            return settlement.thenCompose(
+                                    result ->
+                                            result.outcome()
+                                                            == ZLinkRelocationTransitionClient
+                                                                    .Settlement.TARGET_COMMITTED
+                                                    ? boundary.handle((ignored, failure) -> result)
+                                                    : CompletableFuture.completedFuture(result));
                         })
+                .thenApply(
+                        settlement ->
+                                settlement.whenComplete(
+                                        (result, failure) -> {
+                                            // The owner records Preserve after resuming retained
+                                            // work.
+                                            var outcome = result == null ? null : result.outcome();
+                                            if (outcome
+                                                    != ZLinkRelocationTransitionClient.Settlement
+                                                            .SOURCE_PRESERVED)
+                                                metrics.complete(
+                                                        outcome,
+                                                        failure != null && client.sourceStopped());
+                                        }))
                 .whenComplete(
                         (ignored, failure) -> {
                             if (failure != null) metrics.complete(null, client.sourceStopped());

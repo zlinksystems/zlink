@@ -264,6 +264,13 @@ public_host_runtime_t::accepted_record_authority (
         if (sources && (!owner || owner->owner_id.empty () || owner->lease_generation <= 0))
             throw framework_exception_t (framework_error_kind_t::shutting_down,
                                          "Location admission is closed");
+        if (query.disconnect_notification) {
+            // The capturing Actor host owns the frozen relay fence. The original
+            // transport reply token and the Session identity in the body stay intact.
+            query.source_original = mesh::local_request_source_t{owner};
+            query.source_node_routing_id = std::move (query.target_node_routing_id);
+            query.source_node_generation = query.target_node_generation;
+        }
         const auto finish =
           [owner = std::move (owner)] (stateful::accepted_record_authority_query_t query) {
               authority_t accepted;
@@ -1474,7 +1481,8 @@ actor_ref_t public_host_runtime_t::framework_actor_ref (const stateful::object_r
 {
     return ::zlink::framework::detail::actor_ref_access_t::make (
       node_rid_t::from_string (object.node_id), std::move (actor_type), object.key,
-      object.object_generation);
+      object.object_generation,
+      object.mesh_name.empty () ? _options.mesh.descriptor.mesh_name : object.mesh_name);
 }
 
 } // namespace zlink::framework::runtime::host

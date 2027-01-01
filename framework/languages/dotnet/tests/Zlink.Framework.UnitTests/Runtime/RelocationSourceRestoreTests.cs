@@ -89,7 +89,8 @@ public sealed partial class RelocationBehaviorConformanceTests
             ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
             ZLinkRelocationTransferPayload payload,
             TimeSpan timeout,
-            CancellationToken cancellationToken
+            CancellationToken cancellationToken,
+            ZLinkRequestAdmission? requestAdmission = null
         ) => throw new NotSupportedException();
 
         public ValueTask SendCanonicalActorLeftAsync(
@@ -325,7 +326,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.OnPublicJoinCompleted = async _ =>
         {
             Assert.Empty(trace.DeliveredMarkers);
-            if (fault == PrepareRollbackFault.None)
+            if (fault is PrepareRollbackFault.None or PrepareRollbackFault.StoreFailure)
             {
                 Assert.False(sourceState.Handoff.IsSourceMigrationInProgress);
                 var mailbox = sourceState._dispatchMailbox;
@@ -339,8 +340,9 @@ public sealed partial class RelocationBehaviorConformanceTests
         var client = source.Services.GetRequiredService<IZLinkActorClient>();
         try
         {
+            var joinTimeout = TimeSpan.FromSeconds(2);
             var join = client
-                .RequestToActor(actorId, new BeginBehaviorJoin(targetSpotId))
+                .RequestToActor(actorId, new BeginBehaviorJoin(targetSpotId, joinTimeout))
                 .Timeout(TimeSpan.FromSeconds(15))
                 .Async<BehaviorAck>()
                 .AsTask();
@@ -404,6 +406,11 @@ public sealed partial class RelocationBehaviorConformanceTests
             }
             if (replayable)
             {
+                if (sourceTime is not null)
+                {
+                    await transport.PrepareFailure.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    sourceTime.AdvanceMonotonicOnly(joinTimeout);
+                }
                 var completed = await Task.WhenAny(
                     store.SourceAbortWriteStarted.Task,
                     trace.WaitAsync("completionCallbackStarted")
@@ -504,15 +511,25 @@ public sealed partial class RelocationBehaviorConformanceTests
                 );
                 return;
             }
-            await trace.WaitAsync("completionCallbackStarted");
-            if (fault != PrepareRollbackFault.None)
+            if (fault == PrepareRollbackFault.StoreFailure)
+            {
+                // An indeterminate Preserve must be read back and retried before dispatch opens.
+                await WaitUntilAsync(() =>
+                    ValueTask.FromResult(Volatile.Read(ref store.SourceAbortWriteCount) >= 2)
+                );
+                Assert.Empty(trace.JoinCompletions);
+                Assert.Empty(trace.DeliveredMarkers);
+                Assert.False(saved.IsCompleted);
+                Assert.False(prefix.IsCompleted);
+                Assert.True(sourceState.Handoff.IsSourceMigrationInProgress);
+                Assert.Null(store.ConfirmedSourceAbort);
+                store.SourceAbortWriteFailure = null;
+            }
+            if (fault == PrepareRollbackFault.ForeignAuthority)
             {
                 Assert.Empty(trace.DeliveredMarkers);
                 Assert.Single(prepares);
                 Assert.Equal(1, store.SourceAbortWriteCount);
-                Assert.IsType<ZLinkActorJoinCompletion.Failed>(
-                    Assert.Single(trace.JoinCompletions).Completion
-                );
                 Assert.False(transport.ReadyReplyReceived.Task.IsCompleted);
                 Assert.False(transport.CutoverSendStarted.Task.IsCompleted);
                 Assert.Equal(0, trace.TargetAuthorityMutationCount);
@@ -521,12 +538,14 @@ public sealed partial class RelocationBehaviorConformanceTests
                     .Runtime.WaitForAcceptedActorHandoffsAsync(CancellationToken.None)
                     .WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Empty(trace.DeliveredMarkers);
+                Assert.Empty(trace.JoinCompletions);
                 Assert.True(sourceState.Handoff.IsSourceMigrationInProgress);
                 Assert.Null(store.ConfirmedSourceAbort);
                 Assert.False(saved.IsCompleted);
                 Assert.False(prefix.IsCompleted);
                 return;
             }
+            await trace.WaitAsync("completionCallbackStarted");
             Assert.Equal(2, await sourceFifoAdmission.Task.WaitAsync(TimeSpan.FromSeconds(5)));
             if (replayable)
             {
@@ -580,7 +599,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 Assert.Single(prepares.Select(record => record.DeadlineUnixMs).Distinct());
                 Assert.Single(prepares.Select(record => record.TargetAttemptGeneration).Distinct());
                 Assert.Equal(
-                    ZLinkFrameworkErrorKind.Unavailable,
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
                     Assert
                         .IsType<ZLinkActorJoinCompletion.Failed>(
                             trace.JoinCompletions.Single().Completion
@@ -646,7 +665,7 @@ internal sealed class BeginUserSpotBehaviorJoinHandler(RelocationBehaviorTrace t
         trace.Record("relocationRequested");
         actor
             .Context.JoinSpot(request.TargetSpotId, request)
-            .Timeout(TimeSpan.FromSeconds(15))
+            .Timeout(request.JoinTimeout ?? TimeSpan.FromSeconds(15))
             .Defer();
         await trace.ReleaseJoinHandler.Task.WaitAsync(cancellationToken);
         return new BehaviorAck("join");

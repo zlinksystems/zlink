@@ -94,6 +94,7 @@ int main (int argc, char **argv)
     verify_local_join_timeout_releases_membership ();
     verify_unselected_object_role_defaults_to_none ();
     verify_automatic_identity_and_port_builder ();
+    verify_location_polling_interval ();
     verify_observation_starts_with_weight_changed_before_subscription ();
     verify_public_runtime_surface ();
     verify_automatic_intent_respects_manual_peer ();

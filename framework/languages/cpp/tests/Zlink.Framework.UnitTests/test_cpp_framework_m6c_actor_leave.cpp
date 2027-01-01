@@ -107,8 +107,8 @@ void test_actor_leave_after_relocation_defer_runs_lifecycle_callbacks (test_cont
       };
     auto context = detail::spot_context_access_t::create (source);
 
-    const auto actor_ref =
-      ::zlink::framework::detail::actor_ref_access_t::make (node_rid, "test_actor", "actor-1", 1);
+    const auto actor_ref = ::zlink::framework::detail::actor_ref_access_t::make (
+      node_rid, "test_actor", "actor-1", 1, {});
     detail::actor_gateway_runtime_t gateway;
     actor.state.emplace (gateway.actor_context (actor_ref));
     const std::string key = "test_actor:actor-1";
@@ -277,7 +277,7 @@ void test_actor_return_to_entry_spot_skips_admission_and_runs_lifecycle_callback
         const auto source_node_rid =
           remote ? node_rid_t::from_string ("entry-return-source-remote") : local_node_rid;
         const auto actor_ref =
-          detail::actor_ref_access_t::make (source_node_rid, "returning-actor", "actor-1", 1);
+          detail::actor_ref_access_t::make (source_node_rid, "returning-actor", "actor-1", 1, {});
         const std::string key = "returning-actor:actor-1";
         auto actor = std::make_shared<returning_actor_t> ();
         node->actor_instances.emplace (key, actor);
@@ -348,7 +348,7 @@ void test_actor_return_to_entry_spot_skips_admission_and_runs_lifecycle_callback
               1};
             const auto target_actor = detail::actor_ref_access_t::make (
               node_rid_t::from_string (target_ref.node_id), "returning-actor", source_ref.key,
-              target_ref.object_generation);
+              target_ref.object_generation, {});
             if (mode == leave_mode_t::notification_missing)
                 source->actor_count = 2;
             spot_runtime

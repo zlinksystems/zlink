@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.locations;
 
+import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkConnectException;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
@@ -12,6 +13,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
@@ -111,13 +113,16 @@ final class ZLinkAutoConnectReconciler {
         Map<String, ZLinkAutoConnectPlanner.Target> nextNotRequired =
                 ZLinkAutoConnectPlanner.computeNotRequired(local, rows);
         Map<String, ZLinkAutoConnectPlanner.Target> nextExpectations = new HashMap<>();
+        Set<RoutingId> livePeers = new HashSet<>();
         for (ZLinkAutoConnectPeer row : rows) {
             ZLinkAutoConnectPlanner.Target target =
                     ZLinkAutoConnectPlanner.trackableTarget(local, row);
             if (target != null && ZLinkAutoConnectPlanner.hasRid(target.nodeRid())) {
+                livePeers.add(target.nodeRid());
                 nextExpectations.put(target.nodeRid().toHex(), target);
             }
         }
+        executor.updateLiveDiscoveryPeers(livePeers);
         // MeshNode §7.1: keep an existing admission on either side, never redial
         // a missing peer or let it occupy an endpoint claimed by its replacement.
         var endpoints = new HashSet<String>();

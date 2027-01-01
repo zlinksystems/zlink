@@ -29,7 +29,7 @@ actor_location_t make_actor (std::string actor_id, std::int64_t generation = 0)
       .actor_id = std::move (actor_id),
       .actor_type = "player",
       .actor_ref = zlink::framework::detail::actor_ref_access_t::make (
-        zlink::framework::node_rid_t::from_string ("node-a"), "player", actor_id_copy, 1),
+        zlink::framework::node_rid_t::from_string ("node-a"), "player", actor_id_copy, 1, {}),
       .owner_node_rid = zlink::routing_id_t::from ("node-a"),
       .owner_node_generation = 1,
       .spot_id = "entry-spot",

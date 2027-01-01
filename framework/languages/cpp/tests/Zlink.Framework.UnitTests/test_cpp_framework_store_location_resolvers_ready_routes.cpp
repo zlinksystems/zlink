@@ -469,7 +469,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadyCacheMissReadsOwnerLeaseOnce)
         .store_version = "1",
         .payload = zlink::framework::runtime::encode_actor_authority_payload (
           zlink::framework::detail::actor_ref_access_t::make (
-            zlink::framework::node_rid_t::from_string ("node-a"), "player", "actor-once", 1),
+            zlink::framework::node_rid_t::from_string ("node-a"), "player", "actor-once", 1, {}),
           "spot-once", 1),
         .object_generation = 1,
         .authority_owner_generation = 1,
@@ -485,8 +485,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadyCacheMissReadsOwnerLeaseOnce)
     location_options_t options;
     options.route_cache_max_age = std::chrono::seconds (1);
     store_location_resolvers_t resolvers (
-      store, options, std::make_shared<zlink::framework::runtime::actor_location_observer_t> (),
-      "mesh-a");
+      store, options, std::make_shared<zlink::framework::runtime::actor_location_observer_t> ());
 
     store.owner_read_count = 0;
     ASSERT_TRUE (resolvers.resolve_spot_address ({}, "spot-once").result ().value ());
@@ -504,7 +503,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadyCacheMissReadsOwnerLeaseOnce)
     no_cache_options.route_cache_max_age = std::chrono::milliseconds::zero ();
     store_location_resolvers_t uncached (
       store, no_cache_options,
-      std::make_shared<zlink::framework::runtime::actor_location_observer_t> (), "mesh-a");
+      std::make_shared<zlink::framework::runtime::actor_location_observer_t> ());
     store.owner_read_count = 0;
     ASSERT_TRUE (uncached.resolve_spot_address ({}, "spot-once").result ().value ());
     ASSERT_TRUE (uncached.resolve_spot_address ({}, "spot-once").result ().value ());
@@ -643,7 +642,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadySpotMissCountsRawProviderReadsB
     ASSERT_NE (actor_reservation, nullptr);
     const auto actor_ref = fw::detail::actor_ref_access_t::make (
       fw::node_rid_t::from_string ("node-raw"), "player", "actor-raw",
-      actor_reservation->fence.object_generation);
+      actor_reservation->fence.object_generation, {});
     ASSERT_TRUE (std::holds_alternative<fw::object_committed_t> (
       repository
         .commit ({actor_request.key, actor_reservation->fence,
@@ -747,7 +746,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, InvalidatedInFlightReadyReadCannotRe
                              .target = {"mesh-cache", node, 1, owner}}};
             if (actor)
                 authority.payload = encode_actor_authority_payload (
-                  zlink::framework::detail::actor_ref_access_t::make (node, "player", id, 1),
+                  zlink::framework::detail::actor_ref_access_t::make (node, "player", id, 1, {}),
                   "spot-cache", 1);
             else if (kind == placement_object_kind_t::instance_spot)
                 authority.payload = encode_instance_spot_authority_payload (
@@ -758,8 +757,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers, InvalidatedInFlightReadyReadCannotRe
             store.set_authority (key.value, authority);
             location_options_t options;
             options.route_cache_max_age = std::chrono::seconds (cache_seconds);
-            store_location_resolvers_t resolvers (
-              store, options, std::make_shared<actor_location_observer_t> (), "mesh-cache");
+            store_location_resolvers_t resolvers (store, options,
+                                                  std::make_shared<actor_location_observer_t> ());
             auto resolve = [&] {
                 return actor ? resolvers.resolve_actor_address (id).result ()
                              : resolvers.resolve_spot_address ({}, id).result ();

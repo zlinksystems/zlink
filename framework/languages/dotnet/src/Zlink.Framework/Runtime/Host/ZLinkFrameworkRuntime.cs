@@ -1712,31 +1712,21 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal IZLinkRouteClient RouteClient => Services.GetRequiredService<IZLinkRouteClient>();
 
-    internal ZLinkSpotNodeRuntime GetSpotNodeRuntime(RoutingId nodeRid)
+    internal ZLinkSpotNodeRuntime GetSpotNodeRuntime(string meshName, RoutingId nodeRid)
     {
         var state =
             _state ?? throw new InvalidOperationException("The framework runtime is not started.");
-        return AwaitStateLane(
-                state.RunStateAsync(() =>
-                    state.SpotNodes.Values.SingleOrDefault(node => node.Node.RoutingId == nodeRid)
-                )
-            )
+        return state.FindSpotNodeByRoutingId(meshName, nodeRid)
             ?? throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.NotFound,
-                $"MeshNode '{nodeRid}' is not hosted by this runtime."
+                $"MeshNode '{meshName}'/'{nodeRid}' is not hosted by this runtime."
             );
     }
 
-    internal ZLinkSpotNodeRuntime? TryGetSpotNodeRuntime(RoutingId nodeRid)
+    internal ZLinkSpotNodeRuntime? TryGetSpotNodeRuntime(string meshName, RoutingId nodeRid)
     {
         var state = _state;
-        return state is null
-            ? null
-            : AwaitStateLane(
-                state.RunStateAsync(() =>
-                    state.SpotNodes.Values.SingleOrDefault(node => node.Node.RoutingId == nodeRid)
-                )
-            );
+        return state?.FindSpotNodeByRoutingId(meshName, nodeRid);
     }
 
     public bool IsStarted =>
@@ -1784,6 +1774,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal CancellationToken? ShutdownDeadlineToken =>
         Registration.Locations.ShutdownDeadline.Token;
+
+    internal ZLinkSpotClosingDeadline? ShutdownClosingDeadline =>
+        Registration.Locations.ShutdownClosingDeadline;
 
     internal CancellationTokenSource CreateSourceStopDeadline(
         CancellationToken stopping = default

@@ -695,6 +695,20 @@ public sealed partial class LocationRuntimeTests
     }
 
     [Fact]
+    public async Task Owner_Lease_Admission_Uses_The_Confirmed_Token()
+    {
+        var time = new ManualTimeProvider();
+        var store = new OutageLeaseStore(new ZLinkInMemoryLocationStore(time));
+        await using var runtime = NewRuntime(store, time);
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        var owner = runtime.OwnerToken;
+
+        store.Stale = true;
+        Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
+        Assert.Equal(owner, runtime.AdmissionOwnerToken);
+    }
+
+    [Fact]
     public async Task Owner_Admission_Uses_The_Monotonic_Fencing_Deadline()
     {
         var time = new ManualTimeProvider();

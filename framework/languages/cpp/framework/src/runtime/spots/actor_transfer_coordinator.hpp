@@ -259,6 +259,9 @@ class actor_transfer_coordinator_t
       bool pending_relocation_request = false,
       std::function<std::optional<framework_error_kind_t> ()> relocation_rejection = {});
     result_t<void> try_begin_local (const std::string &actor_key);
+    task_t<void> mark_initial_entry_committed (const std::string &actor_key,
+                                               std::uint64_t generation);
+    task_t<bool> blocks_destroy_async (std::string actor_key, std::uint64_t generation);
     // A committed target returns the backlog it retired, including an empty
     // backlog when no packet was retained. A local Join keeps its sealed prefix.
     task_t<backlog_result_t> seal_failed_join_completion (std::string actor_key,
@@ -521,6 +524,7 @@ class actor_transfer_coordinator_t
         bool pending_relocation_request_at_reservation = false;
         std::chrono::steady_clock::time_point join_completion_sealed_at;
         std::uint64_t previous_owner_generation = 0;
+        std::optional<std::uint64_t> initial_entry_generation;
     };
 
     static bool is_remote_source_transfer (const move_state_t &move) noexcept

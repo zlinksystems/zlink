@@ -56,7 +56,7 @@ The local server permits multiple Dungeons per instance. Isolated scenarios reta
 
 The server publishes its endpoints in `.logs/server.json`. Each run keeps node stdout, stderr, Framework message-flow records and failure details under `.logs/run-<id>/`. For an attached run, find the node logs under the directory printed by `run-server` and the scenario details under the directory printed by `run-e2e`. Docker build and cleanup logs are under `.logs/docker-<project>/`.
 
-Send `LeaveDungeonRequest` and wait for `DungeonLeft`. The Dungeon counts the players still inside after the leave and returns that count as `remainingPlayers`. At zero, the Session closes that Spot generation before replying and releases its capacity. A disconnect preserves Dungeon membership for reconnect.
+Send `LeaveDungeonRequest` and wait for `DungeonLeft`. Because membership leave completes on commit without waiting for the leave callback, the Dungeon removes the departing player from its joined set right after leave succeeds (and the leave callback removes the same ID idempotently) before returning `remainingPlayers`. At zero, the Session closes that Spot generation before replying and releases its capacity. A disconnect preserves Dungeon membership for reconnect.
 
 ## Client connection
 

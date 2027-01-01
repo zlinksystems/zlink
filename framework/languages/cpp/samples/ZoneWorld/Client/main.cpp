@@ -625,8 +625,8 @@ se::task_t<bool> run_c2 (se::coroutine_connector_t &ops, const std::string &targ
                                .async ();
     std::osyncstream (std::cout) << "scenario ZW-C2 armed node=" << target_node_id << std::endl;
     (void) co_await disconnected_wait;
-    std::cout << "scenario ZW-C2 passed\n";
     co_await ops.close ().async ();
+    std::cout << "scenario ZW-C2 passed" << std::endl;
     co_return true;
 }
 

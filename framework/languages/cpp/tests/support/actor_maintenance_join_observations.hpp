@@ -109,6 +109,7 @@ struct observations_t
     int instances = 0;
     int room_factories = 0;
     creation_case_t creation_case = creation_case_t::accepted;
+    std::function<void (const fw::actor_ref_t &)> during_creation;
     int creation_callbacks = 0;
     int disconnect_callbacks = 0;
     std::shared_ptr<fw::task_completion_source_t<void>> disconnect_release;
@@ -122,6 +123,7 @@ struct observations_t
     int entry_left = 0;
     std::atomic<fw::actor_client_t *> joined_sender{nullptr};
     std::function<fw::task_t<void> (fw::actor_id_t)> joined_view;
+    std::function<void (std::string_view)> on_room_leave;
     std::function<fw::task_t<void> ()> join_completion_view;
     std::function<fw::task_t<void> (fw::actor_context_t &, const fw::actor_join_completion_t &)>
       on_join_completed_hook;

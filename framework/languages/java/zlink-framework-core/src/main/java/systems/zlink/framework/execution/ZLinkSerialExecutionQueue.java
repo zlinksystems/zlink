@@ -179,6 +179,10 @@ public final class ZLinkSerialExecutionQueue {
                         queue.ensureSpotCloseCallAllowed();
                     }
 
+                    public boolean isLifecycleCurrent(ZLinkSerialExecutionQueue queue) {
+                        return queue.isLifecycleCurrent();
+                    }
+
                     public void executionPolicy(
                             ZLinkSerialExecutionQueue queue,
                             ZLinkSpotCloseCallAccess.ExecutionPolicy policy) {
@@ -1507,12 +1511,17 @@ public final class ZLinkSerialExecutionQueue {
 
     /** Enforces execution gate §6 before a public Spot Close submits work. */
     void ensureSpotCloseCallAllowed() {
-        SerialTurn turn = currentTurn();
-        if (isCurrent() && turn != null && isLifecycleTurn(turn.entry())) {
+        if (isLifecycleCurrent()) {
             throw ZLinkFrameworkErrorOrigin.framework(
                     ZLinkFrameworkErrorKind.INVALID_OPERATION,
                     "A Spot cannot close itself from its lifecycle callback.");
         }
+    }
+
+    /** Returns whether this queue currently owns the calling thread's lifecycle serial turn. */
+    boolean isLifecycleCurrent() {
+        SerialTurn turn = currentTurn();
+        return isCurrent() && turn != null && isLifecycleTurn(turn.entry());
     }
 
     /**

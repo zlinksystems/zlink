@@ -39,8 +39,6 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ForkJoinPool;
-import java.util.concurrent.RecursiveAction;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** Socket-local owner for Core pull completions and writable send retries. */
@@ -128,6 +126,7 @@ final class CompletionOwner implements AutoCloseable {
         this.socket = Objects.requireNonNull(socket, "socket");
         this.core = Objects.requireNonNull(core, "core");
         this.pending = new Registry(maxSegments);
+        CompletionWorkers.ensureStarted();
     }
 
     SendSubmission submitSend(RoutingId target, List<Message> parts) {
@@ -956,8 +955,16 @@ final class CompletionOwner implements AutoCloseable {
             if (runner.get() != null)
                 return;
             Submission ticket = new Submission();
-            if (runner.compareAndSet(null, ticket))
-                ForkJoinPool.commonPool().execute(ticket);
+            if (!runner.compareAndSet(null, ticket))
+                return;
+            try {
+                CompletionWorkers.execute(ticket);
+            } catch (RuntimeException | Error failure) {
+                // A failed submission must not reserve this strand forever.
+                if (runner.compareAndSet(ticket, null))
+                    wakeWaiters();
+                throw failure;
+            }
         }
 
         boolean hasQueued() {
@@ -1003,22 +1010,20 @@ final class CompletionOwner implements AutoCloseable {
             }
         }
 
-        private final class Submission extends RecursiveAction {
-            private static final long serialVersionUID = 1L;
-
+        private final class Submission implements Runnable {
             @Override
-            protected void compute() {
+            public void run() {
                 try {
                     if (runner.compareAndSet(this, Thread.currentThread()))
                         completeQueued(true);
-                } catch (RuntimeException | Error failure) {
+                } catch (Throwable failure) {
                     Thread thread = Thread.currentThread();
                     Thread.UncaughtExceptionHandler handler = thread.getUncaughtExceptionHandler();
                     if (handler != null) {
                         try {
                             handler.uncaughtException(thread, failure);
                         } catch (Throwable ignored) {
-                            // Match ForkJoinPool.execute(Runnable) exception reporting.
+                            // A failing handler must not terminate the worker.
                         }
                     }
                 }

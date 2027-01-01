@@ -703,3 +703,357 @@ TEST (ZLinkFrameworkLocationRuntime, StatePublicationDoesNotHoldDescriptorMutexA
     service.stop ();
     runtime.stop ();
 }
+
+namespace
+{
+class stop_gate_location_store_t final : public zlink::framework::location_store_t
+{
+  public:
+    zlink::framework::runtime::in_memory_location_store_t inner;
+    std::mutex mutex;
+    std::map<std::string, int> scan_counts;
+    int meshes_refreshed{0};
+    std::promise<void> second_mesh_refresh_entered;
+    std::promise<void> second_mesh_refresh_release;
+    std::shared_future<void> second_mesh_refresh_released =
+      second_mesh_refresh_release.get_future ().share ();
+
+    zlink::framework::task_t<zlink::framework::store_read_result_t>
+    read (zlink::framework::store_key_t key) override
+    {
+        return inner.read (std::move (key));
+    }
+
+    zlink::framework::task_t<zlink::framework::store_write_result_t>
+    write (zlink::framework::store_write_request_t request) override
+    {
+        return inner.write (std::move (request));
+    }
+
+    zlink::framework::task_t<zlink::framework::store_scan_result_t>
+    scan (zlink::framework::store_scan_request_t request) override
+    {
+        bool should_gate = false;
+        if (request.prefix.find ("stop-mesh-") != std::string::npos) {
+            std::lock_guard lock (mutex);
+            const int count = ++scan_counts[request.prefix];
+            if (count == 3 && ++meshes_refreshed == 2)
+                should_gate = true;
+        }
+        if (should_gate) {
+            second_mesh_refresh_entered.set_value ();
+            second_mesh_refresh_released.wait ();
+        }
+        return inner.scan (std::move (request));
+    }
+};
+} // namespace
+
+TEST (AutoConnectSyncTest, ForcedShutdownDisconnectsActiveTargetAsync)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::runtime;
+
+    auto store = std::make_shared<stop_gate_location_store_t> ();
+    provider_location_repository_t repo (*store);
+
+    const auto lease_result = repo.claim_owner_lease ("remote-owner", std::chrono::minutes (5))
+                                .result_for (auto_connect_wait);
+    ASSERT_TRUE (lease_result && *lease_result
+                 && std::holds_alternative<owner_lease_claimed_t> (lease_result->value ()));
+    const auto remote_gen =
+      std::get<owner_lease_claimed_t> (lease_result->value ()).token.lease_generation;
+
+    for (const char *mesh_name : {"stop-mesh-1", "stop-mesh-2"}) {
+        mesh_node_descriptor_t remote;
+        remote.mesh_name = mesh_name;
+        remote.rid = zlink::routing_id_t::from ("z-remote");
+        remote.endpoint = std::string ("tcp://127.0.0.1:")
+                          + (std::string_view (mesh_name) == "stop-mesh-1" ? "65432" : "65433");
+        remote.owner_id = "remote-owner";
+        remote.lease_generation = remote_gen;
+        remote.lifecycle_generation = 1;
+        remote.state = framework_runtime_state_t::serving;
+        remote.updated_at = std::chrono::system_clock::now ();
+        const auto put_result = repo.update_mesh_node (remote, location_write_intent_t::new_claim)
+                                  .result_for (auto_connect_wait);
+        ASSERT_TRUE (put_result && *put_result);
+    }
+
+    app_t app;
+    app.add_zlink_framework ([&] (zlink_framework_options_t &options) {
+        options.add_location_store (store);
+        options.add_route_mesh ("stop-mesh-1")
+          .listen ("tcp://127.0.0.1:0")
+          .set_object_role (object_role_t::none)
+          .set_routing_id (zlink::routing_id_t::from ("a-local-1"))
+          .set_advertise_host ("127.0.0.1");
+        options.add_route_mesh ("stop-mesh-2")
+          .listen ("tcp://127.0.0.1:0")
+          .set_object_role (object_role_t::none)
+          .set_routing_id (zlink::routing_id_t::from ("a-local-2"))
+          .set_advertise_host ("127.0.0.1");
+    });
+
+    std::atomic_int exit_code{-1};
+    std::thread host ([&] { exit_code.store (app.run (0, nullptr), std::memory_order_release); });
+    bool gate_released = false;
+    auto release_gate = [&] {
+        if (!gate_released) {
+            gate_released = true;
+            store->second_mesh_refresh_release.set_value ();
+        }
+    };
+    struct cleanup_guard_t
+    {
+        std::function<void ()> fn;
+        ~cleanup_guard_t () { fn (); }
+    } host_guard{[&] {
+        release_gate ();
+        app.stop ();
+        if (host.joinable ())
+            host.join ();
+    }};
+
+    ASSERT_EQ (std::future_status::ready,
+               store->second_mesh_refresh_entered.get_future ().wait_for (auto_connect_wait));
+
+    auto &zlink = app.advanced ().zlink ();
+    const auto registrations = detail::mesh_node_runtime_t::registrations (zlink);
+    ASSERT_EQ (2u, registrations.size ());
+
+    const auto shutdown_deadline =
+      std::chrono::steady_clock::now () + std::chrono::milliseconds (2);
+    auto shutdown = app.shutdown (std::chrono::milliseconds (1));
+    const auto drain_deadline = std::chrono::steady_clock::now () + auto_connect_wait;
+    while (app.runtime_state () != framework_runtime_state_t::draining
+           && std::chrono::steady_clock::now () < drain_deadline)
+        std::this_thread::yield ();
+    ASSERT_EQ (framework_runtime_state_t::draining, app.runtime_state ());
+    while (std::chrono::steady_clock::now () < shutdown_deadline)
+        std::this_thread::yield ();
+
+    std::promise<void> release_nodes;
+    auto nodes_released = release_nodes.get_future ().share ();
+    bool nodes_released_set = false;
+    auto do_release_nodes = [&] {
+        if (!nodes_released_set) {
+            nodes_released_set = true;
+            release_nodes.set_value ();
+        }
+    };
+    std::vector<std::future<void>> node_holds;
+    cleanup_guard_t nodes_guard{do_release_nodes};
+    for (const auto &reg : registrations) {
+        auto entered = std::make_shared<std::promise<void>> ();
+        auto entered_future = entered->get_future ();
+        node_holds.push_back (std::async (std::launch::async, [reg, entered, nodes_released] {
+            reg->lane.run_sync ([&] {
+                entered->set_value ();
+                nodes_released.wait ();
+            });
+        }));
+        ASSERT_EQ (std::future_status::ready, entered_future.wait_for (auto_connect_wait));
+    }
+
+    release_gate ();
+
+    const auto disconnect_deadline = std::chrono::steady_clock::now () + auto_connect_wait;
+    bool queued = false;
+    while (std::chrono::steady_clock::now () < disconnect_deadline) {
+        for (const auto &reg : registrations) {
+            if (state_lane_test_access_t::pending_work (reg->lane) > 0u)
+                queued = true;
+        }
+        if (queued)
+            break;
+        std::this_thread::yield ();
+    }
+    EXPECT_TRUE (queued);
+
+    do_release_nodes ();
+    for (auto &hold : node_holds)
+        hold.get ();
+
+    const auto terminal = shutdown.result_for (auto_connect_wait);
+    ASSERT_TRUE (terminal && *terminal);
+    host.join ();
+    EXPECT_EQ (0, exit_code.load (std::memory_order_acquire));
+}
+
+TEST (AutoConnectSyncTest, StopAfterClosedLaneCompletesLoop)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::runtime;
+
+    state_lane_t closed_lane (*infrastructure_executor ());
+    production_auto_fixture_t fixture;
+    auto target = auto_connect_access_t::peer_target ();
+    unsigned sync_disconnects = 0;
+    auto_connect_access_t::add_loop (
+      fixture.service, [] (auto) { return task_t<void> (result_t<void>::success ()); },
+      [&closed_lane] (auto) -> task_t<void> { co_await closed_lane.run_task ([] {}); },
+      [&sync_disconnects] (const auto &) { ++sync_disconnects; });
+    auto &loop = auto_connect_access_t::first_loop (fixture.service);
+    loop.active[target.key] = target;
+
+    closed_lane.close ();
+    auto_connect_access_t::stop_source (fixture.service).request_stop ();
+
+    auto pending = auto_connect_access_t::finish_loop (fixture.service,
+                                                       task_t<void> (result_t<void>::success ()));
+    const auto finished = pending.result_for (auto_connect_wait);
+    ASSERT_TRUE (finished);
+    EXPECT_TRUE (*finished);
+    EXPECT_EQ (0u, sync_disconnects);
+    EXPECT_EQ (1u, loop.active.size ());
+    EXPECT_THROW (fixture.failures->rethrow_if_failed (), std::exception);
+}
+
+TEST (AutoConnectSyncTest, ReconcileStopAfterConnectDisconnectsAsync)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::runtime;
+
+    production_auto_fixture_t fixture;
+    auto disconnect_completion = std::make_shared<task_completion_source_t<void>> ();
+    unsigned async_disconnects = 0;
+    unsigned sync_disconnects = 0;
+    auto_connect_access_t::add_loop (
+      fixture.service,
+      [&] (auto) {
+          auto_connect_access_t::stop_source (fixture.service).request_stop ();
+          return task_t<void> (result_t<void>::success ());
+      },
+      [&] (auto) {
+          ++async_disconnects;
+          return disconnect_completion->task ();
+      },
+      [&] (const auto &) { ++sync_disconnects; });
+
+    auto &loop = auto_connect_access_t::first_loop (fixture.service);
+    auto sources = std::make_shared<live_location_reader_t::mesh_sources_t> ();
+    auto target = auto_connect_access_t::peer_target ();
+    auto descriptor = std::make_shared<mesh_node_descriptor_t> ();
+    descriptor->mesh_name = "l4-mesh";
+    descriptor->rid = target.node_rid;
+    descriptor->endpoint = target.endpoint;
+    descriptor->owner_id = "remote-owner";
+    descriptor->lease_generation = 1;
+    descriptor->lifecycle_generation = 1;
+    descriptor->state = framework_runtime_state_t::serving;
+    sources->push_back ({*descriptor, std::chrono::steady_clock::now () + std::chrono::hours (1)});
+
+    auto pending = auto_connect_access_t::reconcile (fixture.service, loop, sources);
+    ASSERT_FALSE (pending.await_ready ());
+    EXPECT_EQ (1u, async_disconnects);
+    EXPECT_EQ (0u, sync_disconnects);
+
+    disconnect_completion->complete (result_t<void>::success ());
+    const auto finished = pending.result_for (auto_connect_wait);
+    ASSERT_TRUE (finished);
+    EXPECT_TRUE (*finished);
+    EXPECT_TRUE (loop.active.empty ());
+    EXPECT_EQ (0u, sync_disconnects);
+}
+
+TEST (AutoConnectSyncTest, StopAfterLaneClosesWhileDisconnectQueuedCompletesLoop)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::runtime;
+
+    state_lane_t lane (*infrastructure_executor ());
+    production_auto_fixture_t fixture;
+    auto target = auto_connect_access_t::peer_target ();
+    unsigned sync_disconnects = 0;
+    auto_connect_access_t::add_loop (
+      fixture.service, [] (auto) { return task_t<void> (result_t<void>::success ()); },
+      [&lane] (auto) -> task_t<void> { co_await lane.run_task ([] {}); },
+      [&sync_disconnects] (const auto &) { ++sync_disconnects; });
+    auto &loop = auto_connect_access_t::first_loop (fixture.service);
+    loop.active[target.key] = target;
+
+    std::promise<void> entered, release;
+    auto released = release.get_future ().share ();
+    bool released_set = false;
+    auto do_release = [&] {
+        if (!released_set) {
+            released_set = true;
+            release.set_value ();
+        }
+    };
+    std::future<void> hold;
+    struct guard_t
+    {
+        std::function<void ()> fn;
+        ~guard_t () { fn (); }
+    } release_guard{do_release};
+
+    hold = std::async (std::launch::async, [&] {
+        lane.run_sync ([&] {
+            entered.set_value ();
+            released.wait ();
+        });
+    });
+    ASSERT_EQ (std::future_status::ready, entered.get_future ().wait_for (auto_connect_wait));
+
+    auto_connect_access_t::stop_source (fixture.service).request_stop ();
+    auto pending = auto_connect_access_t::finish_loop (fixture.service,
+                                                       task_t<void> (result_t<void>::success ()));
+    const auto queue_deadline = std::chrono::steady_clock::now () + auto_connect_wait;
+    while (state_lane_test_access_t::pending_work (lane) == 0u
+           && std::chrono::steady_clock::now () < queue_deadline)
+        std::this_thread::yield ();
+    ASSERT_GT (state_lane_test_access_t::pending_work (lane), 0u);
+
+    auto closing = lane.close_async ();
+    ASSERT_TRUE (lane.closed ());
+    do_release ();
+    hold.get ();
+    const auto closed = closing.result_for (auto_connect_wait);
+    ASSERT_TRUE (closed && *closed);
+
+    const auto finished = pending.result_for (auto_connect_wait);
+    ASSERT_TRUE (finished);
+    EXPECT_TRUE (*finished);
+    EXPECT_EQ (0u, sync_disconnects);
+    EXPECT_TRUE (loop.active.empty ());
+}
+
+TEST (AutoConnectSyncTest, ReconcileStopAfterConnectRetainsActiveOnDisconnectFailure)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::runtime;
+
+    production_auto_fixture_t fixture;
+    unsigned sync_disconnects = 0;
+    auto_connect_access_t::add_loop (
+      fixture.service,
+      [&] (auto) {
+          auto_connect_access_t::stop_source (fixture.service).request_stop ();
+          return task_t<void> (result_t<void>::success ());
+      },
+      [] (auto) -> task_t<void> { throw std::runtime_error ("injected disconnect failure"); },
+      [&] (const auto &) { ++sync_disconnects; });
+
+    auto &loop = auto_connect_access_t::first_loop (fixture.service);
+    auto sources = std::make_shared<live_location_reader_t::mesh_sources_t> ();
+    auto target = auto_connect_access_t::peer_target ();
+    auto descriptor = std::make_shared<mesh_node_descriptor_t> ();
+    descriptor->mesh_name = "l4-mesh";
+    descriptor->rid = target.node_rid;
+    descriptor->endpoint = target.endpoint;
+    descriptor->owner_id = "remote-owner";
+    descriptor->lease_generation = 1;
+    descriptor->lifecycle_generation = 1;
+    descriptor->state = framework_runtime_state_t::serving;
+    sources->push_back ({*descriptor, std::chrono::steady_clock::now () + std::chrono::hours (1)});
+
+    auto pending = auto_connect_access_t::reconcile (fixture.service, loop, sources);
+    const auto finished = pending.result_for (auto_connect_wait);
+    ASSERT_TRUE (finished);
+    EXPECT_TRUE (*finished);
+    EXPECT_EQ (0u, sync_disconnects);
+    EXPECT_EQ (1u, loop.active.size ());
+    EXPECT_THROW (fixture.failures->rethrow_if_failed (), std::exception);
+}

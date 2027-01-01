@@ -49,7 +49,10 @@ export class ZLinkSourceSpotRouter {
           packetName,
           request,
           undefined,
-          codecs
+          codecs,
+          operation.deadlineMs === undefined
+            ? Date.now() + (timeoutMs ?? this.defaultRequestTimeoutMs)
+            : Date.now() + Math.max(0, Math.ceil(operation.deadlineMs - performance.now()))
         );
         sourceSpot.requestToSpot(
           target.targetNodeRid,
@@ -103,7 +106,8 @@ export class ZLinkSourceSpotRouter {
     packetName: string | undefined,
     message: unknown,
     metadata: ReadonlyMap<string, string> | undefined,
-    codecs: ZLinkChannelEnvelopeCodecRegistry | undefined
+    codecs: ZLinkChannelEnvelopeCodecRegistry | undefined,
+    deadlineUnixMs?: number
   ): readonly Message[] {
     try {
       return encodeSpotDirectEnvelope(
@@ -112,7 +116,8 @@ export class ZLinkSourceSpotRouter {
         packetName,
         message,
         metadata,
-        codecs
+        codecs,
+        deadlineUnixMs
       ) as readonly Message[];
     } catch (error) {
       reportSpotEncodeFailure(this.dispatchErrors?.(), error, kind, target, packetName, message);

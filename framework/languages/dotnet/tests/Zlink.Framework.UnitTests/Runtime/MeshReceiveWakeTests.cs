@@ -1,7 +1,11 @@
 using System.Collections.Concurrent;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit.Abstractions;
+using Zlink.Framework.Contracts.Configuration;
+using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
@@ -66,6 +70,256 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         await Assert.ThrowsAsync<ArgumentException>(() => completion);
         await node.Completions.CompletionDrained.WaitAsync(CompletionBound);
         Assert.Equal(0, node.PendingOperationCount);
+    }
+
+#if DEBUG
+    [Fact]
+    public async Task FallbackContractApplicationTurnsKeepTheirReservation()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(MeshReceiveWakeTests),
+                nameof(FallbackContractApplicationTurnsKeepTheirReservation),
+                processorCount: 2
+            )
+        )
+            return;
+        var poller = new ControlledReceivePoller();
+        var failure = new InvalidOperationException("Injected process wait failure.");
+        poller.BeforeWait = () => throw failure;
+        var receiver = ZLinkProcessExecutionPool.CreateReceiveSource(() => poller);
+        await poller.FirstWait.Task.WaitAsync(CompletionBound);
+        using var claim = new ManualResetEventSlim();
+        var assigned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completed = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var count = 0;
+        var application = ZLinkProcessExecutionPool.CreateApplicationSource(
+            _ =>
+            {
+                Interlocked.Increment(ref count);
+                completed.TrySetResult();
+                return ValueTask.CompletedTask;
+            },
+            error => completed.TrySetException(error)
+        );
+        application.BeforeClaim = () =>
+        {
+            assigned.TrySetResult();
+            claim.Wait(CompletionBound);
+        };
+        try
+        {
+            application.Signal();
+            await assigned.Task.WaitAsync(CompletionBound);
+            poller.AllowWait();
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                receiver.Removed.Task.WaitAsync(CompletionBound)
+            );
+            claim.Set();
+            await completed.Task.WaitAsync(CompletionBound);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                application.DisposeAsync().AsTask().WaitAsync(CompletionBound)
+            );
+            Assert.Equal(1, count);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                receiver.DisposeAsync().AsTask().WaitAsync(CompletionBound)
+            );
+        }
+        finally
+        {
+            claim.Set();
+            poller.ReleaseWait();
+        }
+    }
+#endif
+
+    [Fact]
+    public async Task FallbackContractSubmittedWorkHonorsCancellation()
+    {
+        var item = new ZLinkSerialWorkItem(static _ => throw new InvalidOperationException());
+        var errors = new ZLinkRuntimeErrorSink();
+        var runner = new ZLinkRuntimeTaskRunner(errors, CancellationToken.None);
+        await using var queue = new ZLinkSerialExecutionQueue(
+            runner,
+            errors,
+            CancellationToken.None
+        );
+        item.BindTerminalRelease(queue);
+        Exception? terminal = null;
+        item.AddTerminalRelease(error => terminal = error);
+        item.AllowCancelBeforeStart();
+        Assert.True(item.TryCancelBeforeStart(new CancellationToken(true)));
+        var turn = new ZLinkSerialTurn(
+            static _ => Task.CompletedTask,
+            static _ => false,
+            static _ => { },
+            item
+        );
+        await item.InvokeAsync(
+            error => throw error,
+            default,
+            turn,
+            new InvalidOperationException()
+        );
+        Assert.True(item.Completion.IsCanceled);
+        Assert.Null(terminal);
+        Assert.True(item.IsTerminalReleased);
+    }
+
+    [Fact]
+    public async Task FallbackContractSubmittedWorkFollowsCompletionContract()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(MeshReceiveWakeTests),
+                nameof(FallbackContractSubmittedWorkFollowsCompletionContract)
+            )
+        )
+            return;
+
+        var poller = new ControlledReceivePoller();
+        var failure = new InvalidOperationException("Injected process wait failure.");
+        poller.BeforeWait = () => throw failure;
+        var source = ZLinkProcessExecutionPool.CreateReceiveSource(() => poller);
+        var errors = new ZLinkRuntimeErrorSink();
+        var runner = new ZLinkRuntimeTaskRunner(errors, CancellationToken.None);
+        var owner = new ZLinkSerialExecutionQueue(
+            runner,
+            errors,
+            CancellationToken.None,
+            new ZLinkExecutionLanePolicy(8, TimeSpan.FromMinutes(1)),
+            sharedGate: true
+        );
+        var queue = new ZLinkSerialExecutionQueue(
+            runner,
+            errors,
+            CancellationToken.None,
+            ZLinkExecutionLanePolicy.Default,
+            sharedOwner: owner
+        );
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            await poller.FirstWait.Task.WaitAsync(CompletionBound);
+            var runningHost = await SpotCloseHost.StartAsync().WaitAsync(CompletionBound);
+            await runningHost.CreateSpotAsync().WaitAsync(CompletionBound);
+            var active = queue.Post(
+                _ =>
+                {
+                    entered.SetResult();
+                    return new ValueTask(release.Task);
+                },
+                false,
+                default
+            );
+            await entered.Task.WaitAsync(CompletionBound);
+            var ready = false;
+            var pending = queue.Post(
+                _ => ValueTask.CompletedTask,
+                false,
+                default,
+                ready: () => Volatile.Read(ref ready)
+            );
+            var following = queue.Post(_ => ValueTask.CompletedTask, false, default);
+            var standalone = new ZLinkSerialExecutionQueue(runner, errors, CancellationToken.None);
+            await standalone
+                .Post(_ => ValueTask.CompletedTask, false, default)
+                .Completion.WaitAsync(CompletionBound);
+            var held = standalone.Post(
+                _ => ValueTask.CompletedTask,
+                false,
+                default,
+                ready: () => Volatile.Read(ref ready)
+            );
+            var suspended = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var resume = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var lifecycle = standalone
+                .RunLifecycleAsync(
+                    async _ =>
+                    {
+                        await ZLinkSerialTurn.Current!.YieldFrameworkCallAsync(
+                            _ =>
+                            {
+                                suspended.SetResult();
+                                return new ValueTask(resume.Task);
+                            },
+                            CancellationToken.None
+                        );
+                    },
+                    default
+                )
+                .AsTask();
+            await suspended.Task.WaitAsync(CompletionBound);
+            poller.AllowWait();
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                source.Removed.Task.WaitAsync(CompletionBound)
+            );
+            var retiring = owner.ReleaseExecutionSourceAsync().AsTask();
+            Assert.False(retiring.IsCompleted);
+            Volatile.Write(ref ready, true);
+            queue.NotifyReadiness();
+            standalone.NotifyReadiness();
+            resume.SetResult();
+            await lifecycle.WaitAsync(CompletionBound);
+            Assert.False(active.Completion.IsCompleted);
+            release.SetResult();
+            await active.Completion.WaitAsync(CompletionBound);
+            await CheckFailure(pending);
+            await CheckFailure(following);
+            await CheckFailure(held);
+            await CheckFailure(standalone.Post(_ => ValueTask.CompletedTask, false, default));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                standalone.DisposeAsync().AsTask().WaitAsync(CompletionBound)
+            );
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                retiring.WaitAsync(CompletionBound)
+            );
+            Assert.Equal(0, queue.ApplicationPendingCount);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                source.DisposeAsync().AsTask().WaitAsync(CompletionBound)
+            );
+            await owner.DisposeAsync().AsTask().WaitAsync(CompletionBound);
+
+            var outcome = await runningHost
+                .Runtime.Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                .ShutdownAsync()
+                .AsTask()
+                .WaitAsync(CompletionBound);
+            Assert.Equal(ZLinkFrameworkTerminationReason.TeardownFailed, outcome.Reason);
+            Assert.Equal(1, runningHost.State.OnClosingCalls);
+            await runningHost.DisposeAsync().AsTask().WaitAsync(CompletionBound);
+            var host = await SpotCloseHost.StartAsync().WaitAsync(CompletionBound);
+            await host.CreateSpotAsync().WaitAsync(CompletionBound);
+            await using var next = new ZLinkSerialExecutionQueue(
+                runner,
+                errors,
+                CancellationToken.None
+            );
+            await next.Post(_ => ValueTask.CompletedTask, false, default)
+                .Completion.WaitAsync(CompletionBound);
+            await host.DisposeAsync().AsTask().WaitAsync(CompletionBound);
+
+            async Task CheckFailure(ZLinkSerialWorkItem item)
+            {
+                var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    item.Completion.WaitAsync(CompletionBound)
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.InternalFailure, error.Kind);
+                Assert.Same(failure, error.InnerException);
+            }
+        }
+        finally
+        {
+            release.TrySetResult();
+            poller.ReleaseWait();
+        }
     }
 
     [Fact]

@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.locations;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -71,9 +72,34 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 final class ZLinkProviderCreationTerminalTest {
+    @Test
+    void readyCommitStillPendingAtDeadlineEndsTheWait() throws Exception {
+        var fixture = new Fixture();
+        var pending = new CompletableFuture<ZLinkStoreWriteResult>();
+        fixture.provider.pendingWrite = pending;
+        var commit =
+                fixture.repository.commit(
+                        fixture.reservation, fixture.readyPayload(), null, () -> false);
+        assertEquals(1, fixture.provider.writes.size());
+        assertFalse(commit.toCompletableFuture().isDone());
+
+        // Start the deadline only after the provider has accepted the Ready write.
+        var result =
+                ZLinkObjectCreationDeadline.runWithinDeadline(
+                                System.currentTimeMillis() + 400, () -> commit)
+                        .toCompletableFuture();
+        var failure = assertThrows(ExecutionException.class, () -> result.get(4, TimeUnit.SECONDS));
+        assertEquals(
+                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+        assertFalse(pending.isDone());
+    }
+
     @Test
     void unreadableCreationTerminalIsDataLost() {
         var codec = new ZLinkServiceM6BWireCodec();
@@ -1014,6 +1040,7 @@ final class ZLinkProviderCreationTerminalTest {
         final List<ZLinkStoreWriteRequest> writes = new ArrayList<>();
         Consumer<ZLinkStoreWriteRequest> conflictNextWrite;
         Consumer<ZLinkStoreWriteRequest> beforeNextWrite;
+        CompletableFuture<ZLinkStoreWriteResult> pendingWrite;
 
         RecordingProvider(StoreClock clock) {
             this.clock = clock;
@@ -1046,6 +1073,7 @@ final class ZLinkProviderCreationTerminalTest {
                 }
             }
             writes.add(request);
+            if (pendingWrite != null) return pendingWrite;
             if (beforeNextWrite != null) {
                 var action = beforeNextWrite;
                 beforeNextWrite = null;

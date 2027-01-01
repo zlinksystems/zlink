@@ -98,12 +98,10 @@ TEST (ActorHeaderAllocations, MeshBoundSessionPushDoesNotCopyOrRetainSubmission)
     gateway.set_dispatch (options);
     auto actors = gateway.manager ();
     detail::session_actor_manager_access_t::attach (actors, stream);
-    detail::session_actor_manager_access_t::bind_disconnect (
-      actors, {}, {},
-      std::shared_ptr<stateful::stream_session_registry_t> (owner, &owner->sessions ()));
+    detail::session_actor_manager_access_t::bind_disconnect (actors, {}, {});
     const std::string actor_id (209, 'a');
     const auto actor = detail::actor_ref_access_t::make (fw::node_rid_t::from_string ("node"),
-                                                         "player", actor_id, 1);
+                                                         "player", actor_id, 1, {});
     std::size_t writes = 0;
     streams.attach_transport_writer (
       stream, [&] (const detail::stream_header_t &header, const zlink::message_t &payload) {
@@ -119,7 +117,9 @@ TEST (ActorHeaderAllocations, MeshBoundSessionPushDoesNotCopyOrRetainSubmission)
                                  5, actor, 11);
     const auto rid = zlink::routing_id_t::from ("session");
     ASSERT_TRUE (gateway.record_bound_session_route (
-      actor, zlink::routing_id_t::from ("session-owner"), rid, 1, 3, 4, 5));
+      actor, zlink::routing_id_t::from ("session-owner"),
+      std::shared_ptr<stateful::stream_session_registry_t> (owner, &owner->sessions ()), rid, 1, 3,
+      4, 5, 0, 0, false, {}, 0));
     const auto connection = owner->sessions ().open (rid.to_hex ());
     const auto [binding_error, binding] = owner->sessions ().bind_remote (
       connection, {stateful::object_kind_t::actor, actor_id, 1, 3, "allocation", "node"}, 2, 4, {},
@@ -190,7 +190,7 @@ TEST (ActorHeaderAllocations, LocalBoundSessionFifoDoesNotCopyTheActorIdIntoItsW
     gateway.set_dispatch (std::move (options));
     const std::string actor_id (209, 'a');
     const auto actor = detail::actor_ref_access_t::make (fw::node_rid_t::from_string ("node"),
-                                                         "player", actor_id, 1);
+                                                         "player", actor_id, 1, {});
     streams.attach_transport_writer (
       stream, [] (const detail::stream_header_t &, const zlink::message_t &) {
           return fw::task_t<void> (fw::result_t<void>::success ());
@@ -929,7 +929,7 @@ TEST (ActorHeaderAllocations, StreamEncodedForwardingCostDoesNotGrowWithPayload)
     detail::session_actor_manager_access_t::attach (actors, stream);
     auto actor = actors
                    .bind (detail::actor_ref_access_t::make (fw::node_rid_t::from_string ("owner"),
-                                                            "type", "actor", 1))
+                                                            "type", "actor", 1, {}))
                    .async ()
                    .result ()
                    .value ();

@@ -411,6 +411,7 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
         var submitted = new CompletableFuture<Void>();
         var renewals = new AtomicInteger();
         var releaseTurn = new CompletableFuture<Void>();
+        var renewTimeout = Duration.ofSeconds(3);
         var store =
                 new ZLinkLocationStoreTestAdapter() {
                     @Override
@@ -436,7 +437,7 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                         "owner",
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(5),
-                        Duration.ofSeconds(3),
+                        renewTimeout,
                         clock::get,
                         scheduler)) {
             try {
@@ -452,8 +453,14 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                 long renewalStarted = Duration.ofSeconds(9).toNanos();
                 clock.set(renewalStarted);
                 assertTrue(runtime.isOwnerAdmissionOpen());
+                var timeoutScheduled =
+                        scheduler.nextTask(
+                                task ->
+                                        task.getDelay(TimeUnit.NANOSECONDS)
+                                                == renewTimeout.toNanos());
                 var renewal = runtime.renewOwnerLeaseOnce().toCompletableFuture();
                 submitted.get(30, TimeUnit.SECONDS);
+                timeoutScheduled.get(30, TimeUnit.SECONDS);
                 assertFalse(renewal.isDone());
                 CompletionStage<Void> heldTurn = CompletableFuture.completedFuture(null);
                 var renewed =

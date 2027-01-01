@@ -17,11 +17,8 @@ namespace zlink::framework::detail
 
 store_actor_directory_t::store_actor_directory_t (
   runtime::live_location_reader_t &store,
-  std::shared_ptr<runtime::actor_location_observer_t> actor_locations,
-  std::shared_ptr<std::string> actor_mesh_name) :
-    _store (store),
-    _actor_locations (std::move (actor_locations)),
-    _actor_mesh_name (std::move (actor_mesh_name))
+  std::shared_ptr<runtime::actor_location_observer_t> actor_locations) :
+    _store (store), _actor_locations (std::move (actor_locations))
 {
 }
 

@@ -178,10 +178,14 @@ CompletionStage가 남아 있는 동안 다른 thread가 `wait()` loop를 계속
 `wait()`가 native completion을 drain해 Java state를 settle/cleanup하므로 같은 thread에서
 wait 사이에 blocking terminal을 호출하면 진행이 멈출 수 있습니다.
 
-socket이 열려 있는 동안 public poller가 drain한 완료에 미리 등록한 비-async 후속
-코드(예: `whenComplete`, `thenApply`)는 poller의 `wait()` 스레드 밖에서 해당
-socket의 completion strand를 통해 `ForkJoinPool.commonPool()`에서 차례로
-실행됩니다. 결과 자체는 poller의 `wait()`가 반환할 때 이미 정해져 있습니다(`isDone()`이 true) — 한 스레드가 poll하며 결과를 확인하는 코드도 다른 언어와 같게 동작합니다. 서로 다른 socket의 strand는 병렬로 실행될 수 있습니다. poller owner가
+열린 socket에서 public poller가 완료를 수거하면 미리 등록한 동기 후속 코드(예:
+`whenComplete`, `thenApply`)는 바인딩 전용 데몬 플랫폼 스레드에서 socket별로
+차례로 실행됩니다. 유휴 스레드가 없으면 새 스레드를 시작합니다. 짧은 후속이 한꺼번에 도착하거나
+여러 socket에서 후속이 동시에 막히면 스레드 수가 늘어날 수 있습니다.
+유휴 스레드는 10초 뒤 하나만 남습니다. JVM을 유지한 채 라이브러리만 교체하면
+남은 스레드가 이전 클래스 로더를 계속 참조할 수 있습니다.
+
+결과 자체는 poller의 `wait()`가 반환할 때 이미 정해져 있습니다(`isDone()`이 true) — 한 스레드가 poll하며 결과를 확인하는 코드도 다른 언어와 같게 동작합니다. 서로 다른 socket의 strand는 병렬로 실행될 수 있습니다. poller owner가
 없으면 `submit_sync()` 같은 blocking terminal은 호출자 스레드에서 바로 완료합니다.
 close가 반환할 때 실행 중인 후속 코드 뒤에 완료 항목이 대기 중이면, 해당 strand의
 실행자가 남은 항목을 각각 정확히 한 번 완료합니다. close 뒤 늦은 drain은 실행 중인

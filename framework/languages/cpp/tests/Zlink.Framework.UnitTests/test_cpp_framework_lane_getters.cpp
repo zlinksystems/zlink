@@ -6,12 +6,75 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/spots/spot_runtime_ingress_internal.hpp"
 
+#include <zlink/Contracts/Core/context.hpp>
 #include <gtest/gtest.h>
+#include <future>
 
 namespace
 {
 using namespace std::chrono_literals;
 using namespace zlink::framework;
+
+template <typename Read> void expect_read_while_busy (runtime::state_lane_t &lane, Read read)
+{
+    auto work = std::make_shared<std::packaged_task<task_t<void> ()>> (std::move (read));
+    auto submitted = work->get_future ();
+    // Hold the lane on the test thread until the infrastructure coroutine returns.
+    // The deadline only releases a blocked reader on failure.
+    lane.run_sync ([&] {
+        lane.executor ().submit ([work] { (*work) (); });
+        EXPECT_EQ (std::future_status::ready, submitted.wait_for (2s));
+    });
+    auto completed = submitted.get ();
+    ASSERT_TRUE (completed.await_ready ());
+    completed.result ().value ();
+}
+
+TEST (CppFrameworkLaneGetters, StartedMeshConfigurationIsReadableWhileOwnerIsBusy)
+{
+    auto state = test::runtime_failure_fixture<detail::mesh_node_builder_state_t> ("work");
+    state->core_context = std::make_shared<zlink::context_t> ();
+    state->default_request_timeout = 123ms;
+    state->object_role = object_role_t::server;
+    state->actor_limit = 17;
+    state->spot_limit = 23;
+    state->channels.emplace ("chat", detail::mesh_channel_registration_t{100, {}, true, false});
+    state->channels.emplace ("game", detail::mesh_channel_registration_t{100, {}, true, true});
+    detail::mesh_node_runtime_t node (state);
+    node.start ().result ().value ();
+    const auto rid = node.status ().routing_id ();
+    expect_read_while_busy (state->lane, [&] () -> task_t<void> {
+        EXPECT_EQ ("work", node.mesh_name ());
+        EXPECT_EQ (123ms, node.default_request_timeout ());
+        EXPECT_EQ (rid, node.routing_id ());
+        EXPECT_EQ (object_role_t::server, node.object_role ());
+        EXPECT_EQ (17, node.actor_limit ());
+        EXPECT_EQ (23, node.spot_limit ());
+        const std::vector<std::string> expected{"chat", "game"};
+        EXPECT_EQ (expected, node.channel_names ());
+        std::vector<std::string> visited;
+        node.visit_channel_names ([&] (const auto &name) { visited.push_back (name); });
+        EXPECT_EQ (expected, visited);
+        auto monitoring = node.monitoring_configuration_async ();
+        if (monitoring.await_ready ())
+            EXPECT_EQ (std::make_tuple (expected, 17, 23), monitoring.result ().value ());
+        else
+            ADD_FAILURE () << "Monitoring configuration was deferred";
+        co_return;
+    });
+    node.stop ();
+}
+
+TEST (CppFrameworkLaneGetters, RouteTimeoutIsReadableWhileOwnerIsBusy)
+{
+    detail::route_channel_runtime_t route ("work");
+    route.default_request_timeout (321ms);
+    route.start ();
+    expect_read_while_busy (auto_connect_owner_lane (route), [&] () -> task_t<void> {
+        EXPECT_EQ (321ms, route.default_request_timeout ());
+        co_return;
+    });
+}
 
 TEST (CppFrameworkLaneGetters, SynchronousMeshSnapshotsOnlyAllocateTheirReturnedValue)
 {
@@ -102,14 +165,14 @@ TEST (CppFrameworkLaneGetters, WarmActorIngressRetainsExistingIndexEntry)
 
     constexpr std::size_t actor_count = 1000;
     const auto rid = node_rid_t::from_string ("actor-index");
-    const auto actor = detail::actor_ref_access_t::make (rid, "player", "actor-0", 1);
+    const auto actor = detail::actor_ref_access_t::make (rid, "player", "actor-0", 1, {});
     const auto key = std::string ("player:actor-0");
     node->lane
       .run ([&] {
           for (std::size_t i = 0; i < actor_count; ++i) {
               const auto id = "actor-" + std::to_string (i);
               node->set_actor_instance ("player:" + id,
-                                        detail::actor_ref_access_t::make (rid, "player", id, 1),
+                                        detail::actor_ref_access_t::make (rid, "player", id, 1, {}),
                                         std::make_shared<int> (0));
           }
           node->actor_spot_ids.emplace (key, spot->spot_id);
@@ -147,8 +210,8 @@ TEST (CppFrameworkLaneGetters, ReplacingAndRecreatingActorRetiresOldAddresses)
 {
     auto node = std::make_shared<detail::spot_node_builder_state_t> ("actor-index");
     const auto rid = node_rid_t::from_string ("actor-index");
-    const auto original = detail::actor_ref_access_t::make (rid, "player", "actor-0", 1);
-    const auto recreated = detail::actor_ref_access_t::make (rid, "player", "actor-0", 2);
+    const auto original = detail::actor_ref_access_t::make (rid, "player", "actor-0", 1, {});
+    const auto recreated = detail::actor_ref_access_t::make (rid, "player", "actor-0", 2, {});
     const auto key = std::string ("player:actor-0");
     const auto first = std::make_shared<int> (1);
     const auto replacement = std::make_shared<int> (2);

@@ -21,7 +21,11 @@ internal sealed class EtcdCallException(EtcdErrorKind kind)
     internal EtcdErrorKind Kind { get; } = kind;
 }
 
-internal sealed class EtcdOperation(DateTime deadline, CancellationToken cancellationToken)
+internal sealed class EtcdOperation(
+    DateTime deadline,
+    CancellationToken cancellationToken,
+    TimeProvider? timeProvider = null
+)
 {
     internal DateTime Deadline { get; } = deadline;
     internal CancellationToken CancellationToken { get; } = cancellationToken;
@@ -35,7 +39,7 @@ internal sealed class EtcdOperation(DateTime deadline, CancellationToken cancell
                 throw EtcdEncoding.Failure();
             CancellationToken.ThrowIfCancellationRequested();
         }
-        if (DateTime.UtcNow >= Deadline)
+        if ((timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime >= Deadline)
             throw EtcdEncoding.Failure();
     }
 }
@@ -50,9 +54,10 @@ internal sealed class EtcdClient : IDisposable
     private int endpoint;
     private string? token;
 
-    internal EtcdClient(ZLinkEtcdLocationOptions options)
+    internal EtcdClient(ZLinkEtcdLocationOptions options, TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(options);
+        connector = new EtcdConnector(timeProvider);
         if (options.Namespace is null || options.Namespace.Contains('\0'))
             throw new ArgumentException("Invalid Store namespace.", nameof(options));
         var ns = EtcdEncoding.Utf8.GetByteCount(options.Namespace);
@@ -171,7 +176,7 @@ internal sealed class EtcdClient : IDisposable
         auth = channels.Select(channel => new Auth.AuthClient(channel)).ToArray();
     }
 
-    private readonly EtcdConnector connector = new();
+    private readonly EtcdConnector connector;
 
     // Spec 07 §9.2 client bounds: 16 MiB covers the largest batch transaction, 8 MiB a 1 MiB
     // read and a 4 MiB scan page.

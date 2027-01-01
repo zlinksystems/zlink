@@ -157,7 +157,7 @@ result_t<session_actor_t> session_actor_manager_t::create_erased (
     } else {
         ref = ::zlink::framework::detail::actor_ref_access_t::make (
           node_rid_t::from_string (std::string (detail::local_actor_node_placeholder)), actor_type,
-          actor_id, 1);
+          actor_id, 1, {});
     }
     detail::actor_record_t record{*ref, false, {}};
     record.create_payload = std::move (request);
@@ -785,13 +785,11 @@ void detail::session_actor_manager_access_t::bind_disconnect (
   session_actor_manager_t &manager,
   std::function<std::optional<runtime::stateful::stream_binding_t> (const actor_ref_t &,
                                                                     std::uint64_t)> snapshot,
-  std::function<task_t<void> (runtime::stateful::stream_binding_t)> cleanup,
-  std::weak_ptr<runtime::stateful::stream_session_registry_t> registry)
+  std::function<task_t<void> (runtime::stateful::stream_binding_t)> cleanup)
 {
     manager._state->sync ([&] {
         manager._binding_context->disconnect_snapshot = std::move (snapshot);
         manager._binding_context->disconnect_cleanup = std::move (cleanup);
-        manager._binding_context->stream_state->session_registry = std::move (registry);
     });
 }
 

@@ -120,12 +120,12 @@ final class ZLinkActorCreatedCallbackOutageTest {
                             .kind());
 
             // The old generation must be detached and must not have committed Ready.
+            awaitRetired(oldContext);
             assertTrue(
                     actors.localActorAsync("player-1")
                             .toCompletableFuture()
                             .get(10, TimeUnit.SECONDS)
                             .isEmpty());
-            awaitRetired(oldContext);
             assertNull(spots.primaryNode().actorLookup("player-1"));
             assertNull(oldContext.actorRef());
             assertNull(oldContext.actor());

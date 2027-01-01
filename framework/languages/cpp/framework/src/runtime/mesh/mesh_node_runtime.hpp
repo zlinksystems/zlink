@@ -644,6 +644,16 @@ class mesh_node_runtime_t
                                                   observed_spot_authority_t observed);
 
   private:
+    struct startup_configuration_t
+    {
+        std::string mesh_name;
+        std::chrono::milliseconds default_request_timeout;
+        object_role_t object_role;
+        std::int32_t actor_limit;
+        std::int32_t spot_limit;
+        std::vector<std::string> channel_names;
+    };
+    std::shared_ptr<const startup_configuration_t> startup_configuration () const;
     static std::vector<std::string> channel_names_on_lane (const mesh_node_builder_state_t &state);
 
     //  Coroutine: parameters are taken by value so the frame owns them for
@@ -737,6 +747,7 @@ class mesh_node_runtime_t
       runtime::stateful::object_kind_t kind,
       const std::string &stable_type) const;
     std::shared_ptr<mesh_node_builder_state_t> _state;
+    std::shared_ptr<const startup_configuration_t> _startup_configuration;
     serializer_registry_t *_serializers = nullptr;
     std::shared_ptr<location_repository_t> _user_spot_store;
     host::user_spot_materializer_t _user_spot_materializer;
