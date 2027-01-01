@@ -447,10 +447,14 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     "The source owner lease expired before SPOT relocation settled.",
                     ZLinkRetryAdvice.RetryAfterBackoff
                 );
-            // Location runtime §10: from the Restore deadline on, the source settles with its
+            // Location runtime §10 and relocation flow §4.2: from the Restore deadline on, or
+            // immediately when the attempt failed before relay-ready, the source settles with its
             // Preserve fence on the authority row that the target commit expects.
             if (
-                registration.TimeProvider.GetUtcNow() >= restoreDeadline
+                (
+                    relocation.PreserveImmediately
+                    || registration.TimeProvider.GetUtcNow() >= restoreDeadline
+                )
                 && read is ZLinkAuthorityReadResult.Found { Snapshot: { } source }
                 && await PreserveAsync(source).ConfigureAwait(false)
             )
