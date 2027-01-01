@@ -3473,11 +3473,9 @@ final class ZLinkCanonicalRelocationStateMachine
     private static boolean isConnectionUnavailableFailure(Throwable failure) {
         Set<Throwable> seen =
                 java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        ZLinkFrameworkErrorKind frameworkFallback = null;
         Throwable current = failure;
         while (current != null && seen.add(current)) {
-            if (current instanceof ZLinkFrameworkException framework) {
-                return framework.kind() == ZLinkFrameworkErrorKind.UNAVAILABLE;
-            }
             if (current instanceof ZlinkRequestException request) {
                 RequestResult result = request.getResult();
                 return result == RequestResult.NOT_CONNECTED || result == RequestResult.NOT_FOUND;
@@ -3486,9 +3484,12 @@ final class ZLinkCanonicalRelocationStateMachine
                 SubmitResult result = submit.getResult();
                 return result == SubmitResult.NOT_CONNECTED || result == SubmitResult.NOT_FOUND;
             }
+            if (current instanceof ZLinkFrameworkException framework && frameworkFallback == null) {
+                frameworkFallback = framework.kind();
+            }
             current = current.getCause();
         }
-        return false;
+        return frameworkFallback == ZLinkFrameworkErrorKind.UNAVAILABLE;
     }
 
     static Throwable unwrap(Throwable failure) {

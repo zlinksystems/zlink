@@ -10247,14 +10247,10 @@ function relocationReplyIdentity(
 
 export function classifyPreReadyUnknownActorJoinFailure(error: unknown): ZLinkFrameworkErrorKind {
   const seen = new Set<unknown>();
+  let frameworkFallback: ZLinkFrameworkErrorKind | undefined;
   let current: unknown = error;
   while (current !== undefined && current !== null && !seen.has(current)) {
     seen.add(current);
-    if (current instanceof ZLinkFrameworkException) {
-      return current.kind === ZLinkFrameworkErrorKind.Unavailable
-        ? ZLinkFrameworkErrorKind.Unavailable
-        : ZLinkFrameworkErrorKind.DeadlineExceeded;
-    }
     if (current instanceof ZLinkBackendResultError) {
       if (current.operation === 'request') {
         return current.result === RequestResult.NotConnected ||
@@ -10267,12 +10263,17 @@ export function classifyPreReadyUnknownActorJoinFailure(error: unknown): ZLinkFr
         ? ZLinkFrameworkErrorKind.Unavailable
         : ZLinkFrameworkErrorKind.DeadlineExceeded;
     }
+    if (current instanceof ZLinkFrameworkException && frameworkFallback === undefined) {
+      frameworkFallback = current.kind;
+    }
     current =
       typeof current === 'object' && 'cause' in current
         ? (current as { cause?: unknown }).cause
         : undefined;
   }
-  return ZLinkFrameworkErrorKind.DeadlineExceeded;
+  return frameworkFallback === ZLinkFrameworkErrorKind.Unavailable
+    ? ZLinkFrameworkErrorKind.Unavailable
+    : ZLinkFrameworkErrorKind.DeadlineExceeded;
 }
 
 async function notifySourcePreservedActorJoinFailure(

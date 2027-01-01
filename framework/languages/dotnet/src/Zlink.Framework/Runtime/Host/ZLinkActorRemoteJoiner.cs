@@ -1836,41 +1836,102 @@ internal sealed class ZLinkActorRemoteJoiner(
 
     internal static ZLinkFrameworkErrorKind ClassifyPreReadyUnknownFailure(Exception error)
     {
+        if (TryClassifyTypedBindingFailure(error, out var bindingKind))
+            return bindingKind;
+        if (TryClassifyFrameworkFailure(error, out var frameworkKind))
+            return frameworkKind;
+        return ZLinkFrameworkErrorKind.DeadlineExceeded;
+    }
+
+    private static bool TryClassifyTypedBindingFailure(
+        Exception error,
+        out ZLinkFrameworkErrorKind kind
+    )
+    {
+        for (var current = error; current is not null; current = current.InnerException)
+        {
+            if (current is ZlinkSubmitException submit)
+            {
+                kind = submit.Result
+                    is ZlinkSubmitException.ErrorCode.NotConnected
+                        or ZlinkSubmitException.ErrorCode.NotFound
+                    ? ZLinkFrameworkErrorKind.Unavailable
+                    : ZLinkFrameworkErrorKind.DeadlineExceeded;
+                return true;
+            }
+            if (current is ZlinkRequestException request)
+            {
+                kind = request.Result
+                    is ZlinkRequestException.ErrorCode.NotConnected
+                        or ZlinkRequestException.ErrorCode.NotFound
+                    ? ZLinkFrameworkErrorKind.Unavailable
+                    : ZLinkFrameworkErrorKind.DeadlineExceeded;
+                return true;
+            }
+            if (current is ZLinkRequestTerminalException terminal)
+            {
+                kind = terminal.Result is RequestResult.NotConnected or RequestResult.NotFound
+                    ? ZLinkFrameworkErrorKind.Unavailable
+                    : ZLinkFrameworkErrorKind.DeadlineExceeded;
+                return true;
+            }
+            if (current is AggregateException aggregate)
+            {
+                var foundTyped = false;
+                foreach (var inner in aggregate.InnerExceptions)
+                {
+                    if (!TryClassifyTypedBindingFailure(inner, out var innerKind))
+                        continue;
+                    foundTyped = true;
+                    if (innerKind == ZLinkFrameworkErrorKind.Unavailable)
+                    {
+                        kind = ZLinkFrameworkErrorKind.Unavailable;
+                        return true;
+                    }
+                }
+                if (foundTyped)
+                {
+                    kind = ZLinkFrameworkErrorKind.DeadlineExceeded;
+                    return true;
+                }
+            }
+        }
+        kind = default;
+        return false;
+    }
+
+    private static bool TryClassifyFrameworkFailure(
+        Exception error,
+        out ZLinkFrameworkErrorKind kind
+    )
+    {
         for (var current = error; current is not null; current = current.InnerException)
         {
             if (current is ZLinkFrameworkException framework)
-                return framework.Kind == ZLinkFrameworkErrorKind.Unavailable
-                    ? ZLinkFrameworkErrorKind.Unavailable
-                    : ZLinkFrameworkErrorKind.DeadlineExceeded;
-            if (current is ZlinkSubmitException submit)
-                return
-                    submit.Result
-                        is ZlinkSubmitException.ErrorCode.NotConnected
-                            or ZlinkSubmitException.ErrorCode.NotFound
-                    ? ZLinkFrameworkErrorKind.Unavailable
-                    : ZLinkFrameworkErrorKind.DeadlineExceeded;
-            if (current is ZlinkRequestException request)
-                return
-                    request.Result
-                        is ZlinkRequestException.ErrorCode.NotConnected
-                            or ZlinkRequestException.ErrorCode.NotFound
-                    ? ZLinkFrameworkErrorKind.Unavailable
-                    : ZLinkFrameworkErrorKind.DeadlineExceeded;
-            if (current is ZLinkRequestTerminalException terminal)
-                return terminal.Result is RequestResult.NotConnected or RequestResult.NotFound
-                    ? ZLinkFrameworkErrorKind.Unavailable
-                    : ZLinkFrameworkErrorKind.DeadlineExceeded;
+            {
+                kind =
+                    framework.Kind == ZLinkFrameworkErrorKind.Unavailable
+                        ? ZLinkFrameworkErrorKind.Unavailable
+                        : ZLinkFrameworkErrorKind.DeadlineExceeded;
+                return true;
+            }
             if (current is AggregateException aggregate)
             {
                 foreach (var inner in aggregate.InnerExceptions)
+                {
                     if (
-                        ClassifyPreReadyUnknownFailure(inner) == ZLinkFrameworkErrorKind.Unavailable
+                        TryClassifyFrameworkFailure(inner, out var innerKind)
+                        && innerKind == ZLinkFrameworkErrorKind.Unavailable
                     )
-                        return ZLinkFrameworkErrorKind.Unavailable;
-                return ZLinkFrameworkErrorKind.DeadlineExceeded;
+                    {
+                        kind = ZLinkFrameworkErrorKind.Unavailable;
+                        return true;
+                    }
+                }
             }
         }
-        return ZLinkFrameworkErrorKind.DeadlineExceeded;
+        kind = default;
+        return false;
     }
 }
 

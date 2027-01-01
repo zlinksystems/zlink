@@ -2633,6 +2633,92 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
+    void stageForHandoffClassifiesMappedNotFoundRequestAndChunkAsUnavailable() {
+        // Real requestFailure projection wraps RequestResult.NOT_FOUND in
+        // ZLinkFrameworkException(NOT_FOUND).
+        {
+            var control = new PrepareControl(false, true);
+            Fixture fixture =
+                    fixture(new CountingEndpoint(), false, null, null, null, control::wrap);
+            var staged =
+                    fixture.source
+                            .stageForHandoff(
+                                    fixture.targetRid,
+                                    fixture.request(new byte[] {1}),
+                                    Duration.ofSeconds(2),
+                                    STAGE_DEADLINE)
+                            .toCompletableFuture();
+            control.chunkSubmitted.join();
+            Throwable mappedRequestNotFound =
+                    systems.zlink.framework.runtime.binding.ZLinkJavaDurableRequest.requestFailure(
+                            new ZlinkRequestException(
+                                    systems.zlink.contracts.sockets.RequestResult.NOT_FOUND));
+            assertEquals(
+                    systems.zlink.framework.errors.ZLinkFrameworkErrorKind.NOT_FOUND,
+                    assertInstanceOf(
+                                    systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                                    mappedRequestNotFound)
+                            .kind());
+            control.reply.completeExceptionally(mappedRequestNotFound);
+            assertEquals(
+                    ZLinkRelocationTransitionClient.Preparation.UNKNOWN_UNAVAILABLE, staged.join());
+        }
+
+        // Real one-way submit projection wraps SubmitResult.NOT_FOUND in
+        // ZLinkFrameworkException(NOT_FOUND).
+        {
+            var control = new PrepareControl(false, true);
+            Fixture fixture =
+                    fixture(new CountingEndpoint(), false, null, null, null, control::wrap);
+            var staged =
+                    fixture.source
+                            .stageForHandoff(
+                                    fixture.targetRid,
+                                    fixture.request(new byte[] {1}),
+                                    Duration.ofSeconds(2),
+                                    STAGE_DEADLINE)
+                            .toCompletableFuture();
+            control.chunkSubmitted.join();
+            Throwable mappedChunkNotFound =
+                    systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls.adaptOneWay(
+                                    CompletableFuture.failedFuture(
+                                            new systems.zlink.contracts.errors.ZlinkSubmitException(
+                                                    systems.zlink.contracts.sockets.SubmitResult
+                                                            .NOT_FOUND)))
+                            .toCompletableFuture()
+                            .handle((ignored, err) -> err)
+                            .join();
+            control.chunk.completeExceptionally(mappedChunkNotFound);
+            assertEquals(
+                    ZLinkRelocationTransitionClient.Preparation.UNKNOWN_UNAVAILABLE, staged.join());
+        }
+
+        // Inner typed binding result takes precedence over an outer UNAVAILABLE framework wrapper.
+        {
+            var control = new PrepareControl(false, true);
+            Fixture fixture =
+                    fixture(new CountingEndpoint(), false, null, null, null, control::wrap);
+            var staged =
+                    fixture.source
+                            .stageForHandoff(
+                                    fixture.targetRid,
+                                    fixture.request(new byte[] {1}),
+                                    Duration.ofSeconds(2),
+                                    STAGE_DEADLINE)
+                            .toCompletableFuture();
+            control.chunkSubmitted.join();
+            Throwable mappedBackpressured =
+                    new systems.zlink.framework.errors.ZLinkFrameworkException(
+                            systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            "backpressured",
+                            new systems.zlink.contracts.errors.ZlinkSubmitException(
+                                    systems.zlink.contracts.sockets.SubmitResult.BACKPRESSURED));
+            control.chunk.completeExceptionally(mappedBackpressured);
+            assertEquals(ZLinkRelocationTransitionClient.Preparation.UNKNOWN, staged.join());
+        }
+    }
+
+    @Test
     void targetRejectsChangedCoordinatorOwner() throws Exception {
         assertTargetCoordinatorFence("owner");
     }

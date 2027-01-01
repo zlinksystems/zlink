@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const { Message } = require('@zlink-systems/zlink');
-const { ZLinkFrameworkErrorKind, ZLinkSpotKind } = require('../../packages/framework/dist');
+const { ZLinkFrameworkErrorKind, ZLinkFrameworkException, ZLinkSpotKind } = require('../../packages/framework/dist');
 const internal = require('../../packages/framework/dist/internal');
 const {
   ZLinkLocationRuntime
@@ -618,5 +618,35 @@ test('Relocation flow §9: pre-ready chunk disconnect failing before prepare tim
       new ZLinkBackendResultError('submit', SubmitResult.NotAdmitted)
     ),
     ZLinkFrameworkErrorKind.DeadlineExceeded
+  );
+  assert.equal(
+    classifyPreReadyUnknownActorJoinFailure(
+      new ZLinkFrameworkException(ZLinkFrameworkErrorKind.NotFound, 'target missing', {
+        cause: new ZLinkBackendResultError('request', RequestResult.NotFound)
+      })
+    ),
+    ZLinkFrameworkErrorKind.Unavailable
+  );
+  assert.equal(
+    classifyPreReadyUnknownActorJoinFailure(
+      new ZLinkFrameworkException(ZLinkFrameworkErrorKind.NotFound, 'chunk target missing', {
+        cause: new ZLinkBackendResultError('submit', SubmitResult.NotFound)
+      })
+    ),
+    ZLinkFrameworkErrorKind.Unavailable
+  );
+  assert.equal(
+    classifyPreReadyUnknownActorJoinFailure(
+      new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, 'backpressured', {
+        cause: new ZLinkBackendResultError('submit', SubmitResult.Backpressured)
+      })
+    ),
+    ZLinkFrameworkErrorKind.DeadlineExceeded
+  );
+  assert.equal(
+    classifyPreReadyUnknownActorJoinFailure(
+      new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, 'RouteNotConnected')
+    ),
+    ZLinkFrameworkErrorKind.Unavailable
   );
 });

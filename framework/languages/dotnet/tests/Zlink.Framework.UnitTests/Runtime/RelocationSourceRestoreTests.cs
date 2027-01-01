@@ -11,6 +11,7 @@ using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -182,6 +183,61 @@ public sealed partial class RelocationBehaviorConformanceTests
             ZLinkActorRemoteJoiner.ClassifyPreReadyUnknownFailure(
                 new ZLinkFrameworkException(ZLinkFrameworkErrorKind.DeadlineExceeded, "timed out")
             )
+        );
+
+        // Real mapper projections: inner typed binding results win over outer Framework error kind.
+        var mappedRequestNotFound = ZLinkRequestFailureMapper.CreateCompletionException(
+            RequestResult.NotFound,
+            "Actor Join prepare"
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.NotFound, mappedRequestNotFound.Kind);
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            ZLinkActorRemoteJoiner.ClassifyPreReadyUnknownFailure(mappedRequestNotFound)
+        );
+
+        var mappedChunkNotFound = ZLinkRequestFailureMapper.CreateSubmitException(
+            new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotFound),
+            "Actor Join state chunk",
+            completionFailure: false
+        );
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.NotFound,
+            Assert.IsType<ZLinkFrameworkException>(mappedChunkNotFound).Kind
+        );
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.Unavailable,
+            ZLinkActorRemoteJoiner.ClassifyPreReadyUnknownFailure(mappedChunkNotFound)
+        );
+
+        var mappedConflict = ZLinkRequestFailureMapper.CreateCompletionException(
+            RequestResult.Conflict,
+            "Actor Join prepare"
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, mappedConflict.Kind);
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.DeadlineExceeded,
+            ZLinkActorRemoteJoiner.ClassifyPreReadyUnknownFailure(mappedConflict)
+        );
+
+        var mappedBusy = ZLinkRequestFailureMapper.CreateCompletionException(
+            RequestResult.Busy,
+            "Actor Join prepare"
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, mappedBusy.Kind);
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.DeadlineExceeded,
+            ZLinkActorRemoteJoiner.ClassifyPreReadyUnknownFailure(mappedBusy)
+        );
+
+        var mappedBackpressured = ZLinkRequestFailureMapper.CreateSubmitException(
+            new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.Backpressured),
+            "Actor Join state chunk",
+            completionFailure: false
+        );
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.DeadlineExceeded,
+            ZLinkActorRemoteJoiner.ClassifyPreReadyUnknownFailure(mappedBackpressured)
         );
     }
 
