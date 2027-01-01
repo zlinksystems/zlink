@@ -411,7 +411,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     private volatile Function<ZLinkServiceM6BWireCodec.ActorRouteFence, CompletionStage<Void>>
             actorDestroyHandler;
     private volatile ZLinkInternalMeshNode.ActorCreateOperationHandler actorCreateOperationHandler;
-    private volatile ZLinkInternalMeshNode.CanonicalActorJoinReceiver canonicalActorJoinReceiver;
+    private volatile ZLinkInternalMeshNode.CanonicalActorJoinHandler canonicalActorJoinHandler;
     private volatile ZLinkInternalMeshNode.PeerAuthorityResolver peerAuthorityResolver;
     private volatile ZLinkInternalMeshNode.PeerAuthorityFence localAuthorityFence;
     private volatile Consumer<RoutingId> peerReconcileRequester = peer -> {};
@@ -4713,9 +4713,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     @Override
-    public void setCanonicalActorJoinReceiver(
-            ZLinkInternalMeshNode.CanonicalActorJoinReceiver receiver) {
-        canonicalActorJoinReceiver = Objects.requireNonNull(receiver, "receiver");
+    public void setCanonicalActorJoinHandler(
+            ZLinkInternalMeshNode.CanonicalActorJoinHandler handler) {
+        canonicalActorJoinHandler = Objects.requireNonNull(handler, "handler");
     }
 
     @Override
@@ -9364,8 +9364,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND_VALUE);
             return;
         }
-        var receiver = canonicalActorJoinReceiver;
-        if (receiver == null) {
+        ZLinkInternalMeshNode.CanonicalActorJoinHandler handler = canonicalActorJoinHandler;
+        if (handler == null) {
             replyCanonicalActorJoinFailure(
                     inbound,
                     record.getCorrelation(),
@@ -9375,63 +9375,67 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         }
         try {
             byte[] payload = record.hasPayloadDescriptor() ? inbound.payloadBytes() : null;
-            receiver.receive(
-                    inbound.source(),
-                    record,
-                    payload,
-                    (response, failure) -> {
-                        if (failure != null || response == null) {
-                            int[] terminal = relayedFailurePair(unwrap(failure));
-                            replyCanonicalActorJoinFailure(
-                                    inbound, record.getCorrelation(), terminal[0], terminal[1]);
-                            return;
-                        }
-                        List<Message> applicationReply = response.applicationReply();
-                        try {
-                            var tail = ServiceWireV1.ActorJoinReplyTail.newBuilder();
-                            if (response.accepted()) {
-                                tail.setCase1(
-                                        ServiceWireV1.ActorJoinReplyTail.Case1.newBuilder()
-                                                .setSpotId(spot.getSpotId())
-                                                .setSpotObjectGeneration(
-                                                        spot.getSpotObjectGeneration())
-                                                .setMembershipEpoch(response.membershipEpoch())
-                                                .setReceiveChunkLimitBytes(
-                                                        ZLinkActorJoinAdvertisedChunkLimit
-                                                                .conservativeReceiveChunkLimitBytes()));
-                            } else {
-                                tail.setCase2(
-                                        ServiceWireV1.ActorJoinReplyTail.Case2
-                                                .getDefaultInstance());
-                            }
-                            var requestTail =
-                                    ServiceWireV1.RequestSpecificTail.newBuilder()
-                                            .setCase2(
-                                                    ServiceWireV1.RequestSpecificTail.Case2
-                                                            .newBuilder()
-                                                            .setJoin(tail))
-                                            .build();
-                            ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
-                            port.replyMessages(
-                                    requireStarted(),
-                                    inbound.source(),
-                                    inbound.requestSequence(),
-                                    ZLinkServiceM6AWireCodec.encodeReplyParts(
+            handler.admit(inbound.source(), record, payload)
+                    .whenComplete(
+                            (response, failure) -> {
+                                if (failure != null || response == null) {
+                                    int[] terminal = relayedFailurePair(unwrap(failure));
+                                    replyCanonicalActorJoinFailure(
+                                            inbound,
                                             record.getCorrelation(),
-                                            requestTail,
-                                            ServiceWireV1.MeshOperationKind
-                                                    .MESH_OPERATION_KIND_ACTOR_JOIN_VALUE,
-                                            applicationReply.isEmpty() ? null : applicationReply));
-                        } catch (RuntimeException invalidReply) {
-                            replyCanonicalActorJoinFailure(
-                                    inbound,
-                                    record.getCorrelation(),
-                                    RequestResult.INTERNAL_ERROR.value(),
-                                    FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE);
-                        } finally {
-                            applicationReply.forEach(Message::close);
-                        }
-                    });
+                                            terminal[0],
+                                            terminal[1]);
+                                    return;
+                                }
+                                List<Message> applicationReply = response.applicationReply();
+                                try {
+                                    var tail = ServiceWireV1.ActorJoinReplyTail.newBuilder();
+                                    if (response.accepted()) {
+                                        tail.setCase1(
+                                                ServiceWireV1.ActorJoinReplyTail.Case1.newBuilder()
+                                                        .setSpotId(spot.getSpotId())
+                                                        .setSpotObjectGeneration(
+                                                                spot.getSpotObjectGeneration())
+                                                        .setMembershipEpoch(
+                                                                response.membershipEpoch())
+                                                        .setReceiveChunkLimitBytes(
+                                                                ZLinkActorJoinAdvertisedChunkLimit
+                                                                        .conservativeReceiveChunkLimitBytes()));
+                                    } else {
+                                        tail.setCase2(
+                                                ServiceWireV1.ActorJoinReplyTail.Case2
+                                                        .getDefaultInstance());
+                                    }
+                                    var requestTail =
+                                            ServiceWireV1.RequestSpecificTail.newBuilder()
+                                                    .setCase2(
+                                                            ServiceWireV1.RequestSpecificTail.Case2
+                                                                    .newBuilder()
+                                                                    .setJoin(tail))
+                                                    .build();
+                                    ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
+                                    port.replyMessages(
+                                            requireStarted(),
+                                            inbound.source(),
+                                            inbound.requestSequence(),
+                                            ZLinkServiceM6AWireCodec.encodeReplyParts(
+                                                    record.getCorrelation(),
+                                                    requestTail,
+                                                    ServiceWireV1.MeshOperationKind
+                                                            .MESH_OPERATION_KIND_ACTOR_JOIN_VALUE,
+                                                    applicationReply.isEmpty()
+                                                            ? null
+                                                            : applicationReply));
+                                } catch (RuntimeException invalidReply) {
+                                    replyCanonicalActorJoinFailure(
+                                            inbound,
+                                            record.getCorrelation(),
+                                            RequestResult.INTERNAL_ERROR.value(),
+                                            FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE);
+                                } finally {
+                                    applicationReply.forEach(Message::close);
+                                }
+                            });
         } catch (RuntimeException failure) {
             int[] terminal = relayedFailurePair(failure);
             replyCanonicalActorJoinFailure(
