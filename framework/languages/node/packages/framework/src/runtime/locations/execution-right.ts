@@ -110,7 +110,6 @@ export class ZLinkExecutionRight {
   private reopenedAt = Number.NEGATIVE_INFINITY;
   private reopenedMonotonicMs = Number.NEGATIVE_INFINITY;
 
-
   private current: ZLinkExecutionRightState = { open: false, term: 0 };
   private term = 0;
   private storeId?: string;
