@@ -63,6 +63,12 @@ internal sealed class ControllableTimeProvider : TimeProvider
             );
     }
 
+    internal bool IsActive(ITimer timer)
+    {
+        lock (_gate)
+            return timer is ControlledTimer controlled && _timers.Contains(controlled);
+    }
+
     internal bool IsTimerDueIn(ITimer timer, TimeSpan delay)
     {
         lock (_gate)
