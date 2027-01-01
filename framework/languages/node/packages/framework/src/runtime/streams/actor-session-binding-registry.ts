@@ -1272,7 +1272,7 @@ export class ZLinkActorSessionBindingRegistry<
     if (sealId !== undefined && (result?.key !== sealId || result.seal?.phase === 'terminal'))
       return;
     // A matching seal is cleared before physical close, even on abort with no held frames.
-    if (route && sealId !== undefined) this.closingSessions.add(route.context);
+    if (route !== undefined && sealId !== undefined) this.closingSessions.add(route.context);
     const queue = this.relocations.get(actorId);
     if (queue === undefined) return;
     this.rejectSealWaiters(
