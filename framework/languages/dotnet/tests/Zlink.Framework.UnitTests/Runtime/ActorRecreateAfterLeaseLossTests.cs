@@ -827,9 +827,17 @@ internal sealed class RecreateHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         Store.ReleaseLeaseWrites();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        await _app.StopAsync(deadline.Token);
-        _app.Dispose();
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await _time
+                .RunWithRealTimeAdvanceAsync(() => _app.StopAsync(deadline.Token))
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _app.Dispose();
+        }
     }
 }
 

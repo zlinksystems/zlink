@@ -4958,11 +4958,17 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
 
     private readonly ServiceProvider _provider;
     private readonly IHostedService _hosted;
+    private readonly TimeProvider? _timeProvider;
 
-    private RelocationBehaviorHost(ServiceProvider provider, IHostedService hosted)
+    private RelocationBehaviorHost(
+        ServiceProvider provider,
+        IHostedService hosted,
+        TimeProvider? timeProvider
+    )
     {
         _provider = provider;
         _hosted = hosted;
+        _timeProvider = timeProvider;
         Runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
     }
 
@@ -5175,20 +5181,41 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
                     if (observed.Status.State == ZLinkFrameworkRuntimeState.Serving)
                         break;
             }
-            return new RelocationBehaviorHost(provider, hosted);
+            return new RelocationBehaviorHost(provider, hosted, timeProvider);
         }
         catch
         {
-            await provider.DisposeAsync();
+            await ControllableTimeProvider
+                .RunWithRealTimeAdvanceIfControllableAsync(
+                    timeProvider,
+                    () => provider.DisposeAsync().AsTask()
+                )
+                .ConfigureAwait(false);
             throw;
         }
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (Runtime.IsStarted)
-            await _hosted.StopAsync(CancellationToken.None);
-        await _provider.DisposeAsync();
+        try
+        {
+            if (Runtime.IsStarted)
+                await ControllableTimeProvider
+                    .RunWithRealTimeAdvanceIfControllableAsync(
+                        _timeProvider,
+                        () => _hosted.StopAsync(CancellationToken.None)
+                    )
+                    .ConfigureAwait(false);
+        }
+        finally
+        {
+            await ControllableTimeProvider
+                .RunWithRealTimeAdvanceIfControllableAsync(
+                    _timeProvider,
+                    () => _provider.DisposeAsync().AsTask()
+                )
+                .ConfigureAwait(false);
+        }
     }
 
     internal Task StopAsync() => _hosted.StopAsync(CancellationToken.None);
