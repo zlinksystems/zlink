@@ -2721,18 +2721,37 @@ public sealed partial class SessionActorCoordinatorTests
             unreliableChannel: null
         );
         Assert.Equal(ZLinkSessionOutboundAdmissionKind.NoBinding, lostPush.Kind);
-        Assert.False((await table.AcceptAsync(route.Ref.ActorId, actor.BindingToken)).Accepted);
-        var oneWay = await table.AcceptOneWayAsync(
-            route.Ref.ActorId,
-            actor.BindingToken,
-            sequence => new ZLinkHeldSessionRelay(
-                sequence,
-                static _ => ValueTask.CompletedTask,
-                static _ => { },
-                static _ => { }
+        foreach (var binding in new[] { actor, sibling })
+        {
+            Assert.False((await table.AcceptAsync(binding.ActorId, binding.BindingToken)).Accepted);
+            var oneWay = await table.AcceptOneWayAsync(
+                binding.ActorId,
+                binding.BindingToken,
+                sequence => new ZLinkHeldSessionRelay(
+                    sequence,
+                    static _ => ValueTask.CompletedTask,
+                    static _ => { },
+                    static _ => { }
+                )
+            );
+            Assert.False(oneWay.Accepted);
+        }
+        var lateRoute = SessionBindingRoute("actor-after-timeout", 3);
+        var lateActor = new ZLinkSessionActor(context, lateRoute.Ref.ActorId, sessionRid, "late");
+        await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await table.BindAsync(
+                ZLinkActorId.FromBoundary(lateRoute.Ref.ActorId, nameof(lateRoute)),
+                context,
+                lateActor.BindingToken,
+                lateActor,
+                bindingGeneration: 8,
+                lateRoute,
+                sessionOwnerNodeGeneration: 7,
+                sessionOwnerNodeRid: sessionOwnerRid,
+                sessionOwnerId: "session-owner",
+                sessionOwnerLeaseGeneration: 11
             )
         );
-        Assert.False(oneWay.Accepted);
         var closingEntry = await table.GetEntryForSessionAsync(route.Ref.ActorId, context);
         Assert.NotNull(closingEntry);
         var lostReply = await table.DeliverReplyAsync(

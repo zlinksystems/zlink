@@ -250,9 +250,27 @@ void verify_relay_seal (bool close_owner, bool request_timeout = false)
           bound
             .relay ("SealRelaySecond", zlink::framework::message_t::from (std::string ("second")))
             .result ());
-    if (close_owner)
+    if (close_owner) {
+        ASSERT_TRUE (sessions.close_remote_route_seal (seal.barrier));
+        // The transport callback is absent, so ordinary disconnect cleanup is still pending.
+        EXPECT_EQ (sessions.begin_bind (connection, "late-bind", 7, 19),
+                   stateful::stateful_error_t::conflict);
+        EXPECT_FALSE (
+          bound.relay ("LateSend", zlink::framework::message_t::from (std::string ("late")))
+            .result ());
+        detail::stream_header_t late_request (
+          detail::stream_message_kind_t::request, stream_codec_t::json,
+          detail::stream_header_flags_t::none, 19, "LateRequest");
+        const detail::stream_relay_dispatch_scope_t scope (late_request);
+        const auto rejected =
+          bound.relay_request (zlink::framework::message_t::from (std::string ("late")))
+            .timeout (2s)
+            .async ()
+            .result ();
+        EXPECT_FALSE (rejected);
+        EXPECT_NE (rejected.error_kind (), framework_error_kind_t::deadline_exceeded);
         EXPECT_TRUE (sessions.close (connection));
-    else
+    } else
         EXPECT_EQ (sessions.abort_barrier (seal.barrier), stateful::stateful_error_t::none);
     const auto expect_source_accepted_twice = [&] (std::chrono::steady_clock::time_point deadline) {
         // A drop precedes the drain's final lane turn that releases the seal.

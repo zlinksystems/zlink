@@ -76,6 +76,15 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
 
     public IZLinkConnectTokens ConnectTokens => _connectTokens;
 
+    internal void RequireOpenForBinding()
+    {
+        if (_connectTokens.IsClosed)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.InvalidOperation,
+                "Session is closing."
+            );
+    }
+
     public ValueTask CloseAsync()
     {
         _connectTokens.Close();
@@ -424,6 +433,7 @@ internal sealed class ZLinkSessionActorsContext(
         CancellationToken cancellationToken = default
     )
     {
+        context.RequireOpenForBinding();
         return context.TokenLifecycle.Enabled
             ? BindCoreAsync(actor, cancellationToken)
             : actors.BindActorAsync(context, actor, cancellationToken);
@@ -434,6 +444,7 @@ internal sealed class ZLinkSessionActorsContext(
         CancellationToken cancellationToken = default
     )
     {
+        context.RequireOpenForBinding();
         return context.TokenLifecycle.Enabled
             ? BindCoreAsync(actor, cancellationToken)
             : actors.BindOrGetActorAsync(context, actor, cancellationToken);

@@ -159,6 +159,7 @@ export class ZLinkActorSessionBindingRegistry<
   TActor extends ZLinkActorSessionBindingActor
 > {
   readonly lane = new ZLinkStateLane();
+  private readonly closingSessions = new WeakSet<TContext>();
   private readonly routes = new Map<string, ZLinkActorSessionRoute<TContext, TActor>>();
   readonly nextActorSlots = new WeakMap<TContext, number>();
   private readonly sealWaiters = new Map<
@@ -231,6 +232,7 @@ export class ZLinkActorSessionBindingRegistry<
     sessionIdentity?: RoutingId,
     commitActor?: () => void
   ): void {
+    this.requireOpenSession(context);
     const current = this.routes.get(actor.actorId);
     if (current !== previous) {
       throw createInternalFrameworkException(
@@ -643,8 +645,19 @@ export class ZLinkActorSessionBindingRegistry<
     await this.lane.run(() => this.requireCurrentTokenCore(actorId, bindingToken));
   }
 
+  requireOpenSession(context: TContext): void {
+    if (this.closingSessions.has(context)) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.ActorSessionNotBound,
+        'Session is closing after relocation timeout.',
+        true
+      );
+    }
+  }
+
   private requireCurrentTokenCore(actorId: string, bindingToken: string): void {
     const route = this.requireRouteCore(actorId);
+    this.requireOpenSession(route.context);
     if (route.bindingToken === bindingToken) {
       return;
     }
@@ -1254,9 +1267,12 @@ export class ZLinkActorSessionBindingRegistry<
   }
 
   private clearRelocationCore(actorId: string, error: unknown, sealId?: string): void {
-    const result = this.routes.get(actorId)?.sessionRelocationResult;
+    const route = this.routes.get(actorId);
+    const result = route?.sessionRelocationResult;
     if (sealId !== undefined && (result?.key !== sealId || result.seal?.phase === 'terminal'))
       return;
+    // A matching seal is cleared before physical close, even on abort with no held frames.
+    if (route && sealId !== undefined) this.closingSessions.add(route.context);
     const queue = this.relocations.get(actorId);
     if (queue === undefined) return;
     this.rejectSealWaiters(

@@ -494,6 +494,11 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
 
     private CompletionStage<ZLinkSessionActor> bindAuthenticated(
             Supplier<CompletionStage<ZLinkSessionActor>> bind) {
+        if (inStateLane(() -> relocationStopped || !failedRelocations.isEmpty())) {
+            return CompletableFuture.failedFuture(
+                    new ZLinkConfigurationException(
+                            "Session is closed while installing an Actor binding"));
+        }
         return authenticationBindGuard == null ? bind.get() : authenticationBindGuard.apply(bind);
     }
 
@@ -1040,8 +1045,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 () -> {
                     var route = bindingRoutes.get(actor.actorId());
                     if (relocationStopped
-                            || failedRelocations.stream()
-                                    .anyMatch(key -> key.actorId().equals(actor.actorId()))
+                            || !failedRelocations.isEmpty()
                             || route == null
                             || route.objectGeneration() != actor.generation()
                             || !route.nodeRid().equals(actor.nodeRid())
@@ -1474,12 +1478,21 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
      */
     private CompletionStage<Void> admitIngress(
             ZLinkBoundActor actor, LongFunction<CompletionStage<Void>> operation) {
+        return admitIngress(actor, operation, false);
+    }
+
+    private CompletionStage<Void> admitIngress(
+            ZLinkBoundActor actor,
+            LongFunction<CompletionStage<Void>> operation,
+            boolean previouslyHeld) {
         Objects.requireNonNull(operation, "operation");
         IngressAdmissionState admission =
                 inStateLane(
                         () -> {
                             IngressGate gate = ingressGates.get(actor.actorId());
-                            if (!isCurrentBinding(actor)
+                            // A sibling seal may still drain work accepted before the failure.
+                            if ((!previouslyHeld && !failedRelocations.isEmpty())
+                                    || !isCurrentBinding(actor)
                                     || !bindingRoutes.containsKey(actor.actorId())
                                     || gate == null) {
                                 return null;
@@ -1569,7 +1582,9 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
             tail =
                     tail.handle((ignored, failure) -> null)
                             .thenComposeAsync(
-                                    ignored -> admitIngress(pending.actor(), pending.operation()),
+                                    ignored ->
+                                            admitIngress(
+                                                    pending.actor(), pending.operation(), true),
                                     ZLinkExecutionSubmission.infrastructureExecutor())
                             .whenComplete(
                                     (ignored, failure) -> {

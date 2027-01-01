@@ -115,6 +115,7 @@ export class ZLinkSessionActorCoordinator {
     bindTarget?: ActorRef
   ): Promise<DefaultZLinkSessionActor> {
     throwIfAborted(signal);
+    this.routes.requireOpenSession(context);
     if (actorRef.actorId.trim().length === 0) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.ActorRouteNotFound,
@@ -290,6 +291,7 @@ export class ZLinkSessionActorCoordinator {
     );
     return await this.lifecycle.run(normalizedActorRef.actorId, async () => {
       throwIfAborted(signal);
+      this.routes.requireOpenSession(context);
       const existing = await this.routes.find(normalizedActorRef.actorId);
       const replace = () =>
         this.replaceBinding(context, normalizedActorRef, signal, normalizedActorRef);
