@@ -21,6 +21,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ConnectResult;
+import systems.zlink.contracts.errors.ZlinkConnectException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
@@ -3110,6 +3112,42 @@ final class ZLinkStreamRuntimeIngressTest {
             stream.disconnectGate.complete(null);
             TestSession.dispatchHook = null;
         }
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = ConnectResult.class,
+            names = {"NOT_FOUND", "BUSY"})
+    void externalClosePreservesTheTransportBoundary(ConnectResult result) throws Exception {
+        var failure = new ZlinkConnectException(result);
+        FakeStream stream =
+                new FakeStream() {
+                    @Override
+                    public void disconnectPeer(RoutingId routingId) {
+                        super.disconnectPeer(routingId);
+                        throw failure;
+                    }
+                };
+        stream.enqueue(PEER_A, frame("held", "{}"));
+        runtimes.add(start(stream, 0));
+        TestSession session = awaitSession();
+        var closing = session.context().close().toCompletableFuture();
+        if (result == ConnectResult.NOT_FOUND) {
+            closing.get(5, TimeUnit.SECONDS);
+            session.context().close().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        } else {
+            var error =
+                    assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> closing.get(5, TimeUnit.SECONDS));
+            assertSame(failure, error.getCause());
+        }
+        session.transportClosed.get(5, TimeUnit.SECONDS);
+        closeRuntimes();
+        assertEquals(List.of("disconnected"), session.transportCallbacks);
+        assertEquals(List.of(PEER_A), stream.sessionClosingPeers);
+        assertEquals(List.of(PEER_A), stream.disconnectedPeers);
+        assertEquals(1, stream.disconnectCalls.get());
     }
 
     @Test

@@ -1,6 +1,8 @@
 package systems.zlink.framework.runtime.streams;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ConnectResult;
+import systems.zlink.contracts.errors.ZlinkConnectException;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageSerializer;
@@ -3658,6 +3660,13 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         try {
             state.stream().disconnectPeer(state.routingId());
             state.localClose.complete(null);
+        } catch (ZlinkConnectException failure) {
+            // The peer can retire its route while the closing control is in flight.
+            if (failure.getResult() == ConnectResult.NOT_FOUND) {
+                state.localClose.complete(null);
+            } else {
+                state.localClose.completeExceptionally(failure);
+            }
         } catch (Throwable failure) {
             state.localClose.completeExceptionally(failure);
         } finally {
