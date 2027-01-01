@@ -1192,7 +1192,8 @@ final class ZLinkSerialExecutionQueueTest {
                                 () -> {
                                     yielded.complete(null);
                                     return ZLinkSerialExecutionQueue.yieldCurrent(resume);
-                                })
+                                },
+                                null)
                         .toCompletableFuture();
         try {
             executor.runUntil(yielded);
@@ -1206,7 +1207,8 @@ final class ZLinkSerialExecutionQueueTest {
                                     () -> {
                                         secondRan.complete(null);
                                         return CompletableFuture.completedFuture(null);
-                                    })
+                                    },
+                                    null)
                             .toCompletableFuture();
             while (!executor.pending.isEmpty()) {
                 executor.pending.take().run();
