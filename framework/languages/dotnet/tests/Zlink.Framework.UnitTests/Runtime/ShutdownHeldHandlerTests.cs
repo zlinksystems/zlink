@@ -185,12 +185,16 @@ public sealed class ShutdownHeldHandlerTests
                 );
             var clock = Stopwatch.StartNew();
             string? lastError = null;
-            var calls = new List<Task>();
+            var calls = new Dictionary<string, Task>();
             while (!probe.Entered.Task.IsCompleted)
             {
                 Assert.True(clock.Elapsed < Limit, $"setup: no handler ran. {lastError}");
-                var call = SendAsync((caller ?? server).Services);
-                calls.Add(call);
+                // A retry can queue behind the handler that signals entry.
+                var attempt = calls.Count.ToString(
+                    System.Globalization.CultureInfo.InvariantCulture
+                );
+                var call = SendAsync((caller ?? server).Services, attempt);
+                calls.Add(attempt, call);
                 _ = call.ContinueWith(
                     task => lastError = task.Exception!.InnerException!.Message,
                     TaskContinuationOptions.OnlyOnFaulted
@@ -221,7 +225,7 @@ public sealed class ShutdownHeldHandlerTests
             }
             Assert.True(probe.Ended.Task.IsCompleted);
             if (caller is not null && late is Late.Reply or Late.FilterReply)
-                await calls.Last().WaitAsync(Limit);
+                await calls[await probe.Entered.Task].WaitAsync(Limit);
             await AssertAddressIsFreeAsync();
 
             var refusal = await probe.Ended.Task.WaitAsync(Limit);
@@ -258,9 +262,9 @@ public sealed class ShutdownHeldHandlerTests
             await next.StopAsync().WaitAsync(Limit);
         }
 
-        async Task SendAsync(IServiceProvider services)
+        async Task SendAsync(IServiceProvider services, string attempt = "late")
         {
-            var message = new Hold("hold");
+            var message = new Hold(attempt);
             switch (work)
             {
                 case Work.ClientServer:
@@ -268,6 +272,7 @@ public sealed class ShutdownHeldHandlerTests
                     await services
                         .GetRequiredService<IZLinkRouteClient>()
                         .RequestToChannel(Channel, message)
+                        .Metadata("attempt", attempt)
                         .Timeout(Limit)
                         .Async<Held>();
                     break;
@@ -537,7 +542,7 @@ public sealed class ShutdownHeldHandlerTests
                 })
                 .Async()
                 .AsTask();
-            probe.Entered.TrySetResult();
+            probe.Entered.TrySetResult("closing");
         }
     }
 
@@ -647,19 +652,23 @@ public sealed class ShutdownHeldHandlerTests
         internal TaskCompletionSource OtherClosed { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal async ValueTask<Held> RunWorker(IZLinkSpotContext context, CancellationToken token)
+        internal async ValueTask<Held> RunWorker(
+            string attempt,
+            IZLinkSpotContext context,
+            CancellationToken token
+        )
         {
             var call =
                 Late == Late.CpuWorker
                     ? context.RunCpuWorker(_ =>
                     {
-                        Entered.TrySetResult();
+                        Entered.TrySetResult(attempt);
                         Release.Task.GetAwaiter().GetResult();
                         return 42;
                     })
                     : context.RunIoWorker<int>(async _ =>
                     {
-                        Entered.TrySetResult();
+                        Entered.TrySetResult(attempt);
                         await Release.Task;
                         return 42;
                     });
@@ -677,7 +686,7 @@ public sealed class ShutdownHeldHandlerTests
 
         internal Func<Task>? UseClientAsync { get; set; }
         internal Func<Task>? WaitOnPeerAsync { get; set; }
-        internal TaskCompletionSource Entered { get; } =
+        internal TaskCompletionSource<string> Entered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Release { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -689,10 +698,10 @@ public sealed class ShutdownHeldHandlerTests
         internal TaskCompletionSource Cancelled { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal async ValueTask<Held> RunAsync(CancellationToken cancellationToken)
+        internal async ValueTask<Held> RunAsync(Hold request, CancellationToken cancellationToken)
         {
             using var registration = cancellationToken.Register(() => Cancelled.TrySetResult());
-            Entered.TrySetResult();
+            Entered.TrySetResult(request.Value);
             if (WaitOnPeerAsync is { } waitOnPeer)
                 Waited.TrySetResult(await Record.ExceptionAsync(waitOnPeer));
             await Release.Task;
@@ -718,7 +727,7 @@ public sealed class ShutdownHeldHandlerTests
             using var registration = cancellationToken.Register(() =>
                 probe.Cancelled.TrySetResult()
             );
-            probe.Entered.TrySetResult();
+            probe.Entered.TrySetResult(context.Metadata.Values["attempt"]);
             await probe.Release.Task;
             Assert.True(cancellationToken.IsCancellationRequested);
             await next();
@@ -734,19 +743,19 @@ public sealed class ShutdownHeldHandlerTests
             Hold request,
             IZLinkMessageContext context,
             CancellationToken cancellationToken
-        ) => probe.RunAsync(cancellationToken);
+        ) => probe.RunAsync(request, cancellationToken);
 
         ValueTask<Held> IZLinkRouteRequestHandler<Hold, Held>.HandleAsync(
             Hold request,
             ZLinkRouteMessageContext context,
             CancellationToken cancellationToken
-        ) => probe.RunAsync(cancellationToken);
+        ) => probe.RunAsync(request, cancellationToken);
 
         async ValueTask IZLinkFanoutHandler<Hold>.HandleAsync(
             Hold message,
             ZLinkPublishMessageContext context,
             CancellationToken cancellationToken
-        ) => await probe.RunAsync(cancellationToken);
+        ) => await probe.RunAsync(message, cancellationToken);
     }
 
     public sealed class HoldSpot(IZLinkSpotContext context, Probe probe) : IZLinkSpot
@@ -796,8 +805,8 @@ public sealed class ShutdownHeldHandlerTests
             CancellationToken cancellationToken
         ) =>
             probe.Late is Late.CpuWorker or Late.IoWorker
-                ? probe.RunWorker(spot.Context, cancellationToken)
-                : probe.RunAsync(cancellationToken);
+                ? probe.RunWorker(request.Value, spot.Context, cancellationToken)
+                : probe.RunAsync(request, cancellationToken);
     }
 
     public sealed class HoldActor(IZLinkActorContext context) : IZLinkActor
@@ -849,6 +858,6 @@ public sealed class ShutdownHeldHandlerTests
             IZLinkMessageContext context,
             Hold request,
             CancellationToken cancellationToken
-        ) => probe.RunAsync(cancellationToken);
+        ) => probe.RunAsync(request, cancellationToken);
     }
 }
