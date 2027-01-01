@@ -445,18 +445,17 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
      */
     private void discardLostCore() {
         List<Execution> lost =
-                executions.values().stream()
-                        .filter(Execution::lostAndSettled)
-                        .filter(
-                                execution -> {
-                                    String parentKey = execution.parent.get();
-                                    Execution parent =
-                                            parentKey == null ? null : executions.get(parentKey);
-                                    return parent == null || parent.discarded() || parent.settled();
-                                })
-                        .distinct()
-                        .toList();
-        lost.forEach(Execution::discardCore);
+                executions.values().stream().filter(Execution::lost).distinct().toList();
+        lost.forEach(Execution::ensureLocalDetached);
+        lost.stream()
+                .filter(Execution::settled)
+                .filter(
+                        execution -> {
+                            String parentKey = execution.parent.get();
+                            Execution parent = parentKey == null ? null : executions.get(parentKey);
+                            return parent == null || parent.discarded() || parent.settled();
+                        })
+                .forEach(Execution::discardCore);
     }
 
     /** Lets this mesh carry Store times and probes for the execution right (§5.1). */
@@ -928,6 +927,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         // A non-null attempt fences this incarnation permanently, including between failed
         // attempts.
         private volatile CompletableFuture<Void> localCompletion;
+        // Registered once when this incarnation loses its right or starts disposal, and completed
+        // once when it is detached or finishes its own lifecycle.
+        private CompletableFuture<Void> localDetached;
         private final Supplier<String> authorityKey;
         private volatile String key;
         private volatile boolean tracked;
@@ -1055,8 +1057,30 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             return confirmed != null;
         }
 
+        private boolean lost() {
+            return tracked && !discarded() && admission() == Admission.DISCARDED;
+        }
+
         private boolean lostAndSettled() {
-            return tracked && !discarded() && admission() == Admission.DISCARDED && settled();
+            return lost() && settled();
+        }
+
+        private synchronized void ensureLocalDetached() {
+            if (localDetached != null) return;
+            var snapshot = confirmed;
+            if (snapshot == null || key == null || snapshot.allocation() == null) return;
+            var detached = new CompletableFuture<Void>();
+            localDetached = detached;
+            trackLocalGeneration(key, detached);
+        }
+
+        @Override
+        public void lifecycleSettled() {
+            if (!started || discarded() || admission() != Admission.DISCARDED) return;
+            onStateLane(
+                    () -> {
+                        if (started) discardLostCore();
+                    });
         }
 
         /** Not being created, moved, relocated or closed by its own lifecycle. */
@@ -1081,15 +1105,14 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             // After stop or close, host shutdown owns the remaining object cleanup; check() keeps
             // answering SHUTTING_DOWN and the cleanup record stays untouched.
             var attempt = new CompletableFuture<Void>();
-            var detached = new CompletableFuture<Void>();
-            var existing = beginDiscard(attempt, detached, false);
-            if (existing != null) return existing;
+            var start = beginDiscard(attempt, false);
+            if (start.existing() != null) return start.existing();
             if (afterFence != null) afterFence.run();
             String parentKey = parent.get();
             parent = () -> parentKey;
             onStateLane(this::recordDiscardCore);
             resumeCore();
-            return runLocalCleanup(attempt, detached);
+            return runLocalCleanup(attempt, start.detached());
         }
 
         /** The Store cleanup of an ended object continues from {@link #executions}. */
@@ -1134,22 +1157,33 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             if (!previous.isCompletedExceptionally()) return previous;
             // Only a later isolation scan may repeat failed disposal. Admission stays closed.
             var attempt = new CompletableFuture<Void>();
-            var detached = new CompletableFuture<Void>();
-            var existing = beginDiscard(attempt, detached, true);
-            return existing == null ? runLocalCleanup(attempt, detached) : existing;
+            var start = beginDiscard(attempt, true);
+            return start.existing() == null
+                    ? runLocalCleanup(attempt, start.detached())
+                    : start.existing();
         }
 
         /** Only the winning disposal installs work. Seeing discarded() also sees its row. */
-        private synchronized CompletableFuture<Void> beginDiscard(
-                CompletableFuture<Void> attempt, CompletableFuture<Void> detached, boolean retry) {
+        private synchronized DiscardStart beginDiscard(
+                CompletableFuture<Void> attempt, boolean retry) {
             var active = localCompletion;
-            if (active != null && !(retry && active.isCompletedExceptionally())) return active;
-            if (!started && active == null) return CompletableFuture.completedFuture(null);
-            var snapshot = confirmed;
-            if (snapshot != null && key != null && snapshot.allocation() != null)
-                trackLocalGeneration(key, detached);
+            if (active != null && !(retry && active.isCompletedExceptionally()))
+                return new DiscardStart(active, null);
+            if (!started && active == null)
+                return new DiscardStart(CompletableFuture.completedFuture(null), null);
+            CompletableFuture<Void> detached;
+            if (!retry && localDetached != null) {
+                detached = localDetached;
+            } else {
+                detached = new CompletableFuture<>();
+                var snapshot = confirmed;
+                if (snapshot != null && key != null && snapshot.allocation() != null) {
+                    localDetached = detached;
+                    trackLocalGeneration(key, detached);
+                }
+            }
             localCompletion = attempt;
-            return null;
+            return new DiscardStart(null, detached);
         }
 
         private CompletableFuture<Void> runLocalCleanup(
@@ -1184,15 +1218,34 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
         @Override
         public void close() {
-            onStateLane(this::closeCore);
+            close(null);
         }
 
-        private void closeCore() {
+        public void close(Throwable failure) {
+            onStateLane(() -> closeCore(failure));
+        }
+
+        private void closeCore(Throwable failure) {
             if (discarded()) return;
             executions.remove(trackingKey(), this);
             confirmed = null;
+            CompletableFuture<Void> detached = takePendingLocalDetached();
+            if (detached != null) {
+                if (failure == null) detached.complete(null);
+                else detached.completeExceptionally(unwrap(failure));
+            }
+        }
+
+        private synchronized CompletableFuture<Void> takePendingLocalDetached() {
+            if (discarded()) return null;
+            var detached = localDetached;
+            localDetached = null;
+            return detached;
         }
     }
+
+    private record DiscardStart(
+            CompletableFuture<Void> existing, CompletableFuture<Void> detached) {}
 
     /** An execution that belongs to the host itself, such as an Entry Spot. */
     public Execution execution(BooleanSupplier steady, Runnable cleanup) {
