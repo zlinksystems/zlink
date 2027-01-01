@@ -142,30 +142,62 @@ internal sealed class ZLinkChannelSendCall<TMessage>(
         return this;
     }
 
-    public async ValueTask Async()
+    public ValueTask Async()
     {
-        var cancellationToken = runtime.GetSendCancellationToken();
-        runtime.EnsureChannelOperationAdmitted();
-        _submission.Claim();
-        if (runtime.IsClientServerClientChannel(channelName))
+        try
         {
-            var record = EncodeClientServerRecord();
-            var csResult = await runtime
-                .SendClientServerChannelAsync(
-                    channelName,
+            var cancellationToken = runtime.GetSendCancellationToken();
+            runtime.EnsureChannelOperationAdmitted();
+            _submission.Claim();
+            if (runtime.TryResolveClientServerClientRuntime(channelName, out var clientRuntime))
+            {
+                var record = EncodeClientServerRecord();
+                var csPending = clientRuntime!.SendRecordAsync(
                     record,
                     cancellationToken,
                     runtime.OutboundDrainingToken
-                )
-                .ConfigureAwait(false);
-            ZLinkOneWaySubmitOutcome.EnsureAccepted(csResult, "Channel send");
-            return;
-        }
+                );
+                if (csPending.IsCompletedSuccessfully)
+                {
+                    ZLinkOneWaySubmitOutcome.EnsureAccepted(csPending.Result, "Channel send");
+                    return ValueTask.CompletedTask;
+                }
 
-        var parts = EncodePayloadParts(out var metadata);
-        var result = await runtime
-            .SendToChannelAsync(channelName, parts, cancellationToken, metadata)
-            .ConfigureAwait(false);
+                return AwaitChannelSendAsync(csPending);
+            }
+
+            var parts = EncodePayloadParts(out var metadata);
+            var pending = runtime.SendToChannelAsync(
+                channelName,
+                parts,
+                cancellationToken,
+                metadata
+            );
+            if (pending.IsCompletedSuccessfully)
+            {
+                ZLinkOneWaySubmitOutcome.EnsureAccepted(pending.Result, "Channel send");
+                return ValueTask.CompletedTask;
+            }
+
+            return AwaitChannelSendAsync(pending);
+        }
+        catch (OperationCanceledException canceled)
+        {
+            return ValueTask.FromCanceled(
+                canceled.CancellationToken.IsCancellationRequested
+                    ? canceled.CancellationToken
+                    : new CancellationToken(canceled: true)
+            );
+        }
+        catch (Exception failure)
+        {
+            return ValueTask.FromException(failure);
+        }
+    }
+
+    private static async ValueTask AwaitChannelSendAsync(ValueTask<ZLinkOneWaySubmitResult> pending)
+    {
+        var result = await pending.ConfigureAwait(false);
         ZLinkOneWaySubmitOutcome.EnsureAccepted(result, "Channel send");
     }
 

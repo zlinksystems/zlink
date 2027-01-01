@@ -954,6 +954,228 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Fact]
+    public async Task SharedSendEpochRotatesBeforeCancelingSoNewSendSucceedsWhenServerRecoversInSameDrain()
+    {
+        using var draining = new CancellationTokenSource();
+        await using var server = CreateServer(0);
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        await serverRuntime.StartAsync(CancellationToken.None);
+        var serverState = await serverRuntime.EnsureStartedStateAsync(CancellationToken.None);
+        var endpoint = (
+            await GetServerBundle(serverState, "work").ClientServerServer!.ReadAsync()
+        ).AdvertisedEndpoint;
+
+        await using var client = CreateClient(endpoint);
+        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+        await clientRuntime.StartAsync(CancellationToken.None);
+        try
+        {
+            var clientTransport = clientRuntime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(
+                clientTransport,
+                () => clientTransport.ReadyCount == 1,
+                TimeSpan.FromSeconds(10)
+            );
+
+            // Stop the only server, drain with no ready server so the active send epoch is canceled and rotated.
+            await serverRuntime.StopAsync(CancellationToken.None);
+            await WaitUntilAsync(
+                clientTransport,
+                () => clientTransport.ReadyCount == 0,
+                TimeSpan.FromSeconds(10)
+            );
+
+            var drainedSend = clientTransport
+                .SendRecordAsync(new Message(0), CancellationToken.None, draining.Token)
+                .AsTask();
+            draining.Cancel();
+            Assert.Equal(
+                ZLinkOneWaySubmitStatus.Shutdown,
+                (await drainedSend.WaitAsync(TimeSpan.FromSeconds(2))).Status
+            );
+            Assert.False(clientTransport.ActiveSendDrainEpochTokenForTest.IsCancellationRequested);
+
+            // Start a fresh server on a new endpoint and connect during the SAME drain token.
+            await using var recoveredServer = CreateServer(0);
+            var recoveredRuntime = recoveredServer.GetRequiredService<ZLinkFrameworkRuntime>();
+            await recoveredRuntime.StartAsync(CancellationToken.None);
+            try
+            {
+                var recoveredState = await recoveredRuntime.EnsureStartedStateAsync(
+                    CancellationToken.None
+                );
+                var recoveredEndpoint = (
+                    await GetServerBundle(recoveredState, "work").ClientServerServer!.ReadAsync()
+                ).AdvertisedEndpoint;
+                clientTransport.AddManual(recoveredEndpoint);
+                await WaitUntilAsync(
+                    clientTransport,
+                    () => clientTransport.ReadyCount == 1,
+                    TimeSpan.FromSeconds(10)
+                );
+
+                var recoveredSend = await clientTransport
+                    .SendRecordAsync(new Message(0), CancellationToken.None, draining.Token)
+                    .AsTask()
+                    .WaitAsync(TimeSpan.FromSeconds(2));
+                Assert.Equal(ZLinkOneWaySubmitStatus.Submitted, recoveredSend.Status);
+            }
+            finally
+            {
+                await recoveredRuntime.StopAsync(CancellationToken.None);
+            }
+        }
+        finally
+        {
+            await clientRuntime.StopAsync(CancellationToken.None);
+            await serverRuntime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task BackpressuredSharedSendSubmittedDuringActiveDrainWakesAndReturnsShutdown()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        using var draining = new CancellationTokenSource();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            backendContext,
+            new ZLinkSocketConfig(),
+            CancellationToken.None,
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
+        );
+
+        var firstSend = client
+            .SendRecordAsync(new Message(0), CancellationToken.None, draining.Token)
+            .AsTask();
+        draining.Cancel();
+        Assert.Equal(
+            ZLinkOneWaySubmitStatus.Shutdown,
+            (await firstSend.WaitAsync(TimeSpan.FromSeconds(2))).Status
+        );
+
+        // Second send reads the rotated uncanceled epoch while draining is already active and 0 servers are ready.
+        var secondSend = client
+            .SendRecordAsync(new Message(0), CancellationToken.None, draining.Token)
+            .AsTask();
+        Assert.Equal(
+            ZLinkOneWaySubmitStatus.Shutdown,
+            (await secondSend.WaitAsync(TimeSpan.FromSeconds(2))).Status
+        );
+    }
+
+    [Fact]
+    public async Task SharedSendWithAlreadyCanceledEpochTokenReturnsShutdownInsteadOfThrowing()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            backendContext,
+            new ZLinkSocketConfig(),
+            CancellationToken.None,
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
+        );
+
+        // Simulate reading an epoch token that was just canceled before _dealer.Send().Async(token).
+        client.CancelActiveSendDrainEpochForTest();
+        var result = await client
+            .SendRecordAsync(new Message(0), CancellationToken.None)
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(ZLinkOneWaySubmitStatus.Shutdown, result.Status);
+    }
+
+    [Fact]
+    public async Task StopTokenEndsBackpressuredSharedEpochSendWithShutdown()
+    {
+        using var errors = new ZLinkRuntimeErrorSink();
+        using var stop = new CancellationTokenSource();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            backendContext,
+            new ZLinkSocketConfig(),
+            stop.Token,
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
+        );
+
+        var send = client.SendRecordAsync(new Message(0), stop.Token).AsTask();
+        Assert.False(send.IsCompleted);
+        stop.Cancel();
+        Assert.Equal(
+            ZLinkOneWaySubmitStatus.Shutdown,
+            (await send.WaitAsync(TimeSpan.FromSeconds(2))).Status
+        );
+    }
+
+    [Fact]
+    public async Task ChannelSendCallAsyncCapturesPreparationAndEncodingFailuresInValueTask()
+    {
+        await using var server = CreateServer(0);
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        await serverRuntime.StartAsync(CancellationToken.None);
+        var serverState = await serverRuntime.EnsureStartedStateAsync(CancellationToken.None);
+        var endpoint = (
+            await GetServerBundle(serverState, "work").ClientServerServer!.ReadAsync()
+        ).AdvertisedEndpoint;
+
+        await using var client = CreateClient(endpoint);
+        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+        await clientRuntime.StartAsync(CancellationToken.None);
+        try
+        {
+            var clientTransport = clientRuntime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(
+                clientTransport,
+                () => clientTransport.ReadyCount == 1,
+                TimeSpan.FromSeconds(10)
+            );
+
+            var route = client.GetRequiredService<IZLinkRouteClient>();
+
+            // 1. Preparation failure: claiming the same send call twice must return a faulted ValueTask, not throw synchronously.
+            var call = route.SendToChannel("work", new EchoSend("once"));
+            await call.Async();
+            var secondClaim = call.Async();
+            Assert.True(secondClaim.IsFaulted);
+            await Assert.ThrowsAsync<ZLinkFrameworkException>(() => secondClaim.AsTask());
+
+            // 2. Encoding failure: unencodable message must return a faulted ValueTask, not throw synchronously.
+            var badEncode = route.SendToChannel("work", new UnencodableSendPayload()).Async();
+            Assert.True(badEncode.IsFaulted);
+            await Assert.ThrowsAnyAsync<Exception>(() => badEncode.AsTask());
+
+            // 3. Cancellation during encoding must return a canceled ValueTask, not throw synchronously.
+            var canceledEncode = route.SendToChannel("work", new CancelingSendPayload()).Async();
+            Assert.True(canceledEncode.IsCanceled);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceledEncode.AsTask());
+        }
+        finally
+        {
+            await clientRuntime.StopAsync(CancellationToken.None);
+            await serverRuntime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class UnencodableSendPayload
+    {
+        public string Broken => throw new InvalidOperationException("encode boom");
+    }
+
+    private sealed class CancelingSendPayload
+    {
+        public string Canceled => throw new OperationCanceledException();
+    }
+
+    [Fact]
     public void CallerCancellationWithdrawsBeforeTheLaterEntryCallbackDisposesTheSubmission()
     {
         using var caller = new CancellationTokenSource();
