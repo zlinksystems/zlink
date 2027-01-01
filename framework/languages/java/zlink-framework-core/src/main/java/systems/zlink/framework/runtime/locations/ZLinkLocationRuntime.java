@@ -1003,7 +1003,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
         /** A relocation settles first; until then its object neither runs nor ends (§9). */
         private boolean closed() {
-            Admission admission = admission();
+            return closed(admission());
+        }
+
+        private boolean closed(Admission admission) {
             return admission == Admission.PAUSED
                     || admission == Admission.DISCARDED && relocating.getAsBoolean();
         }
@@ -1020,6 +1023,15 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
         @Override
         public void check(boolean application) {
+            check(application, false);
+        }
+
+        @Override
+        public void checkStarted(boolean application) {
+            check(application, true);
+        }
+
+        private void check(boolean application, boolean allowClosed) {
             Admission admission = admission();
             if (admission == Admission.ALLOWED && started && !discarded()) return;
             if (!started) {
@@ -1037,6 +1049,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             // An object that is still created or moved is not recorded here: that flow ends it.
             if (admission == Admission.DISCARDED && !relocating.getAsBoolean())
                 throw incarnationLost();
+            if (allowClosed && closed(admission)) return;
             throw ownerLeaseAdmissionClosed();
         }
 

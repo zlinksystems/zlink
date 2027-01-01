@@ -115,12 +115,16 @@ public final class ZLinkSpotManagerCalls implements ZLinkSpotManager {
             timeout = value;
         }
 
-        CompletionStage<ZLinkSpotCreateResult> submit(String spotId, boolean getOrCreate) {
+        CompletionStage<ZLinkSpotCreateResult> startSubmit(String spotId, boolean getOrCreate) {
             CompletionStage<ZLinkSpotCreateResult> failure =
                     systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls.beginOneWay(
                             submitted, this);
+            return failure != null ? failure : startOperation(spotId, getOrCreate);
+        }
+
+        CompletionStage<ZLinkSpotCreateResult> submit(String spotId, boolean getOrCreate) {
             return ZLinkServiceCompletionDispatcher.deliverLifecycle(
-                    failure != null ? failure : startOperation(spotId, getOrCreate));
+                    startSubmit(spotId, getOrCreate));
         }
 
         private CompletionStage<ZLinkSpotCreateResult> startOperation(
@@ -181,7 +185,7 @@ public final class ZLinkSpotManagerCalls implements ZLinkSpotManager {
         public CompletionStage<ZLinkSpotCreateResult> yield() {
             systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext
                     .requireYieldAllowed("Spot creation");
-            return ZLinkSerialExecutionQueue.yieldCurrent(submit());
+            return ZLinkSerialExecutionQueue.yieldCurrent(startSubmit(null, false));
         }
     }
 
@@ -225,7 +229,7 @@ public final class ZLinkSpotManagerCalls implements ZLinkSpotManager {
         public CompletionStage<ZLinkSpotCreateResult> yield() {
             systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext
                     .requireYieldAllowed("Spot creation");
-            return ZLinkSerialExecutionQueue.yieldCurrent(submit());
+            return ZLinkSerialExecutionQueue.yieldCurrent(startSubmit(spotId, true));
         }
     }
 }

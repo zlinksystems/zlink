@@ -25,6 +25,15 @@ public final class ZLinkSpotCloseCallAccess {
     @FunctionalInterface
     public interface ExecutionPolicy {
         void check(boolean application);
+
+        default void checkStarted(boolean application) {
+            if (application
+                    && this instanceof ZLinkExecutionAvailability availability
+                    && availability.paused()) {
+                return;
+            }
+            check(application);
+        }
     }
 
     public record SharedBoundaryReservation(
