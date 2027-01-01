@@ -335,6 +335,7 @@ internal sealed class ZLinkActorInboundPipeline(
         // owner accepted the frame. A frame without them ends Unavailable (binding §4).
         if (
             allowCapture
+            && !frame.RouteContext.IsDisconnectNotification
             && ZLinkRequestSourceFenceResolver.LacksRecordedSource(runtime, frame.RequestSource)
         )
         {
@@ -712,6 +713,8 @@ internal sealed class ZLinkActorInboundPipeline(
         ZLinkSpotActorFrame frame
     )
     {
+        if (frame.RouteContext.IsDisconnectNotification && frame.RequestSource is null)
+            frame.BindDisconnectRelay(runtime.LocalRelaySource(frame.Actor.NodeRid));
         EnsureRelocationReplyRoute(frame);
         if (
             frame.Header.Kind != ZlinkStreamMessageKind.Request

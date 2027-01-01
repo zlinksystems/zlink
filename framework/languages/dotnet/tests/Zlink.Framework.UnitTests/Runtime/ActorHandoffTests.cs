@@ -3858,7 +3858,7 @@ public sealed class ActorHandoffTests : IAsyncLifetime
             retransmissionWindow: retransmissionWindow
         );
 
-    private static ZLinkRemoteActorJoinRequest CommitRequest(
+    internal static ZLinkRemoteActorJoinRequest CommitRequest(
         string handoffId,
         IReadOnlyList<ZLinkActorHandoffFrame> frames
     ) =>

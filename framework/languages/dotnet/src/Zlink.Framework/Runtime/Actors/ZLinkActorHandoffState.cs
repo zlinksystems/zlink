@@ -611,46 +611,52 @@ internal sealed class ZLinkActorHandoffState(
                 + $"arrival={_arrivalIndex} kind={frame.Header.Kind} request_id={frame.RequestId}"
         );
 
-        if (!frame.RouteContext.IsDirectRoute)
+        // A forwarded disconnect can arrive before the target installs its binding.
+        // The Actor turn compares the original owner and generation after replay.
+        if (!frame.RouteContext.IsDisconnectNotification)
         {
-            // A bound request carries the Session's reply route across capture.
-            // The source acknowledges ownership only after relay-ready (20).
-            if (
-                !frame.RouteContext.IsBoundSessionRoute
-                || frame.RequestSource is not { } boundSource
-                || frame.SourceNodeGeneration == 0
-                || frame.SourceNodeRid != boundSource.NodeRid
-                || frame.SourceNodeGeneration != boundSource.NodeGeneration
-                || !ZLinkActorBoundSessionHandoffMetadata.TryDecode(
-                    frame.ApplicationMetadata.Span,
-                    out var boundSession
+            if (!frame.RouteContext.IsDirectRoute)
+            {
+                // A bound request carries the Session's reply route across capture.
+                // The source acknowledges ownership only after relay-ready (20).
+                if (
+                    !frame.RouteContext.IsBoundSessionRoute
+                    || frame.RequestSource is not { } boundSource
+                    || frame.SourceNodeGeneration == 0
+                    || frame.SourceNodeRid != boundSource.NodeRid
+                    || frame.SourceNodeGeneration != boundSource.NodeGeneration
+                    || !ZLinkActorBoundSessionHandoffMetadata.TryDecode(
+                        frame.ApplicationMetadata.Span,
+                        out var boundSession
+                    )
+                    || boundSession.ActorId != actorId
+                    || boundSession.ActorGeneration != frame.Actor.Generation
+                    || boundSession.SessionRid != frame.SourceSessionRid
                 )
-                || boundSession.ActorId != actorId
-                || boundSession.ActorGeneration != frame.Actor.Generation
-                || boundSession.SessionRid != frame.SourceSessionRid
+                    throw new ZLinkActorHandoffRejectedException(
+                        $"Actor '{actorId}' received a bound-session frame without "
+                            + "an exact owner, binding, and accepted-sequence fence."
+                    );
+            }
+            else if (
+                frame.RequestSource is not { } source
+                || frame.SourceNodeGeneration == 0
+                || frame.SourceNodeRid != source.NodeRid
+                || frame.SourceNodeGeneration != source.NodeGeneration
             )
                 throw new ZLinkActorHandoffRejectedException(
-                    $"Actor '{actorId}' received a bound-session frame without "
-                        + "an exact owner, binding, and accepted-sequence fence."
+                    $"Actor '{actorId}' cannot accept a direct request without "
+                        + "an exact ingress request-source fence."
                 );
         }
-        else if (
-            frame.RequestSource is not { } source
-            || frame.SourceNodeGeneration == 0
-            || frame.SourceNodeRid != source.NodeRid
-            || frame.SourceNodeGeneration != source.NodeGeneration
-        )
-            throw new ZLinkActorHandoffRejectedException(
-                $"Actor '{actorId}' cannot accept a direct request without "
-                    + "an exact ingress request-source fence."
-            );
-
         prepareCapture?.Invoke(prepareState, frame);
         var captured = ZLinkActorHandoffFrames.Capture(frame, _arrivalIndex);
         var encodedBytes =
-            capturesSourceIngress || capturesTargetIngress
-                ? ZLinkActorHandoffFrames.CanonicalEncodedLength(captured, frame.Actor)
-                : 0;
+            !capturesSourceIngress
+            && frame.RouteContext.IsDisconnectNotification
+            && frame.RequestSource is null
+                ? checked((long)captured.Header.Length + captured.Body.Length)
+                : ZLinkActorHandoffFrames.CanonicalEncodedLength(captured, frame.Actor);
         if (capturesSourceIngress || capturesTargetIngress)
             captured = captured with { CanonicalEncodedLength = encodedBytes };
         if (

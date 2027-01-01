@@ -569,9 +569,16 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Owned_disconnect_finishes_callback_and_the_next_actor_record(bool joined)
+    [InlineData(false, "normal")]
+    [InlineData(true, "normal")]
+    [InlineData(false, "source")]
+    [InlineData(true, "source")]
+    [InlineData(false, "target")]
+    [InlineData(true, "target")]
+    public async Task Owned_disconnect_finishes_callback_and_the_next_actor_record(
+        bool joined,
+        string queue
+    )
     {
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(
             new CapturingSpotNode(),
@@ -614,7 +621,17 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 RoutingId.From("hop-session"),
                 7,
                 ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
-                new ZLinkBackendActorRouteContext(default, 1, 0, 0, 0),
+                new ZLinkBackendActorRouteContext(
+                    new MeshOperationId(3, 7),
+                    1,
+                    1,
+                    1,
+                    1,
+                    ReplyRequestId: 7
+                )
+                {
+                    IsDisconnectNotification = true,
+                },
                 new ZlinkStreamHeader(
                     ZlinkStreamMessageKind.Request,
                     ZlinkStreamCodec.Raw,
@@ -630,8 +647,52 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                         7
                     )
                 ),
-                requestSource: AcceptedRequestSource(RoutingId.From("message-follow-hop"))
+                requestSource: null
             );
+            if (queue == "source")
+            {
+                var source = new ZLinkActorHandoffState(actorRef.ActorId, TimeProvider.System);
+                source.BeginCapture();
+                var local = AcceptedRequestSource(actorRef.NodeRid);
+                Assert.Equal(
+                    ZLinkActorHandoffCaptureResult.Captured,
+                    source.TryCapture(
+                        frame,
+                        local,
+                        static (owner, pending) =>
+                        {
+                            pending.BindDisconnectRelay(owner);
+                            ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(pending);
+                        }
+                    )
+                );
+                var captured = Assert.Single(source.SnapshotFrames());
+                var frozen = ZLinkCanonicalActorAcceptedJournal.Encode(
+                    new(captured, local, actorRef),
+                    actorRef
+                );
+                var decoded = ZLinkCanonicalActorAcceptedJournal.Decode(
+                    frozen,
+                    captured.ArrivalIndex
+                );
+                Assert.Equal(local, decoded.Source);
+                _ = source.AbortCapture();
+                frame = ZLinkActorHandoffFrames.Restore(actorRef, [decoded.Frame])[0];
+            }
+            if (queue == "target")
+            {
+                var target = new ZLinkActorHandoffState("actor-1", TimeProvider.System);
+                Assert.True(target.Import(ActorHandoffTests.CommitRequest("handoff-1", []), out _));
+                _ = target.PrepareImportedReplay([]);
+                Assert.Equal(ZLinkActorHandoffCaptureResult.Captured, target.TryCapture(frame));
+                var journal = target.SnapshotFinalReplay();
+                Assert.Single(journal);
+                target.AcknowledgeReplayedFrame();
+                Assert.True(target.TryCompleteTransferredActorReplay("handoff-1"));
+                frame = ZLinkActorHandoffFrames.Restore(actorRef, journal)[0];
+                Assert.Null(frame.RequestSource);
+                Assert.True(frame.RouteContext.IsDisconnectNotification);
+            }
             var pipeline = new ZLinkActorInboundPipeline(
                 runtime,
                 new ZLinkEntrySpotActorInboundEndpoint(runtime),
@@ -859,7 +920,10 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                         SourceBindingGeneration = 7,
                         SourceSessionSequence = 1,
                     }
-                ),
+                )
+                {
+                    IsDisconnectNotification = request && scenario != "malformed",
+                },
                 request
                     ? new ZlinkStreamHeader(
                         ZlinkStreamMessageKind.Request,
@@ -879,7 +943,9 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                             7
                         )
                 ),
-                requestSource: AcceptedRequestSource(RoutingId.From("message-follow-hop")),
+                requestSource: request && scenario != "malformed"
+                    ? null
+                    : AcceptedRequestSource(RoutingId.From("message-follow-hop")),
                 directReply: parts =>
                 {
                     replies.Add(parts.Single().AsReadOnlySpan().ToArray());
