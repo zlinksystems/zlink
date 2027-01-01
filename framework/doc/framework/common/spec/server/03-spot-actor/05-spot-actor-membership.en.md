@@ -419,6 +419,7 @@ declines isn't an error, so it's `Rejected`, not `Failed`.
 | The target node cannot take any more. | `Unavailable` |
 | The Actor's relocation policy forbids cross-node moves. | `Rejected` |
 | The location change wasn't committed by the deadline. This includes confirmed success of the source `Preserve` after relay-ready is accepted. | `DeadlineExceeded` |
+| The connection to the target is lost or handed over before relay-ready is accepted, and success of the source `Preserve` is confirmed ([Relocation flow §9](../05-location-relocation/04-relocation-flow.en.md#9-timeout-failure-and-cancellation)). | `Unavailable` |
 | Capture/factory/restore/staging fails with an internal error. | `InternalFailure` |
 | Authority generation issuance fails with `GenerationExhausted` as defined in [Location runtime §3.2](../05-location-relocation/01-location-runtime.en.md#32-object-re-creation-and-owner-change-use-different-generation-numbers). | `InternalFailure` |
 | Chunk assembly or checksum verification of the transferred relocation payload fails. | `DataLost` |

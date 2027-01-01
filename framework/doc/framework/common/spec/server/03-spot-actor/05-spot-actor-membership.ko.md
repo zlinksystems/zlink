@@ -349,6 +349,7 @@ Session owner에 target route 적용과 seal 해제를 one-way로 알린다.
 | Target node가 더 받을 수 없다. | `Unavailable` |
 | Actor의 relocation policy가 cross-node 이동을 금지한다. | `Rejected` |
 | Deadline까지 위치 변경을 commit하지 못한다. Relay-ready reply가 accepted 상태가 된 뒤 source `Preserve` 성공이 확인된 경우도 포함한다. | `DeadlineExceeded` |
+| Relay-ready reply가 accepted 상태가 되기 전에 target과의 연결이 끊기거나 handover되고, source `Preserve` 성공이 확인된다([Relocation flow §9](../05-location-relocation/04-relocation-flow.ko.md#9-timeout-failure와-cancellation)). | `Unavailable` |
 | Capture·factory·restore·staging이 내부 오류로 실패한다. | `InternalFailure` |
 | Authority generation 발급이 [Location runtime §3.2](../05-location-relocation/01-location-runtime.ko.md#32-object-재생성과-owner-변경은-다른-세대-번호를-사용한다)의 `GenerationExhausted`로 실패한다. | `InternalFailure` |
 | 전송한 relocation payload의 chunk 조립 또는 checksum 검증이 실패한다. | `DataLost` |
