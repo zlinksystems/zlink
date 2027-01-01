@@ -1788,82 +1788,84 @@ stream_session_registry_t::reserve_outbound_state (
         state->queue.push_back (stream_outbound_order_entry_t{
           token, result.ready, result.immediate ? nullptr : std::move (on_ready)});
     }
-    static int outbound_ticket_sentinel = 0;
-    std::weak_ptr<stream_outbound_order_state_t> weak_state = state;
-    result.ticket = std::shared_ptr<void> (
-      &outbound_ticket_sentinel, [weak_state = std::move (weak_state), token] (void *) {
-          auto locked = weak_state.lock ();
-          if (!locked)
-              return;
-          bool should_drain = false;
-          {
-              std::lock_guard lock (locked->mutex);
-              auto &queue = locked->queue;
-              const auto it =
-                std::find_if (queue.begin (), queue.end (),
-                              [token] (const auto &entry) { return entry.token == token; });
-              if (it == queue.end ())
-                  return;
-              const bool was_front = (it == queue.begin ());
-              queue.erase (it);
-              if (was_front && !queue.empty ()) {
-                  auto next_ready = std::move (queue.front ().ready);
-                  auto next_callback = std::move (queue.front ().on_ready);
-                  if (next_ready || next_callback) {
-                      locked->ready_notifications.emplace_back (std::move (next_ready),
-                                                                std::move (next_callback));
-                      if (!locked->draining) {
-                          locked->draining = true;
-                          should_drain = true;
-                      }
-                  }
-              }
-          }
-          if (!should_drain)
-              return;
-          struct drain_guard_t
-          {
-              std::shared_ptr<stream_outbound_order_state_t> state;
-              bool active = true;
-              ~drain_guard_t ()
-              {
-                  if (!active)
-                      return;
-                  std::lock_guard lock (state->mutex);
-                  state->draining = false;
-              }
-          } guard{locked};
-          for (;;) {
-              std::shared_ptr<task_completion_source_t<void>> next_ready;
-              std::function<void ()> next_callback;
-              {
-                  std::lock_guard lock (locked->mutex);
-                  if (locked->ready_notifications.empty ()) {
-                      locked->draining = false;
-                      guard.active = false;
-                      return;
-                  }
-                  next_ready = std::move (locked->ready_notifications.front ().first);
-                  next_callback = std::move (locked->ready_notifications.front ().second);
-                  locked->ready_notifications.pop_front ();
-              }
-              if (next_ready) {
-                  try {
-                      next_ready->complete (result_t<void>::success ());
-                  }
-                  catch (...) {
-                  }
-              }
-              if (next_callback) {
-                  try {
-                      next_callback ();
-                  }
-                  catch (...) {
-                  }
-              }
-          }
-      });
+    result.ticket = std::make_shared<outbound_turn_t> (state, token);
     return result;
+}
+
+void outbound_turn_t::reset () noexcept
+{
+    const auto token = std::exchange (_token, 0);
+    if (!token)
+        return;
+    auto locked = std::exchange (_state, {}).lock ();
+    if (!locked)
+        return;
+    bool should_drain = false;
+    {
+        std::lock_guard lock (locked->mutex);
+        auto &queue = locked->queue;
+        const auto it = std::find_if (queue.begin (), queue.end (),
+                                      [token] (const auto &entry) { return entry.token == token; });
+        if (it == queue.end ())
+            return;
+        const bool was_front = (it == queue.begin ());
+        queue.erase (it);
+        if (was_front && !queue.empty ()) {
+            auto next_ready = std::move (queue.front ().ready);
+            auto next_callback = std::move (queue.front ().on_ready);
+            if (next_ready || next_callback) {
+                locked->ready_notifications.emplace_back (std::move (next_ready),
+                                                          std::move (next_callback));
+                if (!locked->draining) {
+                    locked->draining = true;
+                    should_drain = true;
+                }
+            }
+        }
+    }
+    if (!should_drain)
+        return;
+    struct drain_guard_t
+    {
+        std::shared_ptr<stream_outbound_order_state_t> state;
+        bool active = true;
+        ~drain_guard_t ()
+        {
+            if (!active)
+                return;
+            std::lock_guard lock (state->mutex);
+            state->draining = false;
+        }
+    } guard{locked};
+    for (;;) {
+        std::shared_ptr<task_completion_source_t<void>> next_ready;
+        std::function<void ()> next_callback;
+        {
+            std::lock_guard lock (locked->mutex);
+            if (locked->ready_notifications.empty ()) {
+                locked->draining = false;
+                guard.active = false;
+                return;
+            }
+            next_ready = std::move (locked->ready_notifications.front ().first);
+            next_callback = std::move (locked->ready_notifications.front ().second);
+            locked->ready_notifications.pop_front ();
+        }
+        if (next_ready) {
+            try {
+                next_ready->complete (result_t<void>::success ());
+            }
+            catch (...) {
+            }
+        }
+        if (next_callback) {
+            try {
+                next_callback ();
+            }
+            catch (...) {
+            }
+        }
+    }
 }
 
 stream_session_registry_t::outbound_reservation_t
@@ -1873,7 +1875,14 @@ stream_session_registry_t::reserve_outbound_entry (const std::string &actor_id,
                                                    std::function<void ()> on_ready,
                                                    bool create_ready_task)
 {
-    auto state = _lane.run_sync ([&] () -> std::shared_ptr<stream_outbound_order_state_t> {
+    auto state = outbound_state (actor_id, object_generation, binding_generation);
+    return reserve_outbound_state (std::move (state), std::move (on_ready), create_ready_task);
+}
+
+std::shared_ptr<stream_outbound_order_state_t> stream_session_registry_t::outbound_state (
+  const std::string &actor_id, std::uint64_t object_generation, std::uint64_t binding_generation)
+{
+    return _lane.run_sync ([&] () -> std::shared_ptr<stream_outbound_order_state_t> {
         auto *aggregate = current_aggregate_unlocked (actor_id);
         if (!aggregate || aggregate->binding.actor.kind != object_kind_t::actor
             || aggregate->binding.actor.object_generation != object_generation
@@ -1881,7 +1890,24 @@ stream_session_registry_t::reserve_outbound_entry (const std::string &actor_id,
             return nullptr;
         return aggregate->ingress_drain->outbound_order;
     });
-    return reserve_outbound_state (std::move (state), std::move (on_ready), create_ready_task);
+}
+
+std::pair<bool, outbound_turn_t>
+stream_session_registry_t::reserve_reply_turn (const std::string &actor_id,
+                                               std::uint64_t object_generation,
+                                               std::uint64_t binding_generation,
+                                               const deferred_reply_t &defer)
+{
+    auto state = outbound_state (actor_id, object_generation, binding_generation);
+    if (!state)
+        return {true, outbound_turn_t{}};
+    std::lock_guard lock (state->mutex);
+    if (state->retired)
+        return {true, outbound_turn_t{}};
+    const auto token = state->next_token++;
+    const bool immediate = state->queue.empty ();
+    state->queue.push_back ({token, {}, immediate ? nullptr : defer (state, token)});
+    return {immediate, immediate ? outbound_turn_t{state, token} : outbound_turn_t{}};
 }
 
 std::pair<task_t<void>, std::shared_ptr<void>> stream_session_registry_t::reserve_outbound_slot (

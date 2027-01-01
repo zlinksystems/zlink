@@ -906,13 +906,16 @@ TEST (BoundSessionReplyOrderTest, StreamSessionRegistryOrdersReplyPushAndClose)
 
     // 2. Reply reserved before push, then close queued -> push waits for reply, close waits for both.
     {
-        bool reply_ran = false;
+        bool deferred = false;
         auto [reply_immediate, reply_ticket] =
-          registry.reserve_outbound_turn (actor.key, actor.object_generation,
-                                          binding.binding_generation, [&] { reply_ran = true; });
-        EXPECT_TRUE (reply_immediate);
-        EXPECT_FALSE (reply_ran);
-        ASSERT_NE (reply_ticket, nullptr);
+          registry.reserve_reply_turn (actor.key, actor.object_generation,
+                                       binding.binding_generation, [&] (auto, std::uint64_t) {
+                                           deferred = true;
+                                           return [] {};
+                                       });
+        ASSERT_TRUE (reply_immediate);
+        EXPECT_FALSE (deferred);
+        ASSERT_TRUE (reply_ticket);
 
         auto [push_ready, push_ticket] = registry.reserve_outbound_slot (
           actor.key, actor.object_generation, binding.binding_generation);
@@ -927,6 +930,14 @@ TEST (BoundSessionReplyOrderTest, StreamSessionRegistryOrdersReplyPushAndClose)
         EXPECT_EQ (closes.load (std::memory_order_acquire), 0);
         EXPECT_FALSE (pending_close.await_ready ());
 
+        auto moved = std::move (reply_ticket);
+        EXPECT_FALSE (reply_ticket);
+        EXPECT_FALSE (push_ready.await_ready ());
+        reply_ticket = std::move (moved);
+        EXPECT_FALSE (moved);
+        ASSERT_TRUE (reply_ticket);
+        reply_ticket.reset ();
+        EXPECT_FALSE (reply_ticket);
         reply_ticket.reset ();
         EXPECT_TRUE (push_ready.await_ready ());
         EXPECT_EQ (closes.load (std::memory_order_acquire), 0);
@@ -1347,8 +1358,8 @@ TEST (BoundSessionReplyOrderTest, WireBoundSessionReplyDeadlineWhileQueuedReleas
             return registry.reserve_outbound_slot (id, obj_gen, bind_gen);
         },
         [&] (const std::string &id, std::uint64_t obj_gen, std::uint64_t bind_gen,
-             std::function<void ()> on_ready) {
-            return registry.reserve_outbound_turn (id, obj_gen, bind_gen, std::move (on_ready));
+             const stateful::deferred_reply_t &defer) {
+            return registry.reserve_reply_turn (id, obj_gen, bind_gen, defer);
         }});
 
     // Hold the front outbound slot so 56 queues behind it.
@@ -1461,8 +1472,8 @@ TEST (BoundSessionReplyOrderTest, WireReplyRelayValidatesRouteAndReservesSlotAtR
             return registry.reserve_outbound_slot (id, obj_gen, bind_gen);
         },
         [&] (const std::string &id, std::uint64_t obj_gen, std::uint64_t bind_gen,
-             std::function<void ()> on_ready) {
-            return registry.reserve_outbound_turn (id, obj_gen, bind_gen, std::move (on_ready));
+             const stateful::deferred_reply_t &defer) {
+            return registry.reserve_reply_turn (id, obj_gen, bind_gen, defer);
         }});
 
     std::atomic_bool done{false};

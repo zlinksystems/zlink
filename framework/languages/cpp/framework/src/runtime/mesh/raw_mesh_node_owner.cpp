@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include <boost/unordered/unordered_flat_map.hpp>
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
@@ -444,6 +445,60 @@ catch (...) {
 
 } // namespace
 
+struct raw_mesh_node_owner_t::remote_request_index_t
+{
+    using key_t = std::pair<std::uint64_t, std::uint64_t>;
+    struct slot_t
+    {
+        std::shared_ptr<remote_request_index_t> index;
+        key_t key;
+        std::weak_ptr<foundation::operation_registry_t> owner;
+        pending_bound_session_request_t request;
+
+        std::atomic_bool attached{true};
+        void detach ()
+        {
+            if (!attached.exchange (false, std::memory_order_acq_rel))
+                return;
+            std::lock_guard lock (index->mutex);
+            auto it = index->slots.find (key);
+            // A previous completion must never remove a reused wire ID.
+            if (it != index->slots.end () && !it->second.owner_before (self)
+                && !self.owner_before (it->second))
+                index->slots.erase (it);
+        }
+        std::weak_ptr<slot_t> self;
+        ~slot_t () { detach (); }
+    };
+    std::mutex mutex;
+    boost::unordered_flat_map<key_t, std::weak_ptr<slot_t>> slots;
+};
+
+std::optional<raw_mesh_node_owner_t::pending_bound_session_request_t>
+raw_mesh_node_owner_t::remote_request (foundation::call_id_t wire_id,
+                                       bool take,
+                                       const protocol::bound_session_reply_t *reply) const
+{
+    std::shared_ptr<remote_request_index_t::slot_t> slot;
+    std::lock_guard lock (_remote_requests->mutex);
+    auto it = _remote_requests->slots.find ({wire_id.high, wire_id.low});
+    if (it == _remote_requests->slots.end () || !(slot = it->second.lock ()))
+        return std::nullopt;
+    auto &request = slot->request;
+    if (reply
+        && (request.binding_generation != reply->source_binding_generation
+            || request.session_sequence != reply->source_session_sequence))
+        return std::nullopt;
+    if (!take)
+        return request;
+    _remote_requests->slots.erase (it);
+    slot->attached.store (false, std::memory_order_release);
+    request.operations = slot->owner.lock ();
+    if (!request.operations)
+        return std::nullopt;
+    return std::move (request);
+}
+
 raw_mesh_node_owner_t::raw_mesh_node_owner_t (raw_mesh_node_options_t options,
                                               std::shared_ptr<zlink::context_t> context) :
     _options (std::move (options)),
@@ -460,6 +515,7 @@ raw_mesh_node_owner_t::raw_mesh_node_owner_t (raw_mesh_node_options_t options,
                                                                 _options.metric_provider)),
     _operations (foundation::operation_registry_t::create_scheduled (_lane))
 {
+    _remote_requests = std::make_shared<remote_request_index_t> ();
     if (!_options.runtime_failures)
         throw std::invalid_argument ("A host runtime failure collector is required");
     _topology.on_peer_changed (_options.peer_changed);
@@ -1074,26 +1130,28 @@ std::shared_ptr<task_completion_source_t<void>> raw_mesh_node_owner_t::start_req
                 : std::vector<std::uint8_t> (target_routing_id.begin (), target_routing_id.end ());
             const auto op_key = std::make_pair (wire_operation.high, wire_operation.low);
             if (expect_bound_session_reply) {
-                auto inner_callback = std::move (callback);
-                auto bs_mutex = _bound_session_requests_mutex;
-                auto bs_map = _bound_session_requests;
+                auto slot = std::make_shared<remote_request_index_t::slot_t> ();
+                slot->index = _remote_requests;
+                slot->key = op_key;
+                slot->owner = operations;
+                slot->self = slot;
+                slot->request = pending_bound_session_request_t{{},
+                                                                value.operation,
+                                                                value.correlation,
+                                                                bound_session->actor_id,
+                                                                bound_session->object_generation,
+                                                                bound_session->binding_generation,
+                                                                bound_session->session_sequence,
+                                                                receiver,
+                                                                bound_session->reply_submission};
                 callback = foundation::completion_sink_t::with_reply (
-                  [inner_callback = std::move (inner_callback), bs_mutex, bs_map,
-                   op_key] (foundation::operation_terminal_t terminal,
-                            foundation::completion_payload_t payload) {
-                      {
-                          std::lock_guard lock (*bs_mutex);
-                          bs_map->erase (op_key);
-                      }
-                      inner_callback (terminal, std::move (payload));
+                  [inner = std::move (callback), slot] (foundation::operation_terminal_t terminal,
+                                                        foundation::completion_payload_t payload) {
+                      slot->detach ();
+                      inner (terminal, std::move (payload));
                   });
-                std::lock_guard lock (*_bound_session_requests_mutex);
-                _bound_session_requests->insert_or_assign (
-                  op_key,
-                  pending_bound_session_request_t{
-                    operations, value.operation, value.correlation, bound_session->actor_id,
-                    bound_session->object_generation, bound_session->binding_generation,
-                    bound_session->session_sequence, receiver, bound_session->reply_submission});
+                std::lock_guard lock (_remote_requests->mutex);
+                _remote_requests->slots.insert_or_assign (op_key, slot);
             }
             foundation::operation_submission_t submission;
             value.registered =
@@ -1105,10 +1163,6 @@ std::shared_ptr<task_completion_source_t<void>> raw_mesh_node_owner_t::start_req
                     value.operation, deadline, std::move (callback).with_admission (value.admitted),
                     std::move (target), std::move (request_metric), std::move (request), wait_owner,
                     &submission, false, scope);
-            if (!value.registered && expect_bound_session_reply) {
-                std::lock_guard lock (*_bound_session_requests_mutex);
-                _bound_session_requests->erase (op_key);
-            }
             if (value.registered) {
                 auto finish = [operations, operation = value.operation,
                                correlation = value.correlation, request_command, receiver,
@@ -1926,16 +1980,8 @@ bool raw_mesh_node_owner_t::complete_relocated_request (
     const auto owner = _operation_owner_resolver (operation, relay.reply_route_id);
     if (!owner || !owner->first->request_identity (owner->second, operation))
         return false;
-    std::optional<pending_bound_session_request_t> bound_session;
+    auto bound_session = remote_request (operation, true);
     const auto op_key = std::make_pair (operation.high, operation.low);
-    {
-        std::lock_guard lock (*_bound_session_requests_mutex);
-        const auto found = _bound_session_requests->find (op_key);
-        if (found != _bound_session_requests->end ()) {
-            bound_session = std::move (found->second);
-            _bound_session_requests->erase (found);
-        }
-    }
     if (!bound_session) {
         std::lock_guard lock (*_local_hop_bound_session_requests_mutex);
         const auto found = _local_hop_bound_session_requests->find (op_key);
@@ -1977,8 +2023,14 @@ bool raw_mesh_node_owner_t::complete_relocated_request (
 
 void raw_mesh_node_owner_t::set_bound_session_outbound_order (bound_session_outbound_order_t order)
 {
-    std::lock_guard lock (_bound_session_outbound_order_mutex);
-    _bound_session_outbound_order = std::move (order);
+    std::lock_guard lock (_order_registration_mutex);
+    if (!order.reserve_slot && !order.reserve_turn) {
+        _bound_session_outbound_order.store (nullptr, std::memory_order_release);
+        return;
+    }
+    auto &registration = _order_registrations.emplace_back (
+      std::make_unique<const bound_session_outbound_order_t> (std::move (order)));
+    _bound_session_outbound_order.store (registration.get (), std::memory_order_release);
 }
 
 void raw_mesh_node_owner_t::register_local_bound_session_request (
@@ -2027,53 +2079,12 @@ bool raw_mesh_node_owner_t::deliver_bound_session_reply (
   std::optional<foundation::operation_terminal_t> metric,
   std::shared_ptr<void> pre_reserved_ticket)
 {
-    std::function<std::pair<bool, std::shared_ptr<void>> (const std::string &, std::uint64_t,
-                                                          std::uint64_t, std::function<void ()>)>
-      reserve_turn;
-    if (!pre_reserved_ticket) {
-        std::lock_guard lock (_bound_session_outbound_order_mutex);
-        reserve_turn = _bound_session_outbound_order.reserve_turn;
-    }
-    struct ticket_holder_t
-    {
-        std::mutex mutex;
-        std::shared_ptr<void> ticket;
-        bool released = false;
-
-        void attach (std::shared_ptr<void> value)
-        {
-            std::shared_ptr<void> drop;
-            {
-                std::lock_guard lock (mutex);
-                if (released)
-                    drop = std::move (value);
-                else
-                    ticket = std::move (value);
-            }
-        }
-
-        void release ()
-        {
-            std::shared_ptr<void> drop;
-            {
-                std::lock_guard lock (mutex);
-                released = true;
-                drop = std::move (ticket);
-            }
-        }
-    };
-    auto holder = std::make_shared<ticket_holder_t> ();
-    auto deliver =
-      [operations = std::move (pending.operations), operation = pending.operation, terminal,
-       payload = std::move (payload), receiver = std::move (pending.receiver),
-       reply_submission = std::move (pending.reply_submission), metric, holder] () mutable -> bool {
-        if (reply_submission) {
-            auto term = std::make_shared<task_t<void>> (reply_submission->terminal ());
-            detail::observe_task_completion (*term, [term, holder] (const result_t<void> &) {
-                (void) term;
-                holder->release ();
-            });
-        }
+    const auto *order = _bound_session_outbound_order.load (std::memory_order_acquire);
+    auto deliver = [operations = std::move (pending.operations), operation = pending.operation,
+                    terminal, payload = std::move (payload),
+                    receiver = std::move (pending.receiver),
+                    reply_submission = std::move (pending.reply_submission),
+                    metric] (auto ticket) mutable -> bool {
         const auto receive = [&] {
             if (receiver)
                 receiver (terminal, payload, true);
@@ -2086,23 +2097,34 @@ bool raw_mesh_node_owner_t::deliver_bound_session_reply (
             : operations->fail (operation, terminal, std::move (public_payload), receive, metric);
         if (!claimed && receiver)
             receiver (terminal, std::move (payload), false);
-        if (!claimed || !reply_submission)
-            holder->release ();
+        if (claimed && reply_submission) {
+            struct observed_submission_t
+            {
+                task_t<void> terminal_task;
+                decltype (ticket) turn;
+            };
+            auto observer = std::make_shared<observed_submission_t> (reply_submission->terminal (),
+                                                                     std::move (ticket));
+            detail::observe_task_completion (
+              observer->terminal_task,
+              [observer] (const result_t<void> &) { observer->turn.reset (); });
+        }
         return claimed;
     };
-    if (pre_reserved_ticket) {
-        holder->attach (std::move (pre_reserved_ticket));
-        return deliver ();
-    }
-    if (!reserve_turn)
-        return deliver ();
-    auto shared_deliver = std::make_shared<decltype (deliver)> (std::move (deliver));
-    auto [immediate, ticket] =
-      reserve_turn (pending.actor_id, pending.object_generation, pending.binding_generation,
-                    [shared_deliver] () mutable { (void) (*shared_deliver) (); });
-    holder->attach (std::move (ticket));
+    if (pre_reserved_ticket || !order || !order->reserve_turn)
+        return deliver (std::move (pre_reserved_ticket));
+
+    // The registry calls the factory under the queue lock only for a deferred reply.
+    // The drainer owns that turn from publication onward, even if it runs before we return.
+    auto [immediate, ticket] = order->reserve_turn (
+      pending.actor_id, pending.object_generation, pending.binding_generation,
+      [&] (auto state, std::uint64_t token) {
+          return [invoke = std::move (deliver), state = std::move (state), token] () mutable {
+              invoke (stateful::outbound_turn_t{std::move (state), token});
+          };
+      });
     if (immediate)
-        return (*shared_deliver) ();
+        return deliver (std::move (ticket));
     return true;
 }
 
@@ -3493,17 +3515,12 @@ raw_mesh_node_owner_t::admit_control (const service_node_descriptor_t &local,
                 if (!record.outbound_ticket) {
                     const auto unbound = protocol::read_bound_session_unbound (
                       record.service_control->record.bound_session_unbound ());
-                    std::function<std::pair<task_t<void>, std::shared_ptr<void>> (
-                      const std::string &, std::uint64_t, std::uint64_t)>
-                      reserve_slot;
-                    {
-                        std::lock_guard lock (_bound_session_outbound_order_mutex);
-                        reserve_slot = _bound_session_outbound_order.reserve_slot;
-                    }
-                    if (reserve_slot) {
+                    const auto *order =
+                      _bound_session_outbound_order.load (std::memory_order_acquire);
+                    if (order && order->reserve_slot) {
                         auto [ready, ticket] =
-                          reserve_slot (unbound.actor_id, unbound.object_generation,
-                                        unbound.session.retired_binding_generation);
+                          order->reserve_slot (unbound.actor_id, unbound.object_generation,
+                                               unbound.session.retired_binding_generation);
                         record.outbound_ready.emplace (std::move (ready));
                         record.outbound_ticket = std::move (ticket);
                     }

@@ -462,12 +462,12 @@ public_host_runtime_t::public_host_runtime_t (host_options_t options) :
        [gate = _outbound_order_gate] (
          const std::string &actor_id, std::uint64_t object_generation,
          std::uint64_t binding_generation,
-         std::function<void ()> on_ready) -> std::pair<bool, std::shared_ptr<void>> {
+         const stateful::deferred_reply_t &defer) -> std::pair<bool, stateful::outbound_turn_t> {
            std::lock_guard lock (gate->mutex);
            if (!gate->sessions)
-               return {true, nullptr};
-           return gate->sessions->reserve_outbound_turn (actor_id, object_generation,
-                                                         binding_generation, std::move (on_ready));
+               return {true, stateful::outbound_turn_t{}};
+           return gate->sessions->reserve_reply_turn (actor_id, object_generation,
+                                                      binding_generation, defer);
        }});
     const auto &descriptor = _options.mesh.descriptor;
     _relocation_metrics =
