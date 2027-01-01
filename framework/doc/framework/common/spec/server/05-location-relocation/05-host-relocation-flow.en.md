@@ -854,6 +854,13 @@ is it `Blocked/StoreUnavailable`. If even one can't be confirmed, no new work is
 accepted, cleanup proceeds for a fixed maximum time, and it ends as
 `ForceStopped/TeardownFailed`.
 
+The host also rolls every MeshNode's descriptor back to `Serving` when the `Relocating` descriptor
+writes were confirmed but the relocation then ends as `Blocked` and the host returns to `Serving`.
+Only once every rollback is confirmed does it reopen new placement, transition to `Serving`, and
+return that `Blocked` result. If even one can't be confirmed, it accepts no new work, cleans up, and
+ends as `ForceStopped/TeardownFailed`, as in the paragraph above. If Shutdown interrupted the
+relocation, the host doesn't roll back and follows [§14](#14-the-race-between-shutdown-and-relocate).
+
 ## 14. The Race Between Shutdown and Relocate
 
 `Shutdown` isn't blocked by an absent target, policy, or capacity. The
