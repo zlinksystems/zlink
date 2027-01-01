@@ -10,6 +10,7 @@
 #include <deque>
 #include <future>
 #include <iostream>
+#include <mutex>
 #include <thread>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -246,10 +247,17 @@ struct Host
 };
 struct Client
 {
+    struct callback_state_t
+    {
+        std::once_flag bound_once;
+        std::promise<std::shared_ptr<client::actor_t>> bound;
+        std::once_flag closed_once;
+        std::promise<void> closed;
+    };
+
     client::connector_t connector;
     fw::stream_t stream;
-    std::promise<void> closed;
-    std::promise<std::shared_ptr<client::actor_t>> bound;
+    std::shared_ptr<callback_state_t> callback_state = std::make_shared<callback_state_t> ();
     std::optional<client::subscription_t> bound_observation;
     std::optional<client::subscription_t> observation;
     explicit Client (Host &host) :
@@ -264,8 +272,12 @@ struct Client
         }())
     {
         bound_observation.emplace (
-          connector.on_actor_bound ([this] (const auto &actor) { bound.set_value (actor); }));
-        observation.emplace (connector.on_disconnected ([this] (auto) { closed.set_value (); }));
+          connector.on_actor_bound ([state = callback_state] (const auto &actor) {
+              std::call_once (state->bound_once, [&] { state->bound.set_value (actor); });
+          }));
+        observation.emplace (connector.on_disconnected ([state = callback_state] (auto) {
+            std::call_once (state->closed_once, [&] { state->closed.set_value (); });
+        }));
         require (static_cast<bool> (connector.connect ()), "client connect failed");
         std::unique_lock lock (sessions_gate);
         require (sessions_ready.wait_for (lock, 10s, [] { return !sessions.empty (); }),
@@ -273,7 +285,12 @@ struct Client
         stream = sessions.front ();
         sessions.pop_front ();
     }
-    ~Client () { (void) connector.close (); }
+    ~Client ()
+    {
+        observation.reset ();
+        bound_observation.reset ();
+        (void) connector.close ();
+    }
 };
 }
 int main (int argc, char **argv)
@@ -342,7 +359,7 @@ int main (int argc, char **argv)
             require (bound_ready.wait_for (lock, 10s, [] { return bound_callbacks == 1; }),
                      "initial bind callback missing");
         }
-        auto old_bound = current.bound.get_future ();
+        auto old_bound = current.callback_state->bound.get_future ();
         require (old_bound.wait_for (10s) == std::future_status::ready,
                  "initial bound notification missing");
         const auto old_actor = old_bound.get ();
@@ -381,21 +398,24 @@ int main (int argc, char **argv)
                      "rejection notified replacement");
         } else {
             require (static_cast<bool> (*result), "accepted duplicate bind failed");
-            auto new_bound = incoming.bound.get_future ();
+            auto new_bound = incoming.callback_state->bound.get_future ();
             require (new_bound.wait_for (10s) == std::future_status::ready,
                      "replacement bound notification missing");
             const auto successor = new_bound.get ();
             const auto response = successor->request (Probe{"current"}).submit<Pong> ();
             require (response && response.value ().value == "current",
                      "successor Actor ingress failed");
-            std::promise<void> pushed;
-            auto subscription =
-              incoming.connector.on<Push> ([&] (const auto &) { pushed.set_value (); });
+            auto pushed = std::make_shared<std::promise<void>> ();
+            auto pushed_once = std::make_shared<std::once_flag> ();
+            auto subscription = incoming.connector.on<Push> ([pushed, pushed_once] (const auto &) {
+                std::call_once (*pushed_once, [&] { pushed->set_value (); });
+            });
             auto binding = incoming.stream.actors ().find ("duplicate-player");
             await (binding->bound_session ().send (Push{"current"}).async ());
-            require (pushed.get_future ().wait_for (10s) == std::future_status::ready,
+            require (pushed->get_future ().wait_for (10s) == std::future_status::ready,
                      "successor push failed");
-            require (current.closed.get_future ().wait_for (10s) == std::future_status::ready,
+            require (current.callback_state->closed.get_future ().wait_for (10s)
+                       == std::future_status::ready,
                      "retired physical Session not closed");
             require (replacements == scenario->at ("replacementCount").get<int> (),
                      "retired Session missing replacement notification");
