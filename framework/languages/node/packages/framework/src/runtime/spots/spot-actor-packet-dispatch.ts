@@ -1,4 +1,3 @@
-import { expiredWhileHeld } from './held-request-deadline';
 import {
   resolveActorIngress,
   type ZLinkRouteToActorJoinPrewarm,
@@ -200,10 +199,10 @@ export class ZLinkSpotActorPacketDispatch {
     //  drives both the decode and the flow-context install.
     const flowEnabled = this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true;
     let header: ReturnType<typeof decodeStreamHeader>;
-    let requestDeadlineUnixMs: number | undefined;
+    let requestDeadlineMs: number | undefined;
     try {
       header = decodeStreamHeader(messageToBytes(parts[0]), flowEnabled);
-      requestDeadlineUnixMs = returnResponse
+      requestDeadlineMs = returnResponse
         ? delivery.messageFollowOrigin?.monotonicDeadlineMs
         : header.kind === ZLinkStreamMessageKind.Request
           ? decodeActorRequestDeadlineUnixMs(messageToBytes(parts[0]))
@@ -318,7 +317,7 @@ export class ZLinkSpotActorPacketDispatch {
             remoteBoundSessionTarget,
             fallbackActorRef,
             requestTerminal,
-            requestDeadlineUnixMs,
+            requestDeadlineMs,
             serial,
             receivedAt,
             delivery.onLocalSendAdmitted
@@ -396,7 +395,7 @@ export class ZLinkSpotActorPacketDispatch {
     fallbackBoundSessionTarget: ZLinkRemoteBoundSessionTarget | undefined,
     fallbackActorRef: ActorRef | undefined,
     requestTerminal: ZLinkActorRequestTerminal | undefined,
-    requestDeadlineUnixMs: number | undefined,
+    requestDeadlineMs: number | undefined,
     serial: ZLinkSpotSerialTurnExecutor | undefined,
     receivedAt: Date,
     onLocalSendAdmitted?: () => void
@@ -421,12 +420,10 @@ export class ZLinkSpotActorPacketDispatch {
         // Direct requests compare against reopening. Session replies use the Stream budget.
         if (
           messageKind === ZLinkDispatchMessageKind.ActorRequest &&
-          requestDeadlineUnixMs !== undefined &&
+          requestDeadlineMs !== undefined &&
           (returnResponse
-            ? expiredWhileHeld(requestDeadlineUnixMs, {
-                lastReopenedAtMs: this.options.admission?.lastReopenedMonotonicMs
-              })
-            : Date.now() >= requestDeadlineUnixMs)
+            ? requestDeadlineMs <= (this.options.admission?.lastReopenedMonotonicMs ?? -Infinity)
+            : Date.now() >= requestDeadlineMs)
         ) {
           throw createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.DeadlineExceeded,

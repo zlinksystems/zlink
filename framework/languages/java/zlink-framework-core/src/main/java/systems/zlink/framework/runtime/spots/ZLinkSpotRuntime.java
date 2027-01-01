@@ -4846,15 +4846,16 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     private void checkActorDeadline(ZLinkBackendActorReceived header) {
         var location = userSpotLocationRuntime;
         if (location == null) return;
-        if (header.wireDeadlineUnixMs() == null) {
+        var deadline = header.wireDeadline();
+        if (deadline == null) {
             checkHeldRequest(
                     header.receivedAt(), header.localRequestDeadline(), location.lastReopenedAt());
             return;
         }
         checkHeldActorRequest(
-                header.receivedAt().toEpochMilli(),
-                header.receivedNanos(),
-                header.wireDeadlineUnixMs(),
+                deadline.receivedMs(),
+                deadline.receivedNanos(),
+                deadline.unixMs(),
                 location.lastReopenedNanos());
     }
 

@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.internal.backend;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.ActorDeadline;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -13,8 +14,7 @@ import java.util.function.Supplier;
 
 public final class ZLinkBackendActorReceived implements AutoCloseable {
     private final Instant receivedAt;
-    private long receivedNanos;
-    private Long wireDeadlineUnixMs;
+    private ActorDeadline wireDeadline;
     private Instant localRequestDeadline;
 
     /**
@@ -314,17 +314,12 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
         return contentType;
     }
 
-    public void attachWireRequestDeadline(long unixMs) {
-        receivedNanos = System.nanoTime();
-        wireDeadlineUnixMs = unixMs;
+    public void attachWireRequestDeadline(ActorDeadline deadline) {
+        wireDeadline = deadline;
     }
 
-    public long receivedNanos() {
-        return receivedNanos;
-    }
-
-    public Long wireDeadlineUnixMs() {
-        return wireDeadlineUnixMs;
+    public ActorDeadline wireDeadline() {
+        return wireDeadline;
     }
 
     public void attachLocalRequestDeadline(Instant deadline) {
@@ -356,8 +351,7 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
                         () -> {},
                         relocationRedirect,
                         receivedAt);
-        copy.receivedNanos = receivedNanos;
-        copy.wireDeadlineUnixMs = wireDeadlineUnixMs;
+        copy.wireDeadline = wireDeadline;
         copy.localRequestDeadline = localRequestDeadline;
         if (relocationRedirect != null) copy.redirectOwner = redirectOwner;
         return copy;

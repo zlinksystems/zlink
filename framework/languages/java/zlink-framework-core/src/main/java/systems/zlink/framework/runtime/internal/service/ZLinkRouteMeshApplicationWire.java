@@ -204,7 +204,7 @@ public final class ZLinkRouteMeshApplicationWire {
                             .setTargetActor(target)
                             .setPayloadDescriptor(descriptor);
             body.setCorrelation(message.correlation());
-            if (message.deadlineUnixMs() != null) body.setDeadlineUnixMs(message.deadlineUnixMs());
+            if (message.deadline() != null) body.setDeadlineUnixMs(message.deadline().unixMs());
             if (source != null) body.setSourceActor(source);
             if (tail != null) body.setBoundSessionTail(tail);
             if (present(metadata)) body.setMetadata(metadata);
@@ -270,7 +270,9 @@ public final class ZLinkRouteMeshApplicationWire {
                                 RoutingId.from(tail.getSourceSessionRid().toByteArray()),
                                 tail.getSourceBindingGeneration(),
                                 tail.getSourceSessionSequence()),
-                deadlineUnixMs);
+                deadlineUnixMs == null
+                        ? null
+                        : ZLinkServiceM6BWireCodec.ActorDeadline.received(deadlineUnixMs));
     }
 
     public static ServiceRecord boundSession(

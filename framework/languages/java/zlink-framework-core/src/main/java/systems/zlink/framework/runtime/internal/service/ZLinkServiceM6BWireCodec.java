@@ -16,6 +16,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 
@@ -1146,6 +1147,21 @@ public final class ZLinkServiceM6BWireCodec {
         }
     }
 
+    /** Relays keep the wire value. Only a receiving host samples its own clocks. */
+    public record ActorDeadline(long unixMs, long receivedMs, long receivedNanos) {
+        public ActorDeadline {
+            if (unixMs <= 0) throw new IllegalArgumentException("Invalid Actor request deadline");
+        }
+
+        public static ActorDeadline after(Duration timeout) {
+            return new ActorDeadline(System.currentTimeMillis() + timeout.toMillis(), 0, 0);
+        }
+
+        public static ActorDeadline received(long unixMs) {
+            return new ActorDeadline(unixMs, System.currentTimeMillis(), System.nanoTime());
+        }
+    }
+
     public record ActorMessage(
             boolean request,
             Long correlation,
@@ -1155,9 +1171,9 @@ public final class ZLinkServiceM6BWireCodec {
             ActorIdentity sourceActor,
             ActorRouteFence target,
             BoundSessionTail boundSession,
-            Long deadlineUnixMs) {
+            ActorDeadline deadline) {
         public ActorMessage {
-            if (deadlineUnixMs != null && (!request || deadlineUnixMs <= 0))
+            if (deadline != null && !request)
                 throw new IllegalArgumentException("Invalid Actor request deadline");
         }
 
@@ -1232,7 +1248,7 @@ public final class ZLinkServiceM6BWireCodec {
                             generation,
                             target.ownerLeaseGeneration()),
                     boundSession,
-                    deadlineUnixMs);
+                    deadline);
         }
     }
 

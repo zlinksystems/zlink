@@ -3574,7 +3574,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                         stale.sourceActor(),
                                         target,
                                         stale.boundSession(),
-                                        stale.deadlineUnixMs()),
+                                        stale.deadline()),
                                 MetadataFrame.getDefaultInstance()),
                         parts);
         CompletionStage<List<Message>> forwarded;
@@ -3825,7 +3825,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                 sourceSessionRid,
                                                 sourceBindingGeneration,
                                                 sourceSessionSequence),
-                                        System.currentTimeMillis() + timeout.toMillis()),
+                                        ZLinkServiceM6BWireCodec.ActorDeadline.after(timeout)),
                                 MetadataFrame.getDefaultInstance()),
                         parts);
         var caller =
@@ -4494,10 +4494,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                         null,
                                         target,
                                         null,
-                                        System.currentTimeMillis()
-                                                + operationOwner
-                                                        .remainingTimeout(operationId)
-                                                        .toMillis()),
+                                        ZLinkServiceM6BWireCodec.ActorDeadline.after(
+                                                operationOwner.remainingTimeout(operationId))),
                                 MetadataFrame.getDefaultInstance()),
                         parts);
         try {

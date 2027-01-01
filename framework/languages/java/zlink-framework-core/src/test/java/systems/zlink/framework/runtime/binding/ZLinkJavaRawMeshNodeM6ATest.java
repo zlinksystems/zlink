@@ -804,7 +804,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                 new ZLinkServiceM6BWireCodec.ActorRouteFence(
                         new ZLinkBackendActorRef(RoutingId.from("target"), "alice", 1), 1, 1, 1);
         var request = actorRequest(7, target);
-        assertNull(ZLinkRouteMeshApplicationWire.actor(request).deadlineUnixMs());
+        assertNull(ZLinkRouteMeshApplicationWire.actor(request).deadline());
         var body = request.getActorRequest().toBuilder();
         var received =
                 ZLinkRouteMeshApplicationWire.actor(

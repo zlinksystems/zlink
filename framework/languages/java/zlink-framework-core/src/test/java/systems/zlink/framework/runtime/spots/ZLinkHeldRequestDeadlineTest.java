@@ -4,8 +4,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkManualElapsedTime;
@@ -14,6 +17,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkStoreId;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.OptionalLong;
 
 final class ZLinkHeldRequestDeadlineTest {
     @Test
@@ -55,8 +59,28 @@ final class ZLinkHeldRequestDeadlineTest {
         gate.attemptUnresolved(renewal);
         assertEquals(ZLinkExecutionRight.Admission.ALLOWED, gate.check(0));
         clock.advance(Duration.ofSeconds(2));
-        var error = assertThrows(ZLinkFrameworkException.class, held.removeFirst()::run);
-        assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, error.kind());
+        try (var jobs =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(1),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null))) {
+            var permit = jobs.reserveAvailable(ZLinkApplicationJobQueue.Origin.REMOTE);
+            ZLinkApplicationJobContext.QueuedOwnership queued;
+            try (var scope = ZLinkApplicationJobContext.enter(permit)) {
+                queued = ZLinkApplicationJobContext.transferToQueuedJob();
+            }
+            assertEquals(1, jobs.snapshot().queuedApplicationJobs());
+            var replies = new ArrayList<ZLinkFrameworkErrorKind>();
+            try (queued;
+                    var scope = ZLinkApplicationJobContext.enterQueued(queued)) {
+                held.removeFirst().run();
+            } catch (ZLinkFrameworkException error) {
+                replies.add(error.kind());
+            }
+            assertEquals(java.util.List.of(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED), replies);
+            assertTrue(calls.isEmpty());
+            assertEquals(0, jobs.snapshot().queuedApplicationJobs());
+        }
         held.forEach(Runnable::run);
         ZLinkSpotRuntime.checkHeldActorRequest(
                 arrival.toEpochMilli(), receivedNanos, null, gate.lastReopenedNanos());

@@ -108,7 +108,8 @@ export class ZLinkExecutionRight {
   private readonly clock: ZLinkElapsedClock;
   private readonly stallLimitMs: number;
   private reopenedAt = Number.NEGATIVE_INFINITY;
-  lastReopenedMonotonicMs = Number.NEGATIVE_INFINITY;
+  private reopenedMonotonicMs = Number.NEGATIVE_INFINITY;
+
 
   private current: ZLinkExecutionRightState = { open: false, term: 0 };
   private term = 0;
@@ -144,11 +145,15 @@ export class ZLinkExecutionRight {
     return this.current.open ? 'allowed' : 'paused';
   }
 
-  /** The decision now, judged again if its `validUntil` has passed. */
+  get lastReopenedMonotonicMs(): number {
+    return this.reopenedMonotonicMs;
+  }
+
   get lastReopenedAtMs(): number {
     return this.reopenedAt;
   }
 
+  /** The decision now, judged again if its `validUntil` has passed. */
   state(): ZLinkExecutionRightState {
     if (this.isOutdated()) this.apply();
     return this.current;
@@ -350,7 +355,7 @@ export class ZLinkExecutionRight {
     this.current = { open: !this.isClosed(), term: this.term, validUntil: this.nextDeadline() };
     if (!before.open && this.current.open) {
       this.reopenedAt = now.wallMs;
-      this.lastReopenedMonotonicMs = now.monotonicMs;
+      this.reopenedMonotonicMs = now.monotonicMs;
     }
     if (
       this.current.open !== before.open ||

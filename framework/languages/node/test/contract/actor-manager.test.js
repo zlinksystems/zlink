@@ -4643,13 +4643,20 @@ test('Remote Actor request skips only a deadline reached during the hold', async
     returnResponse: true
   };
   try {
-    await assert.rejects(
+    const queue = new ApplicationJobQueue(
+      resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 1n }, () => 1n)
+    );
+    const permit = await queue.acquire(undefined, 'remote');
+    permit.markApplicationQueued(0);
+    const errors = [];
+    await runWithApplicationJobPermit(permit, () =>
       dispatch.dispatchDelivery(undefined, {
         ...delivery,
         messageFollowOrigin: actorRequestBudget(9000n, 5000, 1000)
-      }),
-      (error) => error.kind === framework.ZLinkFrameworkErrorKind.DeadlineExceeded
-    );
+      })
+    ).catch((error) => errors.push(error.kind));
+    assert.deepEqual(errors, [framework.ZLinkFrameworkErrorKind.DeadlineExceeded]);
+    assert.equal(queue.snapshot().permitsInUse, 0n);
     assert.deepEqual(calls, []);
     for (const deadline of [undefined, 4999n, 5000n, 9001n]) {
       await dispatch.dispatchDelivery(undefined, {
