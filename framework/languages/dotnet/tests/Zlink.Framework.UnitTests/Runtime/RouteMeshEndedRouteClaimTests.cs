@@ -451,6 +451,54 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         }
     }
 
+    [Fact]
+    public async Task UnusedConnectingIntentRemovedWhileSameRidAdmittedAtDifferentEndpoint()
+    {
+        await using var fixture = new Fixture();
+        var owners = new ZLinkPeerOwnerValues();
+        fixture.Node.PeerOwnerValues = owners;
+
+        var descriptor = new ZLinkMeshNodeDescriptor(
+            MeshName,
+            fixture.PeerRid,
+            LifecycleGeneration: Lifecycle,
+            DescriptorRevision: 1,
+            Endpoint: fixture.PeerEndpoint,
+            ChannelWeights: new Dictionary<string, int>(StringComparer.Ordinal)
+            {
+                [ChannelName] = 100,
+            },
+            SecurityIdentity: ZLinkServiceSecurityIdentity.Plaintext,
+            OwnerId: "peer-owner",
+            LeaseGeneration: 1,
+            UpdatedAt: DateTimeOffset.UnixEpoch
+        );
+
+        await using var peerAtB = fixture.Connect();
+        _ = await fixture.AdmitAsync(peerAtB);
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), [descriptor]);
+        owners.ObserveOwnerLease(
+            descriptor.OwnerId,
+            owners.BeginRead(),
+            new ZLinkOwnerLeaseReadResult.Found(
+                new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration),
+                DateTimeOffset.UtcNow + TimeSpan.FromMinutes(1),
+                DateTimeOffset.UtcNow
+            )
+        );
+        Assert.NotNull(owners.TryGetRemembered(MeshName, fixture.PeerRid, Lifecycle));
+
+        // Add an unused Connecting intent at endpoint A for the same RID while B is admitted.
+        var intentA = fixture.Node.ConnectPeer(
+            $"inproc://unused-intent-{Guid.NewGuid():N}",
+            fixture.PeerRid
+        );
+
+        Assert.True(fixture.Node.RemovePeerConnectionIfNotAdmitted(intentA));
+        Assert.NotEqual(0UL, fixture.Route.ReadyGeneration);
+        Assert.NotNull(owners.TryGetRemembered(MeshName, fixture.PeerRid, Lifecycle));
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         using var timeout = new CancellationTokenSource(ObservationTimeout);

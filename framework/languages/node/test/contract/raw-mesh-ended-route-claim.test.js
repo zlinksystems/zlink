@@ -487,7 +487,11 @@ test("missing descriptor defers intent removal and retains request source until 
   assert.equal(disconnectedCalls, 0, "intent removal must defer while ended admission remains");
 
   // Retired wake drains empty receive; next reconcile removes intent & prunes source without reconnect.
-  await new Promise((r) => setTimeout(r, 20));
+  const clearDeadline = Date.now() + 30_000;
+  while (f.backend.retainsPeerAdmission(rid, f.descriptor.lifecycleGeneration)) {
+    assert.ok(Date.now() < clearDeadline, "ended admission did not clear after retired wake");
+    await new Promise((r) => setTimeout(r, 5));
+  }
   await reconciler.tick();
   sources.pruneDisconnectedTargetCandidates(
     "close-mesh",

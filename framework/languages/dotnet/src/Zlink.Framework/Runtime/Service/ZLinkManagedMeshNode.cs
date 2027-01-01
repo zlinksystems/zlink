@@ -1052,12 +1052,13 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     : intent.ResolvedRid;
                 if (_peersByRid.TryGetValue(target, out var peer) && intent.IsAdmitted(peer))
                     return false;
-                if (!target.IsEmpty && RetainsAdmissionUnderLock(target))
+                if (
+                    !target.IsEmpty
+                    && _endedAdmissions.TryGetValue(target, out var ended)
+                    && string.Equals(ended.Endpoint, intent.Endpoint, StringComparison.Ordinal)
+                )
                 {
-                    if (
-                        _endedAdmissions.ContainsKey(target)
-                        && MarkEndedAdmissionRetiredUnderLock(target)
-                    )
+                    if (MarkEndedAdmissionRetiredUnderLock(target))
                         SignalReceiveOwner();
                     return false;
                 }

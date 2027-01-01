@@ -413,7 +413,13 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
                 held.setPayloadBytes(2048L);
                 held.queued();
                 node.retireEndedAdmission(peerRid, 1L);
-                Thread.sleep(40);
+                long pauseDeadline = System.nanoTime() + WAIT.toNanos();
+                while (!node.livenessForTest().isReceivePaused()) {
+                    assertTrue(
+                            System.nanoTime() < pauseDeadline,
+                            "receive pump did not enter permit-paused state");
+                    Thread.sleep(5);
+                }
                 // While receive is paused, ended admission must NOT be cleared.
                 assertTrue(node.retainsPeerAdmission(peerRid, 1L));
             }
