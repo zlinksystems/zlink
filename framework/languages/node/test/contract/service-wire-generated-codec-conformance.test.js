@@ -121,6 +121,7 @@ const validatorFields = {
   missingSealResult: 'sessionRelocationSealed.sealResult',
   unknownSealResult: 'sessionRelocationSealed.sealResult',
   spotSendMissingMessageFollowHopCount: 'spotSend.messageFollowHopCount',
+  'actorRequest-zeroDeadline': 'actorRequest.deadlineUnixMs',
   actorRequestMessageFollowHopCountOverLimit: 'actorRequest.messageFollowHopCount',
   zeroTargetNodeGeneration: 'userSpotClose.target.targetNodeGeneration',
   zeroCorrelation: 'userSpotCreate.correlation',
@@ -196,7 +197,11 @@ function checkV2Protobuf(entry, fixtureName) {
       return true;
     });
   } else {
-    assert.deepEqual(encodeServiceWireMessage(entry.message, decode()), head);
+    const record = decode();
+    if (entry.name === 'actorRequest-deadline') {
+      assert.equal(record.actorRequest.deadlineUnixMs, 1735689600000n);
+    }
+    assert.deepEqual(encodeServiceWireMessage(entry.message, record), head);
   }
 }
 
@@ -375,7 +380,7 @@ const generatedFixtures = {
   'reply-relay-v2.json': [2, 1],
   'service-decoder-fixtures-v2.json': [3, 8],
   'session-relocation-barrier-v2.json': [5, 3],
-  'stateful-message-v2.json': [7, 2],
+  'stateful-message-v2.json': [8, 3],
   'user-spot-close-v2.json': [1, 2],
   'user-spot-create-v2.json': [2, 6],
   'zljr-v2.json': [2, 0]
