@@ -1014,7 +1014,13 @@ final class ZLinkRelocationMembershipAdmissionTest {
                     ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                     assertInstanceOf(ZLinkFrameworkException.class, leaveError.getCause()).kind());
 
+            // Let the accepted Join finish its admission callback, then keep PREPARE local
+            // until shutdown has removed the receiver from placement.
+            var beforePrepare = hosts.holdBeforePrepareOnTarget(incoming);
             joinAdmission.release.complete(null);
+            await(beforePrepare.entered);
+            await(shutdown);
+            beforePrepare.release.complete(null);
             var joinCompletion = await(acceptedJoin);
             var failedAccepted =
                     assertInstanceOf(
@@ -1026,7 +1032,6 @@ final class ZLinkRelocationMembershipAdmissionTest {
             assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failedAccepted.kind());
             assertEquals(TARGET, hosts.owner(Kind.ACTOR, incoming));
 
-            await(shutdown);
             var sub = subscription.get();
             if (sub != null) sub.cancel();
             assertEquals(ZLinkFrameworkRuntimeState.STOPPED, hosts.source.status().state());

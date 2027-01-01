@@ -2266,6 +2266,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             ExpectedDeliveryNode = dropReady ? "source" : "target",
         };
         var joinTimeout = TimeSpan.FromSeconds(2);
+        var sourceTime = new JoinCleanupClock();
         var targetTime = new ControllableTimeProvider();
         using var replyWait = new CancellationTokenSource();
         var cutover = new CanonicalRelocationTransportProbe(trace, holdTargetReady: true);
@@ -2282,6 +2283,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             trace,
             locationStore,
             registerTargetSpot: false,
+            timeProvider: dropReady ? sourceTime : null,
             canonicalTransportProbe: cutover
         );
         var actorManager = source.Services.GetRequiredService<IZLinkActorManager>();
@@ -2334,7 +2336,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                 cutover.PrepareReplyStop = replyWait.Token;
             locationStore.HoldSourcePreserve = true;
         }
-        var started = Stopwatch.GetTimestamp();
         var join = client
             .RequestToActor(
                 actorId,
@@ -2376,8 +2377,10 @@ public sealed partial class RelocationBehaviorConformanceTests
                     replyWait.Cancel();
                     await cutover.PrepareFailure.Task.WaitAsync(budget);
                 }
+                // Observe Preserve against the same monotonic clock as the Join deadline.
+                Assert.False(locationStore.SourceAbortWriteStarted.Task.IsCompleted);
+                sourceTime.Advance(joinTimeout);
                 await locationStore.SourceAbortWriteStarted.Task.WaitAsync(budget);
-                Assert.True(Stopwatch.GetElapsedTime(started) >= joinTimeout);
                 Assert.Empty(trace.JoinCompletions);
                 Assert.False(saved.IsCompleted);
                 Assert.False(trace.HasTargetAuthorityMutation);
