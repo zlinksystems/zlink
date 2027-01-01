@@ -1866,6 +1866,9 @@ final class ZLinkSerialExecutionQueueTest {
                 resume = action;
             }
 
+            @Override
+            public void lifecycleSettled() {}
+
             void reopen() {
                 paused = false;
                 if (resume != null) resume.run();
@@ -1948,6 +1951,9 @@ final class ZLinkSerialExecutionQueueTest {
             public void onResume(Runnable action) {
                 resume = action;
             }
+
+            @Override
+            public void lifecycleSettled() {}
 
             void reopen() {
                 paused = false;

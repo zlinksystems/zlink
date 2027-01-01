@@ -2763,6 +2763,10 @@ public final class ZLinkSerialExecutionQueue {
 
     private void notifyLifecycleSettled(Entry entry) {
         if (entry == null || !(entry.operation instanceof LifecycleTransition)) return;
+        notifyLifecycleSettledPolicy();
+    }
+
+    private void notifyLifecycleSettledPolicy() {
         ZLinkSpotCloseCallAccess.ExecutionPolicy policy = executionPolicy;
         if (policy != null) policy.lifecycleSettled();
     }
@@ -3038,7 +3042,13 @@ public final class ZLinkSerialExecutionQueue {
 
     private CompletionStage<Boolean> abortRelocationWire(
             ZLinkQueuedWireRecord.Seal seal, Runnable beforeDispatch) {
-        return underSharedSpotGateAsync(() -> abortRelocationDirect(seal, beforeDispatch));
+        return underSharedSpotGateAsync(() -> abortRelocationDirect(seal, beforeDispatch))
+                .whenComplete(
+                        (aborted, failure) -> {
+                            if (Boolean.TRUE.equals(aborted)) {
+                                notifyLifecycleSettledPolicy();
+                            }
+                        });
     }
 
     private boolean abortRelocationDirect(

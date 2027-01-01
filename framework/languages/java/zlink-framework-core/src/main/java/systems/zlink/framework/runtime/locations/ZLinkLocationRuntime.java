@@ -1214,15 +1214,22 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
         @Override
         public void close() {
-            onStateLane(this::closeCore);
+            close(null);
         }
 
-        private void closeCore() {
+        public void close(Throwable failure) {
+            onStateLane(() -> closeCore(failure));
+        }
+
+        private void closeCore(Throwable failure) {
             if (discarded()) return;
             executions.remove(trackingKey(), this);
             confirmed = null;
             CompletableFuture<Void> detached = takePendingLocalDetached();
-            if (detached != null) detached.complete(null);
+            if (detached != null) {
+                if (failure == null) detached.complete(null);
+                else detached.completeExceptionally(unwrap(failure));
+            }
         }
 
         private synchronized CompletableFuture<Void> takePendingLocalDetached() {

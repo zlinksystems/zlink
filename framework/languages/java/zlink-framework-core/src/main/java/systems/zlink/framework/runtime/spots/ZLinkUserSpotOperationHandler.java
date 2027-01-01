@@ -938,23 +938,10 @@ final class ZLinkUserSpotOperationHandler
                                                                             .operation(
                                                                                     () ->
                                                                                             deleteClosingAuthority(
-                                                                                                            key,
-                                                                                                            fence,
-                                                                                                            closingVersion
-                                                                                                                    .get())
-                                                                                                    .whenComplete(
-                                                                                                            (ignored,
-                                                                                                                    failure) -> {
-                                                                                                                if (activation
-                                                                                                                                .context
-                                                                                                                                .execution
-                                                                                                                        != null) {
-                                                                                                                    activation
-                                                                                                                            .context
-                                                                                                                            .execution
-                                                                                                                            .close();
-                                                                                                                }
-                                                                                                            }))),
+                                                                                                    key,
+                                                                                                    fence,
+                                                                                                    closingVersion
+                                                                                                            .get()))),
                                                             failure ->
                                                                     activation.host
                                                                             .reportSpotLifecycleFailure(
@@ -1082,7 +1069,16 @@ final class ZLinkUserSpotOperationHandler
         var retained = runtime.retainUserClose(close, registration);
         var coordinator = retained.coordinator();
         if (retained.registration() != registration) return retained.registration().copy();
-        var execution = coordinator.close();
+        var execution =
+                coordinator
+                        .close()
+                        .whenComplete(
+                                (closed, failure) -> {
+                                    if (coordinator.committed()
+                                            && closeOwner.context.execution != null) {
+                                        closeOwner.context.execution.close(failure);
+                                    }
+                                });
         if (registration == null) {
             return execution.whenComplete(
                     (closed, failure) -> releaseSettledClose(retained, failure));

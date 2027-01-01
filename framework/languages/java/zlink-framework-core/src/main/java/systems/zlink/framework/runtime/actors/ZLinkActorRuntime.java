@@ -2976,9 +2976,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                             inOwnerTurn(
                                                     () -> {
                                                         context.state.reopenDestroyAdmission();
-                                                        if (context.execution != null) {
-                                                            context.execution.lifecycleSettled();
-                                                        }
                                                         return null;
                                                     }),
                                     () -> {
@@ -3006,11 +3003,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                         ignored ->
                                                                 actorRegistry.removeAsync(
                                                                         actorId, entry.actor()))
-                                                .thenRun(
-                                                        () -> {
-                                                            context.state.clearRetiredState();
+                                                .thenRun(context.state::clearRetiredState)
+                                                .whenComplete(
+                                                        (ignored, failure) -> {
                                                             if (context.execution != null) {
-                                                                context.execution.close();
+                                                                context.execution.close(failure);
                                                             }
                                                         });
                                     },
@@ -6070,10 +6067,18 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
         void endMove() {
             state.endMove();
+            var settled = execution;
+            if (settled != null) {
+                state.moveCompletion()
+                        .whenComplete((ignored, failure) -> settled.lifecycleSettled());
+            }
         }
 
         void failMove(Throwable error) {
             state.failMove(error);
+            if (execution != null) {
+                execution.lifecycleSettled();
+            }
         }
 
         boolean moving() {

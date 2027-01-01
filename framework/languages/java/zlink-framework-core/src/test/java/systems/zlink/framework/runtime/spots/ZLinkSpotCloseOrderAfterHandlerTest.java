@@ -457,6 +457,9 @@ final class ZLinkSpotCloseOrderAfterHandlerTest {
 
             @Override
             public void onResume(Runnable action) {}
+
+            @Override
+            public void lifecycleSettled() {}
         }
 
         ExecutorService executor = Executors.newSingleThreadExecutor();
