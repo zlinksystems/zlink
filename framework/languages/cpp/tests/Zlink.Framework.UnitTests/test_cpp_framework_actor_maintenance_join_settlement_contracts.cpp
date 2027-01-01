@@ -7,7 +7,6 @@
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_settlement_access.hpp"
-#include "../support/owner_lease_options.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
 #include "../support/spot_node_runtime_test_access.hpp"
 #include "../support/stateful_object_runtime_test_access.hpp"
@@ -269,9 +268,6 @@ void configure_holding_host (host_t &host,
                              std::optional<int> placement_weight = std::nullopt)
 {
     auto &options = host.app.add_zlink_framework ();
-    options.configure_locations ().owner_lease_renew_interval = 10ms;
-    options.configure_locations ().owner_lease_fencing_margin =
-      zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (std::move (store));
     auto mesh = options.add_route_mesh (mesh_name);
     mesh.set_object_role (fw::object_role_t::server)

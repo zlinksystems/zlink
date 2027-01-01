@@ -1219,4 +1219,53 @@ TEST (ActorMaintenanceJoin, HostRelocationSectionTwelveEmptyUserSpot)
       },
       wait_budget));
 }
+
+TEST (ActorMaintenanceJoin, DestroyAfterCreationWaitsForInitialEntryHandoff)
+{
+    struct reset_t
+    {
+        ~reset_t () { fw::runtime::before_initial_entry_handoff = {}; }
+    } reset;
+    auto evidence = std::make_shared<observations_t> ();
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    std::promise<fw::task_t<fw::result_t<bool>>> submitted;
+    auto pending = submitted.get_future ();
+    std::shared_ptr<fw::detail::spot_node_builder_state_t> state;
+    evidence->during_creation = [&] (const fw::actor_ref_t &actor) {
+        // Observe the callback's request from outside the serial turn.
+        auto attempt = fw::detail::spot_node_runtime_t (state).destroy_actor (actor);
+        const auto rejection = std::async (std::launch::async, [&attempt] {
+                                   return attempt.result_for (wait_budget);
+                               }).get ();
+        EXPECT_TRUE (rejection && *rejection && !rejection->value ());
+        if (rejection && *rejection && !rejection->value ())
+            EXPECT_EQ (rejection->value ().error_kind (), fw::framework_error_kind_t::unavailable);
+    };
+    fw::runtime::before_initial_entry_handoff = [&] (const fw::actor_ref_t &actor) {
+        // The Store has committed creation but replay cannot start until this hook returns.
+        auto destroy = fw::detail::spot_node_runtime_t (state).destroy_actor (actor);
+        EXPECT_FALSE (destroy.await_ready ());
+        submitted.set_value (std::move (destroy));
+    };
+    host_t host;
+    configure (host, evidence, first_rid, store, default_follow_duration, 0, true);
+    host.start ();
+    ASSERT_TRUE (ready (host));
+    state = fw::detail::mesh_node_runtime_t::registrations (host.app.advanced ().zlink ())
+              .front ()
+              ->spot_state;
+    auto services = host.app.advanced ().services ().build_provider ();
+    auto &actors = services.get_required<fw::actor_manager_t> ();
+    const auto created = actors.create (fw::actor_id_t ("initial-destroy"), actor_type)
+                           .in_mesh (mesh_name)
+                           .timeout (wait_budget)
+                           .async ()
+                           .result_for (wait_budget);
+    ASSERT_TRUE (created);
+    ASSERT_TRUE (*created) << created->error ()->what ();
+    ASSERT_EQ (pending.wait_for (wait_budget), std::future_status::ready);
+    const auto destroyed = pending.get ().result_for (wait_budget);
+    ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
+    EXPECT_TRUE (destroyed->value ().value ());
+}
 } // namespace zlink::framework::test::actor_maintenance_join
