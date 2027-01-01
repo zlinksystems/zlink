@@ -1148,6 +1148,31 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     private record AbsentSealRecord(
             ZLinkServiceM6BWireCodec.SessionRelocationSeal command, long expiresAtNanos) {}
 
+    // Complete the request in the same turn order as push admission. A pending physical
+    // send already owns its position in the socket's per-session queue.
+    public CompletionStage<Void> handleBoundSessionReply(Runnable reply) {
+        if (stateLane.isOnLane()) {
+            reply.run();
+            return CompletableFuture.completedFuture(null);
+        }
+        var permit = ZLinkApplicationJobContext.transferToQueuedJob();
+        try {
+            return stateLane
+                    .runAsync(
+                            () -> {
+                                if (permit != null) permit.close();
+                                reply.run();
+                            })
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                if (failure != null && permit != null) permit.close();
+                            });
+        } catch (RuntimeException | Error failure) {
+            if (permit != null) permit.close();
+            throw failure;
+        }
+    }
+
     /**
      * Routes command 36 to the one Session whose current binding it names. The transport boundary
      * has already authenticated the source peer; the STREAM binding index decides admission from

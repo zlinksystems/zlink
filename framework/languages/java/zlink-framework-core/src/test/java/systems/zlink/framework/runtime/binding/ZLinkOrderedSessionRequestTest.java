@@ -3,14 +3,23 @@ package systems.zlink.framework.runtime.binding;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
+import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.runtime.streams.ZLinkStreamBoundPushTestFixture;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import zlink.framework.service.v1.ServiceWireV1;
 
@@ -19,6 +28,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkOrderedSessionRequestTest {
@@ -44,6 +56,108 @@ final class ZLinkOrderedSessionRequestTest {
                 .setSourceBindingGeneration(5)
                 .setSourceSessionSequence(3)
                 .setTerminalResultValue(1);
+    }
+
+    @Test
+    void queuedPushPrecedesSuccessAndFailureWhileStreamIsBusy() {
+        for (String outcome : List.of("reply", "error", "expired")) {
+            ZLinkBoundSessionPushIngressTest.withNode(node -> verifyOrder(node, outcome));
+        }
+    }
+
+    private void verifyOrder(ZLinkJavaRawMeshNode node, String outcome) {
+        var owner = node.operationRegistry();
+        try (var fixture = new ZLinkStreamBoundPushTestFixture();
+                var frame = ZLinkBoundSessionPushIngressTest.streamFrame(false)) {
+            var request = admit(owner);
+            var order = new ConcurrentLinkedQueue<String>();
+            request.whenComplete(
+                    (frames, failure) -> {
+                        order.add(failure == null ? "reply" : "error");
+                        if (frames != null) frames.forEach(Message::close);
+                    });
+            var gate = new CompletableFuture<Void>();
+            var started = new CompletableFuture<Void>();
+            var sendPending = new CompletableFuture<Void>();
+            var source = RoutingId.from("dst");
+            var session = RoutingId.from("session");
+            var stream =
+                    (ZLinkBackendStreamSocket)
+                            java.lang.reflect.Proxy.newProxyInstance(
+                                    getClass().getClassLoader(),
+                                    new Class<?>[] {ZLinkBackendStreamSocket.class},
+                                    (proxy, method, args) -> {
+                                        assertEquals("sendBoundSessionPushAsync", method.getName());
+                                        order.add("push");
+                                        return sendPending;
+                                    });
+            var actors = new ZLinkSessionActorsRuntime(stream, session, null, null, ignored -> {});
+            fixture.index
+                    .forSession(actors, () -> true, stream, session)
+                    .publish("actor-a", 1, 5, 1, 1)
+                    .toCompletableFuture()
+                    .join();
+            var push =
+                    new ZLinkServiceM6BWireCodec.BoundSessionSend(
+                            new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                    new ZLinkBackendActorRef(source, "actor-a", 1), 2, 3, 4),
+                            5,
+                            -1);
+            var body = result();
+            byte[] data;
+            if (outcome.equals("error")) {
+                body.setTerminalResultValue(103).setFailureCodeValue(10);
+                data = new byte[0];
+            } else {
+                body.setPayloadDescriptor(ZLinkServiceM6AWireCodec.multipartDescriptor());
+                data = ZLinkServiceM6AWireCodec.encodeMultipartPayloadBytes(List.of(frame));
+            }
+            var record =
+                    ZLinkWireFiles.serviceRecord(
+                            ServiceWireV1.ServiceRecord.newBuilder()
+                                    .setBoundSessionReply(body)
+                                    .build()
+                                    .toByteArray(),
+                            data);
+            var received = new Received(source, new Message[] {Message.from(record)});
+            node.setBoundSessionReplyHandler(fixture.runtime::handleBoundSessionReply);
+            fixture.lane.runAsync(
+                    () -> {
+                        started.complete(null);
+                        gate.join();
+                    });
+            try {
+                started.orTimeout(5, TimeUnit.SECONDS).join();
+                fixture.runtime.handleBoundSessionSend(
+                        source,
+                        2,
+                        push,
+                        ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(frame)),
+                        true);
+                node.dispatch(new ZLinkJavaRawServicePort.Inbound(source, null, received));
+                assertTrue(owner.isPending(ID));
+                assertEquals(1, received.parts().size());
+                if (outcome.equals("expired")) {
+                    assertTrue(
+                            owner.completeExceptionally(
+                                    ID, new java.util.concurrent.TimeoutException()));
+                }
+            } finally {
+                gate.complete(null);
+            }
+            try {
+                fixture.lane.runAsync(() -> {}).toCompletableFuture().join();
+                assertEquals(
+                        outcome.equals("expired")
+                                ? List.of("error", "push")
+                                : List.of("push", outcome),
+                        List.copyOf(order));
+                assertFalse(owner.isPending(ID));
+                assertThrows(IllegalStateException.class, received::parts);
+            } finally {
+                sendPending.complete(null);
+            }
+        }
     }
 
     @Test

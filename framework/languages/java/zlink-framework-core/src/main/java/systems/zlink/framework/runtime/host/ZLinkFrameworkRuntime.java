@@ -778,9 +778,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         .nodesByName()
                         .values()
                         .forEach(
-                                node ->
-                                        node.setBoundSessionSendHandler(
-                                                this.streams::handleBoundSessionSend));
+                                node -> {
+                                    node.setBoundSessionSendHandler(
+                                            this.streams::handleBoundSessionSend);
+                                    node.setBoundSessionReplyHandler(
+                                            this.streams::handleBoundSessionReply);
+                                });
                 this.meshNodes
                         .nodesByName()
                         .forEach(
