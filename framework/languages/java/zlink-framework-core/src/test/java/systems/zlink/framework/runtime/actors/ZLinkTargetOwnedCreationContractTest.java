@@ -83,6 +83,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -584,7 +585,7 @@ final class ZLinkTargetOwnedCreationContractTest {
                             expired.set(true);
                         }
                         return CompletableFuture.failedFuture(
-                                new java.util.concurrent.CancellationException("Store cancelled"));
+                                new CancellationException("Store cancelled"));
                     }
 
                     @Override

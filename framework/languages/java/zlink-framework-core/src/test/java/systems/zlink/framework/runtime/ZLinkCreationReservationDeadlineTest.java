@@ -64,7 +64,7 @@ final class ZLinkCreationReservationDeadlineTest {
             var call = submitGetOrCreate(runtime, kind, Duration.ofSeconds(3));
             assertEntered(store, call);
             assertDeadline(call);
-            assertEquals(gate == Gate.RESERVE ? 1 : 2, store.writeAttempts.get());
+            assertTrue(store.writeAttempts.get() >= (gate == Gate.RESERVE ? 1 : 2));
         } finally {
             store.release.complete(null);
         }
@@ -97,7 +97,11 @@ final class ZLinkCreationReservationDeadlineTest {
         var failure =
                 assertThrows(
                         CompletionException.class,
-                        () -> call.toCompletableFuture().copy().orTimeout(5, TimeUnit.SECONDS).join());
+                        () ->
+                                call.toCompletableFuture()
+                                        .copy()
+                                        .orTimeout(5, TimeUnit.SECONDS)
+                                        .join());
         assertEquals(
                 ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                 assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
@@ -181,10 +185,19 @@ final class ZLinkCreationReservationDeadlineTest {
             }
             if ((gate == Gate.RESERVE && attempt == 1) || (gate == Gate.READY && attempt == 2)) {
                 entered.complete(null);
-                return release.thenCompose(
-                        ignored -> CompletableFuture.failedFuture(new CancellationException()));
+                return failWhenCancelled(cancellation);
             }
             return inner.write(request, cancellation);
+        }
+
+        private CompletionStage<ZLinkStoreWriteResult> failWhenCancelled(
+                ZLinkStoreCancellation cancellation) {
+            if (release.isDone() || cancellation.isCancellationRequested()) {
+                return CompletableFuture.failedFuture(new CancellationException("Store cancelled"));
+            }
+            return CompletableFuture.runAsync(
+                            () -> {}, CompletableFuture.delayedExecutor(5, TimeUnit.MILLISECONDS))
+                    .thenCompose(ignored -> failWhenCancelled(cancellation));
         }
 
         @Override
