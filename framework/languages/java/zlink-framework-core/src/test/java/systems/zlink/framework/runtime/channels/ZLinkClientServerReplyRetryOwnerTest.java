@@ -82,6 +82,7 @@ final class ZLinkClientServerReplyRetryOwnerTest {
             server.start();
             server.receive("fills");
             var request = server.handled.take();
+            server.router.awaitPolling();
             server.router.blocked = true;
             request.sendReply();
             assertTrue(server.jobs.jobMemoryBytes() >= server.jobs.jobMemoryLimitBytes());
@@ -106,6 +107,7 @@ final class ZLinkClientServerReplyRetryOwnerTest {
             server.start();
             server.receive("late");
             var request = server.handled.take();
+            server.router.awaitPolling();
             var held =
                     server.jobs
                             .acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
@@ -179,6 +181,7 @@ final class ZLinkClientServerReplyRetryOwnerTest {
             server.start();
             server.receive("fills");
             var request = server.handled.take();
+            server.router.awaitPolling();
             server.router.blocked = true;
             request.sendReply();
             server.receive("next");
