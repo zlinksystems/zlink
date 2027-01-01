@@ -3,6 +3,7 @@
 #include "../support/public_host_runtime_test_access.hpp"
 #include "../support/route_mesh_runtime_service_test_access.hpp"
 #include "../support/spot_host_relocation_fixture.hpp"
+#include "../support/spot_node_runtime_test_access.hpp"
 #include "metric_test_reader.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -31,22 +32,6 @@
 
 namespace zlink::framework::detail
 {
-struct spot_node_runtime_test_access_t
-{
-    static std::shared_ptr<spot_context_state_t>
-    find_spot_context (const spot_node_runtime_t &runtime, std::string_view spot_id)
-    {
-        return runtime._state->lane
-          .run ([&] () -> std::shared_ptr<spot_context_state_t> {
-              const auto found = runtime._state->spot_contexts_by_id.find (std::string (spot_id));
-              return found == runtime._state->spot_contexts_by_id.end ()
-                       ? std::shared_ptr<spot_context_state_t>{}
-                       : spot_context_access_t::state (found->second);
-          })
-          .get ();
-    }
-};
-
 struct mesh_node_runtime_session_relocation_test_access_t
 {
     static void before_session_seal (mesh_node_runtime_t &mesh, std::function<void ()> before)
