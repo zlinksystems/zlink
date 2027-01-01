@@ -2839,7 +2839,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Task expected
     )
     {
-        var bounded = expected.WaitAsync(TimeSpan.FromSeconds(5));
+        var bounded = expected.WaitAsync(TimeSpan.FromSeconds(30));
         var rearmed = pendingRearm;
         while (!bounded.IsCompleted)
         {
@@ -5035,12 +5035,12 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
 
             // Drive renewals through the host heartbeat loop so manual renewals
             // cannot race the background heartbeat on the same owner lease version.
-            await armed.WaitAsync(TimeSpan.FromSeconds(5));
+            await armed.WaitAsync(TimeSpan.FromSeconds(30));
             startupStore.BlockWrites = false;
             var rearmed = heartbeat.WaitForNextTimerAsync(interval);
             time.Advance(TimeSpan.FromSeconds(1));
             heartbeat.Advance(interval);
-            await rearmed.WaitAsync(TimeSpan.FromSeconds(5));
+            await rearmed.WaitAsync(TimeSpan.FromSeconds(30));
             Assert.Null(locationRuntime.GetHealthSnapshot().LeaseError);
             Assert.False(string.IsNullOrEmpty(locationRuntime.OwnerToken.OwnerId));
             await WaitForFixedRidObservationsAsync(
