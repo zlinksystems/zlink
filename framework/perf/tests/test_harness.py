@@ -543,18 +543,18 @@ class HarnessTests(unittest.TestCase):
                 options(argv + COMMON)
 
     def test_actor_preparation_stays_within_one_object_server_activation_limit(self):
-        # §5 and MeshNode §5.1: a source role preparing Actors on one Object Server defaults to 128 at once,
+        # §5 and MeshNode §5.1: every scenario preparing Actors on one Object Server defaults to 128 at once,
         # every other scenario keeps 256, and an explicit value always wins.
         def concurrency(scenario, extra=()):
             return values(BY_NAME[scenario], options(["single", "--scenario", scenario, *extra, *COMMON]))["connect_concurrency"]
 
-        for scenario in ("actor-no-bind-request-echo", "actor-no-bind-send-send-echo"):
-            with self.subTest(scenario=scenario):
-                self.assertEqual(128, concurrency(scenario))
-        for scenario in ("session-echo-only", "cs-remote-session-actor-echo", "channel-echo-only"):
-            with self.subTest(scenario=scenario):
-                self.assertEqual(256, concurrency(scenario))
+        for scenario in SCENARIOS:
+            extra = ("--mode", "request", "--warmup-seconds", "48", "--duration-seconds", "5", "--defer-binding-comparison") if scenario.comparison else ()
+            expected = 128 if scenario.uses(objects="actor") else 256
+            with self.subTest(scenario=scenario.name):
+                self.assertEqual(expected, concurrency(scenario.name, extra))
         self.assertEqual(4, concurrency("actor-no-bind-request-echo", ["--connect-concurrency", "4"]))
+        self.assertEqual(4, concurrency("cs-remote-session-actor-echo", ["--connect-concurrency", "4"]))
 
     def test_options_are_judged_by_the_scenario_table_in_both_directions(self):
         # (scenario, option arguments): every consumed option is accepted, every option a scenario does not consume is rejected.
@@ -816,6 +816,13 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(local_args.package_source, "local")
         workload = comparison(args, expand(args, False)[0], env)[0]["workload"]
         self.assertEqual(workload["setupTimeoutMs"], 30000)
+        for scenario in SCENARIOS:
+            extra = ("--mode", "request", "--warmup-seconds", "48", "--duration-seconds", "5", "--defer-binding-comparison") if scenario.comparison else ()
+            s_args = options(["single", "--scenario", scenario.name, *extra, *COMMON])
+            s_workload = comparison(s_args, expand(s_args, False)[0], env)[0]["workload"]
+            expected_timeout = 90000 if scenario.uses(objects="actor") else 30000
+            with self.subTest(scenario=scenario.name):
+                self.assertEqual(s_workload["setupTimeoutMs"], expected_timeout)
         self.assertEqual(workload["adminTimeoutMs"], 5000)
         self.assertNotIn("settleTimeoutMs", workload)
         worker_args = options(["single", "--scenario", "spot-worker-offload-echo", *COMMON])

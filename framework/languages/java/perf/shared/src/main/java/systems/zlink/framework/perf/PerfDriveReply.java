@@ -1,3 +1,5 @@
 package systems.zlink.framework.perf;
 
-public record PerfDriveReply(boolean started, PerfEchoReply echo) {}
+import org.jspecify.annotations.Nullable;
+
+public record PerfDriveReply(boolean started, @Nullable PerfEchoReply echo) {}

@@ -89,14 +89,22 @@ class Option:
     note: str = ""
 
 
-# §5: a source role that prepares Actors submits them all to the one Actor Object Server of the cell, which
+# §5: every scenario that prepares Actors submits them all to the one Actor Object Server of the cell, which
 # accepts a new activation only while fewer than its pending activation limit are in progress (MeshNode §5.1,
 # Framework default 128). Preparing more at once fails placement instead of measuring.
 ACTOR_PREPARATION_CONCURRENCY = 128
 
 
+DEFAULT_SETUP_TIMEOUT_MS = 30000
+ACTOR_SETUP_TIMEOUT_MS = 90000
+
+
 def connect_concurrency_default(scenario: Scenario) -> int:
-    return ACTOR_PREPARATION_CONCURRENCY if scenario.driver == "source" and scenario.uses(objects="actor") else 256
+    return ACTOR_PREPARATION_CONCURRENCY if scenario.uses(objects="actor") else 256
+
+
+def setup_timeout_ms_default(scenario: Scenario) -> int:
+    return ACTOR_SETUP_TIMEOUT_MS if scenario.uses(objects="actor") else DEFAULT_SETUP_TIMEOUT_MS
 
 
 OPTIONS = {
