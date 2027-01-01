@@ -1904,6 +1904,16 @@ final class ZLinkSerialExecutionQueueTest {
             }
 
             @Override
+            public void checkStarted(boolean application) {}
+
+            @Override
+            public ZLinkSpotCloseCallAccess.StartOutcome tryStart(boolean application) {
+                return application && paused
+                        ? ZLinkSpotCloseCallAccess.StartOutcome.PAUSED
+                        : ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
+            }
+
+            @Override
             public boolean paused() {
                 return paused;
             }
@@ -1912,6 +1922,9 @@ final class ZLinkSerialExecutionQueueTest {
             public void onResume(Runnable action) {
                 resume = action;
             }
+
+            @Override
+            public void lifecycleSettled() {}
 
             void reopen() {
                 paused = false;
@@ -1987,6 +2000,16 @@ final class ZLinkSerialExecutionQueueTest {
             }
 
             @Override
+            public void checkStarted(boolean application) {}
+
+            @Override
+            public ZLinkSpotCloseCallAccess.StartOutcome tryStart(boolean application) {
+                return application && paused
+                        ? ZLinkSpotCloseCallAccess.StartOutcome.PAUSED
+                        : ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
+            }
+
+            @Override
             public boolean paused() {
                 return paused;
             }
@@ -1995,6 +2018,9 @@ final class ZLinkSerialExecutionQueueTest {
             public void onResume(Runnable action) {
                 resume = action;
             }
+
+            @Override
+            public void lifecycleSettled() {}
 
             void reopen() {
                 paused = false;

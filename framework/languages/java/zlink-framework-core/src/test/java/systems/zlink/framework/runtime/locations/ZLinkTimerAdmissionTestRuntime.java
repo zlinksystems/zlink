@@ -4,6 +4,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 
 /**
  * Location runtimes whose clock moves by hand and whose scheduled tasks never run by themselves.
@@ -50,6 +51,18 @@ public final class ZLinkTimerAdmissionTestRuntime {
                 timeout,
                 now::get,
                 new ZLinkLocationFirstHeartbeatTest.RecordingScheduler());
+    }
+
+    public static ZLinkLocationRuntime createWithClock(String owner, LongSupplier clock) {
+        return new ZLinkLocationRuntime(
+                ZLinkRegisteredLocationStores.fromUnified(new ZLinkInMemoryLocationStore()),
+                owner,
+                Duration.ofSeconds(30),
+                RENEW_INTERVAL,
+                RENEW_TIMEOUT,
+                clock,
+                new ZLinkLocationFirstHeartbeatTest.RecordingScheduler(),
+                new ZLinkStateLane(Runnable::run));
     }
 
     public static ZLinkLocationRuntime create(AtomicLong now) {

@@ -1,6 +1,7 @@
 const { serviceRecord } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const connector = require('../../packages/stream-connector/dist');
 const framework = require('../../packages/framework/dist/internal');
 const { Message } = require('@zlink-systems/zlink');
 const { createRelayHost } = require('./fixtures/relay-host');
@@ -56,18 +57,19 @@ async function fixture({
     write: () => true,
     writeRaw: () => true,
     async close() {
-      onClose();
+      await onClose();
     }
   });
-  if (!absent)
-    await context.actors.bind({
-      nodeRid: 'source',
-      actorId: 'actor',
-      generation: 5n,
-      ownershipGeneration: 11n,
-      ownerLeaseGeneration: 13n,
-      bindingGeneration: 6n
-    });
+  const actor = absent
+    ? undefined
+    : await context.actors.bind({
+        nodeRid: 'source',
+        actorId: 'actor',
+        generation: 5n,
+        ownershipGeneration: 11n,
+        ownerLeaseGeneration: 13n,
+        bindingGeneration: 6n
+      });
   const requests = [];
   let requestSeen;
   const requested = new Promise((resolve) => {
@@ -135,6 +137,8 @@ async function fixture({
     targetNodeGeneration: 9n
   };
   return {
+    context,
+    actor,
     host,
     node,
     responses,
@@ -538,8 +542,22 @@ for (const abort of [true, false]) {
   test(`after seal installation, ${outcome}`, async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const closed = [];
-    const f = await fixture({ sealTimeoutMs: 1000, onClose: () => closed.push('session') });
+    let releaseCleanup;
+    const cleanup = new Promise((resolve) => (releaseCleanup = resolve));
+    t.after(() => releaseCleanup());
+    const f = await fixture({
+      sealTimeoutMs: 1000,
+      onClose: () => {
+        closed.push('session');
+        return cleanup;
+      }
+    });
     t.after(() => f.close());
+    const sibling = await f.context.actors.bind({
+      ...f.actor.ref,
+      actorId: 'sibling',
+      bindingGeneration: 7n
+    });
     assert.equal((await f.receive()).sealResult, 'sealed');
     if (abort) {
       await f.abort();
@@ -554,6 +572,53 @@ for (const abort of [true, false]) {
     t.mock.timers.tick(1000);
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(closed, abort ? [] : ['session']);
-    if (abort) assert.ok(await f.host.streamBindingRuntime.routes.route('actor'));
+    if (abort) {
+      assert.ok(await f.host.streamBindingRuntime.routes.route('actor'));
+      return;
+    }
+    try {
+      for (const actor of [f.actor, sibling]) {
+        for (const request of [false, true]) {
+          f.context.enterDispatch({
+            kind: request
+              ? connector.ZlinkStreamMessageKind.Request
+              : connector.ZlinkStreamMessageKind.Send,
+            codec: connector.ZlinkStreamCodec.Json,
+            flags: request
+              ? connector.ZlinkStreamHeaderFlags.HasRequestSeq
+              : connector.ZlinkStreamHeaderFlags.None,
+            requestSeq: request ? 1n : undefined,
+            name: 'LateRelay',
+            metadata: connector.ZlinkStreamMetadataMap.empty
+          });
+          try {
+            await assert.rejects(
+              actor.relay(
+                framework.ZLinkMessage.fromEncoded(
+                  framework.ZLinkEncodedPayload.from(Buffer.from('{}'))
+                )
+              ),
+              /No current session binding exists/
+            );
+          } finally {
+            f.context.exitDispatch();
+          }
+        }
+      }
+      await assert.rejects(
+        f.context.actors.bind(f.actor.ref),
+        /Session is closed while installing an Actor binding/
+      );
+      await assert.rejects(
+        f.context.actors.bindOrGet(f.actor.ref),
+        /Session is closed while installing an Actor binding/
+      );
+      await assert.rejects(
+        f.context.actors.bind({ ...f.actor.ref, actorId: 'other' }),
+        /Session is closed while installing an Actor binding/
+      );
+    } finally {
+      releaseCleanup();
+    }
   });
 }

@@ -497,6 +497,7 @@ internal sealed class ZLinkSessionActorBindingTable
                         && entry.CanonicalRelocationSeal == timeout.Seal
                     )
                     {
+                        entry.Context.TokenLifecycle.MarkClosing();
                         var sessionEntries = Entries
                             .Where(candidate => ReferenceEquals(candidate.Context, entry.Context))
                             .ToArray();
@@ -1364,6 +1365,7 @@ internal sealed class ZLinkSessionActorBindingTable
             );
         return _lane.RunAsync(() =>
         {
+            context.RequireOpenForBinding();
             PurgeExpiredTombstones();
             var key = new ZLinkSessionBindingKey(actorId, bindingToken);
             if (_tombstones.TryGetValue(key, out var tombstone))

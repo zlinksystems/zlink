@@ -53,17 +53,21 @@ final class DefaultZLinkWorkerCall<T> implements ZLinkWorkerCall<T> {
 
     @Override
     public CompletionStage<T> submit() {
-        ensureSingleTerminator();
-        CompletableFuture<T> result = new CompletableFuture<>();
-        start(result);
-        return ZLinkSerialExecutionQueue.manageCurrent(result);
+        return ZLinkSerialExecutionQueue.manageCurrent(startSubmit());
     }
 
     @Override
     public CompletionStage<T> yield() {
         systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext
                 .requireYieldAllowed("CPU worker");
-        return ZLinkSerialExecutionQueue.yieldCurrent(submit());
+        return ZLinkSerialExecutionQueue.yieldCurrent(startSubmit());
+    }
+
+    private CompletableFuture<T> startSubmit() {
+        ensureSingleTerminator();
+        CompletableFuture<T> result = new CompletableFuture<>();
+        start(result);
+        return result;
     }
 
     private void start(CompletableFuture<T> result) {

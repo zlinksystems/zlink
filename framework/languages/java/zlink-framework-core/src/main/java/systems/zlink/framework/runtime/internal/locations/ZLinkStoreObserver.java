@@ -12,5 +12,5 @@ public interface ZLinkStoreObserver {
     void ownerLeaseEnded(ZLinkLocationOwnerToken token);
 
     /** An issuing counter became smaller: the Store lost writes (Location Store §1). */
-    void storeWentBack();
+    void storeWentBack(ZLinkStoreId storeId);
 }

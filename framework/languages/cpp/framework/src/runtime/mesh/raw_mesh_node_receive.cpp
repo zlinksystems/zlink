@@ -74,8 +74,11 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
     service_mailbox_record_t ingress;
     auto *received = &ingress;
     std::uint64_t read = 0;
+    const auto receive_seq = _topology.begin_receive ();
     if (!port->receive_if_ready (received->receive_target (), zlink::poll_event_flag_t::pollin,
                                  &read)) {
+        if (_topology.has_retired_ended_admissions ())
+            _topology.clear_retired_ended_admissions_on_empty_receive (receive_seq);
         _liveness.receive_drained (now);
         return raw_mesh_pump_result_t::no_data;
     }

@@ -1173,7 +1173,11 @@ perf-results/<run-id>/
                 `-- message-flow-<role>-<instance>.log
 ```
 
-`<process>-hang.txt` exists only for a process that did not end within 5 seconds after the termination signal. It holds
+The runner waits up to 35 seconds after it sends the termination signal to a server process. That is the Framework default
+`Shutdown` deadline of 30 seconds ([Host relocation flow §2](../spec/server/05-location-relocation/05-host-relocation-flow.en.md))
+plus 5 seconds for the process to exit. A process that does not end in time is killed and its cell is `invalid`. The time
+each process took to end is recorded as `shutdownDurationMs` in `cleanup.json`, `result.json` and `summary.json`.
+`<process>-hang.txt` exists only for a process that did not end within that time. It holds
 the thread states from before the process was killed and, where gdb is available, its native stacks. Java stacks of a JVM
 server are in that process's log. Sequence files are PS-only. Do not enable extra tracing in ordinary measurement merely to create
 message-flow files. Section 21 separates diagnostic runs from standard performance results.

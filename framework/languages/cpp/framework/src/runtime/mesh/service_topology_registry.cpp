@@ -278,6 +278,12 @@ service_topology_registry_t::publish_topology (std::shared_ptr<topology_state_t>
     const auto previous = std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
     next->changed = std::make_shared<task_completion_source_t<void>> ();
     report_peer_changes (previous->peers, next->peers);
+    std::size_t retired_count = 0;
+    for (const auto &[_, ended] : next->ended_admissions) {
+        if (ended.retired_after_receive_seq.has_value ())
+            ++retired_count;
+    }
+    _retired_ended_count.store (retired_count, std::memory_order_release);
     std::atomic_store_explicit (_topology.get (),
                                 std::shared_ptr<const topology_state_t>{std::move (next)},
                                 std::memory_order_release);
@@ -331,8 +337,9 @@ service_topology_registry_t::expect_peer_on_lane (const service_node_descriptor_
       *std::atomic_load_explicit (_topology.get (), std::memory_order_acquire));
     const auto ended = next->ended_admissions.find (descriptor.node_routing_id);
     if (ended != next->ended_admissions.end () && descriptor.lifecycle_generation != 0
-        && ended->second.descriptor.lifecycle_generation != descriptor.lifecycle_generation)
+        && ended->second.peer.descriptor.lifecycle_generation != descriptor.lifecycle_generation)
         next->ended_admissions.erase (ended);
+    next->withdrawn_admitted_lifecycles.erase (descriptor.node_routing_id);
     if (next->expected_peers.insert_or_assign (descriptor.node_routing_id, descriptor).second
         && next->peers.contains (descriptor.node_routing_id))
         refresh_channel_owners (*next);
@@ -345,10 +352,14 @@ service_topology_registry_t::forget_peer_on_lane (const std::vector<std::uint8_t
 {
     const auto current = std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
     const auto found = current->expected_peers.find (node_routing_id);
+    const auto ended = current->ended_admissions.find (node_routing_id);
+    const auto active = current->peers.find (node_routing_id);
     if (found == current->expected_peers.end ()) {
-        const auto ended = current->ended_admissions.find (node_routing_id);
-        if (ended == current->ended_admissions.end ()
-            || ended->second.descriptor.advertised_endpoint != endpoint)
+        const bool ended_match = ended != current->ended_admissions.end ()
+                                 && ended->second.peer.descriptor.advertised_endpoint == endpoint;
+        const bool active_match = active != current->peers.end ()
+                                  && active->second.descriptor.advertised_endpoint == endpoint;
+        if (!ended_match && !active_match)
             return {};
     } else if (found->second.advertised_endpoint != endpoint) {
         return {};
@@ -356,8 +367,77 @@ service_topology_registry_t::forget_peer_on_lane (const std::vector<std::uint8_t
     auto next = std::make_shared<topology_state_t> (*current);
     if (next->expected_peers.erase (node_routing_id) && next->peers.contains (node_routing_id))
         refresh_channel_owners (*next);
-    next->ended_admissions.erase (node_routing_id);
+    const auto seq = _receive_start_seq.load (std::memory_order_acquire);
+    if (const auto next_ended = next->ended_admissions.find (node_routing_id);
+        next_ended != next->ended_admissions.end ()
+        && next_ended->second.peer.descriptor.advertised_endpoint == endpoint) {
+        if (!next_ended->second.retired_after_receive_seq.has_value ()
+            || seq < *next_ended->second.retired_after_receive_seq)
+            next_ended->second.retired_after_receive_seq = seq;
+    }
+    if (const auto next_active = next->peers.find (node_routing_id);
+        next_active != next->peers.end ()
+        && next_active->second.descriptor.advertised_endpoint == endpoint) {
+        next->withdrawn_admitted_lifecycles.insert_or_assign (
+          node_routing_id, next_active->second.descriptor.lifecycle_generation);
+    }
     return publish_topology (std::move (next), {});
+}
+
+std::function<void ()> service_topology_registry_t::retire_ended_admissions_at_endpoint_on_lane (
+  const std::string &endpoint, const std::vector<std::uint8_t> &node_routing_id)
+{
+    const auto current = std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
+    const auto seq = _receive_start_seq.load (std::memory_order_acquire);
+    bool changed = false;
+    auto next = std::make_shared<topology_state_t> (*current);
+    for (auto &[rid, ended] : next->ended_admissions) {
+        if ((!node_routing_id.empty () && rid != node_routing_id)
+            || ended.peer.descriptor.advertised_endpoint != endpoint)
+            continue;
+        if (!ended.retired_after_receive_seq.has_value ()
+            || seq < *ended.retired_after_receive_seq) {
+            ended.retired_after_receive_seq = seq;
+            changed = true;
+        }
+    }
+    if (!changed)
+        return {};
+    return publish_topology (std::move (next), {});
+}
+
+void service_topology_registry_t::clear_retired_ended_admissions_on_empty_receive (
+  std::uint64_t started_receive_seq)
+{
+    auto notify =
+      _lane
+        .run ([this, started_receive_seq] () -> std::function<void ()> {
+            const auto current =
+              std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
+            bool removed = false;
+            for (const auto &[_, ended] : current->ended_admissions) {
+                if (ended.retired_after_receive_seq.has_value ()
+                    && *ended.retired_after_receive_seq < started_receive_seq) {
+                    removed = true;
+                    break;
+                }
+            }
+            if (!removed)
+                return {};
+            auto next = std::make_shared<topology_state_t> (*current);
+            for (auto it = next->ended_admissions.begin (); it != next->ended_admissions.end ();) {
+                if (it->second.retired_after_receive_seq.has_value ()
+                    && *it->second.retired_after_receive_seq < started_receive_seq) {
+                    it = next->ended_admissions.erase (it);
+                } else {
+                    ++it;
+                }
+            }
+            return publish_topology (std::move (next), {});
+        })
+        .get ();
+    if (notify)
+        notify ();
 }
 
 std::optional<zlink::connection_attempt_t>
@@ -495,6 +575,7 @@ service_topology_registry_t::admit_on_lane (service_node_descriptor_t descriptor
         auto key = descriptor.node_routing_id;
         next->peers.erase (key);
         next->ended_admissions.erase (key);
+        next->withdrawn_admitted_lifecycles.erase (key);
         next->not_required.insert_or_assign (std::move (key), std::move (descriptor));
         ++_topology_version;
         auto changed = publish_topology (std::move (next), _change_handler);
@@ -529,8 +610,11 @@ service_topology_registry_t::admit_on_lane (service_node_descriptor_t descriptor
     const auto ended = next->ended_admissions.find (key);
     if (ended != next->ended_admissions.end ()
         && (ready
-            || ended->second.descriptor.lifecycle_generation != descriptor.lifecycle_generation))
+            || ended->second.peer.descriptor.lifecycle_generation
+                 != descriptor.lifecycle_generation))
         next->ended_admissions.erase (ended);
+    if (ready)
+        next->withdrawn_admitted_lifecycles.erase (key);
     ++_topology_version;
     const auto admission_epoch =
       same_admission ? admitted->second.admission_epoch : _topology_version;
@@ -568,6 +652,12 @@ service_topology_registry_t::disconnect_on_lane (const std::vector<std::uint8_t>
     }
     auto next = std::make_shared<topology_state_t> (*topology);
     auto ended = next->peers.extract (node_routing_id);
+    std::optional<std::uint64_t> withdrawn_lifecycle;
+    if (const auto withdrawn = next->withdrawn_admitted_lifecycles.find (node_routing_id);
+        withdrawn != next->withdrawn_admitted_lifecycles.end ()) {
+        withdrawn_lifecycle = withdrawn->second;
+        next->withdrawn_admitted_lifecycles.erase (withdrawn);
+    }
     if (reason == peer_disconnect_t::removal) {
         next->ended_admissions.erase (node_routing_id);
     } else if (ended.mapped ().ready) {
@@ -577,7 +667,12 @@ service_topology_registry_t::disconnect_on_lane (const std::vector<std::uint8_t>
             || expected->second.lifecycle_generation
                  == ended.mapped ().descriptor.lifecycle_generation) {
             ended.mapped ().liveness.reset ();
-            next->ended_admissions.insert_or_assign (node_routing_id, std::move (ended.mapped ()));
+            std::optional<std::uint64_t> retired_at;
+            if (withdrawn_lifecycle
+                && *withdrawn_lifecycle == ended.mapped ().descriptor.lifecycle_generation)
+                retired_at = _receive_start_seq.load (std::memory_order_acquire);
+            next->ended_admissions.insert_or_assign (
+              node_routing_id, ended_admission_t{std::move (ended.mapped ()), retired_at});
         }
     }
     ++_topology_version;
@@ -641,8 +736,9 @@ service_topology_registry_t::claim_ingress_peer (std::span<const std::uint8_t> n
     if (application) {
         const auto ended = topology->ended_admissions.find (node_routing_id);
         if (ended != topology->ended_admissions.end ()
-            && detail::backend::is_route_connection (ended->second.connection_id, route_generation))
-            return {std::move (topology), &ended->second};
+            && detail::backend::is_route_connection (ended->second.peer.connection_id,
+                                                     route_generation))
+            return {std::move (topology), &ended->second.peer};
     }
     return nullptr;
 }

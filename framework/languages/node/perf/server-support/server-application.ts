@@ -155,8 +155,13 @@ export async function runRole(options: RoleOptions, measurement: Measurement): P
   const close = (): void => {
     if (closing) return;
     closing = true;
-    setTimeout(() => process.exit(0), 3000).unref();
-    void app.close().finally(() => process.exit(0));
+    void app.close().then(
+      () => process.exit(0),
+      (error: unknown) => {
+        console.error(error);
+        process.exit(1);
+      }
+    );
   };
   process.once('SIGTERM', close);
   process.once('SIGINT', close);

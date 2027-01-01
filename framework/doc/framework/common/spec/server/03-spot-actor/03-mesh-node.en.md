@@ -410,8 +410,12 @@ and [Session and Actor Binding §8.1](../04-session/02-session-actor-binding.en.
 - **The disappearance of a descriptor alone doesn't close an admitted peer's connection.** The
   peer's termination and [Transport liveness](../02-channel-transport/05-transport-liveness.en.md)
   decide when that connection ends. At each reconcile, the auto-connect owner looks at each peer
-  that has no descriptor and removes its intent only if the peer isn't admitted. If the peer is
-  admitted, the owner decides again at the next reconcile. The result is the same on the side that
+  that has no descriptor and removes its intent only if the peer isn't admitted and its RID has no
+  ended admitted generation left
+  ([Transport liveness §5](../02-channel-transport/05-transport-liveness.en.md#ended-admitted-generation)).
+  If either remains, the owner decides again at the next reconcile. The ended admitted generation is
+  cleared only after every record Core already received from that peer is delivered, so those records
+  are delivered before removing the intent closes the connection. The result is the same on the side that
   started the connect and on the side that didn't. No timer or state is added for this, and
   outstanding requests aren't counted. A peer has no descriptor when it is absent from the re-read
   full list or its owner lease has expired
@@ -423,8 +427,9 @@ and [Session and Actor Binding §8.1](../04-session/02-session-actor-binding.en.
   already sent and messages to an owner already decided keep using that connection.
 - **In the following cases the intent is removed at once, whether or not the peer is admitted.**
   The same peer has a different endpoint, a new descriptor with a different RID uses the same
-  endpoint, or the application removes the connection. Normal termination of this host follows the
-  socket close in [Transport liveness §7](../02-channel-transport/05-transport-liveness.en.md#mesh-close-linger).
+  endpoint, or the application removes the connection. Records received from that peer but not yet
+  delivered aren't waited for and can be discarded with the connection. Normal termination of this
+  host follows the socket close in [Transport liveness §7](../02-channel-transport/05-transport-liveness.en.md#mesh-close-linger).
 - **A removed intent is terminal.** A late READY for the same endpoint and RID is a
   leftover observation of an earlier attempt, not a new intention to connect, so it doesn't
   reactivate the removed intent; only a new intent is activated. No separate generation or

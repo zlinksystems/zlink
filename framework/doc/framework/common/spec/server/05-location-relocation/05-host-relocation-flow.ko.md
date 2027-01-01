@@ -773,6 +773,12 @@ Host는 descriptor를 바꾸기 전에 Location Store에 닿지 못하는 것을
 확인할 수 없으면 새 작업을 받지 않고 정해진 최대 시간 동안 정리한 뒤
 `ForceStopped/TeardownFailed`로 끝난다.
 
+`Relocating` descriptor 기록을 확인한 뒤 relocation이 `Blocked`로 끝나 host가 `Serving`으로 돌아갈 때도 모든
+MeshNode의 descriptor를 `Serving`으로 되돌린다. 모두 되돌린 것을 확인한 뒤에만 새 배치를 다시 열고 `Serving`으로
+전환하며 그 `Blocked` 결과를 반환한다. 하나라도 확인할 수 없으면 위 문단과 같이 새 작업을 받지 않고 정리한 뒤
+`ForceStopped/TeardownFailed`로 끝난다. Shutdown이 relocation을 중단했으면 되돌리지 않고
+[§14](#14-shutdown과-relocate의-경쟁)를 따른다.
+
 ## 14. Shutdown과 Relocate의 경쟁
 
 `Shutdown`은 target, policy 또는 capacity 부재로 차단되지 않는다. 새

@@ -127,6 +127,7 @@ final class ZLinkCanonicalRelocationStateMachine
     private final ZLinkStoreCancellation targetStoreSignal = this::stopDeadlineReached;
     private volatile ZLinkDrainDeadline stopDeadline;
     private boolean sourceSettlementClosed;
+    private boolean targetAdmissionSealed;
 
     record AttemptCounts(int sources, int targets, int terminalTargets) {}
 
@@ -179,19 +180,32 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     CompletionStage<Void> sealAcceptedTargetRelocations() {
-        var accepted =
+        record SealedTargets(
+                List<Map.Entry<Fence, TargetAttempt>> accepted,
+                CompletionStage<Void> pendingReplies) {}
+        var sealed =
                 inStateLane(
-                        () ->
-                                targets.entrySet().stream()
-                                        .map(entry -> Map.entry(entry.getKey(), entry.getValue()))
-                                        .toList());
-        for (var entry : accepted) {
+                        () -> {
+                            targetAdmissionSealed = true;
+                            return new SealedTargets(
+                                    targets.entrySet().stream()
+                                            .map(
+                                                    entry ->
+                                                            Map.entry(
+                                                                    entry.getKey(),
+                                                                    entry.getValue()))
+                                            .toList(),
+                                    node.awaitPendingCanonicalPrepareReplies());
+                        });
+        for (var entry : sealed.accepted()) {
             discardTarget(entry.getKey(), entry.getValue(), targetShuttingDown());
         }
-        return CompletableFuture.allOf(
-                accepted.stream()
-                        .map(entry -> entry.getValue().terminal())
-                        .toArray(CompletableFuture[]::new));
+        var terminals =
+                CompletableFuture.allOf(
+                        sealed.accepted().stream()
+                                .map(entry -> entry.getValue().terminal())
+                                .toArray(CompletableFuture[]::new));
+        return CompletableFuture.allOf(terminals, sealed.pendingReplies().toCompletableFuture());
     }
 
     ZLinkCanonicalRelocationStateMachine(
@@ -1218,7 +1232,8 @@ final class ZLinkCanonicalRelocationStateMachine
         if (existing != null) return new PrepareSelection(existing, null, null);
         TargetAttempt created = new TargetAttempt(prepare, telemetryHost);
         MeshNodeState state = node.status().state();
-        if (shutdownAdmissionSealed.getAsBoolean()
+        if (targetAdmissionSealed
+                || shutdownAdmissionSealed.getAsBoolean()
                 || state == MeshNodeState.DRAINING
                 || state == MeshNodeState.STOPPED
                 || state == MeshNodeState.ERROR) {

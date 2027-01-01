@@ -483,6 +483,12 @@ public final class ZLinkUserSpotRetireRuntime {
                         .toArray(CompletableFuture[]::new));
     }
 
+    public CompletionStage<Void> closeAcceptedTargetRelocations() {
+        var targets = sealAcceptedTargetRelocations();
+        return ZLinkHandlerStages.completeAll(
+                List.of(() -> targets, actorJoin::discardUnclaimedForShutdown));
+    }
+
     public CompletionStage<Void> drainAcceptedTargetRelocations(
             CompletionStage<Void> meshAdmissionsDrained) {
         var targets = sealAcceptedTargetRelocations();

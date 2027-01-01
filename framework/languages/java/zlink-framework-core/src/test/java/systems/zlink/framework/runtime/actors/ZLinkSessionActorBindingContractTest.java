@@ -79,6 +79,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 final class ZLinkSessionActorBindingContractTest {
@@ -523,6 +524,7 @@ final class ZLinkSessionActorBindingContractTest {
                 };
 
         try {
+            stream.disconnectNotificationSubmitted.get(5, TimeUnit.SECONDS);
             assertEquals(1, stream.disconnectNotifications);
             assertFalse(disconnected.isDone());
             var mismatch =
@@ -2321,10 +2323,80 @@ final class ZLinkSessionActorBindingContractTest {
                 .join();
         CompletionStage<Void> held = relay(runtime, actor, "held-after-seal");
 
+        var sibling =
+                runtime.bind(new ActorRef("actor-2", 8, MESH, NODE_B)).toCompletableFuture().join();
+
+        // Hold physical cleanup until admission has been checked on the live binding.
+        var beforeCleanupFailure = new AtomicReference<Throwable>();
+        stream.beforeCleanup =
+                () -> {
+                    try {
+                        var lateRef = new ActorRef("late-bind", 9, MESH, NODE_A);
+                        for (var pending :
+                                List.of(runtime.bind(lateRef), runtime.bindOrGet(sibling.ref()))) {
+                            var failure =
+                                    assertThrows(
+                                            CompletionException.class,
+                                            () ->
+                                                    pending.toCompletableFuture()
+                                                            .orTimeout(5, TimeUnit.SECONDS)
+                                                            .join());
+                            var cause =
+                                    assertInstanceOf(
+                                            ZLinkFrameworkException.class, failure.getCause());
+                            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, cause.kind());
+                        }
+                        var renewed =
+                                runtime.refreshActorLease(
+                                        new ZLinkBackendActorRef(NODE_B, "actor-2", 8),
+                                        runtime.boundBindingGeneration("actor-2").orElseThrow(),
+                                        17,
+                                        () -> {
+                                            throw new AssertionError(
+                                                    "closing Session published a sibling lease");
+                                        });
+                        assertTrue(renewed.toCompletableFuture().join().isEmpty());
+                        for (var binding : List.of(actor, sibling)) {
+                            for (var header :
+                                    List.of(
+                                            header("LateSend"),
+                                            new ZLinkStreamHeader(
+                                                    "LateRequest", Map.of(), Optional.of(1L)))) {
+                                runtime.enterRelayDispatch(header);
+                                try {
+                                    var late =
+                                            binding.relay(ZLinkMessage.empty())
+                                                    .toCompletableFuture();
+                                    var failure =
+                                            assertThrows(
+                                                    CompletionException.class,
+                                                    () ->
+                                                            late.orTimeout(5, TimeUnit.SECONDS)
+                                                                    .join());
+                                    assertInstanceOf(
+                                            ZLinkSessionActorsRuntime.RelayBindingUnavailable.class,
+                                            failure.getCause());
+                                } finally {
+                                    runtime.exitRelayDispatch();
+                                }
+                            }
+                        }
+                    } catch (Throwable failure) {
+                        beforeCleanupFailure.set(failure);
+                        throw failure;
+                    }
+                };
         expireRelocationSeal(runtime);
+        if (beforeCleanupFailure.get() != null) {
+            if (beforeCleanupFailure.get() instanceof Error error) throw error;
+            if (beforeCleanupFailure.get() instanceof RuntimeException runtimeError) {
+                throw runtimeError;
+            }
+            throw new AssertionError(beforeCleanupFailure.get());
+        }
 
         assertEquals(1, stream.disconnectedPeers);
-        assertEquals(1, stream.disconnectNotifications);
+        assertEquals(2, stream.disconnectNotifications);
         stream.unbound.get(5, TimeUnit.SECONDS);
         awaitNoBindings(runtime);
         assertTrue(runtime.bound().isEmpty());
@@ -2827,6 +2899,7 @@ final class ZLinkSessionActorBindingContractTest {
                         () -> true,
                         Map.of(MESH, spotNode),
                         failure -> {
+                            stream.beforeCleanup.run();
                             stream.disconnectPeer(SESSION);
                             owner.get().notifyDisconnectedAll().toCompletableFuture().join();
                             stream.sessionCleanup.complete(null);
@@ -3051,6 +3124,8 @@ final class ZLinkSessionActorBindingContractTest {
         private CompletableFuture<List<Message>> pendingBoundRequest;
         CompletionStage<Void> bindingAcknowledgement = CompletableFuture.completedFuture(null);
         private CompletableFuture<List<Message>> pendingDisconnectNotification;
+        private final CompletableFuture<Void> disconnectNotificationSubmitted =
+                new CompletableFuture<>();
         private CountDownLatch blockRelayEntered;
         private CountDownLatch blockRelayRelease;
         private final List<RoutingId> preparedNodes =
@@ -3074,6 +3149,7 @@ final class ZLinkSessionActorBindingContractTest {
         private RuntimeException unbindFailure;
         private final CompletableFuture<Void> sessionCleanup = new CompletableFuture<>();
         private int disconnectedPeers;
+        private Runnable beforeCleanup = () -> {};
         private final CompletableFuture<Void> peerDisconnected = new CompletableFuture<>();
         private long nextIngressSequence = 1;
         private boolean closed;
@@ -3475,6 +3551,7 @@ final class ZLinkSessionActorBindingContractTest {
                     header.packetName())) {
                 disconnectActorIds.add(actorId);
                 disconnectNotifications++;
+                disconnectNotificationSubmitted.complete(null);
                 if (pendingDisconnectNotification != null) {
                     CompletableFuture<List<Message>> pending = pendingDisconnectNotification;
                     pendingDisconnectNotification = null;
@@ -3501,6 +3578,7 @@ final class ZLinkSessionActorBindingContractTest {
                 disconnectBody = parts.getFirst().toByteArray();
                 disconnectActorIds.add(actor.actorId());
                 disconnectNotifications++;
+                disconnectNotificationSubmitted.complete(null);
                 if (disconnectSubmissionFailure != null) {
                     RuntimeException failure = disconnectSubmissionFailure;
                     disconnectSubmissionFailure = null;

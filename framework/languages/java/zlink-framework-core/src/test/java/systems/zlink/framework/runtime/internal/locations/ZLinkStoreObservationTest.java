@@ -47,7 +47,7 @@ final class ZLinkStoreObservationTest {
                     }
 
                     @Override
-                    public void storeWentBack() {
+                    public void storeWentBack(ZLinkStoreId storeId) {
                         heard.add("back");
                     }
                 });

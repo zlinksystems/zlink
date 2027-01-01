@@ -581,6 +581,12 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
             context.retainClose(expectedAuthorityOwnerGeneration(), coordinator);
         }
         return run.get()
+                .whenComplete(
+                        (closed, failure) -> {
+                            if (coordinator.committed() && context.execution != null) {
+                                context.execution.close(failure);
+                            }
+                        })
                 .thenCompose(
                         closed ->
                                 !closed && !coordinator.committed()

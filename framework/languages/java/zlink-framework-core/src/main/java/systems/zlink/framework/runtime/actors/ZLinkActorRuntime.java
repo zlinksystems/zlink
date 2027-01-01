@@ -2990,7 +2990,10 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                                 removeActorSessionRouteForContext(
                                                                         context))
                                                 .thenCompose(
-                                                        ignored -> context.closeDestroyResources())
+                                                        ignored ->
+                                                                ZLinkHandlerStages.fromRunnable(
+                                                                        context
+                                                                                ::closeHandlerInstances))
                                                 .thenCompose(
                                                         ignored ->
                                                                 locations.releaseActorExact(
@@ -3000,7 +3003,13 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                         ignored ->
                                                                 actorRegistry.removeAsync(
                                                                         actorId, entry.actor()))
-                                                .thenRun(context.state::clearRetiredState);
+                                                .thenRun(context.state::clearRetiredState)
+                                                .whenComplete(
+                                                        (ignored, failure) -> {
+                                                            if (context.execution != null) {
+                                                                context.execution.close(failure);
+                                                            }
+                                                        });
                                     },
                                     failure ->
                                             reportLifecycleFailure(
@@ -6044,6 +6053,10 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             state.releaseDeferredJoin(claim);
         }
 
+        void sealDeferredJoin() {
+            state.sealDeferredJoin();
+        }
+
         CompletableFuture<Void> membershipSettled() {
             return state.membershipSettled();
         }
@@ -6058,10 +6071,18 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
 
         void endMove() {
             state.endMove();
+            var settled = execution;
+            if (settled != null) {
+                state.moveCompletion()
+                        .whenComplete((ignored, failure) -> settled.lifecycleSettled());
+            }
         }
 
         void failMove(Throwable error) {
             state.failMove(error);
+            if (execution != null) {
+                execution.lifecycleSettled();
+            }
         }
 
         boolean moving() {
