@@ -961,20 +961,25 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
 
     @Override
     public <TReply> ZLinkRequestStage<TReply> submit(Class<TReply> replyType) {
+        return startSubmit(replyType, true);
+    }
+
+    private <TReply> ZLinkRequestStage<TReply> startSubmit(
+            Class<TReply> replyType, boolean manage) {
         CompletionStage<TReply> duplicate = ZLinkOneWayCalls.beginOneWay(submitGate, this);
         if (duplicate != null)
             return ZLinkRequestStages.observe(
                     duplicate, ZLinkCompletionBridge.newCancellationFuture());
         ZLinkClientServerClientRuntime client = sockets.clientServerClient(channelName);
         if (client != null) {
-            return submitClientDirect(client, replyType);
+            return submitClientDirect(client, replyType, manage);
         }
         requestAdmission = ZLinkCompletionBridge.newCancellationFuture();
-        return ZLinkRequestStages.observe(submitReply(replyType), requestAdmission);
+        return ZLinkRequestStages.observe(submitReply(replyType, manage), requestAdmission);
     }
 
     private <TReply> ZLinkRequestStage<TReply> submitClientDirect(
-            ZLinkClientServerClientRuntime client, Class<TReply> replyType) {
+            ZLinkClientServerClientRuntime client, Class<TReply> replyType, boolean manage) {
         ZLinkRequestMetrics.Series metric =
                 ZLinkRequestMetrics.channel(sockets.requestMetricMeshName(channelName));
         long started =
@@ -1099,12 +1104,12 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                     metric,
                     started,
                     ambientFlow,
-                    terminalHook);
+                    terminalHook,
+                    manage);
         }
     }
 
-    private <TReply> CompletionStage<TReply> submitReply(Class<TReply> replyType) {
-
+    private <TReply> CompletionStage<TReply> submitReply(Class<TReply> replyType, boolean manage) {
         ZLinkRequestMetrics.Series metric =
                 ZLinkRequestMetrics.channel(sockets.requestMetricMeshName(channelName));
         long started =
@@ -1114,7 +1119,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
         ZLinkRequestMetrics.start(metric);
         ZLinkApplicationMetadata selectedMetadata = metadata;
         try (var flowScope = runtime.enterApplicationFlow()) {
-            return ZLinkSerialExecutionQueue.manageCurrent(
+            CompletionStage<TReply> stage =
                     sockets.submitToChannel(
                             channelName,
                             timeout,
@@ -1135,7 +1140,8 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                                                 metric,
                                                 started)
                                         .rejectSubmission(failure);
-                            }));
+                            });
+            return manage ? ZLinkSerialExecutionQueue.manageCurrent(stage) : stage;
         }
     }
 
@@ -1261,6 +1267,6 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
     public <TReply> CompletionStage<TReply> yield(Class<TReply> replyType) {
         systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext
                 .requireYieldAllowed("Channel request");
-        return ZLinkSerialExecutionQueue.yieldCurrent(submit(replyType));
+        return ZLinkSerialExecutionQueue.yieldCurrent(startSubmit(replyType, false));
     }
 }

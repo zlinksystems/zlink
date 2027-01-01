@@ -1005,7 +1005,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
         /** A relocation settles first; until then its object neither runs nor ends (§9). */
         private boolean closed() {
-            Admission admission = admission();
+            return closed(admission());
+        }
+
+        private boolean closed(Admission admission) {
             return admission == Admission.PAUSED
                     || admission == Admission.DISCARDED && relocating.getAsBoolean();
         }
@@ -1022,10 +1025,27 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
         @Override
         public void check(boolean application) {
+            evaluate(application, false, false);
+        }
+
+        @Override
+        public void checkStarted(boolean application) {
+            evaluate(application, true, false);
+        }
+
+        @Override
+        public ZLinkSpotCloseCallAccess.StartOutcome tryStart(boolean application) {
+            return evaluate(application, false, true);
+        }
+
+        private ZLinkSpotCloseCallAccess.StartOutcome evaluate(
+                boolean application, boolean allowClosed, boolean holdClosed) {
             Admission admission = admission();
-            if (admission == Admission.ALLOWED && started && !discarded()) return;
+            if (admission == Admission.ALLOWED && started && !discarded())
+                return ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
             if (!started) {
-                if (!application && !discarded()) return;
+                if (!application && !discarded())
+                    return ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
                 throw systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin.framework(
                         ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Location runtime is stopped.");
             }
@@ -1035,10 +1055,17 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 if (application) throw incarnationLost();
                 throw new ZLinkDiscardedExecutionException(disposal);
             }
-            if (!application) return;
+            if (!application) return ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
             // An object that is still created or moved is not recorded here: that flow ends it.
             if (admission == Admission.DISCARDED && !relocating.getAsBoolean())
                 throw incarnationLost();
+            if (closed(admission)) {
+                if (allowClosed) return ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
+                if (holdClosed) {
+                    pausedSinceOpen = true;
+                    return ZLinkSpotCloseCallAccess.StartOutcome.PAUSED;
+                }
+            }
             throw ownerLeaseAdmissionClosed();
         }
 

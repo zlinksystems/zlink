@@ -197,11 +197,23 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
         return execution.ready();
     }
 
-    private record EntryExecution(ZLinkLocationRuntime.Execution location)
+    record EntryExecution(ZLinkLocationRuntime.Execution location)
             implements ZLinkSpotCloseCallAccess.ExecutionPolicy, ZLinkExecutionAvailability {
         @Override
         public void check(boolean application) {
             if (application) location.check(true);
+        }
+
+        @Override
+        public void checkStarted(boolean application) {
+            if (application) location.checkStarted(true);
+        }
+
+        @Override
+        public ZLinkSpotCloseCallAccess.StartOutcome tryStart(boolean application) {
+            return application
+                    ? location.tryStart(true)
+                    : ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
         }
 
         @Override

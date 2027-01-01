@@ -451,6 +451,20 @@ final class ZLinkSpotCloseOrderAfterHandlerTest {
             public void check(boolean application) {}
 
             @Override
+            public void checkStarted(boolean application) {}
+
+            @Override
+            public systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess
+                            .StartOutcome
+                    tryStart(boolean application) {
+                return application && paused
+                        ? systems.zlink.framework.runtime.internal.execution
+                                .ZLinkSpotCloseCallAccess.StartOutcome.PAUSED
+                        : systems.zlink.framework.runtime.internal.execution
+                                .ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
+            }
+
+            @Override
             public boolean paused() {
                 return paused;
             }

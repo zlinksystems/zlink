@@ -684,6 +684,17 @@ final class ZLinkPostCommitRetryPolicyTest {
                         }
 
                         @Override
+                        public void checkStarted(boolean application) {
+                            check(application);
+                        }
+
+                        @Override
+                        public ZLinkSpotCloseCallAccess.StartOutcome tryStart(boolean application) {
+                            check(application);
+                            return ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
+                        }
+
+                        @Override
                         public void lifecycleSettled() {}
                     });
             var seal = queue.trySealRelocation().toCompletableFuture().join().orElseThrow();

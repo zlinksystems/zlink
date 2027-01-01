@@ -22,8 +22,17 @@ public final class ZLinkSpotCloseCallAccess {
 
     private ZLinkSpotCloseCallAccess() {}
 
+    public enum StartOutcome {
+        ALLOW,
+        PAUSED
+    }
+
     public interface ExecutionPolicy {
         void check(boolean application);
+
+        void checkStarted(boolean application);
+
+        StartOutcome tryStart(boolean application);
 
         void lifecycleSettled();
     }
@@ -140,6 +149,10 @@ public final class ZLinkSpotCloseCallAccess {
 
         void requireExecution(ZLinkSerialExecutionQueue queue, boolean application);
 
+        void requireStartedExecution(ZLinkSerialExecutionQueue queue, boolean application);
+
+        StartOutcome tryStartExecution(ZLinkSerialExecutionQueue queue, boolean application);
+
         CompletionStage<Void> admitIngress(
                 ZLinkSerialExecutionQueue queue,
                 Supplier<CompletionStage<Void>> admission,
@@ -214,6 +227,18 @@ public final class ZLinkSpotCloseCallAccess {
 
     public static void requireExecution(ZLinkSerialExecutionQueue queue, boolean application) {
         selectedAccess().requireExecution(Objects.requireNonNull(queue, "queue"), application);
+    }
+
+    public static void requireStartedExecution(
+            ZLinkSerialExecutionQueue queue, boolean application) {
+        selectedAccess()
+                .requireStartedExecution(Objects.requireNonNull(queue, "queue"), application);
+    }
+
+    public static StartOutcome tryStartExecution(
+            ZLinkSerialExecutionQueue queue, boolean application) {
+        return selectedAccess()
+                .tryStartExecution(Objects.requireNonNull(queue, "queue"), application);
     }
 
     public static CompletionStage<Void> admitIngress(

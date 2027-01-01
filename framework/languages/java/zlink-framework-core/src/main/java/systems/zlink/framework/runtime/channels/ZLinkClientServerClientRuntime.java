@@ -404,6 +404,19 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             long startedNanos,
             ZLinkFlowContext.State ambientFlow,
             BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
+        return requestRecord(
+                record, timeout, decoder, metric, startedNanos, ambientFlow, terminalHook, true);
+    }
+
+    <TReply> ZLinkRequestStage<TReply> requestRecord(
+            Message record,
+            Duration timeout,
+            Function<List<Message>, TReply> decoder,
+            ZLinkRequestMetrics.Series metric,
+            long startedNanos,
+            ZLinkFlowContext.State ambientFlow,
+            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook,
+            boolean manage) {
         if (timeout == null || timeout.isZero() || timeout.isNegative()) {
             record.close();
             ZLinkFrameworkException expired =
@@ -453,7 +466,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         if (submitResult == SubmitResult.OK) {
             record.close();
             return observeImmediateRequest(
-                    submission, decoder, metric, startedNanos, ambientFlow, terminalHook);
+                    submission, decoder, metric, startedNanos, ambientFlow, terminalHook, manage);
         }
         sentRequests.end();
         if (submitResult == SubmitResult.BACKPRESSURED) {
@@ -465,7 +478,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                     metric,
                     startedNanos,
                     ambientFlow,
-                    terminalHook);
+                    terminalHook,
+                    manage);
         }
         record.close();
         Throwable mapped = mapClientServerFailure(new ZlinkSubmitException(submitResult));
@@ -493,7 +507,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             ZLinkRequestMetrics.Series metric,
             long startedNanos,
             ZLinkFlowContext.State ambientFlow,
-            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
+            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook,
+            boolean manage) {
         CompletionStage<List<Message>> bindingReply = submission.reply();
         ImmediateRequestState<TReply> caller =
                 new ImmediateRequestState<>(
@@ -507,7 +522,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         caller.forwardBindingReply(bindingReply);
         bindingReply.whenComplete(caller);
         return ZLinkRequestStages.observeImmediatelyAdmitted(
-                ZLinkSerialExecutionQueue.manageCurrent(caller));
+                manage ? ZLinkSerialExecutionQueue.manageCurrent(caller) : caller);
     }
 
     private static final class ImmediateRequestState<TReply>
@@ -643,7 +658,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             ZLinkRequestMetrics.Series metric,
             long startedNanos,
             ZLinkFlowContext.State ambientFlow,
-            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
+            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook,
+            boolean manage) {
         backpressuredRegistrations.incrementAndGet();
         AtomicBoolean recordClosed = new AtomicBoolean();
         Runnable closeRecord =
@@ -737,7 +753,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         watchDrainWaiter(drain);
         bindingAdmitted.whenComplete((ignored, failure) -> drainWaiters.remove(drain));
         return ZLinkRequestStages.observe(
-                ZLinkSerialExecutionQueue.manageCurrent(operation), requestAdmission);
+                manage ? ZLinkSerialExecutionQueue.manageCurrent(operation) : operation,
+                requestAdmission);
     }
 
     void beginClientServerDrain() {
