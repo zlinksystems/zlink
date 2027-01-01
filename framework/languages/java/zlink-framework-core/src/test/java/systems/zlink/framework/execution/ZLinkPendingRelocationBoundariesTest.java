@@ -30,18 +30,21 @@ final class ZLinkPendingRelocationBoundariesTest {
         CompletableFuture<Void> remote = new CompletableFuture<>();
         CompletableFuture<Void> resumed = new CompletableFuture<>();
         CompletableFuture<Void> hold = new CompletableFuture<>();
+        CompletableFuture<Void> finishTurn = new CompletableFuture<>();
         CompletionStage<Void> turn =
                 spot.enqueue(
                         () -> {
                             CompletionStage<Void> continuation =
                                     ZLinkSerialExecutionQueue.yieldCurrent(remote)
-                                            .thenRun(
-                                                    () -> {
+                                            .thenCompose(
+                                                    ignored -> {
                                                         resumed.complete(null);
                                                         try {
                                                             hold.get(10, TimeUnit.SECONDS);
-                                                        } catch (Exception ignored) {
+                                                        } catch (Exception ignoredInterrupt) {
                                                         }
+                                                        return ZLinkSerialExecutionQueue
+                                                                .yieldCurrent(finishTurn);
                                                     });
                             yielded.complete(null);
                             return continuation;
@@ -102,6 +105,7 @@ final class ZLinkPendingRelocationBoundariesTest {
             hold.complete(null);
             cancelled.get(3, TimeUnit.SECONDS);
             assertTrue(pending.cancelledByDirectClose());
+            finishTurn.complete(null);
             turn.toCompletableFuture().get(3, TimeUnit.SECONDS);
 
             var nextBoundary =
@@ -113,6 +117,7 @@ final class ZLinkPendingRelocationBoundariesTest {
         } finally {
             allowReserveFinish.complete(null);
             hold.complete(null);
+            finishTurn.complete(null);
             remote.complete(null);
         }
     }
