@@ -338,7 +338,10 @@ public final class ZLinkFrameworkJsonProfile {
 
         @Override
         public JsonToken nextToken() throws IOException {
-            JsonToken token = super.nextToken();
+            return observeToken(super.nextToken());
+        }
+
+        private JsonToken observeToken(JsonToken token) throws IOException {
             if (token == JsonToken.START_OBJECT) {
                 if (objectDepth == 0) {
                     rootScope.reset();
@@ -383,7 +386,15 @@ public final class ZLinkFrameworkJsonProfile {
 
         @Override
         public String nextFieldName() throws IOException {
-            return nextToken() == JsonToken.FIELD_NAME ? currentName() : null;
+            String name = delegate.nextFieldName();
+            if (name != null) {
+                if (objectDepth != 0 && currentScope().isDuplicate(name, this)) {
+                    throw new JsonParseException(this, "Duplicate field '" + name + "'");
+                }
+                return name;
+            }
+            observeToken(delegate.currentToken());
+            return null;
         }
 
         @Override

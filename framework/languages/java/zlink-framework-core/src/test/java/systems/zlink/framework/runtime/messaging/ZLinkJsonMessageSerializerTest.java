@@ -33,8 +33,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.ForkJoinWorkerThread;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 final class ZLinkJsonMessageSerializerTest {
@@ -586,6 +591,112 @@ final class ZLinkJsonMessageSerializerTest {
                                                         + "\"unknown\":true}")
                                                 .getBytes(StandardCharsets.UTF_8)),
                                 SpotRef.class));
+    }
+
+    private static final AtomicReference<ZLinkJsonMessageSerializer> REENTRANT_SERIALIZER =
+            new AtomicReference<>();
+
+    static final class ReentrantTriggerDeserializer extends JsonDeserializer<String> {
+        @Override
+        public String deserialize(JsonParser parser, DeserializationContext context)
+                throws IOException {
+            String value = parser.getValueAsString();
+            byte[] innerBytes =
+                    ("{\"value\":\"INNER-OVERWRITE-" + "X".repeat(120) + "\"}")
+                            .getBytes(StandardCharsets.UTF_8);
+            ByteBuffer innerDirect = ByteBuffer.allocateDirect(innerBytes.length);
+            innerDirect.put(innerBytes).flip();
+            ProfileReply inner =
+                    REENTRANT_SERIALIZER.get().deserializeBorrowed(innerDirect, ProfileReply.class);
+            assertEquals("INNER-OVERWRITE-" + "X".repeat(120), inner.value());
+            return value;
+        }
+    }
+
+    record ReentrantOuterPayload(
+            @JsonDeserialize(using = ReentrantTriggerDeserializer.class) String first,
+            String second) {}
+
+    @Test
+    void reentrantDirectBufferDecodeDoesNotCorruptOuterScratchBuffer() {
+        ZLinkJsonMessageSerializer serializer = new ZLinkJsonMessageSerializer();
+        REENTRANT_SERIALIZER.set(serializer);
+        try {
+            for (int iteration = 0; iteration < 32; iteration++) {
+                String expectedSecond = "outer-intact-" + iteration + "-" + "Z".repeat(64);
+                byte[] outerBytes =
+                        ("{\"first\":\"trigger-"
+                                        + iteration
+                                        + "\",\"second\":\""
+                                        + expectedSecond
+                                        + "\"}")
+                                .getBytes(StandardCharsets.UTF_8);
+                ByteBuffer outerDirect = ByteBuffer.allocateDirect(outerBytes.length);
+                outerDirect.put(outerBytes).flip();
+
+                ReentrantOuterPayload decoded =
+                        serializer.deserializeBorrowed(outerDirect, ReentrantOuterPayload.class);
+                assertEquals("trigger-" + iteration, decoded.first());
+                assertEquals(expectedSecond, decoded.second());
+            }
+        } finally {
+            REENTRANT_SERIALIZER.set(null);
+        }
+    }
+
+    @Test
+    void directBufferDecodeWorksConcurrentlyOnCompletionPoolWithoutThreadLocals() {
+        ZLinkJsonMessageSerializer serializer = new ZLinkJsonMessageSerializer();
+        ForkJoinPool pool =
+                new ForkJoinPool(
+                        8, owner -> new ForkJoinWorkerThread(null, owner, false) {}, null, false);
+        try {
+            List<CompletableFuture<Void>> futures = new ArrayList<>();
+            for (int task = 0; task < 256; task++) {
+                final int id = task;
+                futures.add(
+                        CompletableFuture.runAsync(
+                                () -> {
+                                    String expected = "reply-" + id + "-" + "A".repeat(256);
+                                    byte[] raw =
+                                            ("{\"value\":\"" + expected + "\"}")
+                                                    .getBytes(StandardCharsets.UTF_8);
+                                    ByteBuffer direct = ByteBuffer.allocateDirect(raw.length);
+                                    direct.put(raw).flip();
+                                    ProfileReply reply =
+                                            serializer.deserializeBorrowed(
+                                                    direct, ProfileReply.class);
+                                    assertEquals(expected, reply.value());
+
+                                    byte[] dup =
+                                            "{\"value\":\"a\",\"value\":\"b\"}"
+                                                    .getBytes(StandardCharsets.UTF_8);
+                                    ByteBuffer dupDirect = ByteBuffer.allocateDirect(dup.length);
+                                    dupDirect.put(dup).flip();
+                                    assertThrows(
+                                            IllegalArgumentException.class,
+                                            () ->
+                                                    serializer.deserializeBorrowed(
+                                                            dupDirect, ProfileReply.class));
+                                },
+                                pool));
+            }
+            CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).join();
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    void oversizedDirectBufferDecodeExceedingRetainedLimitSucceeds() {
+        ZLinkJsonMessageSerializer serializer = new ZLinkJsonMessageSerializer();
+        String largeValue = "L".repeat(70 * 1024);
+        byte[] raw = ("{\"value\":\"" + largeValue + "\"}").getBytes(StandardCharsets.UTF_8);
+        ByteBuffer direct = ByteBuffer.allocateDirect(raw.length);
+        direct.put(raw).flip();
+
+        ProfileReply decoded = serializer.deserializeBorrowed(direct, ProfileReply.class);
+        assertEquals(largeValue, decoded.value());
     }
 
     record ProfileReply(String value) {}
