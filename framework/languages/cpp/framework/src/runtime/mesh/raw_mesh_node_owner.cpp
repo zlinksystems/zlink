@@ -52,6 +52,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <variant>
 
 namespace zlink::framework::detail
 {
@@ -2080,11 +2081,12 @@ bool raw_mesh_node_owner_t::deliver_bound_session_reply (
   std::shared_ptr<void> pre_reserved_ticket)
 {
     const auto *order = _bound_session_outbound_order.load (std::memory_order_acquire);
+    using reply_turn_t = std::variant<std::shared_ptr<void>, stateful::outbound_turn_t>;
     auto deliver = [operations = std::move (pending.operations), operation = pending.operation,
                     terminal, payload = std::move (payload),
                     receiver = std::move (pending.receiver),
                     reply_submission = std::move (pending.reply_submission),
-                    metric] (auto ticket) mutable -> bool {
+                    metric] (reply_turn_t ticket) mutable -> bool {
         const auto receive = [&] {
             if (receiver)
                 receiver (terminal, payload, true);
@@ -2101,13 +2103,13 @@ bool raw_mesh_node_owner_t::deliver_bound_session_reply (
             struct observed_submission_t
             {
                 task_t<void> terminal_task;
-                decltype (ticket) turn;
+                reply_turn_t turn;
             };
             auto observer = std::make_shared<observed_submission_t> (reply_submission->terminal (),
                                                                      std::move (ticket));
             detail::observe_task_completion (
               observer->terminal_task,
-              [observer] (const result_t<void> &) { observer->turn.reset (); });
+              [observer] (const result_t<void> &) { observer->turn.emplace<0> (); });
         }
         return claimed;
     };
@@ -2118,7 +2120,7 @@ bool raw_mesh_node_owner_t::deliver_bound_session_reply (
     // The drainer owns that turn from publication onward, even if it runs before we return.
     auto [immediate, ticket] = order->reserve_turn (
       pending.actor_id, pending.object_generation, pending.binding_generation,
-      [&] (auto state, std::uint64_t token) {
+      [&] (std::weak_ptr<stateful::stream_outbound_order_state_t> state, std::uint64_t token) {
           return [invoke = std::move (deliver), state = std::move (state), token] () mutable {
               invoke (stateful::outbound_turn_t{std::move (state), token});
           };
