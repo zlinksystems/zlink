@@ -547,11 +547,8 @@ void verify_draining_target_relocation_prepare (bool already_accepted)
     auto pending = source->transport ().request_relocation_prepare (
       target_status.routing_id ().to_bytes (), prepare, 2s);
     if (already_accepted) {
-        while (prepares < 2 && std::chrono::steady_clock::now () < deadline) {
-            (void) await_task (target->dispatch_ready (dispatch));
-            (void) source->dispatch_ready (dispatch);
-        }
-        assert (prepares == 2);
+        // The duplicate shares the first PREPARE's result. Send the chunk on
+        // the same route so both requests must observe the assembly failure.
         const auto chunk = stateful::make_relocation_state_chunk (
           prepare.relocation, prepare.target_attempt_generation, prepare.coordinator,
           prepare.object, std::vector<std::uint8_t>{1}, 0, 1);
@@ -571,6 +568,7 @@ void verify_draining_target_relocation_prepare (bool already_accepted)
     const auto response = await_task (std::move (pending));
     assert (!response.ready);
     if (already_accepted) {
+        assert (prepares == 1);
         assert (response.failed);
         const auto accepted = await_task (std::move (*initial));
         assert (accepted.failed);
