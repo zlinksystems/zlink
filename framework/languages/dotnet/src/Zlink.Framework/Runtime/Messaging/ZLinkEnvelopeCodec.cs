@@ -671,30 +671,261 @@ internal static class ZLinkEnvelopeCodec
     public static ZLinkEnvelopeHeader DecodeHeader(Message message, bool validateFlow = true) =>
         DecodeHeader(message.AsReadOnlySpan(), validateFlow);
 
-    internal static ZLinkEnvelopeHeader DecodeHeader(ReadOnlySpan<byte> bytes, bool validateFlow)
+    internal static int DecodedPrefixCacheCount => DecodedHeaderPrefixCache.Count;
+
+    internal static int DecodedPrefixCacheCapacity => DecodedHeaderPrefixCache.MaxEntries;
+
+    [ThreadStatic]
+    private static ProtoChannelHeader? _decodeScratchHeader;
+
+    private static ProtoChannelHeader TakeDecodeScratchHeader()
     {
-        ProtoChannelHeader proto;
-        try
+        var proto = _decodeScratchHeader;
+        if (proto is not null)
         {
-            proto = ProtoChannelHeader.Parser.ParseFrom(bytes);
+            _decodeScratchHeader = null;
+            return proto;
         }
-        catch (Exception error)
-            when (error is Google.Protobuf.InvalidProtocolBufferException or ArgumentException)
+        return new ProtoChannelHeader();
+    }
+
+    private static void ReturnDecodeScratchHeader(ProtoChannelHeader proto)
+    {
+        var metadataCapacity = proto.Metadata.Capacity;
+        proto.Kind = (ProtoChannelKind)0;
+        proto.ChannelName = string.Empty;
+        proto.MessageName = string.Empty;
+        proto.ContentType = string.Empty;
+        if (proto.HasCorrelationId)
+            proto.ClearCorrelationId();
+        if (proto.HasDeadline)
+            proto.ClearDeadline();
+        if (proto.HasErrorCode)
+            proto.ClearErrorCode();
+        if (proto.HasErrorMessage)
+            proto.ClearErrorMessage();
+        if (proto.HasFlowId)
+            proto.ClearFlowId();
+        if (proto.HasFlowOrigin)
+            proto.ClearFlowOrigin();
+        if (proto.HasSource)
+            proto.ClearSource();
+        if (proto.HasTopic)
+            proto.ClearTopic();
+        if (proto.Metadata.Count > 0)
+            proto.Metadata.Clear();
+        // Discard if unknown fields remain (CalculateSize() > 0) or metadata grew large.
+        if (proto.CalculateSize() == 0 && metadataCapacity <= 8 && _decodeScratchHeader is null)
+            _decodeScratchHeader = proto;
+    }
+
+    private static class DecodedHeaderPrefixCache
+    {
+        internal const int MaxEntries = 32;
+        internal const int MaxPrefixBytes = 256;
+
+        internal sealed class Entry(
+            ZLinkMessageKind kind,
+            string channelName,
+            string messageName,
+            string contentType,
+            byte[] bytes
+        )
         {
-            throw new ZLinkEnvelopeProtocolException(
-                InvalidProtocolHeader(),
-                $"ZLink envelope header is invalid: {error.Message}"
-            );
+            internal readonly ZLinkMessageKind Kind = kind;
+            internal readonly string ChannelName = channelName;
+            internal readonly string MessageName = messageName;
+            internal readonly string ContentType = contentType;
+            internal readonly byte[] Bytes = bytes;
         }
 
-        var header = FromProto(proto, validateFlow, out var metadataHasDuplicate);
-        ValidateProtocolHeader(
-            header,
-            validateFlow,
-            validateUnicode: false,
-            metadataHasDuplicate: metadataHasDuplicate
-        );
-        return header;
+        private static readonly Entry?[] _entries = new Entry?[MaxEntries];
+        private static readonly object _writeGate = new();
+        private static int _nextSlot;
+
+        internal static int Count
+        {
+            get
+            {
+                var count = 0;
+                for (var i = 0; i < _entries.Length; i++)
+                {
+                    if (Volatile.Read(ref _entries[i]) is not null)
+                        count++;
+                }
+                return count;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Entry? TryMatch(ReadOnlySpan<byte> bytes)
+        {
+            var entries = _entries;
+            for (var i = 0; i < entries.Length; i++)
+            {
+                var entry = Volatile.Read(ref entries[i]);
+                if (entry is null)
+                    break;
+                var prefix = entry.Bytes;
+                if (prefix.Length <= bytes.Length && bytes[..prefix.Length].SequenceEqual(prefix))
+                    return entry;
+            }
+            return null;
+        }
+
+        internal static void Learn(ReadOnlySpan<byte> bytes, ZLinkEnvelopeHeader header)
+        {
+            if (
+                !IsValidMessageKind(header.Kind)
+                || header.ChannelName.Length == 0
+                || header.MessageName.Length == 0
+                || header.ContentType.Length == 0
+            )
+                return;
+
+            if (
+                header.ChannelName.Length + header.MessageName.Length + header.ContentType.Length
+                > MaxPrefixBytes
+            )
+                return;
+
+            var prefixBytes = FixedFields(header, header.ContentType).ToByteArray();
+            if (
+                prefixBytes.Length == 0
+                || prefixBytes.Length > MaxPrefixBytes
+                || prefixBytes.Length > bytes.Length
+                || !bytes[..prefixBytes.Length].SequenceEqual(prefixBytes)
+            )
+                return;
+
+            lock (_writeGate)
+            {
+                for (var i = 0; i < _entries.Length; i++)
+                {
+                    var existing = _entries[i];
+                    if (existing is null)
+                        break;
+                    if (existing.Bytes.AsSpan().SequenceEqual(prefixBytes))
+                        return;
+                }
+
+                var entry = new Entry(
+                    header.Kind,
+                    header.ChannelName,
+                    header.MessageName,
+                    header.ContentType,
+                    prefixBytes
+                );
+                Volatile.Write(ref _entries[_nextSlot], entry);
+                _nextSlot = (_nextSlot + 1) % MaxEntries;
+            }
+        }
+    }
+
+    internal static ZLinkEnvelopeHeader DecodeHeader(ReadOnlySpan<byte> bytes, bool validateFlow)
+    {
+        var prefix = DecodedHeaderPrefixCache.TryMatch(bytes);
+        if (prefix is not null)
+        {
+            if (bytes.Length == prefix.Bytes.Length)
+                return new ZLinkEnvelopeHeader(
+                    prefix.Kind,
+                    prefix.ChannelName,
+                    prefix.MessageName,
+                    prefix.ContentType,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+                );
+
+            return DecodeHeaderWithPrefix(bytes, prefix, validateFlow);
+        }
+
+        return DecodeHeaderSlow(bytes, validateFlow);
+    }
+
+    private static ZLinkEnvelopeHeader DecodeHeaderWithPrefix(
+        ReadOnlySpan<byte> bytes,
+        DecodedHeaderPrefixCache.Entry prefix,
+        bool validateFlow
+    )
+    {
+        var proto = TakeDecodeScratchHeader();
+        try
+        {
+            proto.Kind = (ProtoChannelKind)(int)prefix.Kind;
+            proto.ChannelName = prefix.ChannelName;
+            proto.MessageName = prefix.MessageName;
+            proto.ContentType = prefix.ContentType;
+            try
+            {
+                proto.MergeFrom(bytes[prefix.Bytes.Length..]);
+            }
+            catch (Exception error)
+                when (error is Google.Protobuf.InvalidProtocolBufferException or ArgumentException)
+            {
+                throw new ZLinkEnvelopeProtocolException(
+                    InvalidProtocolHeader(),
+                    $"ZLink envelope header is invalid: {error.Message}"
+                );
+            }
+
+            var fixedFieldsUnchanged =
+                (ZLinkMessageKind)(int)proto.Kind == prefix.Kind
+                && ReferenceEquals(proto.ChannelName, prefix.ChannelName)
+                && ReferenceEquals(proto.MessageName, prefix.MessageName)
+                && ReferenceEquals(proto.ContentType, prefix.ContentType);
+
+            var header = FromProto(proto, validateFlow, out var metadataHasDuplicate);
+            ValidateProtocolHeader(
+                header,
+                validateFlow,
+                validateUnicode: false,
+                metadataHasDuplicate: metadataHasDuplicate,
+                fixedFieldsValidated: fixedFieldsUnchanged
+            );
+            return header;
+        }
+        finally
+        {
+            ReturnDecodeScratchHeader(proto);
+        }
+    }
+
+    private static ZLinkEnvelopeHeader DecodeHeaderSlow(ReadOnlySpan<byte> bytes, bool validateFlow)
+    {
+        var proto = TakeDecodeScratchHeader();
+        try
+        {
+            try
+            {
+                proto.MergeFrom(bytes);
+            }
+            catch (Exception error)
+                when (error is Google.Protobuf.InvalidProtocolBufferException or ArgumentException)
+            {
+                throw new ZLinkEnvelopeProtocolException(
+                    InvalidProtocolHeader(),
+                    $"ZLink envelope header is invalid: {error.Message}"
+                );
+            }
+
+            var header = FromProto(proto, validateFlow, out var metadataHasDuplicate);
+            ValidateProtocolHeader(
+                header,
+                validateFlow,
+                validateUnicode: false,
+                metadataHasDuplicate: metadataHasDuplicate
+            );
+            DecodedHeaderPrefixCache.Learn(bytes, header);
+            return header;
+        }
+        finally
+        {
+            ReturnDecodeScratchHeader(proto);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
