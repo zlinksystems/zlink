@@ -496,7 +496,7 @@ public sealed class BoundSessionShutdownNotificationTests
                         await gatewayClock.RunWithRealTimeAdvanceAsync(() => gateway.StopAsync());
                     }
                 })
-                .WaitAsync(TimeSpan.FromSeconds(2));
+                .WaitAsync(ObserveTimeout * 3);
 
             Assert.Equal("simulated test body failure", failure.Message);
         }
