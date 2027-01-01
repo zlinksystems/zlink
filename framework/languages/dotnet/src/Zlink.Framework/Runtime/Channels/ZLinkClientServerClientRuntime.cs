@@ -13,7 +13,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     internal sealed class SubmissionCancellation : IDisposable
     {
         [ThreadStatic]
-        private static CancellationTokenSource? _spareSendSource;
+        private static CancellationTokenSource? _spareSubmissionSource;
 
         private readonly CancellationTokenSource _source;
         private readonly CancellationToken _callerCancellation;
@@ -27,10 +27,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         internal SubmissionCancellation(CancellationToken callerCancellation)
             : this(callerCancellation, new CancellationTokenSource()) { }
 
-        internal static SubmissionCancellation ForSend(CancellationToken callerCancellation)
+        internal static SubmissionCancellation ForSubmission(CancellationToken callerCancellation)
         {
-            var source = _spareSendSource;
-            _spareSendSource = null;
+            var source = _spareSubmissionSource;
+            _spareSubmissionSource = null;
             return new SubmissionCancellation(
                 callerCancellation,
                 source ?? new CancellationTokenSource()
@@ -124,24 +124,25 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
         public void Dispose() => Release(false);
 
-        internal void CompleteSend() => Release(true);
+        internal void Complete() => Release(true);
 
-        private void Release(bool admittedSend)
+        private void Release(bool canRecycle)
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;
             if (_callerCancellation.IsCancellationRequested)
                 CancelForCaller();
             _callerRegistration.Dispose();
-            // Successful one-way admission ends the binding registration. A drain owner
-            // can still be about to cancel its snapshot, so never recycle its source.
+            // Recycling requires the binding registration to be unregistered first
+            // (CompletionOwner.Finish unregisters before settling Admitted/Reply) and
+            // no drain owner holding a snapshot that could still cancel this source.
             if (
-                admittedSend
+                canRecycle
                 && !DrainCancellationStarted
-                && _spareSendSource is null
+                && _spareSubmissionSource is null
                 && _source.TryReset()
             )
-                _spareSendSource = _source;
+                _spareSubmissionSource = _source;
             else
                 _source.Dispose();
         }
@@ -480,7 +481,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             );
         }
 
-        var submissionCancellation = SubmissionCancellation.ForSend(cancellationToken);
+        var submissionCancellation = SubmissionCancellation.ForSubmission(cancellationToken);
         string? sentPacketName = null;
         SendSubmission submission;
         try
@@ -522,7 +523,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
         if (submission.Result == SubmitResult.Ok)
         {
-            submissionCancellation.CompleteSend();
+            submissionCancellation.Complete();
             TraceSentSend(sentPacketName);
             return ValueTask.FromResult(
                 new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted)
@@ -530,7 +531,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
 
         return AwaitBackpressuredSendAsync(
-            submission,
+            submission.Admitted,
             sentPacketName,
             cancellationToken,
             outboundDrainingToken,
@@ -538,8 +539,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         );
     }
 
-    private async ValueTask<ZLinkOneWaySubmitResult> AwaitBackpressuredSendAsync(
-        SendSubmission submission,
+    internal async ValueTask<ZLinkOneWaySubmitResult> AwaitBackpressuredSendAsync(
+        Task admitted,
         string? sentPacketName,
         CancellationToken cancellationToken,
         CancellationToken outboundDrainingToken,
@@ -548,7 +549,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     {
         try
         {
-            var admitted = submission.Admitted;
             if (!admitted.IsCompleted)
             {
                 TrackBackpressuredSubmission(
@@ -593,8 +593,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
         finally
         {
-            if (submission.Admitted.IsCompletedSuccessfully)
-                submissionCancellation.CompleteSend();
+            if (admitted.IsCompletedSuccessfully)
+                submissionCancellation.Complete();
             else
                 submissionCancellation.Dispose();
         }
@@ -602,56 +602,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
     private bool HasReadyWeightedServer() =>
         SnapshotConnections().Any(static server => server.Ready && server.Weight > 0);
-
-    internal async Task<bool> AwaitBackpressuredSubmissionAsync(
-        Task admitted,
-        SubmissionCancellation submissionCancellation,
-        CancellationToken cancellationToken,
-        CancellationToken outboundDrainingToken,
-        Task? terminal = null
-    )
-    {
-        if (admitted.IsCompleted)
-            return false;
-        TrackBackpressuredSubmission(submissionCancellation, admitted, outboundDrainingToken);
-        try
-        {
-            if (admitted.IsCompleted)
-                return await CompleteBackpressuredWaitAsync(
-                        admitted,
-                        submissionCancellation,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-            if (terminal is null)
-                await Task.WhenAny(admitted).ConfigureAwait(false);
-            else
-                await Task.WhenAny(admitted, terminal).ConfigureAwait(false);
-            return await CompleteBackpressuredWaitAsync(
-                    admitted,
-                    submissionCancellation,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            _ = TryRemoveBackpressuredSubmission(submissionCancellation);
-        }
-    }
-
-    private async Task<bool> CompleteBackpressuredWaitAsync(
-        Task admitted,
-        SubmissionCancellation submissionCancellation,
-        CancellationToken cancellationToken
-    )
-    {
-        if (TryRemoveBackpressuredSubmission(submissionCancellation))
-            return false;
-        return await submissionCancellation
-            .WasCanceledByDrainAsync(admitted, cancellationToken)
-            .ConfigureAwait(false);
-    }
 
     private void TrackBackpressuredSubmission(
         SubmissionCancellation submissionCancellation,
@@ -893,7 +843,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         BeginSentRequest();
         var sent = false;
         var handedOff = false;
-        var submissionCancellation = new SubmissionCancellation(cancellationToken);
+        var submissionCancellation = SubmissionCancellation.ForSubmission(cancellationToken);
         RequestSubmission submission;
         try
         {
@@ -960,7 +910,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
 
         return AwaitBackpressuredReplyAsync(
-            submission,
+            submission.Admitted,
+            submission.Reply,
             timeout,
             cancellationToken,
             requestAdmission,
@@ -1009,12 +960,18 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         finally
         {
             EndSentRequest();
-            submissionCancellation.Dispose();
+            // CompletionOwner.Finish unregisters the binding token callback before settling
+            // replyTask, so a successfully completed reply can recycle its source safely.
+            if (replyTask.IsCompletedSuccessfully)
+                submissionCancellation.Complete();
+            else
+                submissionCancellation.Dispose();
         }
     }
 
-    private async ValueTask<IReadOnlyList<Message>> AwaitBackpressuredReplyAsync(
-        RequestSubmission submission,
+    internal async ValueTask<IReadOnlyList<Message>> AwaitBackpressuredReplyAsync(
+        Task admitted,
+        Task<IReadOnlyList<Message>> replyTask,
         TimeSpan timeout,
         CancellationToken cancellationToken,
         ZLinkRequestAdmission? requestAdmission,
@@ -1032,14 +989,14 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
         catch (ObjectDisposedException)
         {
-            ObserveAbandonedReply(submission.Reply);
+            ObserveAbandonedReply(replyTask);
             submissionCancellation.Dispose();
             throw ZLinkRequestFailureMapper.CreateShutdownRequestException(
                 $"ClientServer channel '{_channelName}' is shutting down."
             );
         }
 
-        using var stopRegistration = _stopToken.UnsafeRegister(
+        var stopRegistration = _stopToken.UnsafeRegister(
             static state =>
             {
                 var (deadlineEntry, channel) = ((ZLinkRequestDeadlineIndex.Entry, string))state!;
@@ -1051,7 +1008,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             },
             (entry, _channelName.Value)
         );
-        using var cancelRegistration = cancellationToken.UnsafeRegister(
+        var cancelRegistration = cancellationToken.UnsafeRegister(
             static (state, token) =>
             {
                 var (deadlineEntry, submissionCancellation) = ((
@@ -1065,66 +1022,92 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             (entry, submissionCancellation)
         );
 
-        // The request is out only once it is admitted, and it is counted before the caller hears
-        // so. From then on it counts until the caller's own terminal: Core restarts the reply
-        // timeout at a late admission, so its reply can end after the request's deadline.
-        var drained = await AwaitBackpressuredSubmissionAsync(
-                submission.Admitted,
-                submissionCancellation,
-                cancellationToken,
-                outboundDrainingToken,
-                completion
-            )
-            .ConfigureAwait(false);
-        if (drained)
-        {
-            entry.Fail(
-                ZLinkRequestFailureMapper.CreateShutdownRequestException(
-                    $"ClientServer channel '{_channelName}' request was interrupted by host drain."
-                )
-            );
-            ObserveAbandonedReply(submission.Reply);
-            submissionCancellation.Dispose();
-            return await completion.ConfigureAwait(false);
-        }
-        var sent = submission.Admitted.IsCompletedSuccessfully && entry.IsPending;
-        if (sent)
-        {
-            BeginSentRequest();
-            requestAdmission?.Complete();
-        }
-        // Started after the check above, so that until then only the caller's deadline,
-        // cancellation or shutdown can have ended the entry.
-        _ = ObserveBackpressuredSubmissionAsync(
-            submission,
-            entry,
-            cancellationToken,
-            submissionCancellation
-        );
+        var sent = false;
         try
         {
-            return await completion.ConfigureAwait(false);
-        }
-        catch (ZlinkRequestException error)
-            when (error.Result == ZlinkRequestException.ErrorCode.TimedOut)
-        {
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.DeadlineExceeded,
-                $"ClientServer channel '{_channelName}' request timed out.",
-                ZLinkRetryAdvice.RetryAfterBackoff,
-                error
+            // The request is out only once it is admitted, and it is counted before the caller hears
+            // so. From then on it counts until the caller's own terminal: Core restarts the reply
+            // timeout at a late admission, so its reply can end after the request's deadline.
+            var drained = false;
+            if (!admitted.IsCompleted)
+            {
+                TrackBackpressuredSubmission(
+                    submissionCancellation,
+                    admitted,
+                    outboundDrainingToken
+                );
+                bool removed;
+                try
+                {
+                    if (!admitted.IsCompleted)
+                        await Task.WhenAny(admitted, completion).ConfigureAwait(false);
+                }
+                finally
+                {
+                    removed = TryRemoveBackpressuredSubmission(submissionCancellation);
+                }
+                if (!removed)
+                    drained = await submissionCancellation
+                        .WasCanceledByDrainAsync(admitted, cancellationToken)
+                        .ConfigureAwait(false);
+            }
+            if (drained)
+            {
+                entry.Fail(
+                    ZLinkRequestFailureMapper.CreateShutdownRequestException(
+                        $"ClientServer channel '{_channelName}' request was interrupted by host drain."
+                    )
+                );
+                ObserveAbandonedReply(replyTask);
+                submissionCancellation.Dispose();
+                return await completion.ConfigureAwait(false);
+            }
+            sent = admitted.IsCompletedSuccessfully && entry.IsPending;
+            if (sent)
+            {
+                BeginSentRequest();
+                requestAdmission?.Complete();
+            }
+            // Started after the check above, so that until then only the caller's deadline,
+            // cancellation or shutdown can have ended the entry.
+            _ = ObserveBackpressuredSubmissionAsync(
+                replyTask,
+                entry,
+                cancellationToken,
+                submissionCancellation
             );
+            try
+            {
+                return await completion.ConfigureAwait(false);
+            }
+            catch (ZlinkRequestException error)
+                when (error.Result == ZlinkRequestException.ErrorCode.TimedOut)
+            {
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    $"ClientServer channel '{_channelName}' request timed out.",
+                    ZLinkRetryAdvice.RetryAfterBackoff,
+                    error
+                );
+            }
         }
         finally
         {
+            // Unregister caller/stop callbacks before recycling the CTS so a late caller
+            // cancellation cannot reach a subsequent submission that reuses the source.
+            stopRegistration.Dispose();
+            cancelRegistration.Dispose();
             if (sent)
                 EndSentRequest();
-            submissionCancellation.Dispose();
+            if (replyTask.IsCompletedSuccessfully)
+                submissionCancellation.Complete();
+            else
+                submissionCancellation.Dispose();
         }
     }
 
     private async Task ObserveBackpressuredSubmissionAsync(
-        RequestSubmission submission,
+        Task<IReadOnlyList<Message>> replyTask,
         ZLinkRequestDeadlineIndex.Entry entry,
         CancellationToken cancellationToken,
         SubmissionCancellation submissionCancellation
@@ -1132,7 +1115,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     {
         try
         {
-            var reply = await submission.Reply.ConfigureAwait(false);
+            var reply = await replyTask.ConfigureAwait(false);
             // If the Framework deadline already expired, Entry.Complete disposes
             // the late reply parts immediately with zero second terminal.
             entry.Complete(reply);
