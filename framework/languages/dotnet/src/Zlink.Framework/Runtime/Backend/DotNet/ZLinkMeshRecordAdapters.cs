@@ -12,6 +12,50 @@ namespace Zlink.Framework.Runtime.Backend.DotNet;
 // the actor/lifecycle/join plane already consumes.
 internal static class ZLinkMeshRecordAdapters
 {
+    // Session binding §7 permits forwarded notifications after the owner exits.
+    internal static bool IsDisconnectNotification(MeshReceiveBatch batch, int index)
+    {
+        var record = batch[index];
+        if (
+            record.Kind != MeshRecordKind.ActorRequest
+            || record.ActorPacket
+                is not Pb.ActorRequest
+                {
+                    SourceActor: null,
+                    PayloadDescriptor: { } descriptor
+                } request
+            || !ZLinkServiceWireCodec.IsFrameworkMultipartDescriptor(descriptor)
+            || batch.GetMessageCount(index) != 2
+        )
+            return false;
+
+        var parts = batch.RetainMessage(index);
+        try
+        {
+            var header = Streams.ZLinkStreamProtocolDefaults.DecodeHeader(
+                parts[0].AsReadOnlyMemory(),
+                false
+            );
+            return header.Kind == ZlinkStreamMessageKind.Request
+                && ZLinkActorBoundSessionRelay.IsSessionDisconnectedRelay(
+                    header,
+                    parts[1].AsReadOnlySpan(),
+                    record.MessageFollowHopCount == 0 ? record.SourceNodeRid : default,
+                    record.SourceBindingGeneration,
+                    request.BoundSessionTail?.SourceBindingGeneration
+                );
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+        finally
+        {
+            foreach (var part in parts)
+                part.Dispose();
+        }
+    }
+
     internal static IReadOnlyList<Message> EncodeCanonicalActorJoinFrames(
         ActorJoinRequest request,
         ZLinkApplicationPayloadEnvelope? application
@@ -254,6 +298,8 @@ internal static class ZLinkMeshRecordAdapters
             BoundSession: boundSession
         )
         {
+            IsDisconnectNotification =
+                requestSource is null && IsDisconnectNotification(batch, index),
             WireMetadata = record.ApplicationMetadata ?? send?.Metadata ?? request?.Metadata,
         };
         var parts = new ZLinkBackendActorPart[partCount];

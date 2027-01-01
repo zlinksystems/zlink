@@ -1,18 +1,122 @@
 using System.Collections.Concurrent;
 using System.Reflection;
+using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Runtime;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
+using Zlink.Framework.Runtime.Streams;
 using FailureCode = Zlink.Framework.Runtime.Protocol.ServiceWireV1.FrameworkErrorCode;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
 public sealed class ReceiveClaimAuthorityFailureTests
 {
+    [Theory]
+    [InlineData("direct", true)]
+    [InlineData("bare", true)]
+    [InlineData("bare-body", false)]
+    [InlineData("bare-generation", false)]
+    [InlineData("bare-owner", false)]
+    [InlineData("bare-actor", false)]
+    [InlineData("follow", true)]
+    [InlineData("actor", false)]
+    [InlineData("send", false)]
+    [InlineData("descriptor", false)]
+    [InlineData("body", false)]
+    [InlineData("generation", false)]
+    [InlineData("lease", false)]
+    [InlineData("ordinary", false)]
+    [InlineData("extra", false)]
+    public async Task Only_bound_disconnect_requests_use_the_actor_binding(
+        string variant,
+        bool expected
+    )
+    {
+        using var batch = new MeshReceiveBatch();
+        var header = new ZlinkStreamHeader(
+            ZlinkStreamMessageKind.Request,
+            ZlinkStreamCodec.Raw,
+            ZlinkStreamHeaderFlags.HasRequestSeq,
+            new ZlinkStreamRequestSeq(1),
+            variant == "ordinary"
+                ? "ordinary"
+                : ZLinkRemoteActorJoinPackets.SessionDisconnectedPacketName,
+            ZlinkStreamMetadata.Empty
+        );
+        var body = ZLinkActorBoundSessionRelay.EncodeSessionDisconnected(
+            RoutingId.From(variant == "bare-owner" ? "other" : "source-node"),
+            1,
+            7
+        );
+        var parts = new List<Message>
+        {
+            Message.From(ZLinkStreamProtocolDefaults.EncodeHeader(header).ToArray()),
+            Message.From(variant is "body" or "bare-body" ? new byte[1] : body),
+        };
+        if (variant == "extra")
+            parts.Add(Message.From(body));
+        var packet = new Pb.ActorRequest
+        {
+            BoundSessionTail = new()
+            {
+                SourceSessionRid = Google.Protobuf.ByteString.CopyFromUtf8("session"),
+                SourceBindingGeneration = variant == "lease" ? 8UL : 7UL,
+            },
+            PayloadDescriptor = ZLinkServiceWireCodec.FrameworkMultipartDescriptor(),
+        };
+        if (variant.StartsWith("bare", StringComparison.Ordinal))
+            packet.BoundSessionTail = null;
+        if (variant is "actor" or "bare-actor")
+            packet.SourceActor = new() { ActorId = "sender", Generation = 1 };
+        if (variant == "descriptor")
+            packet.PayloadDescriptor.PacketName = "other";
+        batch.Add(
+            InvalidRecord(
+                variant == "send" ? MeshRecordKind.ActorSend : MeshRecordKind.ActorRequest,
+                "",
+                0,
+                packet,
+                variant is "generation" or "bare-generation" ? 2UL : 1UL,
+                variant == "follow" ? (byte)1 : (byte)0
+            ),
+            parts
+        );
+        var node = DispatchProxy.Create<IMeshNode, ClaimedNode>();
+        await using var pump = new ZLinkMeshDispatchPump(node, new ZLinkMeshCompletionTable());
+        var missing = new Acceptance(-1, false, new IOException());
+        pump.SetRequestSourceAcceptance(missing);
+        Assert.Null(await pump.AcceptRecordSourceAsync(batch, 0, CancellationToken.None));
+        Assert.Equal(expected ? 0 : 1, missing.Reads);
+        Assert.Equal(expected, ZLinkMeshRecordAdapters.IsDisconnectNotification(batch, 0));
+        Assert.Equal(parts.Count, batch.GetMessageCount(0));
+        var adapted = ZLinkMeshRecordAdapters.ToActorParts(
+            batch,
+            0,
+            batch[0],
+            batch[0].SourceActor
+        );
+        try
+        {
+            Assert.Equal(parts.Count, adapted.Count);
+            Assert.All(
+                adapted,
+                part => Assert.Equal(expected, part.RouteContext.IsDisconnectNotification)
+            );
+        }
+        finally
+        {
+            foreach (var part in adapted)
+                part.Message.Dispose();
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -97,14 +201,17 @@ public sealed class ReceiveClaimAuthorityFailureTests
     private static MeshReceiveRecord InvalidRecord(
         MeshRecordKind kind,
         string sourceSpotId,
-        ulong deadline
+        ulong deadline,
+        Pb.ActorRequest? packet = null,
+        ulong generation = 1,
+        byte hop = 0
     ) =>
         new(
             kind,
             MeshReadyDomains.Application,
             RoutingId.From("source-node"),
             sourceSpotId,
-            1,
+            generation,
             new ActorRef("source-actor", 1, "mesh", RoutingId.From("source-node")),
             default,
             default,
@@ -116,6 +223,8 @@ public sealed class ReceiveClaimAuthorityFailureTests
             terminalResult: 0,
             failureErrno: 0,
             kindData: null,
+            messageFollowHopCount: hop,
+            actorPacket: packet,
             deadlineUnixMs: deadline
         );
 

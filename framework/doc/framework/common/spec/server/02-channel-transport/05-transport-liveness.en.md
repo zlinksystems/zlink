@@ -384,8 +384,19 @@ When a selected route ends, the framework keeps the admission it confirmed on th
 route, the framework delivers it if the record's route generation is the current admitted route or that
 RID's ended admitted generation. An ended admitted generation is never used for the handshake or for a
 new route's admission — a new route goes through HELLO and ADMIT again, and application records received
-before that are rejected. The record is cleared when another route on the same RID completes admission
-or when the peer is removed (descriptor withdrawal, lifecycle generation change, or expiry cleanup).
+before that are rejected.
+
+The framework clears the ended admitted generation at the following time.
+
+| What happened | When it is cleared |
+|---|---|
+| Another route on the same RID completes admission, the lifecycle generation changes, or expiry cleanup | At once |
+| The descriptor is withdrawn or the connection intent is removed | When a receive started after that finds no record for Core to return |
+
+Core can already hold records that the peer sent before it withdrew its descriptor. So on a withdrawal or
+the removal of a connection intent, the framework delivers those records first and then clears the ended
+admitted generation. When the framework holds back a receive and doesn't read from Core, that doesn't count
+as having no record to return.
 
 Even if the physical disconnect of an expired peer fails, the runtime completes that peer's
 local admission and pending-operation cleanup and notifications, then processes the remaining
