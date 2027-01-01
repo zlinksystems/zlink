@@ -625,24 +625,6 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
     // Moves one receive batch's permits to queued jobs in a single lane turn.
     // Called before any item in the batch is enqueued or signaled so workers
     // cannot observe those records while their leases are still reserved.
-    internal void MarkQueuedBatch(List<ZLinkApplicationJobQueueLease> leases)
-    {
-        if (leases.Count == 0)
-            return;
-        if (
-            RunTurn(
-                static state =>
-                {
-                    foreach (var lease in state.Leases)
-                        state.Queue.MoveToQueuedOnLane(lease);
-                    return state.Queue.UpdatePressureStateOnLane();
-                },
-                (Queue: this, Leases: leases)
-            )
-        )
-            _receiveFlowController.ApplyCurrent();
-    }
-
     internal void MarkQueuedBatch<T>(
         List<T> items,
         Func<T, ZLinkApplicationJobQueueLease> selectLease

@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink;
@@ -38,6 +37,8 @@ public sealed class DispatchContextIsolationTests
         public TaskCompletionSource<bool> AsyncHandlerStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> ReleaseAsyncHandler { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> AfterAsyncHandled { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> AllDone { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -121,6 +122,7 @@ public sealed class DispatchContextIsolationTests
                     ZLinkApplicationJobQueueInvocation.IsActive
                 )
             );
+            probe.AfterAsyncHandled.TrySetResult(true);
             probe.SignalOne();
         }
     }
@@ -194,6 +196,7 @@ public sealed class DispatchContextIsolationTests
                     ZLinkApplicationJobQueueInvocation.IsActive
                 )
             );
+            probe.AfterAsyncHandled.TrySetResult(true);
             probe.SignalOne();
             return new IsolationReply(tagBefore ?? "null");
         }
@@ -362,11 +365,7 @@ public sealed class DispatchContextIsolationTests
             await probe.AsyncHandlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             EnqueueCommand("after-async", "leaked-from-after", flowAfterAsync);
 
-            var deadline = Stopwatch.StartNew();
-            while (
-                probe.HandlerObservations.Count < 3 && deadline.Elapsed < TimeSpan.FromSeconds(5)
-            )
-                await Task.Delay(5);
+            await probe.AfterAsyncHandled.Task.WaitAsync(TimeSpan.FromSeconds(5));
             probe.ReleaseAsyncHandler.TrySetResult(true);
 
             await probe.AllDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -538,11 +537,7 @@ public sealed class DispatchContextIsolationTests
             await probe.AsyncHandlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             EnqueueRequest("after-async", "req-after-leak", flowAfterAsync);
 
-            var deadline = Stopwatch.StartNew();
-            while (
-                probe.HandlerObservations.Count < 3 && deadline.Elapsed < TimeSpan.FromSeconds(5)
-            )
-                await Task.Delay(5);
+            await probe.AfterAsyncHandled.Task.WaitAsync(TimeSpan.FromSeconds(5));
             probe.ReleaseAsyncHandler.TrySetResult(true);
 
             await probe.AllDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -575,7 +570,7 @@ public sealed class DispatchContextIsolationTests
     }
 
     [Fact]
-    public async Task MarkQueuedBatch_GenericSelector_MovesAllPermitsInOneTurn()
+    public async Task MarkQueuedBatch_GenericSelector_TransitionsAllReservedPermitsToQueued()
     {
         var jobQueue = new ZLinkApplicationJobQueue(
             ZLinkApplicationJobQueueCapacityResolver.Resolve(
