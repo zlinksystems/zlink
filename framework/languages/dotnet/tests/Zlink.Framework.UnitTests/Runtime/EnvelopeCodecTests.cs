@@ -829,6 +829,70 @@ public sealed class EnvelopeCodecTests
     }
 
     [Fact]
+    public void DecodeHeader_caches_response_headers_with_empty_message_or_channel_name_and_validates_tail_overrides()
+    {
+        // Channel Response headers carry empty MessageName; UserSpot Response headers carry empty ChannelName and MessageName.
+        var channelResponse = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Response,
+            "resp-ch",
+            string.Empty,
+            "application/json",
+            "corr-resp-1",
+            null,
+            null,
+            null,
+            null
+        );
+        using var channelRespMsg = ZLinkEnvelopeCodec.EncodeHeader(channelResponse);
+        var channelRespBytes = channelRespMsg.AsReadOnlySpan().ToArray();
+        for (var i = 0; i < 3; i++)
+        {
+            var decoded = ZLinkEnvelopeCodec.DecodeHeader(channelRespBytes, validateFlow: false);
+            Assert.Equal(ZLinkMessageKind.Response, decoded.Kind);
+            Assert.Equal("resp-ch", decoded.ChannelName);
+            Assert.Equal(string.Empty, decoded.MessageName);
+            Assert.Equal("application/json", decoded.ContentType);
+            Assert.Equal("corr-resp-1", decoded.CorrelationId);
+        }
+
+        var spotResponse = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Response,
+            string.Empty,
+            string.Empty,
+            "application/json",
+            "corr-spot-1",
+            null,
+            null,
+            null,
+            null
+        );
+        using var spotRespMsg = ZLinkEnvelopeCodec.EncodeHeader(spotResponse);
+        var spotRespBytes = spotRespMsg.AsReadOnlySpan().ToArray();
+        for (var i = 0; i < 3; i++)
+        {
+            var decoded = ZLinkEnvelopeCodec.DecodeHeader(spotRespBytes, validateFlow: false);
+            Assert.Equal(ZLinkMessageKind.Response, decoded.Kind);
+            Assert.Equal(string.Empty, decoded.ChannelName);
+            Assert.Equal(string.Empty, decoded.MessageName);
+            Assert.Equal("application/json", decoded.ContentType);
+            Assert.Equal("corr-spot-1", decoded.CorrelationId);
+        }
+
+        // Tail overriding empty MessageName with NUL must still be rejected.
+        var nulMsgTail = Concat(
+            channelRespBytes,
+            EncodeRawField(o =>
+            {
+                o.WriteTag(3, WireFormat.WireType.LengthDelimited);
+                o.WriteString("bad\0msg");
+            })
+        );
+        Assert.Throws<ZLinkEnvelopeProtocolException>(() =>
+            ZLinkEnvelopeCodec.DecodeHeader(nulMsgTail, validateFlow: false)
+        );
+    }
+
+    [Fact]
     public void DecodeHeader_prefix_cache_is_bounded_and_thread_safe()
     {
         // Feed many distinct remote headers and oversized headers: cache must stay bounded.

@@ -723,6 +723,8 @@ internal static class ZLinkEnvelopeCodec
     {
         internal const int MaxEntries = 32;
         internal const int MaxPrefixBytes = 256;
+        private const int BucketMask = MaxEntries - 1;
+        private const uint ReplaceSampleMask = 63;
 
         internal sealed class Entry(
             ZLinkMessageKind kind,
@@ -739,75 +741,123 @@ internal static class ZLinkEnvelopeCodec
             internal readonly byte[] Bytes = bytes;
         }
 
-        private static readonly Entry?[] _entries = new Entry?[MaxEntries];
+        private static readonly Entry?[] _buckets = new Entry?[MaxEntries];
         private static readonly object _writeGate = new();
-        private static int _nextSlot;
+
+        [ThreadStatic]
+        private static uint _missCounter;
 
         internal static int Count
         {
             get
             {
                 var count = 0;
-                for (var i = 0; i < _entries.Length; i++)
+                for (var i = 0; i < _buckets.Length; i++)
                 {
-                    if (Volatile.Read(ref _entries[i]) is not null)
+                    if (Volatile.Read(ref _buckets[i]) is not null)
                         count++;
                 }
                 return count;
             }
         }
 
+        // Computes canonical fixed-field prefix length hint (tags 1..4) for O(1) bucket lookup.
+        // Used only as a hash index; TryMatch always verifies exact prefix bytes with SequenceEqual.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int PrefixLengthHint(ReadOnlySpan<byte> bytes)
+        {
+            var len = bytes.Length;
+            if (len < 2 || bytes[0] != 0x08 || bytes[1] >= 0x80)
+                return 0;
+            var pos = 2;
+            if (pos + 2 <= len && bytes[pos] == 0x12 && bytes[pos + 1] < 0x80)
+            {
+                var next = pos + 2 + bytes[pos + 1];
+                if (next > len)
+                    return 0;
+                pos = next;
+            }
+            if (pos + 2 <= len && bytes[pos] == 0x1A && bytes[pos + 1] < 0x80)
+            {
+                var next = pos + 2 + bytes[pos + 1];
+                if (next > len)
+                    return 0;
+                pos = next;
+            }
+            if (pos + 2 <= len && bytes[pos] == 0x22 && bytes[pos + 1] < 0x80)
+            {
+                var next = pos + 2 + bytes[pos + 1];
+                if (next > len)
+                    return 0;
+                pos = next;
+            }
+            return pos;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int ComputeBucket(ReadOnlySpan<byte> prefix)
+        {
+            uint hash = 2166136261u;
+            var i = 0;
+            while (i + 4 <= prefix.Length)
+            {
+                hash ^= System.Runtime.InteropServices.MemoryMarshal.Read<uint>(prefix.Slice(i));
+                hash *= 16777619u;
+                i += 4;
+            }
+            while (i < prefix.Length)
+            {
+                hash ^= prefix[i++];
+                hash *= 16777619u;
+            }
+            hash ^= hash >> 16;
+            return (int)(hash & BucketMask);
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static Entry? TryMatch(ReadOnlySpan<byte> bytes)
         {
-            var entries = _entries;
-            for (var i = 0; i < entries.Length; i++)
-            {
-                var entry = Volatile.Read(ref entries[i]);
-                if (entry is null)
-                    break;
-                var prefix = entry.Bytes;
-                if (prefix.Length <= bytes.Length && bytes[..prefix.Length].SequenceEqual(prefix))
-                    return entry;
-            }
+            var prefixLen = PrefixLengthHint(bytes);
+            if (prefixLen == 0)
+                return null;
+            var bucket = ComputeBucket(bytes[..prefixLen]);
+            var entry = Volatile.Read(ref _buckets[bucket]);
+            if (
+                entry is not null
+                && entry.Bytes.Length == prefixLen
+                && bytes[..prefixLen].SequenceEqual(entry.Bytes)
+            )
+                return entry;
             return null;
         }
 
         internal static void Learn(ReadOnlySpan<byte> bytes, ZLinkEnvelopeHeader header)
         {
-            if (
-                !IsValidMessageKind(header.Kind)
-                || header.ChannelName.Length == 0
-                || header.MessageName.Length == 0
-                || header.ContentType.Length == 0
-            )
+            if (!IsValidMessageKind(header.Kind) || header.ContentType.Length == 0)
                 return;
 
+            var prefixLen = PrefixLengthHint(bytes);
+            if (prefixLen == 0 || prefixLen > MaxPrefixBytes)
+                return;
+
+            var bucket = ComputeBucket(bytes[..prefixLen]);
+            // Empty buckets populate immediately; occupied buckets use 1-in-64 thread-local
+            // sampling so cache-full misses avoid per-call encoding and global lock contention.
             if (
-                header.ChannelName.Length + header.MessageName.Length + header.ContentType.Length
-                > MaxPrefixBytes
+                Volatile.Read(ref _buckets[bucket]) is not null
+                && (_missCounter++ & ReplaceSampleMask) != 0
             )
                 return;
 
             var prefixBytes = FixedFields(header, header.ContentType).ToByteArray();
-            if (
-                prefixBytes.Length == 0
-                || prefixBytes.Length > MaxPrefixBytes
-                || prefixBytes.Length > bytes.Length
-                || !bytes[..prefixBytes.Length].SequenceEqual(prefixBytes)
-            )
+            if (prefixBytes.Length != prefixLen || !bytes[..prefixLen].SequenceEqual(prefixBytes))
                 return;
 
             lock (_writeGate)
             {
-                for (var i = 0; i < _entries.Length; i++)
-                {
-                    var existing = _entries[i];
-                    if (existing is null)
-                        break;
-                    if (existing.Bytes.AsSpan().SequenceEqual(prefixBytes))
-                        return;
-                }
+                var existing = _buckets[bucket];
+                if (existing is not null && existing.Bytes.AsSpan().SequenceEqual(prefixBytes))
+                    return;
 
                 var entry = new Entry(
                     header.Kind,
@@ -816,8 +866,7 @@ internal static class ZLinkEnvelopeCodec
                     header.ContentType,
                     prefixBytes
                 );
-                Volatile.Write(ref _entries[_nextSlot], entry);
-                _nextSlot = (_nextSlot + 1) % MaxEntries;
+                Volatile.Write(ref _buckets[bucket], entry);
             }
         }
     }
