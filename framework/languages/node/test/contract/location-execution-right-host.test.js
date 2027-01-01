@@ -1287,7 +1287,6 @@ test('expired route cache keeps serving cached entry on first store communicatio
     leaseTracker,
     5_000,
     () => mono,
-    undefined,
     () => true,
     (when) => storeTimeMs >= when.getTime()
   );

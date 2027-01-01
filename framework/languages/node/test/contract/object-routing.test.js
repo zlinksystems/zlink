@@ -207,7 +207,7 @@ test('authority-backed Spot resolution uses the same positive-only cache boundar
   assert.equal(reads, 2);
 });
 
-test('Ready Spot caching keeps the observed lease deadline through target-state lookup', async () => {
+test('Ready Spot caching keeps the observed lease deadline until expiry', async () => {
   let now = 0;
   let leaseReads = 0;
   let reads = 0;
@@ -263,11 +263,11 @@ test('Ready Spot caching keeps the observed lease deadline through target-state 
     undefined,
     tracker,
     15_000,
-    () => now,
-    async () => { now = 90; }
+    () => now
   );
 
   assert.equal((await resolver.resolve('room-1')).targetNodeRid, 'node-a');
+  now = 90;
   assert.equal((await resolver.resolve('room-1')).authorityOwnerGeneration, 5n);
   assert.equal(reads, 1);
   assert.equal(leaseReads, 1);
@@ -1094,7 +1094,7 @@ test('a failed direct Spot operation does not refresh and resubmit to a fresh ow
   assert.equal(refreshCount, 0);
 });
 
-test('a direct Spot handle request preserves a route disconnect despite a draining refresh', async () => {
+test('a direct Spot handle request preserves a route disconnect without refreshing', async () => {
   class Lookup {}
   let refreshCount = 0;
   let requestCount = 0;
@@ -1108,8 +1108,7 @@ test('a direct Spot handle request preserves a route disconnect despite a draini
       meshName: 'play',
       nodeRid: 'node-a',
       spotId: 'spot-1',
-      spotKind: framework.ZLinkSpotKind.User,
-      targetNodeState: framework.ZLinkFrameworkRuntimeState.Serving
+      spotKind: framework.ZLinkSpotKind.User
     },
     async () => {
       refreshCount += 1;
@@ -1117,8 +1116,7 @@ test('a direct Spot handle request preserves a route disconnect despite a draini
         meshName: 'play',
         nodeRid: 'node-a',
         spotId: 'spot-1',
-        spotKind: framework.ZLinkSpotKind.User,
-        targetNodeState: framework.ZLinkFrameworkRuntimeState.Draining
+        spotKind: framework.ZLinkSpotKind.User
       };
     }
   );
@@ -1149,7 +1147,6 @@ test('a direct Spot handle request preserves a route disconnect despite a draini
 
 test('Spot address requests preserve the original route failure after invalidation', async () => {
   class Lookup {}
-  let targetState = framework.ZLinkFrameworkRuntimeState.Serving;
   let invalidated = 0;
   const resolver = {
     async resolve() {
@@ -1157,13 +1154,11 @@ test('Spot address requests preserve the original route failure after invalidati
         routerChannelId: 'play',
         targetNodeRid: 'node-a',
         spotId: 'spot-1',
-        spotKind: framework.ZLinkSpotKind.User,
-        targetNodeState: targetState
+        spotKind: framework.ZLinkSpotKind.User
       };
     },
     invalidate() {
       invalidated += 1;
-      targetState = framework.ZLinkFrameworkRuntimeState.Draining;
     }
   };
   const addressTransport = new internal.ZLinkHostSpotAddressTransport({
@@ -1744,4 +1739,196 @@ test('unbind does not retire a still-open relocation seal whose Session identity
     'sealed',
     'a route must not retire a relocation seal whose Session identity differs from its own'
   );
+});
+
+test('cached sendToSpot and requestToSpot make zero Location Store calls on route cache hit (primary and fallback resolvers)', async () => {
+  const {
+    ZLinkStoreLocationResolvers,
+    ZLinkLocationSpotRouteResolver,
+    ZLinkAuthoritySpotRouteResolver
+  } = require('../../packages/framework/dist/runtime/locations/resolvers');
+
+  // 1. Fallback path: ZLinkLocationSpotRouteResolver
+  let resolveSpotCalls = 0;
+  let listMeshNodesCalls = 0;
+  let ownerLeaseReads = 0;
+  let now = 1_000;
+  const spotStore = {
+    async resolveSpot(query) {
+      resolveSpotCalls += 1;
+      return {
+        meshName: query.meshName,
+        spotId: query.spotId,
+        spotKind: framework.ZLinkSpotKind.User,
+        ownerNodeRid: 'node-a',
+        ownerNodeGeneration: 3n,
+        spotGeneration: 4n,
+        ownerId: 'owner-a',
+        leaseGeneration: 2n
+      };
+    }
+  };
+  const locationStore = {
+    async listMeshNodes(meshName) {
+      listMeshNodesCalls += 1;
+      return {
+        items: [
+          {
+            meshName,
+            rid: 'node-a',
+            lifecycleGeneration: 3n,
+            state: framework.ZLinkFrameworkRuntimeState.Serving
+          }
+        ]
+      };
+    }
+  };
+  const leaseTracker = new internal.ZLinkOwnerLeaseTracker({
+    monotonicNowMs: () => now,
+    store: {
+      async readOwnerLease() {
+        ownerLeaseReads += 1;
+        return {
+          kind: 'found',
+          token: { ownerId: 'owner-a', leaseGeneration: 2n },
+          storeNow: new Date(now),
+          leaseExpiresAt: new Date(now + 60_000)
+        };
+      }
+    }
+  });
+
+  const rows = new ZLinkStoreLocationResolvers({
+    stores: { locationStore, spotStore },
+    leaseTracker,
+    routeCacheMaxAgeMs: 15_000,
+    monotonicNowMs: () => now
+  });
+  const fallbackResolver = new ZLinkLocationSpotRouteResolver(rows, ['play'], (mesh) => mesh);
+
+  let sendCount = 0;
+  let requestCount = 0;
+  const makeTransport = (resolver) =>
+    new internal.ZLinkHostSpotAddressTransport({
+      resolver: () => resolver,
+      routed: {
+        async sendToSpot() {
+          sendCount += 1;
+          return { status: ZLinkSubmitStatus.Ok };
+        },
+        requestToSpot() {
+          requestCount += 1;
+          return prepareZLinkRequestReply(Promise.resolve({ ok: true }), identityRequestReply);
+        }
+      },
+      meshNames: () => ['play'],
+      meshNode: () => undefined,
+      completions: () => undefined,
+      defaultRequestTimeoutMs: 1_000
+    });
+
+  const fallbackTransport = makeTransport(fallbackResolver);
+  // Cold cache miss: Spot row + owner lease lookup only, never listMeshNodes.
+  await fallbackTransport.sendToSpotAddress('spot-cached-1', { seq: 1 }, { instanceSpot: false });
+  assert.equal(sendCount, 1);
+  assert.equal(resolveSpotCalls, 1);
+  assert.equal(ownerLeaseReads, 1);
+  assert.equal(listMeshNodesCalls, 0);
+
+  // Subsequent cache hits within routeCacheMaxAgeMs must make 0 Store calls.
+  now = 2_000;
+  await fallbackTransport.sendToSpotAddress('spot-cached-1', { seq: 2 }, { instanceSpot: false });
+  const fallbackReply = await fallbackTransport.requestToSpotAddress(
+    'spot-cached-1',
+    { seq: 3 },
+    { instanceSpot: false }
+  );
+  assert.deepEqual(fallbackReply, { ok: true });
+  assert.equal(sendCount, 2);
+  assert.equal(requestCount, 1);
+  assert.equal(resolveSpotCalls, 1);
+  assert.equal(ownerLeaseReads, 1);
+  assert.equal(listMeshNodesCalls, 0);
+
+  // 2. Primary host path: ZLinkAuthoritySpotRouteResolver
+  let authorityReads = 0;
+  let authorityLeaseReads = 0;
+  let authNow = 1_000;
+  const authorityStore = {
+    async readAuthority() {
+      authorityReads += 1;
+      return {
+        kind: 'snapshot',
+        storeVersion: { value: '1' },
+        payload: internal.encodeServiceUserSpotAuthorityPayload({
+          state: 'ready',
+          stableType: 'Room',
+          spotId: 'spot-auth-1',
+          ownerId: 'owner-a',
+          ownerLeaseGeneration: 2n,
+          ownerMeshName: 'play',
+          ownerNodeRid: 'node-a',
+          ownerNodeGeneration: 3n
+        }),
+        objectGeneration: 4n,
+        authorityOwnerGeneration: 5n,
+        ownerId: 'owner-a',
+        ownerLeaseGeneration: 2n,
+        allocation: {
+          state: 'active',
+          objectKind: 'user_spot',
+          stableType: 'Room',
+          descriptor: { meshName: 'play', nodeRid: 'node-a' },
+          descriptorLifecycleGeneration: 3n,
+          capacity: { actors: 0, spots: 1 }
+        },
+        storeNow: new Date(authNow)
+      };
+    }
+  };
+  const authorityLeaseTracker = new internal.ZLinkOwnerLeaseTracker({
+    monotonicNowMs: () => authNow,
+    store: {
+      async readOwnerLease() {
+        authorityLeaseReads += 1;
+        return {
+          kind: 'found',
+          token: { ownerId: 'owner-a', leaseGeneration: 2n },
+          storeNow: new Date(authNow),
+          leaseExpiresAt: new Date(authNow + 60_000)
+        };
+      }
+    }
+  });
+  const authorityResolver = new ZLinkAuthoritySpotRouteResolver(
+    authorityStore,
+    (mesh) => mesh,
+    fallbackResolver,
+    authorityLeaseTracker,
+    15_000,
+    () => authNow
+  );
+  const authorityTransport = makeTransport(authorityResolver);
+
+  // Cold cache miss: authority read + owner lease read only (no listMeshNodes).
+  await authorityTransport.sendToSpotAddress('spot-auth-1', { seq: 1 }, { instanceSpot: false });
+  assert.equal(sendCount, 3);
+  assert.equal(authorityReads, 1);
+  assert.equal(authorityLeaseReads, 1);
+  assert.equal(listMeshNodesCalls, 0);
+
+  // Subsequent cache hits within routeCacheMaxAgeMs must make 0 Store calls.
+  authNow = 2_000;
+  await authorityTransport.sendToSpotAddress('spot-auth-1', { seq: 2 }, { instanceSpot: false });
+  const authReply = await authorityTransport.requestToSpotAddress(
+    'spot-auth-1',
+    { seq: 3 },
+    { instanceSpot: false }
+  );
+  assert.deepEqual(authReply, { ok: true });
+  assert.equal(sendCount, 4);
+  assert.equal(requestCount, 2);
+  assert.equal(authorityReads, 1);
+  assert.equal(authorityLeaseReads, 1);
+  assert.equal(listMeshNodesCalls, 0);
 });
