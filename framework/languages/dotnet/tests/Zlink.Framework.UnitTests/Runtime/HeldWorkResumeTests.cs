@@ -402,6 +402,44 @@ public sealed class HeldWorkResumeTests
         Assert.Equal(1, host.Probe.Asked);
     }
 
+    [Theory]
+    [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
+    [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
+    public async Task MemberRequestAdmissionFollowsLocationSectionFive(ZLinkUserSpotExecutionMode mode)
+    {
+        await using var host = await RecoveryHost.StartAsync(mode);
+        var release = NewSignal();
+        var occupant = await host.OccupyActorLaneAsync(release.Task);
+        Task<string> request;
+        try
+        {
+            request = host.Ask("count", TimeSpan.FromSeconds(1));
+            host.AwaitQueuedBehind(occupant);
+            await host.PauseAsync();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        if (mode == ZLinkUserSpotExecutionMode.SpotWide)
+            await occupant.Record.HeldByPause.WaitAsync(Limit);
+        else
+            await occupant.Completion.WaitAsync(Limit);
+        Assert.False(request.IsCompleted);
+        await host.ConfirmAllAsync();
+        await occupant.Completion.WaitAsync(Limit);
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            request.WaitAsync(Limit)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, failure.Kind);
+        Assert.Equal(0, host.Probe.Asked);
+        await host.FlushMemberQueuesAsync();
+        Assert.Equal(0, host.Probe.Asked);
+        Assert.Equal(0, host.Actor._dispatchMailbox.PendingRequestCount);
+        Assert.Equal("count", await host.Ask("count").WaitAsync(Limit));
+        Assert.Equal(1, host.Probe.Asked);
+    }
+
     // One-way sends enter through the router's AdmitDispatchAsync. Another caller owns the
     // mailbox's state lane and runs the queued entry without an operation of its own.
     [Theory]

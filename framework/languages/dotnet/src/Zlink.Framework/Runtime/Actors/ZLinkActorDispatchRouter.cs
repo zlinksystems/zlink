@@ -304,7 +304,8 @@ internal sealed class ZLinkActorDispatchRouter(
                             replayAdmission,
                             ct,
                             sourceSessionRid,
-                            registerReply
+                            registerReply,
+                            requestDeadline
                         ),
                 countAsPendingRequest: true,
                 allowRelocationReplay: relocationReplay,
@@ -425,7 +426,8 @@ internal sealed class ZLinkActorDispatchRouter(
         ZLinkSpotRelocationReplayAdmission? replayAdmission,
         CancellationToken cancellationToken,
         RoutingId? sourceSessionRid,
-        Action<ZLinkActorReply>? registerReply
+        Action<ZLinkActorReply>? registerReply,
+        TimeSpan? requestDeadline
     )
     {
         var placement = await state
@@ -459,7 +461,8 @@ internal sealed class ZLinkActorDispatchRouter(
                         replayAdmission,
                         cancellationToken,
                         sourceSessionRid,
-                        registerReply
+                        registerReply,
+                        requestDeadline
                     )
                     .ConfigureAwait(false);
             }
@@ -486,7 +489,8 @@ internal sealed class ZLinkActorDispatchRouter(
                     callerOwnsDispatchTurn: true,
                     relocationReplay: false,
                     cancellationToken,
-                    sourceSessionRid
+                    sourceSessionRid,
+                    requestDeadline
                 )
                 .ConfigureAwait(false);
             if (!entryResult.Handled)

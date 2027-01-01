@@ -1414,7 +1414,8 @@ internal sealed class ZLinkEntrySpotActorInboundEndpoint(
                     body,
                     relocationReplay,
                     cancellationToken,
-                    sourceSessionRid
+                    sourceSessionRid,
+                    requestDeadline: requestDeadline
                 )
                 .ConfigureAwait(false);
     }
