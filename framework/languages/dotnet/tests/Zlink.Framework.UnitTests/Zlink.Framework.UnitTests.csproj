@@ -229,6 +229,7 @@
         <Compile Include="Runtime/TestUnderlyingSocketPoller.cs"/>
         <Compile Include="Runtime/MeshReceiveWakeTests.cs"/>
         <Compile Include="Runtime/ReceiveClaimCostTests.cs"/>
+        <Compile Include="Runtime/DispatchContextIsolationTests.cs"/>
         <Compile Include="Runtime/ReceiveClaimAuthorityFailureTests.cs"/>
         <Compile Include="Runtime/MeshReplyPayloadOwnershipTests.cs"/>
         <Compile Include="Runtime/MeshOutboundPayloadOwnershipTests.cs"/>
