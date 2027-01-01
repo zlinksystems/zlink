@@ -9,6 +9,7 @@ import systems.zlink.framework.runtime.binding.ZLinkSmallSendSpaceBackend;
 import systems.zlink.framework.runtime.channels.ZLinkChannelRuntimeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
 import systems.zlink.framework.testsupport.ZLinkBlockedCarriers;
 import systems.zlink.framework.testsupport.ZLinkHostServing;
 
@@ -27,7 +28,6 @@ import java.util.concurrent.TimeUnit;
  */
 public final class ZLinkBlockedCarrierShutdownProbe {
     static final Duration DEADLINE = Duration.ofSeconds(1);
-    private static final Duration LEASE_RENEW_INTERVAL = Duration.ofSeconds(1);
 
     public record Ping(String value) {}
 
@@ -67,7 +67,10 @@ public final class ZLinkBlockedCarrierShutdownProbe {
         var options = new DefaultZLinkFrameworkOptions();
         if (store) {
             options.addLocationStore(new ZLinkInMemoryLocationStore());
-            options.configureLocations().setOwnerLeaseRenewInterval(LEASE_RENEW_INTERVAL);
+            // Keep renewals out of host setup while the probe prepares the blocked turn.
+            options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofSeconds(30));
+            options.configureLocations().setOwnerLeaseTtl(Duration.ofSeconds(60));
+            options.configureLocations().setOwnerIsolationTimeout(Duration.ofMinutes(2));
         }
         addHeldChannel(options);
         options.addClientServerChannel(ZLinkClientServerReplyWaitTest.CHANNEL)
@@ -91,10 +94,8 @@ public final class ZLinkBlockedCarrierShutdownProbe {
             holdRequest(server);
             holdReplies(server);
         }
-        if (held) ZLinkBlockedCarriers.hold();
-        // A lease renewal queues its turn on the location lane. Without a carrier the lane stays
-        // claimed, so every caller that enters it waits.
-        if (store && held) Thread.sleep(LEASE_RENEW_INTERVAL.toMillis() * 2);
+        if (store && held) holdLocationLaneAndCarriers(server);
+        else if (held) ZLinkBlockedCarriers.hold();
 
         // The deadline maintenance of an outgoing operation posts such a turn.
         if (features.contains("operation-turn"))
@@ -108,6 +109,17 @@ public final class ZLinkBlockedCarrierShutdownProbe {
                 () -> !repliesWait(server),
                 () -> features.contains("direct") ? closeDirectly(server) : shutDownTwice(server));
         ZLinkBlockedCarriers.report("STATE", server.status().state());
+    }
+
+    private static void holdLocationLaneAndCarriers(ZLinkFrameworkRuntime server) throws Exception {
+        var entered = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        // Claim the lane before a renewal can submit a Store call. Once all carriers are held,
+        // the turn needs a carrier to resume even after its gate opens.
+        ZLinkLocationRuntimeTestAccess.holdStateLane(server.locationRuntime, entered, release);
+        entered.get(10, TimeUnit.SECONDS);
+        ZLinkBlockedCarriers.hold();
+        release.complete(null);
     }
 
     private static CompletionStage<ZLinkFrameworkTerminationResult> closeDirectly(
