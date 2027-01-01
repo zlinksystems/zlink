@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "../support/owner_lease_options.hpp"
 #include "../support/scope_exit.hpp"
 #include "runtime/host/host_relocation_test_probe.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
@@ -451,9 +450,6 @@ TEST (ActorMaintenanceJoin, ReboundActorReturnsWithCurrentSession)
     release_callbacks_t release{evidence};
     const auto configure_public = [&] (host_t &host, const char *rid) {
         auto &options = host.app.add_zlink_framework ();
-        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
         host.app.logging ().use_file (std::string (rid) + ".flow");
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::detailed);

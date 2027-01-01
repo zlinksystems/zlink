@@ -192,31 +192,28 @@ void configure_retry_relocation_app (
   std::string routing_id,
   bool per_actor_shell)
 {
-    app.add_zlink_framework ([location_store, per_actor_shell,
-                              routing_id = std::move (routing_id)] (
-                               zlink::framework::zlink_framework_options_t &options) {
-        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
-        options.add_location_store (location_store);
-        options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
-        auto mesh = options.add_route_mesh ("host-relocation-retry-mesh");
-        mesh.channel_name ("host-relocation-retry-channel").server ();
-        mesh.set_object_role (zlink::framework::object_role_t::server)
-          .listen ("tcp://127.0.0.1:0")
-          .set_routing_id (zlink::routing_id_t::from (routing_id))
-          .add_spot_factory<relocation_unit_spot_t> (
-            "relocation-unit",
-            [] (zlink::framework::spot_context_t context) {
-                return std::make_shared<relocation_unit_spot_t> (std::move (context));
-            },
-            [per_actor_shell] (auto &factory) {
-                factory.recreate_on_relocation ();
-                if (per_actor_shell)
-                    factory.set_execution_mode (
-                      zlink::framework::user_spot_execution_mode_t::per_actor);
-            });
-    });
+    app.add_zlink_framework (
+      [location_store, per_actor_shell,
+       routing_id = std::move (routing_id)] (zlink::framework::zlink_framework_options_t &options) {
+          options.add_location_store (location_store);
+          options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
+          auto mesh = options.add_route_mesh ("host-relocation-retry-mesh");
+          mesh.channel_name ("host-relocation-retry-channel").server ();
+          mesh.set_object_role (zlink::framework::object_role_t::server)
+            .listen ("tcp://127.0.0.1:0")
+            .set_routing_id (zlink::routing_id_t::from (routing_id))
+            .add_spot_factory<relocation_unit_spot_t> (
+              "relocation-unit",
+              [] (zlink::framework::spot_context_t context) {
+                  return std::make_shared<relocation_unit_spot_t> (std::move (context));
+              },
+              [per_actor_shell] (auto &factory) {
+                  factory.recreate_on_relocation ();
+                  if (per_actor_shell)
+                      factory.set_execution_mode (
+                        zlink::framework::user_spot_execution_mode_t::per_actor);
+              });
+      });
 }
 
 struct lone_host_relocation_t
@@ -241,34 +238,31 @@ lone_host_relocation_t relocate_lone_host (std::string routing_id,
 {
     const std::string mesh_name = "lone-host-relocation-mesh";
     auto app = zlink::framework::app_t::create ();
-    app.add_zlink_framework ([owns_unit, per_actor_shell, mesh_name,
-                              routing_id = std::move (routing_id)] (
-                               zlink::framework::zlink_framework_options_t &options) {
-        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
-        options.add_location_store (
-          std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ());
-        options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
-        auto mesh = options.add_route_mesh (mesh_name);
-        mesh.channel_name ("lone-host-relocation-channel").server ();
-        mesh.set_object_role (zlink::framework::object_role_t::server)
-          .listen ("tcp://127.0.0.1:0")
-          .set_routing_id (zlink::routing_id_t::from (routing_id));
-        if (owns_unit) {
-            mesh.add_spot_factory<relocation_unit_spot_t> (
-              "relocation-unit",
-              [] (zlink::framework::spot_context_t context) {
-                  return std::make_shared<relocation_unit_spot_t> (std::move (context));
-              },
-              [per_actor_shell] (auto &factory) {
-                  factory.recreate_on_relocation ();
-                  if (per_actor_shell)
-                      factory.set_execution_mode (
-                        zlink::framework::user_spot_execution_mode_t::per_actor);
-              });
-        }
-    });
+    app.add_zlink_framework (
+      [owns_unit, per_actor_shell, mesh_name,
+       routing_id = std::move (routing_id)] (zlink::framework::zlink_framework_options_t &options) {
+          options.add_location_store (
+            std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ());
+          options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
+          auto mesh = options.add_route_mesh (mesh_name);
+          mesh.channel_name ("lone-host-relocation-channel").server ();
+          mesh.set_object_role (zlink::framework::object_role_t::server)
+            .listen ("tcp://127.0.0.1:0")
+            .set_routing_id (zlink::routing_id_t::from (routing_id));
+          if (owns_unit) {
+              mesh.add_spot_factory<relocation_unit_spot_t> (
+                "relocation-unit",
+                [] (zlink::framework::spot_context_t context) {
+                    return std::make_shared<relocation_unit_spot_t> (std::move (context));
+                },
+                [per_actor_shell] (auto &factory) {
+                    factory.recreate_on_relocation ();
+                    if (per_actor_shell)
+                        factory.set_execution_mode (
+                          zlink::framework::user_spot_execution_mode_t::per_actor);
+                });
+          }
+      });
 
     auto ready_probe = std::make_unique<ready_host_probe_t> ();
     auto *ready_view = ready_probe.get ();

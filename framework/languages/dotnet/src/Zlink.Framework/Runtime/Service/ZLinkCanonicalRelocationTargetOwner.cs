@@ -131,7 +131,11 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
                 preparations.FinishPreparation(claim);
         }
 
-        lease.MarkPrepared();
+        lease.MarkPrepared(
+            ObjectKind(prepare.Object.Kind) == ZLinkPlacementObjectKind.Actor
+                ? claim?.Terminal
+                : null
+        );
 
         return new ZLinkServiceWireCodec.RelocationReadyRecord(
             prepare.RelocationId,
@@ -256,11 +260,12 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
         if (
             ObjectKind(prepare.Object.Kind) == ZLinkPlacementObjectKind.Actor
             && standaloneActorRuntime is not null
-        )
-            _ = standaloneActorRuntime.MarkTargetReadySubmissionFailed(
+            && standaloneActorRuntime.MarkTargetReadySubmissionFailed(
                 prepare,
                 authenticatedSourceNodeRid
-            );
+            )
+        )
+            standaloneActorRuntime.ScheduleTargetCutoverWarning(prepare);
     }
 
     public ValueTask AbortPreparedAsync(

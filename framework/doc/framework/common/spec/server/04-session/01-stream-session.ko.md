@@ -185,6 +185,11 @@ header 값을 dispatch context 안에 보존하므로 application이 header 객�
 
 ### 4.1 Transport 종료 경계
 
+외부 실행 문맥에서 호출한 `Session.close()`는 실행 중인 packet handler가 끝나기를 기다리지 않고
+transport 종료(`zlink_disconnect_rid` 또는 하위 stream close) 제출이 끝나면 반환한다.
+자기 Session의 packet handler에서 호출한 `close()`는 교착을 피하기 위해 종료를 예약하고 즉시 반환한다.
+Framework는 실제 transport 종료와 callback·자원 정리를 비동기로 완료한다.
+
 Physical stream 종료를 시작하면 Framework는 새 packet admission을 막고 packet pull을
 멈춘다. 이미 Core에 수락된 read·write operation의 완료와 native resource 정리는
 [Core socket `zlink_close`](../../../../../../../core/doc/spec/core/socket/README.ko.md#zlink_close)가 소유한다.

@@ -2412,7 +2412,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   set_property(TEST test_cpp_framework_spot_host_relocation APPEND PROPERTY
     ENVIRONMENT "ZLINK_TEST_CHECK_CORE_CONTEXTS=1")
   set_tests_properties(test_cpp_framework_spot_host_relocation PROPERTIES
-    RESOURCE_LOCK zlink_cpp_heavy_runtime)
+    RESOURCE_LOCK zlink_cpp_heavy_runtime
+    TIMEOUT 120)
 
   add_zlink_framework_test(test_cpp_framework_spot_relocation_single_execution
     tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_relocation_single_execution.cpp
@@ -2471,7 +2472,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_actor_protobuf_content_type PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   set_tests_properties(test_cpp_framework_actor_protobuf_content_type PROPERTIES
-    RESOURCE_LOCK zlink_cpp_heavy_runtime)
+    RESOURCE_LOCK zlink_cpp_heavy_runtime
+    TIMEOUT 120)
   add_zlink_framework_test(test_cpp_framework_messagepack_host
     tests/Zlink.Framework.UnitTests/test_cpp_framework_messagepack_host.cpp
     "framework-unit;framework-contract;serializer" contract)

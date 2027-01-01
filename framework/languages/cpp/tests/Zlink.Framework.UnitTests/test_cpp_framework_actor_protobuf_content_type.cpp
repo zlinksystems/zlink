@@ -2,7 +2,6 @@
 
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
-#include "../support/owner_lease_options.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
 #include "runtime/actors/actor_client.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -664,9 +663,6 @@ class ActorProtobufContentType : public testing::Test
         host.app.advanced ().services ().add_singleton<evidence_service_t> (
           std::make_unique<evidence_service_t> (evidence_service_t{evidence}));
         auto &options = host.app.add_zlink_framework ();
-        options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (locations);
         options.add_route_mesh (mesh_name)
           .set_object_role (fw::object_role_t::server)

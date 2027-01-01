@@ -86,7 +86,7 @@ final class ZLinkSessionActorBindingContractTest {
     private static final int MIXED_PARALLEL_RELAYS = 64;
 
     @ParameterizedTest
-    @ValueSource(ints = {10, 30})
+    @ValueSource(ints = {10, 17})
     void bindUsesOnlyEntryBudgetAfterAuthorityLookup(int lookupSeconds) {
         var clock = new java.util.concurrent.atomic.AtomicLong();
         var reads = new java.util.concurrent.atomic.AtomicInteger();
@@ -156,20 +156,21 @@ final class ZLinkSessionActorBindingContractTest {
         stream.bindingAcknowledgement = acknowledgement;
         var runtime =
                 new ZLinkSessionActorsRuntime(
-                        node,
-                        stream,
-                        SESSION,
-                        actors,
-                        new RawSerializer(),
-                        null,
-                        true,
-                        ZLinkStreamCodec.RAW,
-                        null,
-                        Duration.ofSeconds(30),
-                        new java.util.concurrent.atomic.AtomicLong()::incrementAndGet,
-                        clock::get,
-                        Map.of(MESH, node),
-                        ignored -> {});
+                                node,
+                                stream,
+                                SESSION,
+                                actors,
+                                new RawSerializer(),
+                                null,
+                                true,
+                                ZLinkStreamCodec.RAW,
+                                null,
+                                Duration.ofSeconds(30),
+                                new java.util.concurrent.atomic.AtomicLong()::incrementAndGet,
+                                clock::get,
+                                Map.of(MESH, node),
+                                ignored -> {})
+                        .bindingTimeout(Duration.ofSeconds(17));
         stream.runtime = runtime;
         try {
             var binding =
@@ -178,7 +179,7 @@ final class ZLinkSessionActorBindingContractTest {
             assertTrue(stream.binds.isEmpty());
             clock.set(Duration.ofSeconds(lookupSeconds).toNanos());
             lookup.complete(snapshot);
-            if (lookupSeconds == 30) {
+            if (lookupSeconds == 17) {
                 acknowledgement.completeExceptionally(rejection);
                 var failure = assertThrows(CompletionException.class, binding::join);
                 assertEquals(
@@ -192,7 +193,7 @@ final class ZLinkSessionActorBindingContractTest {
                 var failure = assertThrows(CompletionException.class, binding::join);
                 assertSame(rejection, failure.getCause());
                 assertEquals(List.of("actor-1"), stream.binds);
-                assertEquals(Duration.ofSeconds(20), submittedTimeout);
+                assertEquals(Duration.ofSeconds(7), submittedTimeout);
                 assertTrue(runtime.bound().isEmpty());
             }
         } finally {

@@ -4598,6 +4598,71 @@ test('spot actor dispatch rejects a missing handler before payload deserializati
   payload.close();
 });
 
+test('Actor request admission uses the local operation only on its own host', async () => {
+  const calls = [];
+  class PlayerActor {
+    constructor(actorId) {
+      this.actorId = actorId;
+    }
+  }
+  class MoveHandler {
+    async handle() {
+      calls.push('handled');
+      return 1;
+    }
+  }
+  const actor = new PlayerActor('alice');
+  const registry = new framework.ZLinkSpotActorHandlerRegistryRuntime().addPacket({
+    kind: framework.ZLinkActorPacketKind.Request,
+    packetName: 'Move',
+    actorType: PlayerActor,
+    handlerType: MoveHandler
+  });
+  const dispatch = new ZLinkSpotActorPacketDispatch({
+    spot: { context: { meshName: 'play' } },
+    spotId: () => 'room-1',
+    registry,
+    resolveActor: () => actor,
+    onDisconnectActor: async () => {},
+    admission: { lastReopenedAtMs: 5000, executionAllowed: () => true }
+  });
+  const header = zlink.Message.from(Buffer.from(framework.encodeStreamHeader({
+    kind: framework.ZLinkStreamMessageKind.Request,
+    codec: framework.ZLinkStreamCodec.Json,
+    flags: framework.ZLinkStreamHeaderFlags.None,
+    requestSeq: 17n,
+    name: 'Move',
+    metadata: streamProtocol.actorRequestDeadlineMetadata(1)
+  })));
+  const payload = zlink.Message.from(Buffer.from('{}'));
+  const delivery = {
+    origin: 'remote',
+    actorId: 'alice',
+    parts: [header, payload],
+    returnResponse: true
+  };
+  try {
+    await assert.rejects(
+      dispatch.dispatchDelivery(undefined, {
+        ...delivery,
+        messageFollowOrigin: { localRequestDeadline: 5000 }
+      }),
+      (error) => error.kind === framework.ZLinkFrameworkErrorKind.DeadlineExceeded
+    );
+    assert.deepEqual(calls, []);
+    for (const localRequestDeadline of [undefined, 5001]) {
+      await dispatch.dispatchDelivery(undefined, {
+        ...delivery,
+        messageFollowOrigin: { localRequestDeadline }
+      });
+    }
+    assert.deepEqual(calls, ['handled', 'handled']);
+  } finally {
+    header.close();
+    payload.close();
+  }
+});
+
 test('queued bound-session Actor request reports DeadlineExceeded before handler admission', async () => {
   let handlerInvocations = 0;
   const terminalErrors = [];

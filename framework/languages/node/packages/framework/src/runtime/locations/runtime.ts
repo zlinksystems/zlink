@@ -507,6 +507,10 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     return decision;
   }
 
+  get lastReopenedAtMs(): number {
+    return this.executionRight.lastReopenedAtMs;
+  }
+
   get boundExecutionUsable(): boolean {
     return this.executionDecision(undefined) === 'allowed';
   }

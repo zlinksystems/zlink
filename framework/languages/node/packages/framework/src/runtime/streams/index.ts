@@ -1,3 +1,4 @@
+import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 import type { RunningApplication } from '../host/shutdown-observation';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import type { ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
@@ -170,8 +171,6 @@ export interface ZLinkStreamBindingRuntimeOptions {
   readonly flowCreationEnabled?: () => boolean;
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
 }
-
-const DEFAULT_ACTOR_BIND_TIMEOUT_MS = 30_000;
 
 export interface ZLinkStreamPayloadCodec {
   encode(payload: unknown): {
@@ -634,7 +633,7 @@ export class ZLinkStreamBindingRuntime {
   constructor(options: ZLinkStreamBindingRuntimeOptions = {}) {
     const runtimeOptions = {
       ...options,
-      actorBindTimeoutMs: options.actorBindTimeoutMs ?? DEFAULT_ACTOR_BIND_TIMEOUT_MS
+      actorBindTimeoutMs: options.actorBindTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
     };
     this.routes = new ZLinkActorSessionBindingRegistry<
       DefaultZLinkSessionContext,

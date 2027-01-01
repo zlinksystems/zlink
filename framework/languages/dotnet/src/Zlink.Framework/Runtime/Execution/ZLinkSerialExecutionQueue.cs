@@ -1779,6 +1779,10 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
         }
     }
 
+    internal bool IsCurrentTurn =>
+        ZLinkSerialTurn.Current is { } turn
+        && ReferenceEquals(Volatile.Read(ref _active), turn.Item);
+
     internal bool IsCurrentLifecycleTurn =>
         ZLinkSerialTurn.Current?.LifecycleOwner is { } owner
         && ReferenceEquals(_activeLifecycle, owner);

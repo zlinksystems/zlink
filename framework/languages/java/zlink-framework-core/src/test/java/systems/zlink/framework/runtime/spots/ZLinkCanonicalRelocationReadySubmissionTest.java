@@ -1,6 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -10,6 +12,7 @@ import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityS
 
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST_VALUE;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -70,6 +73,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 final class ZLinkCanonicalRelocationReadySubmissionTest {
+    private final CompletableFuture<byte[]> rejectedReady = new CompletableFuture<>();
     private final java.util.List<
                     systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry>
             requestOwners = new java.util.ArrayList<>();
@@ -99,10 +103,19 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
             java.time.Instant.parse("2100-01-01T00:00:00Z");
     private static final ZLinkStoreCancellation OPEN = () -> false;
 
+    @Test
+    void restoreKeepsThePreparedResultUntilSourceSettlement() throws Exception {
+        exerciseReadySubmission(false, true);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void readySubmissionFailureRetainsStageAndExactPrepareRetriesReady(boolean corruptCommit)
             throws Exception {
+        exerciseReadySubmission(corruptCommit, false);
+    }
+
+    private void exerciseReadySubmission(boolean corruptCommit, boolean preserve) throws Exception {
         RoutingId sourceRid = RoutingId.from("source-node");
         RoutingId targetRid = RoutingId.from("target-node");
         String actorId = "actor-ready-race";
@@ -409,6 +422,77 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                         (deadline, cleanup) ->
                                 retainedExpiry.add(new ScheduledExpiry(deadline, cleanup))));
 
+        if (preserve) {
+            var deadline = Instant.now().plusSeconds(1);
+            var settled =
+                    ZLinkRelocationHandOff.run(
+                                    source.get(),
+                                    request,
+                                    ignored -> {
+                                        throw new AssertionError("no relay without READY");
+                                    },
+                                    Duration.ofSeconds(1),
+                                    deadline,
+                                    new ZLinkRelocationMetricOperation(request, System.nanoTime()),
+                                    null,
+                                    null,
+                                    () ->
+                                            CompletableFuture.failedFuture(
+                                                    new AssertionError("explicit rejection")),
+                                    () ->
+                                            CompletableFuture.failedFuture(
+                                                    new AssertionError("early abort")),
+                                    (restore, failure) ->
+                                            ZLinkRelocationHandOff.failAfter(
+                                                    restore.get(), failure),
+                                    () -> CompletableFuture.completedFuture(null),
+                                    settlement -> {
+                                        assertEquals(
+                                                ZLinkRelocationTransitionClient.Settlement
+                                                        .SOURCE_PRESERVED,
+                                                settlement.outcome());
+                                        assertFalse(Instant.now().isBefore(deadline));
+                                        return CompletableFuture.completedFuture(null);
+                                    },
+                                    cleanup -> cleanup)
+                            .toCompletableFuture();
+            byte[] original = rejectedReady.get(3, TimeUnit.SECONDS);
+            assertEquals(1, target.get().attemptCountsForTest().targets());
+            assertFalse(settled.isDone());
+            var duplicate =
+                    ZLinkCanonicalRelocationProtocolTest.applyControl(
+                                    target.get(),
+                                    sourceRid,
+                                    2L,
+                                    ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
+                                    submittedPrepare.get())
+                            .toCompletableFuture()
+                            .get(3, TimeUnit.SECONDS);
+            assertArrayEquals(original, duplicate);
+            assertEquals(1, targetEndpoint.staged.get());
+            assertEquals(0, targetEndpoint.aborted.get());
+            settled.get(5, TimeUnit.SECONDS);
+            targetEndpoint.ended.get(5, TimeUnit.SECONDS);
+            assertEquals(1, targetEndpoint.aborted.get());
+            var late =
+                    ZLinkCanonicalRelocationProtocolTest.applyControl(
+                                    target.get(),
+                                    sourceRid,
+                                    2L,
+                                    ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
+                                    submittedPrepare.get())
+                            .toCompletableFuture()
+                            .get(3, TimeUnit.SECONDS);
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    ZLinkCanonicalRelocationStateMachine.wireFailureKind(
+                            ZLinkCanonicalRelocationProtocolTest.decodeFailed(late).failureCode()));
+            assertEquals(1, targetEndpoint.staged.get());
+            assertEquals(0, commits.get());
+            assertNull(rejectedCutover.get());
+            return;
+        }
+
         assertThrows(
                 CompletionException.class,
                 () ->
@@ -416,8 +500,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                 .stage(targetRid, request, Duration.ofMillis(100), STAGE_DEADLINE)
                                 .toCompletableFuture()
                                 .join());
-        assertEquals(
-                0, commits.get(), "a failed READY submission must not arm the 1000 ms fallback");
+        assertEquals(0, commits.get(), "a failed READY submission cannot authorize a commit");
         assertEquals(
                 0,
                 targetEndpoint.aborted.get(),
@@ -758,6 +841,8 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                                                                         .compareAndSet(
                                                                                                 true,
                                                                                                 false)) {
+                                                                            rejectedReady.complete(
+                                                                                    reply);
                                                                             terminal.accept(
                                                                                     null,
                                                                                     new IllegalStateException(
@@ -884,6 +969,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
     private static final class CountingEndpoint implements ZLinkSpotRetireControl.TargetEndpoint {
         private final AtomicInteger staged = new AtomicInteger();
         private final AtomicInteger aborted = new AtomicInteger();
+        private final CompletableFuture<Void> ended = new CompletableFuture<>();
         private final AtomicInteger published = new AtomicInteger();
         private final boolean rejectStage;
 
@@ -923,6 +1009,12 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
         @Override
         public CompletionStage<Void> abort(ZLinkSpotRetireControl.StageRequest request) {
             aborted.incrementAndGet();
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> endPrepare(UUID relocationId, CompletionStage<Void> terminal) {
+            ended.complete(null);
             return CompletableFuture.completedFuture(null);
         }
     }

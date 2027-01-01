@@ -742,6 +742,10 @@ export class ServiceTerminalOperationRegistry<T, Context = unknown> {
     return this.operations.isPending(id);
   }
 
+  deadline(id: bigint): number | undefined {
+    return this.operations.deadline(id);
+  }
+
   context(id: bigint): Context | undefined {
     return this.operations.context(id);
   }

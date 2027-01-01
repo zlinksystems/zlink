@@ -723,7 +723,8 @@ request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
   std::function<void ()> publish_client_binding)
 {
     auto *const services = _services;
-    const auto binding_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+    const auto binding_deadline =
+      std::chrono::steady_clock::now () + _runtime.default_request_timeout ();
     if (_mesh_nodes.empty ()) {
         throw framework_exception_t (framework_error_kind_t::not_configured,
                                      "STREAM Actor dispatch MeshNode is not started");

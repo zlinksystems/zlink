@@ -5,6 +5,7 @@
 #include "actor_transfer_coordinator.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
+#include "runtime/host/host_relocation_test_probe.hpp"
 #include "runtime/execution/serial_application_record.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 
@@ -1127,6 +1128,40 @@ bool actor_transfer_coordinator_t::has_blocking_transfer_on_lane (
 {
     const auto *move = blocking_move_on_lane (actor_key);
     return move && move->phase != actor_move_phase_t::remote_join_completion_sealed;
+}
+
+task_t<void>
+actor_transfer_coordinator_t::mark_initial_entry_committed (const std::string &actor_key,
+                                                            std::uint64_t generation)
+{
+    co_await _lane.run_task ([&] {
+        const auto found = _moves.find (actor_key);
+        if (found != _moves.end () && found->second.phase == actor_move_phase_t::local)
+            found->second.initial_entry_generation = generation;
+    });
+}
+
+task_t<bool> actor_transfer_coordinator_t::blocks_destroy_async (std::string actor_key,
+                                                                 std::uint64_t generation)
+{
+    // Only the committed creation may wait for Entry replay. Recheck the
+    // current move after replay or cancellation releases the close waiter.
+    const auto [blocked, completion] = co_await _lane.run_task ([this, &actor_key, generation] {
+        std::shared_ptr<lane_completion_waiter_t> waiter;
+        const auto found = _moves.find (actor_key);
+        if (found != _moves.end () && found->second.phase == actor_move_phase_t::local
+            && found->second.initial_entry_generation == generation)
+            waiter = close_completion_on_lane (found->second);
+        return std::pair{has_blocking_transfer_on_lane (actor_key), std::move (waiter)};
+    });
+    if (!completion)
+        co_return blocked;
+    co_await completion->task ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (runtime::before_destroy_transfer_recheck)
+        runtime::before_destroy_transfer_recheck ();
+#endif
+    co_return co_await blocks_dispatch_async (actor_key);
 }
 
 task_t<bool> actor_transfer_coordinator_t::blocks_dispatch_async (std::string actor_key) const

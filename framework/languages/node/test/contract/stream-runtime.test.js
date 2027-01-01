@@ -1502,10 +1502,12 @@ test('managed stream actor bind opens the exact native route before local bindin
 
   assert.equal(actor.actorId, 'actor-a');
   assert.equal(socket.boundActors.length, 1);
+  const { timeoutMs } = socket.boundActors[0];
+  assert.ok(timeoutMs > 0 && timeoutMs <= 1234);
   assert.deepEqual(socket.boundActors[0], {
     sessionRid: 'backend-rid',
     actor: actorRef,
-    timeoutMs: 1234
+    timeoutMs
   });
   assert.equal(socket.boundActorSends.length, 0);
   assert.equal(await context.actors.find('actor-a'), actor);
@@ -1525,7 +1527,43 @@ test('managed stream actor bind uses the framework request timeout by default', 
     generation: 1n
   });
 
-  assert.equal(socket.boundActors[0].timeoutMs, 30_000);
+  assert.ok(socket.boundActors[0].timeoutMs > 0 && socket.boundActors[0].timeoutMs <= 30_000);
+});
+
+test('runtime host passes the app request timeout to native session bind', async () => {
+  const registration = framework.createFrameworkRegistration();
+  registration.requestTimeoutMs = 1735;
+  const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
+  const socket = new FakeStreamSocket();
+  const context = host.streamBindingRuntime.createSessionContext(
+    new framework.ZLinkManagedStream(socket, 'backend-rid', 'public-session')
+  );
+  await context.actors.bind({ nodeRid: 'node-a', actorId: 'actor-a', generation: 1n });
+  const { timeoutMs } = socket.boundActors[0];
+  assert.ok(timeoutMs > 0 && timeoutMs <= 1735);
+});
+
+test('owner lookup consumes the session bind budget before native submission', async () => {
+  for (const timeout of [5000, 1]) {
+    const socket = new FakeStreamSocket();
+    const runtime = new framework.ZLinkStreamBindingRuntime({
+      actorBindTimeoutMs: timeout,
+      actorAuthorityFenceResolver: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      }
+    });
+    const context = runtime.createSessionContext(
+      new framework.ZLinkManagedStream(socket, 'backend-rid', 'public-session')
+    );
+    const binding = context.actors.bind({ nodeRid: 'node-a', actorId: 'actor-a', generation: 1n });
+    if (timeout === 1) {
+      await assert.rejects(binding, { kind: framework.ZLinkFrameworkErrorKind.DeadlineExceeded });
+      assert.equal(socket.boundActors.length, 0);
+    } else {
+      await binding;
+      assert.ok(socket.boundActors[0].timeoutMs > 0 && socket.boundActors[0].timeoutMs <= 4990);
+    }
+  }
 });
 
 test('managed stream remote actor bind records the remote actor ref on the stream', async () => {
@@ -1544,10 +1582,12 @@ test('managed stream remote actor bind records the remote actor ref on the strea
 
   assert.equal(actor.actorId, 'actor-a');
   assert.equal(socket.boundActors.length, 1);
+  const { timeoutMs } = socket.boundActors[0];
+  assert.ok(timeoutMs > 0 && timeoutMs <= 1234);
   assert.deepEqual(socket.boundActors[0], {
     sessionRid: 'backend-rid',
     actor: actorRef,
-    timeoutMs: 1234
+    timeoutMs
   });
   assert.deepEqual(node.remoteSessionBinds, []);
   assert.equal(await context.actors.find('actor-a'), actor);

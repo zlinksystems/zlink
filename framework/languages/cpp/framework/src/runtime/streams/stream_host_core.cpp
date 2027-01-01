@@ -75,6 +75,7 @@ struct stream_host_service_t::listener_t::core_session_t
     bool connected = false;
     bool closing = false;
     bool finalized = false;
+    std::optional<std::stop_callback<std::function<void ()>>> close_request;
 
     core_session_t (detail::service_scope_t scope_, stream_t stream_) :
         scope (std::move (scope_)), stream (std::move (stream_))
@@ -121,6 +122,10 @@ try {
     // A pending route must expire even if its queued packets exhaust the receive permits.
     const session_liveness_t::reader_t unpaused;
     const auto &reader = find_core_transport (rid) ? _core_reader_liveness : unpaused;
+    if (_runtime.session_closed (current->stream).stop_requested ()) {
+        disconnect_core_peer (rid, "client_close");
+        return;
+    }
     const auto decision = _core_expiry.evaluate (
       session, *current->liveness, reader, session_liveness_t::clock_t::now (),
       [this] { return active_session_count (); }, released);
@@ -873,6 +878,14 @@ stream_host_service_t::listener_t::create_core_session (const zlink::routing_id_
           });
         configure_disconnect (actors, created->mesh_bindings);
     }
+    // Wake ingress even when a packet is still running. A weak reference prevents
+    // a late close from disconnecting a new session with the same routing id.
+    created->close_request.emplace (
+      _runtime.session_closed (created->stream),
+      [owner = weak_from_this (), session = std::weak_ptr<core_session_t> (created)] {
+          if (const auto listener = owner.lock ())
+              listener->post_core_work (session);
+      });
     // The first job in the session lane gates Connected and every packet behind it.
     auto connected = _runtime.dispatch_infrastructure_async (
       created->stream,
@@ -1142,10 +1155,17 @@ void stream_host_service_t::listener_t::disconnect_core_peer (const zlink::routi
             if (!current)
                 retire_core_rejection_locked (admission);
         }
+        try {
+            if (_core_socket)
+                disconnect_rid_if_present ([this, &rid] { _core_socket->disconnect_rid (rid); });
+        }
+        catch (...) {
+            if (current)
+                begin_core_session_close (current->stream.session_id (), current, close_reason);
+            throw;
+        }
         if (current)
             begin_core_session_close (current->stream.session_id (), current, close_reason);
-        if (_core_socket)
-            disconnect_rid_if_present ([this, &rid] { _core_socket->disconnect_rid (rid); });
     }
     catch (...) {
         detail::dispatch_error_reporter_t (_runtime.dispatch_options_ref ()).report_lazy ([] {

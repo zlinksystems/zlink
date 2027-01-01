@@ -211,6 +211,12 @@ information loss.
 
 ### 4.1 Transport Operation Teardown Boundary
 
+When called from outside the Session, `Session.close()` returns once the transport close request
+(`zlink_disconnect_rid` or the underlying stream close) has been submitted, without waiting for
+a running packet handler to finish. To avoid deadlock, a packet handler that calls `close()` on
+its own Session schedules closure and returns immediately. The framework completes transport
+closure, callbacks, and resource cleanup asynchronously.
+
 When physical stream close begins, the framework seals new packet admission and stops packet
 pulls. [Core socket `zlink_close`](../../../../../../../core/doc/spec/core/socket/README.en.md#zlink_close)
 owns completion of accepted native read/write operations and resource cleanup. The framework

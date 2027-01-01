@@ -790,11 +790,12 @@ bool discovery_transitions (const nlohmann::json &scenarios)
     store->state = projection::mixed_admission;
     refresh ();
     const auto deadline = std::chrono::steady_clock::now () + 200ms;
-    const auto creation = actors.get_or_create (fw::actor_id_t ("discovery-alternate"), "alternate-actor")
-                            .in_mesh ("discovery")
-                            .timeout (200ms)
-                            .async ()
-                            .result ();
+    const auto creation =
+      actors.get_or_create (fw::actor_id_t ("discovery-alternate"), "alternate-actor")
+        .in_mesh ("discovery")
+        .timeout (200ms)
+        .async ()
+        .result ();
     if (creation || creation.error_kind () != fw::framework_error_kind_t::unavailable
         || std::chrono::steady_clock::now () < deadline) {
         std::cerr << "Actor placement deadline result did not match the admission outcome\n";

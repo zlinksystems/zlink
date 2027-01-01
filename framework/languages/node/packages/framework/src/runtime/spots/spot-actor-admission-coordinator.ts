@@ -91,6 +91,7 @@ export class ZLinkSpotActorAdmissionCoordinator {
   ): ZLinkSpotActorJoinDispatch | undefined {
     if (nativeSpot === undefined) return undefined;
     const nativeDispatch = new ZLinkSpotActorJoinDispatch({
+      admission: this.options.admission,
       nativeSpot,
       createTopicMessage: requireBackendValueFactory(
         this.options.createTopicMessage,

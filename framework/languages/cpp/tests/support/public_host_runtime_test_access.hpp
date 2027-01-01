@@ -23,6 +23,21 @@ namespace zlink::framework::runtime::host
 {
 struct public_host_runtime_test_access_t
 {
+    static auto staged_restore (public_host_runtime_t &host)
+    {
+        return host._relocation_session_terminal_lane
+          .run_task ([&host] {
+              using stage_t = std::pair<protocol::relocation_prepare_t,
+                                        std::shared_ptr<task_completion_source_t<void>>>;
+              for (const auto &[key, attempt] : host._relocation_target_attempts)
+                  if (!attempt.targets.empty ())
+                      return stage_t{attempt.prepare, attempt.terminal};
+              return stage_t{};
+          })
+          .result ()
+          .value ();
+    }
+
     static user_spot_materializer_t exchange_materializer (public_host_runtime_t &host,
                                                            user_spot_materializer_t next)
     {

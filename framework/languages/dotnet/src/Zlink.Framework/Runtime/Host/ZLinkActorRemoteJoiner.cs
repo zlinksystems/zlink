@@ -1060,67 +1060,95 @@ internal sealed class ZLinkActorRemoteJoiner(
                             sourceCancellationToken
                         )
                         .ConfigureAwait(false);
-                _ = await canonical
-                    .PrepareCanonicalRelocationAsync(
-                        targetNodeRid,
-                        prepare,
-                        transferPayload,
-                        RemainingTimeout(deadline.Monotonic),
-                        sourceCancellationToken
+                var requestAdmission = new ZLinkRequestAdmission();
+                var relayReady = false;
+                try
+                {
+                    _ = await canonical
+                        .PrepareCanonicalRelocationAsync(
+                            targetNodeRid,
+                            prepare,
+                            transferPayload,
+                            RemainingTimeout(deadline.Monotonic),
+                            sourceCancellationToken,
+                            requestAdmission
+                        )
+                        .ConfigureAwait(false);
+                    relayReady = true;
+                }
+                catch (Exception error)
+                    when (requestAdmission.IsAdmitted
+                        && error is not ZLinkFrameworkException { FrameworkFailureCode: not 0 }
                     )
-                    .ConfigureAwait(false);
-                // Membership §4: relay-ready transfers public completion to the target.
-                // The returned continuation owns source settlement and cleanup only.
+                {
+                    // §9: the admitted request has no matching terminal. Only authority
+                    // settlement may release the capture, without submitting a boundary.
+                    ZLinkFrameworkDebugLog.TaskFailure("actor-join-prepare-unknown", error);
+                }
                 return new ZLinkActorJoinResult.Relayed(() =>
                 {
                     var remaining =
                         deadline.Monotonic - registration.TimeProvider.GetElapsedTime(0);
                     return ExecuteWithDeadlineAsync(
-                        SettleSourceCleanupAsync,
+                        token => SettleSourceCleanupAsync(relayReady, token),
                         remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
-                        sourceCancellationToken,
+                        relayReady ? sourceCancellationToken : runtime.ShutdownToken,
                         registration.TimeProvider
                     );
                 });
             };
 
             async ValueTask<ZLinkSourceSettlementResult> SettleSourceCleanupAsync(
+                bool relayReady,
                 CancellationToken cancellationToken
             )
             {
                 var commitBoundary = actorState.Handoff.FreezeCaptureCommitBoundary();
-                var cutoverRecords = commitBoundary
-                    .Frames.Select(frame => new ZLinkActorAcceptedRecord(
-                        frame,
-                        frame.RequestSource
-                            ?? throw new ZLinkRelocationDataLostException(
-                                $"Actor '{actor.Context.ActorId}' accepted journal lost its source fence."
-                            ),
-                        targetActor
-                    ))
-                    .ToArray();
-                //  Spec 28 §4.4: the pre-boundary relay batch is encoded once so the
-                //  cutover boundary CRC covers exactly the relayed bytes.
-                var boundaryData = cutoverRecords
-                    .Skip(acceptedRecords.Length)
-                    .Select(accepted => new ZLinkServiceWireCodec.RelocationDataRecord(
+                Func<CancellationToken, ValueTask>? submitBoundary = null;
+                if (relayReady)
+                {
+                    var cutoverRecords = commitBoundary
+                        .Frames.Select(frame => new ZLinkActorAcceptedRecord(
+                            frame,
+                            frame.RequestSource
+                                ?? throw new ZLinkRelocationDataLostException(
+                                    $"Actor '{actor.Context.ActorId}' accepted journal lost its source fence."
+                                ),
+                            targetActor
+                        ))
+                        .ToArray();
+                    //  Spec 28 §4.4: the pre-boundary relay batch is encoded once so the
+                    //  cutover boundary CRC covers exactly the relayed bytes.
+                    var boundaryData = cutoverRecords
+                        .Skip(acceptedRecords.Length)
+                        .Select(accepted => new ZLinkServiceWireCodec.RelocationDataRecord(
+                            prepare.RelocationId,
+                            prepare.TargetAttemptGeneration,
+                            prepare.Coordinator,
+                            ZLinkRelocationRole.Source,
+                            prepare.Object,
+                            ZLinkCanonicalActorAcceptedJournal.Encode(accepted, actorRef)
+                        ))
+                        .ToArray();
+                    var cutover = new ZLinkServiceWireCodec.RelocationCutoverRecord(
                         prepare.RelocationId,
                         prepare.TargetAttemptGeneration,
                         prepare.Coordinator,
                         ZLinkRelocationRole.Source,
                         prepare.Object,
-                        ZLinkCanonicalActorAcceptedJournal.Encode(accepted, actorRef)
-                    ))
-                    .ToArray();
-                var cutover = new ZLinkServiceWireCodec.RelocationCutoverRecord(
-                    prepare.RelocationId,
-                    prepare.TargetAttemptGeneration,
-                    prepare.Coordinator,
-                    ZLinkRelocationRole.Source,
-                    prepare.Object,
-                    checked((ulong)boundaryData.Length),
-                    ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum(boundaryData)
-                );
+                        checked((ulong)boundaryData.Length),
+                        ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum(boundaryData)
+                    );
+                    submitBoundary = token =>
+                        ZLinkStandaloneActorRelocationRuntime.SubmitBoundaryAsync(
+                            canonical,
+                            targetNodeRid,
+                            boundaryData,
+                            cutover,
+                            token,
+                            markCutoverTerminal
+                        );
+                }
                 var sourceOwner = new ZLinkLocationOwnerToken(
                     sourceAuthoritySnapshot.OwnerId,
                     sourceAuthoritySnapshot.OwnerLeaseGeneration
@@ -1138,15 +1166,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                             targetDescriptor,
                             deadline.Monotonic,
                             () => runtime.LocationLifecycle?.IsOwnerLeaseValid(sourceOwner) == true,
-                            token =>
-                                ZLinkStandaloneActorRelocationRuntime.SubmitBoundaryAsync(
-                                    canonical,
-                                    targetNodeRid,
-                                    boundaryData,
-                                    cutover,
-                                    token,
-                                    markCutoverTerminal
-                                ),
+                            submitBoundary,
                             registration.Locations.Options.PollingInterval,
                             cancellationToken,
                             () => sourceNode.Node.ObservePeerRoute(targetNodeRid),
@@ -1200,7 +1220,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                 ZLinkActorHandoffFrames.CompleteBoundRequests(commitBoundary.Frames);
                 var resultActorRef = targetActor;
                 var trailingFrames = actorState.Handoff.CutoverCaptureToMessageFollow(
-                    cutoverRecords.Length,
+                    commitBoundary.Frames.Count,
                     actorRef,
                     resultActorRef,
                     routerChannelId,

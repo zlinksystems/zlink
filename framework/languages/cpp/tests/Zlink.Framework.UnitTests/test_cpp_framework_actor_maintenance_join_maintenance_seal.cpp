@@ -11,6 +11,7 @@
 #include "runtime/execution/serial_application_record.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/host/host_relocation_test_probe.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <memory>
@@ -22,6 +23,55 @@
 namespace zlink::framework::test::actor_maintenance_join
 {
 using zlink::framework::test::begin_reserved_object;
+
+TEST (ActorMaintenanceJoin, DestroyWaitsOnlyForMatchingInitialEntryReplay)
+{
+    fw::detail::actor_transfer_coordinator_t transfers;
+    const std::string key = "player:created";
+    ASSERT_TRUE (transfers.try_begin_local (key));
+    EXPECT_TRUE (transfers.blocks_destroy_async (key, 7).result ().value ());
+    transfers.mark_initial_entry_committed (key, 7).result ().value ();
+    EXPECT_TRUE (transfers.blocks_destroy_async (key, 8).result ().value ());
+    EXPECT_TRUE (transfers.blocks_dispatch_async (key).result ().value ());
+
+    // Hold the replay boundary until destroy has registered its waiter.
+    auto destroying = transfers.blocks_destroy_async (key, 7);
+    EXPECT_FALSE (destroying.await_ready ());
+    transfers.finish_move_replay (key);
+    const auto released = destroying.result_for (wait_budget);
+    ASSERT_TRUE (released && *released);
+    EXPECT_FALSE (released->value ());
+
+    ASSERT_TRUE (transfers.try_begin_local (key));
+    EXPECT_TRUE (transfers.blocks_destroy_async (key, 7).result ().value ());
+    transfers.cancel_move (key);
+    ASSERT_TRUE (transfers.try_begin_local (key));
+    transfers.mark_initial_entry_committed (key, 7).result ().value ();
+    auto cancelled = transfers.blocks_destroy_async (key, 7);
+    EXPECT_FALSE (cancelled.await_ready ());
+    transfers.cancel_move (key);
+    const auto unblocked = cancelled.result_for (wait_budget);
+    ASSERT_TRUE (unblocked && *unblocked);
+    EXPECT_FALSE (unblocked->value ());
+
+    struct reset_t
+    {
+        ~reset_t () { fw::runtime::before_destroy_transfer_recheck = {}; }
+    } reset;
+    ASSERT_TRUE (transfers.try_begin_local (key));
+    transfers.mark_initial_entry_committed (key, 7).result ().value ();
+    auto superseded = transfers.blocks_destroy_async (key, 7);
+    EXPECT_FALSE (superseded.await_ready ());
+    fw::runtime::before_destroy_transfer_recheck = [&] {
+        EXPECT_TRUE (transfers.try_begin_source_remote (key));
+    };
+    transfers.finish_move_replay (key);
+    const auto rejected = superseded.result_for (wait_budget);
+    ASSERT_TRUE (rejected && *rejected);
+    EXPECT_TRUE (rejected->value ());
+    EXPECT_TRUE (transfers.blocks_destroy_async (key, 7).result ().value ());
+    transfers.cancel_move (key);
+}
 
 TEST (ActorMaintenanceJoin, MaintenanceSealPreservesLocalAndRemoteClaimErrorKinds)
 {

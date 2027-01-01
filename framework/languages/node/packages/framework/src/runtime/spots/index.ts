@@ -169,6 +169,7 @@ export type { ZLinkLocalSpotCreateResult } from './spot-manager-internal-contrac
 export type { ZLinkDetachedTaskRunner } from './spot-actor-join-dispatch';
 import { ZLinkSpotLocationClaim } from './spot-location-claim';
 import type { ZLinkUserSpotClosingAuthority } from '../locations/spot-location-claims';
+import { heldRequestDeadline } from './held-request-deadline';
 import { ZLinkRoutedSpotPacketDispatch } from './spot-routed-spot-packet-dispatch';
 export { ZLinkEntrySpotActivation } from './spot-entry-activation';
 export {
@@ -410,6 +411,7 @@ export class DefaultZLinkSpotManager {
       nodeGenerationProvider: options.nodeGenerationProvider
     });
     this.routedSpotPackets = new ZLinkRoutedSpotPacketDispatch({
+      admission: options.admission,
       resolveActivation: (spotId) => this.resolveApplicationActivation(spotId),
       claimApplicationWork:
         options.admission === undefined
@@ -2132,9 +2134,14 @@ export class DefaultZLinkSpotManager {
       readonly admissionTimeoutMs?: number;
       readonly signal?: AbortSignal;
       readonly onAdmitted?: () => void;
+      readonly requestOperation?: import('../foundation/operation-registry').PendingOperation<unknown>;
     }
   ): Promise<TReply> {
-    return await this.routedSpotPackets.request<TReply>(spotId, packetName, request, context);
+    const due = context.requestOperation?.deadlineMs;
+    return await this.routedSpotPackets.request<TReply>(spotId, packetName, request, {
+      ...context,
+      requestDeadline: due === undefined ? undefined : Date.now() + due - performance.now()
+    });
   }
 
   async dispatchMeshSpot(
@@ -2196,11 +2203,10 @@ export class DefaultZLinkSpotManager {
       sourceRid: record.sourceNodeRid === null ? undefined : String(record.sourceNodeRid),
       relocationAdmission,
       queued: record.acceptedObjectWork,
-      ...(relocationAdmission !== undefined && envelope.header.deadline !== null
-        ? {
-            relocationDeadlineUnixMs: Date.parse(envelope.header.deadline)
-          }
-        : {}),
+      requestDeadline: heldRequestDeadline(
+        envelope.header.deadline,
+        record.receivedAt ?? record.statefulMailboxRecord?.receivedAt
+      ),
       metadata: envelope.header.metadata
     };
     flowIfEnabled(tracer, ZLinkMessageFlowOutcome.Received, undefined, inboundFlow?.flowId)?.trace({
@@ -2390,9 +2396,10 @@ export class DefaultZLinkSpotManager {
             awaitFirstHandlerTurn: record.kind === ReceiveKind.InstanceSpotActivation,
             activationRecord: record,
             relocationAdmission,
-            ...(relocationAdmission !== undefined && envelope.header.deadline !== null
-              ? { relocationDeadlineUnixMs: Date.parse(envelope.header.deadline) }
-              : {}),
+            requestDeadline: heldRequestDeadline(
+              envelope.header.deadline,
+              record.receivedAt ?? record.statefulMailboxRecord?.receivedAt
+            ),
             onOneWayError:
               this.options.dispatchErrors?.captureEnabled() === true
                 ? (error: unknown) =>
@@ -2728,6 +2735,25 @@ export class DefaultZLinkSpotManager {
     const spotId = owner.spotId as unknown as RoutingId | null;
     const replyState = { targetCommitPublished: false };
     try {
+      const transferRequest =
+        record.parts.length === 0 ? undefined : decodeFormalRemoteTransferRequest(record.parts[0]!);
+      const dispatchJoin = async (): Promise<void> => {
+        const applicationClaim =
+          transferRequest === undefined
+            ? this.options.admission?.claim(meshName, 'Actor join dispatch')
+            : undefined;
+        try {
+          await this.dispatchMeshActorJoinCore(
+            meshName,
+            owner,
+            record,
+            replyState,
+            transferRequest
+          );
+        } finally {
+          applicationClaim?.close();
+        }
+      };
       const dispatch = async (): Promise<void> => {
         const canonical =
           record.kindData?.kind === 'actorControl' &&
@@ -2738,16 +2764,12 @@ export class DefaultZLinkSpotManager {
             ? undefined
             : this.activations.resolve(meshName, spotId);
         if (activation?.domain.kind === 'user') {
-          await activation.serial.executeLifecycleOperation(() =>
-            this.dispatchMeshActorJoinCore(meshName, owner, record, replyState)
-          );
+          await activation.serial.executeLifecycleOperation(dispatchJoin);
           return;
         }
-        await this.dispatchMeshActorJoinCore(meshName, owner, record, replyState);
+        await dispatchJoin();
       };
-      const isRemoteAbort =
-        record.parts.length > 0 &&
-        decodeFormalRemoteTransferRequest(record.parts[0]!)?.phase === REMOTE_ACTOR_JOIN_ABORT;
+      const isRemoteAbort = transferRequest?.phase === REMOTE_ACTOR_JOIN_ABORT;
       if (this.options.admission !== undefined && !isRemoteAbort) {
         await this.options.admission.runMembershipOperation('Remote Actor join', dispatch);
         return;
@@ -2772,7 +2794,8 @@ export class DefaultZLinkSpotManager {
     meshName: string,
     owner: ReadyRecord,
     record: ReceiveRecord,
-    replyState: { targetCommitPublished: boolean }
+    replyState: { targetCommitPublished: boolean },
+    transferRequest: ZLinkFormalRemoteTransferRequest | undefined
   ): Promise<void> {
     const spotId = owner.spotId as unknown as RoutingId | null;
     const control = record.kindData;
@@ -2790,8 +2813,6 @@ export class DefaultZLinkSpotManager {
     let requestContentType = record.contentType ?? JSON_CONTENT_TYPE;
     const targetsEntrySpot = isEntrySpot(this.options, meshName, spotId);
     const activation = this.activations.resolve(meshName, spotId);
-    const transferRequest =
-      record.parts.length === 0 ? undefined : decodeFormalRemoteTransferRequest(record.parts[0]!);
     const remoteJoinPhase = transferRequest?.phase;
     const isRemoteAdmission = remoteJoinPhase === REMOTE_ACTOR_JOIN_ADMISSION;
     const isRemoteAbort = remoteJoinPhase === REMOTE_ACTOR_JOIN_ABORT;
@@ -2800,10 +2821,6 @@ export class DefaultZLinkSpotManager {
         ? this.formalRemoteActorAdmissions.get(transferRequest.transferId)
         : undefined;
     let canonicalAdmissionCreated = false;
-    const applicationClaim =
-      transferRequest === undefined
-        ? this.options.admission?.claim(meshName, 'Actor join dispatch')
-        : undefined;
     let canonicalActorType: string | undefined;
     if (control.canonicalActorJoin !== undefined) {
       const resolver = this.options.canonicalActorJoinResolver;
@@ -3164,7 +3181,6 @@ export class DefaultZLinkSpotManager {
     } finally {
       ownedCallbackRequest?.close();
       reply?.close();
-      applicationClaim?.close();
     }
   }
 

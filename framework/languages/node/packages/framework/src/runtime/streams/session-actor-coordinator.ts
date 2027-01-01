@@ -1,3 +1,5 @@
+import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
+import { remainingRequestTimeout } from '../messaging/request-deadline';
 import { DEFAULT_RELAY_ACTOR_BIND_TIMEOUT_MS } from './bound-actor-relay-sender';
 import {
   ZLinkFrameworkInternalErrorKind,
@@ -135,6 +137,8 @@ export class ZLinkSessionActorCoordinator {
       );
     }
 
+    const deadline =
+      performance.now() + (this.options.actorBindTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
     if (context.transportClosed || (await this.routes.isSessionClosingAfterSealTimeout(context))) {
       throw new ZLinkFrameworkException(
         ZLinkFrameworkErrorKind.Unavailable,
@@ -164,7 +168,7 @@ export class ZLinkSessionActorCoordinator {
       context.stream instanceof ZLinkManagedStream ? bindTarget : undefined
     );
     const bindingToken = reuseActor?.bindingToken ?? createBindingToken();
-    await this.bindNativeActor(context, actorRef, authorityFence, ready, signal, () =>
+    await this.bindNativeActor(context, actorRef, authorityFence, deadline, ready, signal, () =>
       this.routes.unbind(
         actorRef.actorId,
         context,
@@ -484,6 +488,7 @@ export class ZLinkSessionActorCoordinator {
     context: DefaultZLinkSessionContext,
     actorRef: ActorRef,
     authorityFence: ZLinkActorSessionAuthorityFence | undefined,
+    deadline: number,
     ready: Promise<boolean>,
     signal?: AbortSignal,
     onBindingUnbound?: () => Promise<void>
@@ -494,7 +499,7 @@ export class ZLinkSessionActorCoordinator {
     try {
       await context.stream.bindActor(
         actorRef,
-        this.options.actorBindTimeoutMs ?? DEFAULT_RELAY_ACTOR_BIND_TIMEOUT_MS,
+        remainingRequestTimeout('Session actor bind', deadline)!,
         signal,
         context.actorBindingReplacedHandler,
         authorityFence,

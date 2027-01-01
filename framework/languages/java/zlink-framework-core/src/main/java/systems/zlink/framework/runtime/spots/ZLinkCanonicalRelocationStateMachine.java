@@ -468,6 +468,24 @@ final class ZLinkCanonicalRelocationStateMachine
             ZLinkSpotRetireControl.StageRequest request,
             Duration timeout,
             Instant deadline) {
+        return stage(targetNodeRid, request, timeout, deadline, false).thenApply(ignored -> null);
+    }
+
+    @Override
+    public CompletionStage<Preparation> stageForHandoff(
+            RoutingId targetNodeRid,
+            ZLinkSpotRetireControl.StageRequest request,
+            Duration timeout,
+            Instant deadline) {
+        return stage(targetNodeRid, request, timeout, deadline, true);
+    }
+
+    private CompletionStage<Preparation> stage(
+            RoutingId targetNodeRid,
+            ZLinkSpotRetireControl.StageRequest request,
+            Duration timeout,
+            Instant deadline,
+            boolean settleUnknown) {
         Objects.requireNonNull(targetNodeRid, "targetNodeRid");
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(deadline, "deadline");
@@ -504,7 +522,23 @@ final class ZLinkCanonicalRelocationStateMachine
                                                 "duplicate canonical relocation prepare differs"));
                             }
                             attempt.activeWaiters().incrementAndGet();
-                            return awaitReady(targetNodeRid, attempt, timeout)
+                            var admission = new CompletableFuture<Void>();
+                            return awaitReady(targetNodeRid, attempt, timeout, admission)
+                                    .handle(
+                                            (ignored, failure) -> {
+                                                if (failure == null) return Preparation.READY;
+                                                Throwable cause = unwrap(failure);
+                                                if (settleUnknown
+                                                        && admission.isDone()
+                                                        && !admission.isCompletedExceptionally()
+                                                        && !(cause
+                                                                instanceof
+                                                                ZLinkRelocationHandOff
+                                                                        .ExplicitFailure)) {
+                                                    return Preparation.UNKNOWN;
+                                                }
+                                                throw new CompletionException(cause);
+                                            })
                                     .whenComplete(
                                             (ignored, failure) -> {
                                                 int remaining =
@@ -1232,6 +1266,14 @@ final class ZLinkCanonicalRelocationStateMachine
                         Level.WARNING,
                         () -> "Late or duplicate canonical PREPARE is a no-op: " + fence.id(),
                         null);
+                if (terminal.encodedCutover() == null) {
+                    return CompletableFuture.completedFuture(
+                            encodeFailed(
+                                    prepare,
+                                    new ZLinkFrameworkException(
+                                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                            "The prepared target has been discarded.")));
+                }
                 return CompletableFuture.completedFuture(encodeReady(prepare));
             }
             return CompletableFuture.completedFuture(
@@ -1242,7 +1284,7 @@ final class ZLinkCanonicalRelocationStateMachine
             created.ready().completeExceptionally(rejected);
             created.request().completeExceptionally(rejected);
             created.prepared().completeExceptionally(rejected);
-            return replyReady(fence, created);
+            return replyReady(created);
         }
         TargetAttempt attempt = current == null ? created : (TargetAttempt) current;
         if (!attempt.prepare().equals(prepare)) {
@@ -1250,7 +1292,7 @@ final class ZLinkCanonicalRelocationStateMachine
                     prepareMismatchReply(attempt.prepare(), prepare));
         }
         if (current != null) {
-            return replyReady(fence, attempt);
+            return replyReady(attempt);
         }
 
         withTargetPreparationStage(
@@ -1263,6 +1305,7 @@ final class ZLinkCanonicalRelocationStateMachine
                         (ignored, failure) -> {
                             if (failure == null) {
                                 attempt.completePreparation();
+                                scheduleCutoverWarning(fence, attempt);
                             } else {
                                 TargetPreparationFailure preparationFailure =
                                         targetPreparationFailure(failure);
@@ -1289,7 +1332,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                 }
                             }
                         });
-        return replyReady(fence, attempt);
+        return replyReady(attempt);
     }
 
     private void reportTargetPreparationFailure(
@@ -1688,15 +1731,13 @@ final class ZLinkCanonicalRelocationStateMachine
                         ZLinkCanonicalRelocationProtocol.TARGET));
     }
 
-    private CompletionStage<ServiceWireV1.ServiceRecord> replyReady(
-            Fence fence, TargetAttempt attempt) {
+    private CompletionStage<ServiceWireV1.ServiceRecord> replyReady(TargetAttempt attempt) {
         return attempt.ready()
                 .handleAsync(
                         (ignored, failure) -> {
                             if (failure != null) {
                                 return encodeFailed(attempt.prepare(), failure);
                             }
-                            scheduleCutoverWarning(fence, attempt);
                             return encodeReady(attempt.prepare());
                         },
                         ZLinkExecutionSubmission.infrastructureExecutor());
@@ -2085,7 +2126,7 @@ final class ZLinkCanonicalRelocationStateMachine
                             } else if (settlementFailure != null) {
                                 completeTargetTerminal(fence, attempt, settlementFailure);
                             } else {
-                                retainTerminalTarget(fence, attempt);
+                                retainTerminalTarget(fence, attempt, null);
                             }
                             return null;
                         })
@@ -2204,7 +2245,8 @@ final class ZLinkCanonicalRelocationStateMachine
                                                                 != unwrap(failure)) {
                                                     failure.addSuppressed(unwrap(cleanupFailure));
                                                 }
-                                                retainTerminalTarget(fence, attempt);
+                                                retainTerminalTarget(
+                                                        fence, attempt, attempt.receivedCutover());
                                             })
                                     .<Void>handle(
                                             (r, cleanupFailure) -> {
@@ -2469,10 +2511,13 @@ final class ZLinkCanonicalRelocationStateMachine
                                 && !attempt.terminal().isDone());
     }
 
-    private void retainTerminalTarget(Fence fence, TargetAttempt attempt) {
+    private void retainTerminalTarget(
+            Fence fence,
+            TargetAttempt attempt,
+            ZLinkCanonicalRelocationProtocol.Cutover committedCutover) {
         var prepare = attempt.prepare();
         TerminalTarget terminal =
-                new TerminalTarget(prepare.sourceNodeRid(), prepare, attempt.receivedCutover());
+                new TerminalTarget(prepare.sourceNodeRid(), prepare, committedCutover);
         TerminalTarget current =
                 inStateLane(
                         () -> {
@@ -3292,7 +3337,10 @@ final class ZLinkCanonicalRelocationStateMachine
 
     /** The PREPARE request owns its deadline and is submitted once (Actor model §8.1). */
     private CompletionStage<Void> awaitReady(
-            RoutingId targetNodeRid, SourceAttempt attempt, Duration timeout) {
+            RoutingId targetNodeRid,
+            SourceAttempt attempt,
+            Duration timeout,
+            CompletableFuture<Void> admission) {
         if (attempt.ready().isDone()) {
             return attempt.ready()
                     .exceptionallyCompose(failure -> failed(readyFailure(unwrap(failure))));
@@ -3309,7 +3357,6 @@ final class ZLinkCanonicalRelocationStateMachine
                     completion.completeExceptionally(readyFailure(unwrap(failure)));
                 };
         attempt.ready().whenComplete(finish);
-        var admission = new CompletableFuture<Void>();
         CompletionStage<ServiceWireV1.ServiceRecord> reply =
                 node.requestCanonicalRelocationPrepare(
                         targetNodeRid,
