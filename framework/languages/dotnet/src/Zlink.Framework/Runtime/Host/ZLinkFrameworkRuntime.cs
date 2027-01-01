@@ -944,6 +944,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         }
     }
 
+    internal bool ExpiredAtReopening(TimeSpan deadline) =>
+        _locationRuntime?.ExpiredAtReopening(deadline, Registration.TimeProvider) == true;
+
     internal ZLinkObjectExecutionStatus GetLocationExecutionStatus(object execution) =>
         _locationRuntime?.GetExecutionStatus(execution) ?? ZLinkObjectExecutionStatus.Allowed;
 

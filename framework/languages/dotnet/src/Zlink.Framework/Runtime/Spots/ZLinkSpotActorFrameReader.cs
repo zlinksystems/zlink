@@ -57,6 +57,8 @@ internal sealed class ZLinkSpotActorFrame(
 
     public RoutingId SourceSessionRid { get; } = sourceSessionRid;
 
+    internal TimeSpan? RequestDeadline { get; set; }
+
     public ulong RequestId { get; } = requestId;
 
     public uint Flags { get; } = flags;
