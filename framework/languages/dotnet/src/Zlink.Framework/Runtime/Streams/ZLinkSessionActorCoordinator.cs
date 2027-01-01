@@ -305,7 +305,11 @@ internal sealed class ZLinkSessionActorCoordinator(
         long started
     ) =>
         ZLinkActorClient
-            .RemainingTimeout(registration.DefaultRequestTimeout, started, registration.TimeProvider)!
+            .RemainingTimeout(
+                registration.DefaultRequestTimeout,
+                started,
+                registration.TimeProvider
+            )!
             .Value;
 
     private async ValueTask<ZLinkSessionBindingIdentity> ConfirmBindingAsync(

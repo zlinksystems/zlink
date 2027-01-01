@@ -44,7 +44,9 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         clock.Advance(TimeSpan.FromSeconds(lookupSeconds));
         var submissions = new List<TimeSpan>();
         void Submit() =>
-            submissions.Add(ZLinkSessionActorCoordinator.RemainingBindTimeout(registration, started));
+            submissions.Add(
+                ZLinkSessionActorCoordinator.RemainingBindTimeout(registration, started)
+            );
 
         if (lookupSeconds == 17)
         {

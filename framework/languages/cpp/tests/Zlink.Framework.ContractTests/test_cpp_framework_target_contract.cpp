@@ -983,8 +983,8 @@ int main ()
                          == std::string::npos,
                   "E2E-CP-14", "SM-D2 Session binding still depends on a RouteMesh request path");
 
-    const auto bind_body = stream_host_session.substr (stream_bind_begin,
-                                                       stream_remote_bind - stream_bind_begin);
+    const auto bind_body =
+      stream_host_session.substr (stream_bind_begin, stream_remote_bind - stream_bind_begin);
     const auto budget = bind_body.find ("_runtime.default_request_timeout ()");
     const auto lookup = bind_body.find ("resolve_actor_session_binding_address (actor)");
     const auto remaining = bind_body.find ("binding_deadline - std::chrono::steady_clock::now ()");
