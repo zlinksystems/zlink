@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const framework = require('../../packages/framework/dist/internal');
+const { ZLinkRuntimeMessageFlowOutcome } = require('../../packages/framework/dist/contracts/Dispatch/ZLinkDispatchOptions');
 const {
   ZLinkChannelOutboundOperations
 } = require('../../packages/framework/dist/runtime/channels/channel-outbound-operations');
@@ -114,7 +115,7 @@ function createOutbound(options = {}) {
   const outbound = new ZLinkChannelOutboundOperations(
     sockets,
     { serializers: new Map() },
-    { flowCreationEnabled: () => false, beginOutbound: () => undefined },
+    options.dispatchServices ?? { flowCreationEnabled: () => false, beginOutbound: () => undefined },
     requests,
     () => signal
   );
@@ -492,5 +493,192 @@ test('a request retry error rejects admitted and reply without an unhandled reje
   } finally {
     process.off('unhandledRejection', onUnhandled);
     h.close();
+  }
+});
+
+
+test('Backpressured request disposes drain waiter and observation when admission fails', async () => {
+  const h = createOutbound({ observeSignal: true, targets: servingServer() });
+  try {
+    const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('request'), 30_000);
+    assert.equal(h.outbound.pendingRequestCount('orders'), 1);
+    h.draining.abort();
+    assert.equal(h.observations, 1);
+    assert.equal(h.disposed, 0);
+    const failure = new Error('admission rejected');
+    h.failRetry(failure, true);
+    await assert.rejects(res.pending, (err) => err === failure);
+    assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    assert.equal(h.disposed, 1);
+    assert.equal(h.drainListenersAdded, 1);
+    assert.equal(h.drainListenersRemoved, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test('Backpressured request disposes drain waiter and observation when onAdmitted throws', async () => {
+  const h = createOutbound({ observeSignal: true, targets: servingServer() });
+  try {
+    const boom = new Error('onAdmitted failed');
+    const res = h.outbound.requestResult(
+      'orders',
+      'Ping',
+      Buffer.from('request'),
+      30_000,
+      undefined,
+      undefined,
+      () => {
+        throw boom;
+      }
+    );
+    assert.equal(h.outbound.pendingRequestCount('orders'), 1);
+    h.draining.abort();
+    assert.equal(h.observations, 1);
+    assert.equal(h.disposed, 0);
+    h.acceptRetry();
+    await assert.rejects(res.pending, (err) => err === boom);
+    assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    assert.equal(h.disposed, 1);
+    assert.equal(h.drainListenersAdded, 1);
+    assert.equal(h.drainListenersRemoved, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test('Backpressured request registered after draining already started cleans up drain state', async () => {
+  const draining = new AbortController();
+  draining.abort();
+  const h = createOutbound({ draining, targets: [] });
+  try {
+    const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('request'), 30_000);
+    await assert.rejects(res.pending, isShuttingDown);
+    assert.equal(h.withdrawals, 1);
+    assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    assert.equal(h.observations, 1);
+    assert.equal(h.disposed, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test('Backpressured request mapCaller order decrements pending once even when trace or caller transform throws', async () => {
+  const events = [];
+  const replyRaw = encodeChannelReplyParts(
+    {
+      kind: 1,
+      channelName: 'orders',
+      messageName: 'Ping',
+      contentType: JSON_CONTENT_TYPE,
+      correlationId: '00000000000000000000000000000001',
+      deadline: null,
+      topic: null,
+      metadata: {}
+    },
+    { ok: true },
+    undefined,
+    'record'
+  );
+
+  // Case 1: trace runs after pending decrement and before caller transform; caller transform throws
+  {
+    let traceCalls = 0;
+    let h;
+    h = createOutbound({
+      dispatchServices: {
+        flowCreationEnabled: () => false,
+        beginOutbound(outcome) {
+          if (outcome !== ZLinkRuntimeMessageFlowOutcome.ReplyReceived) return undefined;
+          return {
+            trace() {
+              traceCalls += 1;
+              events.push('trace:pending=' + h.outbound.pendingRequestCount('orders'));
+            }
+          };
+        }
+      }
+    });
+    try {
+      const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('request'), 30_000);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 1);
+      const transformError = new Error('caller transform failed');
+      res.operation.mapCaller(
+        () => {
+          events.push('transform:pending=' + h.outbound.pendingRequestCount('orders'));
+          throw transformError;
+        },
+        (err) => {
+          throw err;
+        }
+      );
+      h.acceptRetry();
+      h.reply.resolve(replyRaw.map((part) => ZLinkBufferMessage.from(part)));
+      await assert.rejects(res.pending, (err) => err === transformError);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+      assert.equal(traceCalls, 1);
+      assert.deepEqual(events, ['trace:pending=0', 'transform:pending=0']);
+    } finally {
+      h.close();
+    }
+  }
+
+  // Case 2: trace throws on success -> pending count still decrements exactly once
+  {
+    const traceBoom = new Error('trace failed');
+    let h;
+    h = createOutbound({
+      dispatchServices: {
+        flowCreationEnabled: () => false,
+        beginOutbound(outcome) {
+          if (outcome !== ZLinkRuntimeMessageFlowOutcome.ReplyReceived) return undefined;
+          return {
+            trace() {
+              assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+              throw traceBoom;
+            }
+          };
+        }
+      }
+    });
+    try {
+      const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('request'), 30_000);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 1);
+      h.acceptRetry();
+      h.reply.resolve(replyRaw.map((part) => ZLinkBufferMessage.from(part)));
+      await assert.rejects(res.pending, (err) => err === traceBoom);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    } finally {
+      h.close();
+    }
+  }
+
+  // Case 3: trace throws on failure -> pending count still decrements exactly once
+  {
+    const traceBoom = new Error('failure trace failed');
+    let h;
+    h = createOutbound({
+      dispatchServices: {
+        flowCreationEnabled: () => false,
+        beginOutbound(outcome) {
+          if (outcome !== ZLinkRuntimeMessageFlowOutcome.ReplyReceived) return undefined;
+          return {
+            trace() {
+              assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+              throw traceBoom;
+            }
+          };
+        }
+      }
+    });
+    try {
+      const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('request'), 30_000);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 1);
+      h.failRetry(new Error('retry boom'), true);
+      await assert.rejects(res.pending, (err) => err === traceBoom);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    } finally {
+      h.close();
+    }
   }
 });
