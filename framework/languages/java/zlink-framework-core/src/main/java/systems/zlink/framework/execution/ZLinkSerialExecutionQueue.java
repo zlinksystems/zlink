@@ -139,6 +139,12 @@ public final class ZLinkSerialExecutionQueue {
                         return queue.trySealRelocationWire(boundary);
                     }
 
+                    @Override
+                    public CompletionStage<Boolean> withdrawRelocationBoundary(
+                            ZLinkSerialExecutionQueue.RelocationBoundary boundary) {
+                        return boundary.withdrawBeforeTurn();
+                    }
+
                     public CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>>
                             trySealActiveRelocation(
                                     ZLinkSerialExecutionQueue queue,
@@ -3999,6 +4005,31 @@ public final class ZLinkSerialExecutionQueue {
 
         private RelocationBoundary(ZLinkSerialExecutionQueue owner) {
             this.owner = owner;
+        }
+
+        /** Withdrawal and dispatch compete for the same lifecycle entry. */
+        CompletionStage<Boolean> withdrawBeforeTurn() {
+            return owner.underSharedSpotGateAsync(
+                    () -> {
+                        List<CompletableFuture<Void>> quiescent;
+                        boolean schedule;
+                        synchronized (owner) {
+                            if (!owner.lifecyclePending.remove(entry)
+                                    && (owner.sharedSpotGate == null
+                                            || !owner.publishedLifecycle.remove(entry))) {
+                                return false;
+                            }
+                            owner.decrementOutstanding();
+                            quiescent = owner.takeQuiescenceWaitersIfReady();
+                            schedule = owner.requestDrainLocked();
+                        }
+                        release();
+                        entry.result.complete(null);
+                        finished.complete(null);
+                        quiescent.forEach(waiter -> waiter.complete(null));
+                        owner.scheduleDrainIfNeeded(schedule, null);
+                        return true;
+                    });
         }
 
         private CompletionStage<Void> reach() {

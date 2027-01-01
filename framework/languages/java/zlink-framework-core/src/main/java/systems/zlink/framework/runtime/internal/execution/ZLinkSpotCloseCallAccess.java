@@ -94,6 +94,9 @@ public final class ZLinkSpotCloseCallAccess {
                 ZLinkSerialExecutionQueue queue,
                 ZLinkSerialExecutionQueue.RelocationBoundary boundary);
 
+        CompletionStage<Boolean> withdrawRelocationBoundary(
+                ZLinkSerialExecutionQueue.RelocationBoundary boundary);
+
         CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealActiveRelocation(
                 ZLinkSerialExecutionQueue queue,
                 ZLinkSerialExecutionQueue.ActiveTurnSealHandle handle);
@@ -372,6 +375,11 @@ public final class ZLinkSpotCloseCallAccess {
             ZLinkSerialExecutionQueue queue,
             ZLinkSerialExecutionQueue.RelocationBoundary boundary) {
         return selectedAccess().trySealRelocation(queue, boundary);
+    }
+
+    public static CompletionStage<Boolean> withdrawRelocationBoundary(
+            ZLinkSerialExecutionQueue.RelocationBoundary boundary) {
+        return selectedAccess().withdrawRelocationBoundary(boundary);
     }
 
     public static CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealActiveRelocation(

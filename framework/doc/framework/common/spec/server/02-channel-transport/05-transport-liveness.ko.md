@@ -338,8 +338,18 @@ Spot·Actor·Channel message는 Framework가 generation으로 다시 판정하�
 generation**으로 남긴다. Core가 끝난 route에서 이미 받은 application record를 반환하면, 그 record의
 route generation이 현재 admitted route이거나 그 RID의 종료된 admitted generation일 때 전달한다.
 종료된 admitted generation은 handshake와 새 route admission에 쓰지 않는다 — 새 route는 HELLO·ADMIT를
-다시 거치고, 그 전에 받은 application record는 거부한다. 같은 RID에서 다른 route가 admission을
-마치거나 peer가 제거되면(descriptor 철회, lifecycle generation 변경, 만료 정리) 그 기록을 지운다.
+다시 거치고, 그 전에 받은 application record는 거부한다.
+
+Framework는 이 기록을 다음 때에 지운다.
+
+| 일어난 일 | 기록을 지우는 때 |
+|---|---|
+| 같은 RID에서 다른 route가 admission을 마침, lifecycle generation 변경, 만료 정리 | 바로 |
+| Descriptor 철회, 연결 의도 제거 | 그 뒤에 시작한 수신에서 Core가 반환할 record가 없을 때 |
+
+Peer가 descriptor를 철회하기 전에 보낸 record를 Core가 이미 받아 두었을 수 있다. 그래서 철회와 연결
+의도 제거에서는 그 record를 모두 전달한 뒤에 기록을 지운다. Framework가 수신을 미뤄 Core에서 읽지
+않은 것은 반환할 record가 없는 것으로 보지 않는다.
 
 만료 peer의 물리 disconnect가 실패해도 runtime은 그 peer의 로컬 admission과 pending
 operation 정리 및 통지를 완료하고, 같은 tick의 나머지 만료 peer를 처리한다. `NOT_FOUND`는
