@@ -86,6 +86,20 @@ public sealed class LocationStoreOnlyRelocationTests
     }
 
     [Fact]
+    public async Task Relocation_round_trips()
+    {
+        for (var batch = 0; batch < 1000; batch++)
+        {
+            if (batch % 100 == 0)
+                Console.WriteLine($"Starting batch {batch}");
+
+            await Task.WhenAll(
+                Enumerable.Range(0, 4).Select(_ => Standalone_actor_relocates_without_relocation_store())
+            );
+        }
+    }
+
+    [Fact]
     public async Task Standalone_actor_relocates_without_relocation_store()
     {
         var locationStore = new ZLinkInMemoryProviderLocationStore();

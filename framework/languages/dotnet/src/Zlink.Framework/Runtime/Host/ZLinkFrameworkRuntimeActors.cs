@@ -552,6 +552,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            Console.Error.WriteLine($"Relocation preflight cancelled at {preflightStage}, blocker={lastBlocker}");
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"relocation_preflight_cancelled mode={mode} target_version={targetApplicationVersion} stage={preflightStage}"
             );
