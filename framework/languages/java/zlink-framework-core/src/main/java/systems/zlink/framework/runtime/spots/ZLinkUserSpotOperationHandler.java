@@ -938,10 +938,23 @@ final class ZLinkUserSpotOperationHandler
                                                                             .operation(
                                                                                     () ->
                                                                                             deleteClosingAuthority(
-                                                                                                    key,
-                                                                                                    fence,
-                                                                                                    closingVersion
-                                                                                                            .get()))),
+                                                                                                            key,
+                                                                                                            fence,
+                                                                                                            closingVersion
+                                                                                                                    .get())
+                                                                                                    .whenComplete(
+                                                                                                            (ignored,
+                                                                                                                    failure) -> {
+                                                                                                                if (activation
+                                                                                                                                .context
+                                                                                                                                .execution
+                                                                                                                        != null) {
+                                                                                                                    activation
+                                                                                                                            .context
+                                                                                                                            .execution
+                                                                                                                            .close();
+                                                                                                                }
+                                                                                                            }))),
                                                             failure ->
                                                                     activation.host
                                                                             .reportSpotLifecycleFailure(

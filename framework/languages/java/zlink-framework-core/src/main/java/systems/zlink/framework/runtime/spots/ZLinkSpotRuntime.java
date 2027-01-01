@@ -8125,6 +8125,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         if (routeNode != null) {
             routeNode.forgetInstanceIntent(activation.authorityRouteFence());
         }
+        if (activation.context.execution != null) {
+            activation.context.execution.close();
+        }
     }
 
     private void removeInstanceSpotActivation(ZLinkInstanceSpotActivation activation) {

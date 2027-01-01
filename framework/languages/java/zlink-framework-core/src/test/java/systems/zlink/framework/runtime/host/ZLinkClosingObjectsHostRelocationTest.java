@@ -44,6 +44,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationR
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
 import systems.zlink.framework.spots.SpotRef;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -528,11 +529,193 @@ final class ZLinkClosingObjectsHostRelocationTest {
         }
     }
 
+    /**
+     * When owner lease loss and Store rejoin occur while an uncommitted close is in flight,
+     * settling that close discards the old activation so recreating the same ID succeeds.
+     */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void rejoinDuringUncommittedCloseAllowsRecreateAfterCloseSettles(Kind kind) throws Exception {
+        var replaceable = new ZLinkReplaceableStore();
+        try (var hosts = new Hosts(replaceable, false)) {
+            String id = hosts.createOnSource(kind, "rejoin-inflight");
+            ZLinkStoreKey key = storeKey(kind, id);
+            var casGate = new Gate();
+            hosts.sourceStore.holdNextPut(key, casGate);
+
+            var closing = hosts.beginRemove(kind, id).toCompletableFuture();
+            await(casGate.entered);
+
+            replaceable.empty();
+            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(hosts.source)));
+            assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(hosts.source));
+            assertEquals(null, hosts.owner(kind, id));
+
+            casGate.release.complete(null);
+            await(closing.handle((ignored, failure) -> null));
+
+            hosts.create(kind, id);
+            assertEquals(SOURCE, hosts.owner(kind, id));
+            assertEquals(SOURCE.toString(), await(hosts.requestObject(kind, id)));
+            assertTrue(await(hosts.beginRemove(kind, id)));
+            awaitCondition(() -> hosts.owner(kind, id) == null);
+        }
+    }
+
+    /**
+     * A creation sent while an uncommitted close from a lost lease is still in flight waits for the
+     * preceding local generation and succeeds once that close settles.
+     */
+    @ParameterizedTest
+    @EnumSource(
+            value = Kind.class,
+            names = {"ACTOR", "SPOT_WIDE_SPOT"})
+    void recreateWaitsWhileUncommittedCloseSettlesAfterStoreRejoin(Kind kind) throws Exception {
+        var replaceable = new ZLinkReplaceableStore();
+        try (var hosts = new Hosts(replaceable, false)) {
+            String id = hosts.createOnSource(kind, "rejoin-wait");
+            String authorityKey = authorityKey(kind, id);
+            ZLinkStoreKey key = storeKey(kind, id);
+            var casGate = new Gate();
+            hosts.sourceStore.holdNextPut(key, casGate);
+
+            var closing = hosts.beginRemove(kind, id).toCompletableFuture();
+            await(casGate.entered);
+
+            replaceable.empty();
+            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(hosts.source)));
+            assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(hosts.source));
+            assertEquals(null, hosts.owner(kind, id));
+
+            var locationRuntime = ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source);
+            assertEquals(1, ZLinkLocationRuntimeTestAccess.localGenerationCount(locationRuntime));
+            var recreate = hosts.beginCreate(kind, id, WAIT).toCompletableFuture();
+            awaitCondition(
+                    () ->
+                            ZLinkLocationRuntimeTestAccess.hasLocalWaiter(
+                                    locationRuntime, authorityKey));
+            assertFalse(recreate.isDone());
+
+            casGate.release.complete(null);
+            await(closing.handle((ignored, failure) -> null));
+            await(recreate);
+            awaitCondition(
+                    () ->
+                            ZLinkLocationRuntimeTestAccess.localGenerationCount(locationRuntime)
+                                    == 0);
+
+            assertEquals(SOURCE, hosts.owner(kind, id));
+            assertEquals(SOURCE.toString(), await(hosts.requestObject(kind, id)));
+            assertTrue(await(hosts.beginRemove(kind, id)));
+            awaitCondition(() -> hosts.owner(kind, id) == null);
+        }
+    }
+
+    /**
+     * A creation waiting on an in-flight uncommitted close from a lost lease fails with {@code
+     * DEADLINE_EXCEEDED} when its deadline expires and leaves no local waiter behind.
+     */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void recreateDuringUncommittedCloseTimesOutAndLeavesNoWaiter(Kind kind) throws Exception {
+        var replaceable = new ZLinkReplaceableStore();
+        try (var hosts = new Hosts(replaceable, false)) {
+            String id = hosts.createOnSource(kind, "rejoin-timeout");
+            String authorityKey = authorityKey(kind, id);
+            ZLinkStoreKey key = storeKey(kind, id);
+            var casGate = new Gate();
+            hosts.sourceStore.holdNextPut(key, casGate);
+
+            var closing = hosts.beginRemove(kind, id).toCompletableFuture();
+            await(casGate.entered);
+
+            replaceable.empty();
+            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(hosts.source)));
+            assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(hosts.source));
+            assertEquals(null, hosts.owner(kind, id));
+
+            var locationRuntime = ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source);
+            var recreate =
+                    hosts.beginCreate(kind, id, Duration.ofMillis(150)).toCompletableFuture();
+            var failure = assertThrows(ExecutionException.class, () -> await(recreate));
+            var frameworkFailure =
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+            assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, frameworkFailure.kind());
+            awaitCondition(
+                    () ->
+                            ZLinkLocationRuntimeTestAccess.localWaiterCount(
+                                            locationRuntime, authorityKey)
+                                    == 0);
+
+            casGate.release.complete(null);
+            await(closing.handle((ignored, ignoredFailure) -> null));
+            awaitCondition(
+                    () ->
+                            ZLinkLocationRuntimeTestAccess.localGenerationCount(locationRuntime)
+                                    == 0);
+        }
+    }
+
+    /**
+     * An object whose {@code Closing} state already committed finishes its own close after lease
+     * loss and Store rejoin, after which recreating the same ID succeeds.
+     */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void rejoinDuringCommittedCloseFinishesCloseAndAllowsRecreate(Kind kind) throws Exception {
+        var replaceable = new ZLinkReplaceableStore();
+        try (var hosts = new Hosts(replaceable, false)) {
+            String id = hosts.createOnSource(kind, "rejoin-committed");
+            ZLinkStoreKey key = storeKey(kind, id);
+            Gate gate;
+            CompletableFuture<Boolean> closing;
+            if (kind == Kind.ACTOR) {
+                var casGate = new Gate();
+                gate = new Gate();
+                hosts.sourceStore.holdNextPut(key, casGate);
+                closing = hosts.beginRemove(kind, id).toCompletableFuture();
+                await(casGate.entered);
+                hosts.sourceStore.holdNextReadBefore(key, gate);
+                casGate.release.complete(null);
+                await(gate.entered);
+            } else {
+                gate = gate("closing:" + id);
+                closing = hosts.beginRemove(kind, id).toCompletableFuture();
+                await(gate.entered);
+            }
+
+            replaceable.empty();
+            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(hosts.source)));
+            assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(hosts.source));
+            assertEquals(null, hosts.owner(kind, id));
+
+            var locationRuntime = ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source);
+            assertEquals(1, ZLinkLocationRuntimeTestAccess.localGenerationCount(locationRuntime));
+
+            gate.release.complete(null);
+            assertTrue(await(closing));
+            awaitCondition(
+                    () ->
+                            ZLinkLocationRuntimeTestAccess.localGenerationCount(locationRuntime)
+                                    == 0);
+
+            hosts.create(kind, id);
+
+            assertEquals(SOURCE, hosts.owner(kind, id));
+            assertEquals(SOURCE.toString(), await(hosts.requestObject(kind, id)));
+            assertTrue(await(hosts.beginRemove(kind, id)));
+            awaitCondition(() -> hosts.owner(kind, id) == null);
+        }
+    }
+
+    private static String authorityKey(Kind kind, String id) {
+        return kind == Kind.ACTOR
+                ? ZLinkAuthorityKeyCodec.actor(id)
+                : ZLinkAuthorityKeyCodec.spot(id);
+    }
+
     private static ZLinkStoreKey storeKey(Kind kind, String id) {
-        return ZLinkAuthorityKeyCodec.storeKey(
-                kind == Kind.ACTOR
-                        ? ZLinkAuthorityKeyCodec.actor(id)
-                        : ZLinkAuthorityKeyCodec.spot(id));
+        return ZLinkAuthorityKeyCodec.storeKey(authorityKey(kind, id));
     }
 
     private static void assertRelocated(CompletionStage<ZLinkFrameworkRelocationResult> relocation)
@@ -637,24 +820,33 @@ final class ZLinkClosingObjectsHostRelocationTest {
         }
 
         void create(Kind kind, String id) throws Exception {
-            switch (kind) {
+            await(beginCreate(kind, id, WAIT));
+        }
+
+        CompletionStage<?> beginCreate(Kind kind, String id, Duration timeout) {
+            return switch (kind) {
                 case ACTOR ->
-                        assertInstanceOf(
-                                ZLinkActorCreateResult.Created.class,
-                                await(source.actorManager().create(id, "actor").submit()));
+                        source.actorManager()
+                                .create(id, "actor")
+                                .timeout(timeout)
+                                .submit()
+                                .thenApply(
+                                        result ->
+                                                assertInstanceOf(
+                                                        ZLinkActorCreateResult.Created.class,
+                                                        result));
                 case SPOT_WIDE_SPOT ->
-                        await(source.spotManager().getOrCreate(id, "spot-wide").submit());
+                        source.spotManager().getOrCreate(id, "spot-wide").timeout(timeout).submit();
                 case INSTANCE_SPOT -> {
                     var caller = target != null ? target : source;
-                    await(
-                            caller.route()
-                                    .requestToSpot(id, new Touch())
-                                    .instanceSpot("instance")
-                                    .inMesh(MESH)
-                                    .timeout(WAIT)
-                                    .submit(String.class));
+                    yield caller.route()
+                            .requestToSpot(id, new Touch())
+                            .instanceSpot("instance")
+                            .inMesh(MESH)
+                            .timeout(timeout)
+                            .submit(String.class);
                 }
-            }
+            };
         }
 
         CompletionStage<Boolean> beginRemove(Kind kind, String id) throws Exception {
@@ -743,6 +935,7 @@ final class ZLinkClosingObjectsHostRelocationTest {
         private final AtomicReference<KeyedGate> heldDelete = new AtomicReference<>();
         private final AtomicReference<KeyedGate> heldPut = new AtomicReference<>();
         private final AtomicReference<KeyedGate> heldRead = new AtomicReference<>();
+        private final AtomicReference<KeyedGate> heldReadBefore = new AtomicReference<>();
         private final AtomicReference<KeyedFailure> putFailure = new AtomicReference<>();
         private final Map<ZLinkStoreKey, RuntimeException> readFailures = new ConcurrentHashMap<>();
 
@@ -760,6 +953,10 @@ final class ZLinkClosingObjectsHostRelocationTest {
 
         void holdNextRead(ZLinkStoreKey key, Gate gate) {
             heldRead.set(new KeyedGate(key, gate));
+        }
+
+        void holdNextReadBefore(ZLinkStoreKey key, Gate gate) {
+            heldReadBefore.set(new KeyedGate(key, gate));
         }
 
         void failNextPut(ZLinkStoreKey key, RuntimeException failure) {
@@ -789,6 +986,8 @@ final class ZLinkClosingObjectsHostRelocationTest {
             if (put != null) put.gate().release.complete(null);
             var read = heldRead.getAndSet(null);
             if (read != null) read.gate().release.complete(null);
+            var readBefore = heldReadBefore.getAndSet(null);
+            if (readBefore != null) readBefore.gate().release.complete(null);
             readFailures.clear();
         }
 
@@ -798,6 +997,16 @@ final class ZLinkClosingObjectsHostRelocationTest {
             var failure = readFailures.get(key);
             if (failure != null) {
                 return CompletableFuture.failedFuture(failure);
+            }
+            var readBefore = heldReadBefore.get();
+            if (readBefore != null
+                    && readBefore.key().equals(key)
+                    && heldReadBefore.compareAndSet(readBefore, null)) {
+                readBefore.gate().entered.complete(null);
+                return readBefore
+                        .gate()
+                        .release
+                        .thenCompose(ignored -> delegate.read(key, cancellation));
             }
             var read = heldRead.get();
             if (read != null && read.key().equals(key) && heldRead.compareAndSet(read, null)) {

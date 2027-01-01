@@ -24,6 +24,8 @@ public final class ZLinkSpotCloseCallAccess {
     @FunctionalInterface
     public interface ExecutionPolicy {
         void check(boolean application);
+
+        default void lifecycleSettled() {}
     }
 
     /** Implemented by the execution queue, which owns the package-private controls. */

@@ -2976,6 +2976,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                             inOwnerTurn(
                                                     () -> {
                                                         context.state.reopenDestroyAdmission();
+                                                        if (context.execution != null) {
+                                                            context.execution.lifecycleSettled();
+                                                        }
                                                         return null;
                                                     }),
                                     () -> {
@@ -2990,7 +2993,10 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                                 removeActorSessionRouteForContext(
                                                                         context))
                                                 .thenCompose(
-                                                        ignored -> context.closeDestroyResources())
+                                                        ignored ->
+                                                                ZLinkHandlerStages.fromRunnable(
+                                                                        context
+                                                                                ::closeHandlerInstances))
                                                 .thenCompose(
                                                         ignored ->
                                                                 locations.releaseActorExact(
@@ -3000,7 +3006,13 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                         ignored ->
                                                                 actorRegistry.removeAsync(
                                                                         actorId, entry.actor()))
-                                                .thenRun(context.state::clearRetiredState);
+                                                .thenRun(
+                                                        () -> {
+                                                            context.state.clearRetiredState();
+                                                            if (context.execution != null) {
+                                                                context.execution.close();
+                                                            }
+                                                        });
                                     },
                                     failure ->
                                             reportLifecycleFailure(
