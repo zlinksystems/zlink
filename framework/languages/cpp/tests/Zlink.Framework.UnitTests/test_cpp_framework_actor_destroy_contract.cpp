@@ -196,7 +196,10 @@ class ActorDestroyContract : public testing::Test
   protected:
     void SetUp () override
     {
-        configure (owner, observations, first_rid, store);
+        // The republication test waits for this host's next lease heartbeat within
+        // wait_budget, so its owner lease renews on the short interval.
+        configure (owner, observations, first_rid, store, default_follow_duration, 0, false,
+                   entry_kind_t::member, std::nullopt, 10ms);
         auto &dispatch = owner.app.add_zlink_framework ().configure_dispatch ();
         fw::detail::dispatch_options_access_t::set_observer_for_tests (
           dispatch, [relayed = disconnect_relayed] (const fw::message_flow_event_t &event) {

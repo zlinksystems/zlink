@@ -204,6 +204,7 @@ void leave_ended_review_descriptor (location_repository_t &repository, unsigned 
 // The Store clock advances by the release wait, so the leases under test outlive it.
 void configure_waiting_leases (location_options_t &locations)
 {
+    locations.owner_lease_renew_interval = 10ms;
     locations.owner_lease_ttl = 600s;
 }
 
