@@ -6044,6 +6044,10 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             state.releaseDeferredJoin(claim);
         }
 
+        void sealDeferredJoin() {
+            state.sealDeferredJoin();
+        }
+
         CompletableFuture<Void> membershipSettled() {
             return state.membershipSettled();
         }

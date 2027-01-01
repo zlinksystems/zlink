@@ -128,6 +128,14 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         ZLinkSpotCloseCallAccess.requireExecution(spotQueue, application);
     }
 
+    public void requireStartedExecution(boolean application) {
+        ZLinkSpotCloseCallAccess.requireStartedExecution(spotQueue, application);
+    }
+
+    public ZLinkSpotCloseCallAccess.StartOutcome tryStartExecution(boolean application) {
+        return ZLinkSpotCloseCallAccess.tryStartExecution(spotQueue, application);
+    }
+
     CompletionStage<Void> executeSpot(Supplier<CompletionStage<Void>> operation) {
         return ZLinkSpotCloseCallAccess.enqueueApplication(spotQueue, operation, null);
     }

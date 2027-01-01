@@ -298,16 +298,45 @@ final class ZLinkActorDispatchSerials {
             ZLinkSpotSerialExecutor spot, ZLinkActorRuntime.DefaultActorContext context)
             implements ZLinkSpotCloseCallAccess.ExecutionPolicy,
                     systems.zlink.framework.runtime.internal.execution.ZLinkExecutionAvailability {
+        @Override
         public void check(boolean application) {
             if (spot != null) spot.requireExecution(application);
             if (context.execution != null) context.execution.check(application);
             if (application) context.requireApplicationExecution();
         }
 
+        @Override
+        public void checkStarted(boolean application) {
+            if (spot != null) spot.requireStartedExecution(application);
+            if (context.execution != null) context.execution.checkStarted(application);
+            if (application) context.requireApplicationExecution();
+        }
+
+        @Override
+        public ZLinkSpotCloseCallAccess.StartOutcome tryStart(boolean application) {
+            boolean paused = false;
+            if (spot != null
+                    && spot.tryStartExecution(application)
+                            == ZLinkSpotCloseCallAccess.StartOutcome.PAUSED) {
+                paused = true;
+            }
+            if (context.execution != null
+                    && context.execution.tryStart(application)
+                            == ZLinkSpotCloseCallAccess.StartOutcome.PAUSED) {
+                paused = true;
+            }
+            if (application) context.requireApplicationExecution();
+            return paused
+                    ? ZLinkSpotCloseCallAccess.StartOutcome.PAUSED
+                    : ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
+        }
+
+        @Override
         public boolean paused() {
             return context.execution != null && context.execution.paused();
         }
 
+        @Override
         public void onResume(Runnable resume) {
             if (context.execution != null) context.execution.onResume(resume);
         }

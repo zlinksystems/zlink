@@ -11,7 +11,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
+import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
@@ -22,6 +24,8 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueu
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionAvailability;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
+import systems.zlink.framework.runtime.locations.ZLinkTimerAdmissionTestRuntime;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -33,8 +37,11 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
 final class ZLinkPausedExecutionContractTest {
 
@@ -50,19 +57,47 @@ final class ZLinkPausedExecutionContractTest {
         private volatile Mode mode = Mode.OPEN;
         private volatile Runnable resume;
         private volatile Runnable beforeCheck;
+        private volatile Runnable afterStartRead;
 
         @Override
         public void check(boolean application) {
+            evaluate(application, false, false);
+        }
+
+        @Override
+        public void checkStarted(boolean application) {
+            evaluate(application, true, false);
+        }
+
+        @Override
+        public ZLinkSpotCloseCallAccess.StartOutcome tryStart(boolean application) {
+            return evaluate(application, false, true);
+        }
+
+        private ZLinkSpotCloseCallAccess.StartOutcome evaluate(
+                boolean application, boolean allowPaused, boolean holdPaused) {
             if (!application) {
-                return;
+                return ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
             }
-            Runnable hook = beforeCheck;
-            if (hook != null) {
-                hook.run();
+            Runnable before = beforeCheck;
+            if (before != null) {
+                before.run();
             }
             Mode current = mode;
+            Runnable after = afterStartRead;
+            if (after != null) {
+                after.run();
+            }
             if (current == Mode.OPEN) {
-                return;
+                return ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
+            }
+            if (current == Mode.PAUSED) {
+                if (allowPaused) {
+                    return ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
+                }
+                if (holdPaused) {
+                    return ZLinkSpotCloseCallAccess.StartOutcome.PAUSED;
+                }
             }
             if (current == Mode.DISCARDED) {
                 throw new ZLinkFrameworkException(
@@ -406,6 +441,225 @@ final class ZLinkPausedExecutionContractTest {
             assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, cause.kind());
         } finally {
             queue.close();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void dequeuedEntryReopenedImmediatelyAfterPausedReadStillRuns() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ZLinkSerialExecutionQueue queue =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        ControllableExecution execution = new ControllableExecution();
+        ZLinkSpotCloseCallAccess.executionPolicy(queue, execution);
+        List<String> order = new ArrayList<>();
+        try {
+            CountDownLatch blockerEntered = new CountDownLatch(1);
+            CompletableFuture<Void> blocker = new CompletableFuture<>();
+            CompletableFuture<Void> blockerTurn =
+                    queue.enqueue(
+                                    () -> {
+                                        blockerEntered.countDown();
+                                        return blocker;
+                                    },
+                                    null)
+                            .toCompletableFuture();
+            assertTrue(blockerEntered.await(5, TimeUnit.SECONDS));
+
+            CompletableFuture<Void> first =
+                    queue.enqueue(
+                                    () -> {
+                                        order.add("A");
+                                        return CompletableFuture.completedFuture(null);
+                                    },
+                                    null)
+                            .toCompletableFuture();
+            CompletableFuture<Void> second =
+                    queue.enqueue(
+                                    () -> {
+                                        order.add("B");
+                                        return CompletableFuture.completedFuture(null);
+                                    },
+                                    null)
+                            .toCompletableFuture();
+
+            // First start read observes PAUSED, then execution immediately reopens before any
+            // second read could run. A single-read start decision restores and reschedules A.
+            AtomicInteger startChecks = new AtomicInteger();
+            CountDownLatch reopenedAfterRead = new CountDownLatch(1);
+            execution.beforeCheck =
+                    () -> {
+                        if (startChecks.incrementAndGet() == 1) {
+                            execution.setMode(Mode.PAUSED);
+                        }
+                    };
+            execution.afterStartRead =
+                    () -> {
+                        if (startChecks.get() == 1 && execution.mode == Mode.PAUSED) {
+                            execution.setMode(Mode.OPEN);
+                            reopenedAfterRead.countDown();
+                        }
+                    };
+
+            blocker.complete(null);
+            blockerTurn.get(5, TimeUnit.SECONDS);
+
+            assertTrue(reopenedAfterRead.await(5, TimeUnit.SECONDS));
+            CompletableFuture.allOf(first, second).get(5, TimeUnit.SECONDS);
+            assertEquals(List.of("A", "B"), order);
+        } finally {
+            queue.close();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void entryExecutionDeliversStartedCompletionWhenPausedBetweenReads() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        AtomicLong now = new AtomicLong(100);
+        AtomicBoolean stallAfterFirstRead = new AtomicBoolean();
+        LongSupplier clock =
+                () -> {
+                    long current = now.get();
+                    if (stallAfterFirstRead.compareAndSet(true, false)) {
+                        now.addAndGet(ZLinkTimerAdmissionTestRuntime.STALL.toNanos());
+                    }
+                    return current;
+                };
+        ZLinkLocationRuntime runtime =
+                ZLinkTimerAdmissionTestRuntime.createWithClock("entry-paused-owner", clock);
+        runtime.start(RoutingId.from("node")).toCompletableFuture().join();
+        ZLinkSerialExecutionQueue queue =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        try (ZLinkWorkerPool pool = new ZLinkWorkerPool(1, 2, Duration.ofSeconds(30))) {
+            ZLinkLocationRuntime.Execution locationExecution =
+                    runtime.execution(() -> false, () -> {});
+            ZLinkSpotCloseCallAccess.executionPolicy(
+                    queue, new DefaultEntrySpotContext.EntryExecution(locationExecution));
+            locationExecution.ready().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+            CountDownLatch workerStarted = new CountDownLatch(1);
+            CountDownLatch releaseWorker = new CountDownLatch(1);
+            AtomicReference<String> delivered = new AtomicReference<>();
+
+            CompletableFuture<Void> turn =
+                    queue.enqueue(
+                                    () ->
+                                            new DefaultZLinkWorkerCall<String>(
+                                                            pool,
+                                                            cancellation -> {
+                                                                workerStarted.countDown();
+                                                                awaitLatch(releaseWorker);
+                                                                return "entry-ok";
+                                                            })
+                                                    .submit()
+                                                    .thenAccept(delivered::set),
+                                    null)
+                            .toCompletableFuture();
+
+            assertTrue(workerStarted.await(5, TimeUnit.SECONDS));
+            stallAfterFirstRead.set(true);
+            releaseWorker.countDown();
+
+            turn.get(5, TimeUnit.SECONDS);
+            assertEquals("entry-ok", delivered.get());
+        } finally {
+            queue.close();
+            runtime.close();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void sharedGateActorQueueRestoresOrderPermitsAndAdmissionWhenPausedBeforeInvoke()
+            throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ZLinkSerialExecutionQueue spotQueue =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        ZLinkSpotSerialExecutor serials =
+                new ZLinkSpotSerialExecutor(
+                        spotQueue, executor, executor, ZLinkUserSpotExecutionMode.SPOT_WIDE, false);
+        ZLinkSerialExecutionQueue actorQueue = serials.actorRelocationLane("actor-1");
+        ControllableExecution execution = new ControllableExecution();
+        ZLinkSpotCloseCallAccess.executionPolicy(actorQueue, execution);
+        List<String> order = new ArrayList<>();
+        AtomicInteger admissionCompletions = new AtomicInteger();
+        try (ZLinkApplicationJobQueue jobs =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(4),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(2, 2, 2, 2))) {
+            CountDownLatch blockerEntered = new CountDownLatch(1);
+            CompletableFuture<Void> blocker = new CompletableFuture<>();
+            CompletableFuture<Void> blockerTurn =
+                    actorQueue
+                            .enqueue(
+                                    () -> {
+                                        blockerEntered.countDown();
+                                        return blocker;
+                                    },
+                                    null)
+                            .toCompletableFuture();
+            assertTrue(blockerEntered.await(5, TimeUnit.SECONDS));
+
+            CompletableFuture<Void> admissionA = new CompletableFuture<>();
+            admissionA.whenComplete((ignored, error) -> admissionCompletions.incrementAndGet());
+            CompletableFuture<Void> first;
+            CompletableFuture<Void> second;
+            try (var ignored =
+                    ZLinkApplicationJobContext.enter(
+                            jobs.acquireImmediate(ZLinkApplicationJobQueue.Origin.LOCAL))) {
+                first =
+                        actorQueue
+                                .enqueue(
+                                        () -> {
+                                            order.add("A");
+                                            return CompletableFuture.completedFuture(null);
+                                        },
+                                        admissionA)
+                                .toCompletableFuture();
+            }
+            try (var ignored =
+                    ZLinkApplicationJobContext.enter(
+                            jobs.acquireImmediate(ZLinkApplicationJobQueue.Origin.LOCAL))) {
+                second =
+                        actorQueue
+                                .enqueue(
+                                        () -> {
+                                            order.add("B");
+                                            return CompletableFuture.completedFuture(null);
+                                        },
+                                        null)
+                                .toCompletableFuture();
+            }
+
+            CountDownLatch pausedAtInvoke = new CountDownLatch(1);
+            AtomicInteger checkCalls = new AtomicInteger();
+            execution.beforeCheck =
+                    () -> {
+                        if (checkCalls.incrementAndGet() == 1) {
+                            execution.setMode(Mode.PAUSED);
+                            pausedAtInvoke.countDown();
+                        }
+                    };
+            blocker.complete(null);
+            blockerTurn.get(5, TimeUnit.SECONDS);
+
+            assertTrue(pausedAtInvoke.await(5, TimeUnit.SECONDS));
+            CompletableFuture.runAsync(() -> {}, executor).get(5, TimeUnit.SECONDS);
+            assertFalse(first.isDone(), "shared-gate dequeued entry paused before start must hold");
+            assertFalse(second.isDone(), "queued entry behind held shared-gate entry must hold");
+            assertTrue(order.isEmpty());
+
+            execution.beforeCheck = null;
+            execution.reopen();
+            CompletableFuture.allOf(first, second).get(5, TimeUnit.SECONDS);
+            assertEquals(List.of("A", "B"), order);
+            assertEquals(1, admissionCompletions.get());
+            assertEquals(0, jobs.snapshot().permitsInUse());
+        } finally {
+            serials.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            spotQueue.close();
             executor.shutdownNow();
         }
     }

@@ -208,6 +208,16 @@ public final class ZLinkSerialExecutionQueue {
                         queue.requireExecution(application);
                     }
 
+                    public void requireStartedExecution(
+                            ZLinkSerialExecutionQueue queue, boolean application) {
+                        queue.requireStartedExecution(application);
+                    }
+
+                    public ZLinkSpotCloseCallAccess.StartOutcome tryStartExecution(
+                            ZLinkSerialExecutionQueue queue, boolean application) {
+                        return queue.tryStartExecution(application);
+                    }
+
                     public CompletionStage<Void> admitIngress(
                             ZLinkSerialExecutionQueue queue,
                             Supplier<CompletionStage<Void>> admission,
@@ -1383,9 +1393,35 @@ public final class ZLinkSerialExecutionQueue {
         if (policy != null) policy.check(application);
     }
 
-    private void requireStartedExecution(boolean application) {
+    void requireStartedExecution(boolean application) {
         ZLinkSpotCloseCallAccess.ExecutionPolicy policy = executionPolicy;
         if (policy != null) policy.checkStarted(application);
+    }
+
+    ZLinkSpotCloseCallAccess.StartOutcome tryStartExecution(boolean application) {
+        ZLinkSpotCloseCallAccess.ExecutionPolicy policy = executionPolicy;
+        return policy == null
+                ? ZLinkSpotCloseCallAccess.StartOutcome.ALLOW
+                : policy.tryStart(application);
+    }
+
+    private ZLinkSpotCloseCallAccess.StartOutcome tryStartEntryExecution(Entry entry) {
+        if (entry == null) return ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
+        ZLinkSerialExecutionQueue mailbox = entry.ownerMailbox == null ? this : entry.ownerMailbox;
+        return mailbox.tryStartMailboxExecution(!isLifecycleTurn(entry));
+    }
+
+    private ZLinkSpotCloseCallAccess.StartOutcome tryStartMailboxExecution(boolean application) {
+        boolean paused =
+                tryStartExecution(application) == ZLinkSpotCloseCallAccess.StartOutcome.PAUSED;
+        if (timerOwner != null
+                && timerOwner.tryStartExecution(application)
+                        == ZLinkSpotCloseCallAccess.StartOutcome.PAUSED) {
+            paused = true;
+        }
+        return paused
+                ? ZLinkSpotCloseCallAccess.StartOutcome.PAUSED
+                : ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
     }
 
     private void requireEntryExecution(Entry entry) {
@@ -3325,9 +3361,6 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     private CompletionStage<Void> invokeInline(Entry entry, Runnable physicalTerminal) {
-        if (entryPaused(entry)) {
-            return PAUSED_INVOCATION;
-        }
         CompletableFuture<Void> gate = new CompletableFuture<>();
         boolean releaseGateOnIncompleteStage =
                 lanePolicy.releasesGateOnIncompleteStage() && entry.relocationBoundary == null;
@@ -3353,13 +3386,12 @@ public final class ZLinkSerialExecutionQueue {
                 ZLinkApplicationJobContext.Scope applicationJob =
                         ZLinkApplicationJobContext.enterQueued(entry.applicationJobOwnership)) {
             try {
-                requireEntryExecution(entry);
+                if (tryStartEntryExecution(entry) == ZLinkSpotCloseCallAccess.StartOutcome.PAUSED) {
+                    return PAUSED_INVOCATION;
+                }
                 if (entry.applicationJobOwnership != null)
                     entry.applicationJobOwnership.requireRunnable();
             } catch (RuntimeException | Error failure) {
-                if (entryPaused(entry)) {
-                    return PAUSED_INVOCATION;
-                }
                 completeAdmission(entry);
                 rejectUnstarted(entry, failure);
                 throw failure;

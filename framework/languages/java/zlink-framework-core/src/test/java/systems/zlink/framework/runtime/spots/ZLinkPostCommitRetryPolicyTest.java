@@ -673,10 +673,25 @@ final class ZLinkPostCommitRetryPolicyTest {
             var queue = mode == null ? lanes.actorRelocationLane("a") : spot;
             ZLinkSpotCloseCallAccess.executionPolicy(
                     queue,
-                    application -> {
-                        if (application && !executable.get()) {
-                            throw ZLinkFrameworkErrorOrigin.framework(
-                                    ZLinkFrameworkErrorKind.NOT_FOUND, "Target execution ended");
+                    new ZLinkSpotCloseCallAccess.ExecutionPolicy() {
+                        @Override
+                        public void check(boolean application) {
+                            if (application && !executable.get()) {
+                                throw ZLinkFrameworkErrorOrigin.framework(
+                                        ZLinkFrameworkErrorKind.NOT_FOUND,
+                                        "Target execution ended");
+                            }
+                        }
+
+                        @Override
+                        public void checkStarted(boolean application) {
+                            check(application);
+                        }
+
+                        @Override
+                        public ZLinkSpotCloseCallAccess.StartOutcome tryStart(boolean application) {
+                            check(application);
+                            return ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
                         }
                     });
             var seal = queue.trySealRelocation().toCompletableFuture().join().orElseThrow();
