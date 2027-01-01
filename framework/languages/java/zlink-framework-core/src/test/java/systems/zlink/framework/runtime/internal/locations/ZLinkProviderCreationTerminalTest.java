@@ -93,10 +93,7 @@ final class ZLinkProviderCreationTerminalTest {
                 ZLinkObjectCreationDeadline.runWithinDeadline(
                                 System.currentTimeMillis() + 400, () -> commit)
                         .toCompletableFuture();
-        var failure =
-                assertThrows(
-                        ExecutionException.class,
-                        () -> result.get(4, TimeUnit.SECONDS));
+        var failure = assertThrows(ExecutionException.class, () -> result.get(4, TimeUnit.SECONDS));
         assertEquals(
                 ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                 assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
