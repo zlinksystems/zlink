@@ -643,6 +643,27 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
             _receiveFlowController.ApplyCurrent();
     }
 
+    internal void MarkQueuedBatch<T>(
+        List<T> items,
+        Func<T, ZLinkApplicationJobQueueLease> selectLease
+    )
+    {
+        if (items.Count == 0)
+            return;
+        if (
+            RunTurn(
+                static state =>
+                {
+                    foreach (var item in state.Items)
+                        state.Queue.MoveToQueuedOnLane(state.SelectLease(item));
+                    return state.Queue.UpdatePressureStateOnLane();
+                },
+                (Queue: this, Items: items, SelectLease: selectLease)
+            )
+        )
+            _receiveFlowController.ApplyCurrent();
+    }
+
     private void MoveToQueuedOnLane(ZLinkApplicationJobQueueLease lease)
     {
         if (lease.State != ZLinkApplicationJobQueueLease.LeaseState.Reserved)
