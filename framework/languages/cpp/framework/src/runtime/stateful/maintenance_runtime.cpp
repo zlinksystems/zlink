@@ -289,6 +289,7 @@ struct maintenance_runtime_t::relocation_terminal_state_t
     relocation_reason_t failure = relocation_reason_t::restore_failed;
     std::optional<std::vector<protocol::relocation_data_t>> records;
     std::optional<relocation_result_t> result;
+    bool prepare_reply_unknown = false;
     std::optional<protocol::relocation_cutover_t> cutover_record;
     std::uint64_t submitted_route_generation = 0;
     /* S1 (cutover submit terminal), on the source clock. Used as the start
@@ -670,6 +671,8 @@ void maintenance_runtime_t::retain_message_follow (
        cleanup_follow = std::move (cleanup_follow)] (const result_t<void> &result) mutable {
           if (cleanup_follow)
               cleanup_follow ();
+          if (cutover_terminal_at == std::chrono::steady_clock::time_point{})
+              return;
           {
               std::lock_guard lock (tracking->metric_mutex);
               if (result && tracking->route_convergence_metric) {
@@ -786,7 +789,7 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
         if (!preserve && !missing_observed_at
             && (draining || std::chrono::steady_clock::now () >= state->context.restore_deadline))
             continue;
-        if (!preserve && !missing_observed_at && route.second
+        if (state->cutover_record && !preserve && !missing_observed_at && route.second
             && route.first != state->submitted_route_generation) {
             state->submitted_route_generation = route.first;
             if (co_await settlement_wait (
@@ -995,9 +998,9 @@ maintenance_runtime_t::relocate_prepare_ready (std::shared_ptr<relocation_termin
     });
     release_reservation ();
     const auto target_ready = co_await prepared;
-    if (!target_ready)
+    if (!target_ready && !state->prepare_reply_unknown)
         co_return relocation_preparation_t{std::move (*state->result)};
-    if (!chunks_sent) {
+    if (target_ready && !chunks_sent) {
         /* The target replied ready without every chunk — treat it as an
          * exact target failure before cutover. */
         const auto terminal = co_await settle_boundary_failure (state);
@@ -1012,6 +1015,27 @@ maintenance_runtime_t::relocate_prepare_ready (std::shared_ptr<relocation_termin
 task_t<relocation_result_t>
 maintenance_runtime_t::relocate_source_cleanup (std::shared_ptr<relocation_terminal_state_t> state)
 {
+    if (state->prepare_reply_unknown) {
+        // §9: no boundary or cutover may be submitted without a matching Ready.
+        state->permit.reset ();
+        const std::vector<object_ref_t> participants{state->source};
+        const auto settled = co_await settle_relocation (state, participants);
+        if (settled.outcome == relocation_authority_t::target_committed
+            || settled.outcome == relocation_authority_t::source_lease_expired
+            || settled.outcome == relocation_authority_t::data_lost) {
+            auto [error, batch] =
+              _objects.begin_relocation_boundary (state->seal_attempt.seal.token, {}, {});
+            if (error != stateful_error_t::none)
+                throw framework_exception_t (framework_error_kind_t::internal_failure,
+                                             "Cannot close the settled source capture");
+            state->batch = std::move (batch);
+        }
+        const auto [terminal, reason] =
+          co_await apply_relocation_settlement (state, participants, settled);
+        if (terminal == relocation_terminal_t::completed)
+            retain_message_follow (state);
+        co_return finish ({terminal, reason, std::nullopt, {}, state->handoff, {}, settled});
+    }
     if (!co_await relocate_boundary_and_send (state))
         co_return std::move (*state->result);
     (void) co_await relocate_cutover (state);
@@ -1165,6 +1189,11 @@ maintenance_runtime_t::relocate_prepare_target (std::shared_ptr<relocation_termi
         co_return detail::propagate_failure<bool> (prepared,
                                                    "relocation target preparation failed");
     if (prepared.value ().reason != relocation_reason_t::none) {
+        // An Actor Join with no matching failure still needs a Store decision (§9).
+        if (!prepared.value ().failure_code && state->context.observe_target_actor_leave) {
+            state->prepare_reply_unknown = true;
+            co_return false;
+        }
         const auto resumed = co_await abort_relocation_before_cutover (
           state, prepared.value ().failure_code.has_value ());
         auto result =

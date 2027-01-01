@@ -902,6 +902,7 @@ class preserve_first_pair_t
 
     fw::task_t<void> target_commit_held () { return _target_held.task (); }
     std::optional<fw::task_completion_source_t<void>> preserve_reply;
+    std::atomic<bool> ready_attempted{false};
     fw::task_t<void> source_preserved () { return _source_preserved.task (); }
     fw::task_t<void> target_write_done () { return _target_write_done.task (); }
     bool target_write_conflicted () const { return _target_conflicted.load (); }
@@ -940,7 +941,9 @@ class preserve_first_pair_t
                 const auto phase = contract_relocation_phase (put->bytes);
                 if (phase == "aborted")
                     is_aborted = true;
-                if (!phase && _parent._held_once.load (std::memory_order_acquire))
+                if (!phase
+                    && (_parent.ready_attempted
+                        || _parent._held_once.load (std::memory_order_acquire)))
                     is_cleared_after_hold = true;
                 if (phase == "committed")
                     is_committed = true;
@@ -1026,6 +1029,85 @@ TEST (ActorMaintenanceJoinSettlementContracts, RemoteJoinTargetLifecycle)
 TEST (ActorMaintenanceJoinSettlementContracts, RemoteJoinSourceLifecycle)
 {
     check_remote_join_shutdown (true, fw::framework_error_kind_t::shutting_down);
+}
+
+static void check_undelivered_ready (bool replay)
+{
+    using access_t = fw::runtime::host::public_host_runtime_test_access_t;
+    auto evidence = std::make_shared<observations_t> ();
+    evidence->join_timeout = 1500ms;
+    preserve_first_pair_t pair (std::make_shared<fw::runtime::in_memory_location_store_t> ());
+    pair.preserve_reply.emplace ();
+    std::atomic<std::size_t> resumed{999};
+    std::atomic<int> replies{0};
+    fw::detail::fail_relocation_ready_submit = [&] {
+        pair.ready_attempted = true;
+        return ++replies == 1;
+    };
+    fw::test::scope_exit_t reset ([] { fw::detail::fail_relocation_ready_submit = {}; });
+    host_t source, target;
+    release_callbacks_t release{*evidence};
+    fw::test::scope_exit_t unblock ([&] {
+        pair.release_target_commit ();
+        pair.preserve_reply->complete (fw::result_t<void>::success ());
+    });
+    evidence->join_completion_view = [&] () -> fw::task_t<void> {
+        std::lock_guard lock (evidence->mutex);
+        resumed = evidence->intake_probe_values.size ();
+        co_return;
+    };
+    ASSERT_NO_FATAL_FAILURE (
+      start_cross_node_join_pair (source, target, evidence, pair.source_store, pair.target_store));
+    ASSERT_TRUE (contract_wait_until ([&] { return replies.load () == 1; }, wait_budget));
+    auto receiver = fw::detail::spot_node_runtime_t (spot_state_of (target)).native_node ();
+    auto sender = fw::detail::spot_node_runtime_t (spot_state_of (source)).native_node ();
+    const auto [prepare, terminal] = access_t::staged_restore (*receiver);
+    ASSERT_NE (terminal, nullptr);
+    if (replay) {
+        const auto reply = sender->transport ()
+                             .request_relocation_prepare (prepare.target.target_node_routing_id,
+                                                          prepare, wait_budget)
+                             .result ();
+        ASSERT_TRUE (reply && reply.value ().ready.has_value ());
+        EXPECT_EQ (replies, 2);
+        EXPECT_EQ (access_t::staged_restore (*receiver).second, terminal);
+    }
+    EXPECT_FALSE (pair.source_preserved ().await_ready ());
+    auto services = source.app.advanced ().services ().build_provider ();
+    auto buffered = services.get_required<fw::actor_client_t> ()
+                      .request (fw::actor_id_t (actor_id), probe_t{42})
+                      .timeout (5s)
+                      .async<probe_t> ();
+    ASSERT_TRUE (contract_wait_task (pair.source_preserved (), wait_budget));
+    EXPECT_FALSE (pair.target_commit_held ().await_ready ());
+    EXPECT_FALSE (buffered.await_ready ());
+    {
+        std::lock_guard lock (evidence->mutex);
+        EXPECT_TRUE (evidence->completions.empty ());
+    }
+    pair.preserve_reply->complete (fw::result_t<void>::success ());
+    ASSERT_TRUE (buffered.result ());
+    EXPECT_EQ (resumed, 0u);
+    EXPECT_EQ (replies, replay ? 2 : 1);
+    ASSERT_TRUE (contract_wait_task (terminal->task (), wait_budget));
+    EXPECT_FALSE (access_t::staged_restore (*receiver).second);
+    std::lock_guard lock (evidence->mutex);
+    ASSERT_EQ (evidence->completions.size (), 1u);
+    EXPECT_EQ (evidence->completion_owners.front (), first_rid);
+    const auto *failure = std::get_if<fw::actor_join_failed_t> (&evidence->completions.front ());
+    ASSERT_NE (failure, nullptr);
+    EXPECT_EQ (failure->error_kind, fw::framework_error_kind_t::deadline_exceeded);
+    EXPECT_EQ (evidence->intake_probe_values, (std::vector<int>{42}));
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts, RestoreAuthorityPreserveOrdering)
+{
+    check_undelivered_ready (false);
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts, RestoreAuthoritySharedResult)
+{
+    check_undelivered_ready (true);
 }
 
 TEST (ActorMaintenanceJoinSettlementContracts, RemoteJoinPreservedOwnership)

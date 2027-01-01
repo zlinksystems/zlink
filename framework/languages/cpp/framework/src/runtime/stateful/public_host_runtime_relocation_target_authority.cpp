@@ -532,14 +532,14 @@ public_host_runtime_t::submit_relocation_ready_reply (protocol::relocation_prepa
               std::move (version)});
         }
         auto &attempt = current_attempt ();
-        const auto sent = submit && submit ();
-        if (sent && !relocation_target_wire_ready (attempt)) {
+        // §4.4: even an undelivered Ready needs the unverified authority watcher.
+        if (!relocation_target_wire_ready (attempt)) {
             const auto now = std::chrono::steady_clock::now ();
             attempt.warning_at = now + _relocation_cutover_wait;
             set_relocation_finalize_at_on_lane (attempt,
                                                 attempt.waiters ? now : attempt.warning_at);
         }
-        return sent;
+        return submit && submit ();
     });
 }
 

@@ -626,7 +626,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         ZLinkMeshNodeDescriptor target,
         TimeSpan restoreDeadline,
         Func<bool> isSourceLeaseValid,
-        Func<CancellationToken, ValueTask> submitBoundary,
+        Func<CancellationToken, ValueTask>? submitBoundary,
         TimeSpan pollingInterval,
         CancellationToken cancellationToken,
         Func<ZLinkPeerRouteObservation> observeRoute,
@@ -761,7 +761,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     await Task.Delay(pollingInterval, stopDeadline).ConfigureAwait(false);
                     continue;
                 }
-                Task? wake;
+                Task? wake = null;
                 var wait = pollingInterval;
                 if (missingObservedAt is { } missingAt)
                 {
@@ -800,7 +800,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     if (wait <= TimeSpan.Zero)
                         continue;
                 }
-                else
+                else if (submitBoundary is not null)
                 {
                     var route = observeRoute();
                     if (
@@ -3929,6 +3929,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         internal ZLinkActivationConcurrencyAdmission.Lease Admission { get; } = admission;
         private readonly List<ZLinkActorHandoffFrame> _acceptedFrames = [.. acceptedFrames];
         private TargetReadySubmissionPhase _readySubmissionPhase;
+        private bool _watchingCutover;
         internal ZLinkAuthoritySnapshot? PreparedAuthority { get; set; }
         internal bool CutoverVerified { get; private set; }
         internal ZLinkServiceWireCodec.RelocationPrepareRecord Prepare { get; } = prepare;
@@ -4037,6 +4038,14 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             );
         }
 
+        private bool ClaimCutoverWatch()
+        {
+            if (_watchingCutover)
+                return false;
+            _watchingCutover = true;
+            return true;
+        }
+
         internal bool TryMarkReadySubmitted(Func<bool> isCurrent)
         {
             var claimed = AwaitStateLane(
@@ -4047,7 +4056,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     if (_readySubmissionPhase == TargetReadySubmissionPhase.Submitted)
                         return false;
                     _readySubmissionPhase = TargetReadySubmissionPhase.Submitted;
-                    return true;
+                    return ClaimCutoverWatch();
                 })
             );
             // The state transition is claimed in the lane before this
@@ -4063,7 +4072,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     if (_readySubmissionPhase != TargetReadySubmissionPhase.Pending)
                         return false;
                     _readySubmissionPhase = TargetReadySubmissionPhase.None;
-                    return true;
+                    return ClaimCutoverWatch();
                 })
             );
             return claimed && isCurrent();
