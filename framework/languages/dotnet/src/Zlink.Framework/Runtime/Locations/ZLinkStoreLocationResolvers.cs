@@ -557,12 +557,27 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         {
             var result = await ExecuteSpotReadAsync(key, joinable.Read, CancellationToken.None)
                 .ConfigureAwait(false);
-            await EndSpotReadAsync(joinable).ConfigureAwait(false);
+            try
+            {
+                await EndSpotReadAsync(joinable).ConfigureAwait(false);
+            }
+            catch (Exception cleanupError)
+            {
+                joinable.Completion.TrySetException(cleanupError);
+                return;
+            }
             joinable.Completion.TrySetResult(result);
         }
         catch (Exception error)
         {
-            await EndSpotReadAsync(joinable).ConfigureAwait(false);
+            try
+            {
+                await EndSpotReadAsync(joinable).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Preserve the primary read failure when the state lane is already closed.
+            }
             joinable.Completion.TrySetException(error);
         }
     }
@@ -1333,45 +1348,36 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         where TKey : notnull
         where TRow : class
     {
+        if (!routes.TryGetValue(key, out var route))
+            return (false, (TRow?)null, (CachedRoute<TRow>?)null);
+
+        // Location runtime §7.3: drop on confirmed Store expiry or recovery generation change.
+        // An aged entry stays usable while the Store is unreachable and refreshes once it returns.
+        if (
+            _leaseTracker.HasStoreTimeReached(route.OwnerLeaseExpiresAt)
+            || (_health is not null && route.StoreRecoveryGeneration != _health.RecoveryGeneration)
+        )
         {
-            if (!routes.TryGetValue(key, out var route))
-                return (false, (TRow?)null, (CachedRoute<TRow>?)null);
-
-            // Location runtime §7.3: drop on confirmed Store expiry or recovery generation change.
-            // An aged entry stays usable while the Store is unreachable and refreshes once it returns.
-            if (
-                _leaseTracker.HasStoreTimeReached(route.OwnerLeaseExpiresAt)
-                || (
-                    _health is not null
-                    && route.StoreRecoveryGeneration != _health.RecoveryGeneration
-                )
-            )
-            {
-                routes.Remove(key);
-                return (false, (TRow?)null, (CachedRoute<TRow>?)null);
-            }
-
-            var cacheAge = _time.GetElapsedTime(route.StoredAt);
-            if (cacheAge >= route.MaxAge)
-            {
-                if (
-                    _lastAuthorityFailure is { } failure
-                    && _time.GetElapsedTime(failure.Timestamp) < _options.OwnerLeaseRenewInterval
-                )
-                    return (true, route.Row, (CachedRoute<TRow>?)null);
-                if (
-                    _lastAuthorityFailure is null
-                    && _runtime is not null
-                    && !_runtime.IsStoreReachable
-                )
-                    return (true, route.Row, (CachedRoute<TRow>?)null);
-                // Location runtime §7.3: keep the aged entry until the Store read confirms a
-                // replacement or fails with a non-communication error.
-                return (false, route.Row, route);
-            }
-
-            return (true, route.Row, (CachedRoute<TRow>?)null);
+            routes.Remove(key);
+            return (false, (TRow?)null, (CachedRoute<TRow>?)null);
         }
+
+        var cacheAge = _time.GetElapsedTime(route.StoredAt);
+        if (cacheAge >= route.MaxAge)
+        {
+            if (
+                _lastAuthorityFailure is { } failure
+                && _time.GetElapsedTime(failure.Timestamp) < _options.OwnerLeaseRenewInterval
+            )
+                return (true, route.Row, (CachedRoute<TRow>?)null);
+            if (_lastAuthorityFailure is null && _runtime is not null && !_runtime.IsStoreReachable)
+                return (true, route.Row, (CachedRoute<TRow>?)null);
+            // Location runtime §7.3: keep the aged entry until the Store read confirms a
+            // replacement or fails with a non-communication error.
+            return (false, route.Row, route);
+        }
+
+        return (true, route.Row, (CachedRoute<TRow>?)null);
     }
 
     private ValueTask<TRow?> TryUseAgedFallbackAsync<TKey, TRow>(

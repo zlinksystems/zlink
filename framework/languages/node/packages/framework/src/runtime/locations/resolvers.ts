@@ -201,7 +201,19 @@ export class ZLinkStoreLocationResolvers
   private readonly directActorRoutes = new Map<string, CachedReadyRoute<ZLinkResolvedActorRoute>>();
   private cacheEpoch = 0;
   private readonly spotRoutes = new Map<string, CachedReadyRoute<ZLinkSpotLocation>>();
-  private readonly joinableSpotReads = new Map<string, Promise<ZLinkSpotLocation | undefined>>();
+  private readonly inFlightSpotRowReads = new Map<
+    string,
+    {
+      joinable?: {
+        invalidated: boolean;
+        readonly promise: Promise<ZLinkSpotLocation | undefined>;
+      };
+      readonly active: Set<{
+        invalidated: boolean;
+        readonly promise: Promise<ZLinkSpotLocation | undefined>;
+      }>;
+    }
+  >();
   private nextActorPlacement = 0n;
 
   constructor(private readonly options: ZLinkStoreLocationResolversOptions) {
@@ -680,18 +692,19 @@ export class ZLinkStoreLocationResolvers
       return await this.executeSpotRowRead(key, cacheKey, cacheEpoch, cached, signal);
     }
 
-    while (true) {
+    for (;;) {
       throwIfAborted(signal);
       const step = await this.lane.run(() => {
         const cached = this.getCachedCore(this.spotRoutes, cacheKey);
         if (cached?.fresh === true) {
           return { kind: 'hit' as const, row: cached.row };
         }
-        const existing = this.joinableSpotReads.get(cacheKey);
-        if (existing !== undefined) {
+        this.requireRouteLookup();
+        let state = this.inFlightSpotRowReads.get(cacheKey);
+        if (state?.joinable !== undefined) {
           return {
             kind: 'join' as const,
-            promise: existing,
+            promise: state.joinable.promise,
             cached,
             cacheEpoch: this.cacheEpoch
           };
@@ -704,9 +717,16 @@ export class ZLinkStoreLocationResolvers
           rejectPromise = reject;
         });
         promise.catch(() => {});
-        this.joinableSpotReads.set(cacheKey, promise);
+        const read = { invalidated: false, promise };
+        if (state === undefined) {
+          state = { active: new Set() };
+          this.inFlightSpotRowReads.set(cacheKey, state);
+        }
+        state.active.add(read);
+        state.joinable = read;
         return {
           kind: 'init' as const,
+          read,
           promise,
           resolvePromise,
           rejectPromise,
@@ -720,26 +740,27 @@ export class ZLinkStoreLocationResolvers
       if (step.kind === 'init') {
         void (async () => {
           try {
-            this.requireRouteLookup();
             const row = await this.executeSpotRowRead(
               key,
               cacheKey,
               step.cacheEpoch,
               step.cached,
-              undefined
+              undefined,
+              () => !step.read.invalidated
             );
-            await this.lane.run(() => {
-              if (this.joinableSpotReads.get(cacheKey) === step.promise) {
-                this.joinableSpotReads.delete(cacheKey);
-              }
-            });
+            try {
+              await this.lane.run(() => this.finishSpotRowReadCore(cacheKey, step.read));
+            } catch (cleanupError) {
+              step.rejectPromise(cleanupError);
+              return;
+            }
             step.resolvePromise(row);
           } catch (error) {
-            await this.lane.run(() => {
-              if (this.joinableSpotReads.get(cacheKey) === step.promise) {
-                this.joinableSpotReads.delete(cacheKey);
-              }
-            });
+            try {
+              await this.lane.run(() => this.finishSpotRowReadCore(cacheKey, step.read));
+            } catch {
+              // Preserve the primary read failure when the state lane is already closed.
+            }
             step.rejectPromise(error);
           }
         })();
@@ -765,6 +786,26 @@ export class ZLinkStoreLocationResolvers
     }
   }
 
+  private finishSpotRowReadCore(
+    cacheKey: string,
+    read: { invalidated: boolean; readonly promise: Promise<ZLinkSpotLocation | undefined> }
+  ): void {
+    const state = this.inFlightSpotRowReads.get(cacheKey);
+    if (state === undefined) return;
+    state.active.delete(read);
+    if (state.joinable === read) state.joinable = undefined;
+    if (state.active.size === 0 && state.joinable === undefined) {
+      this.inFlightSpotRowReads.delete(cacheKey);
+    }
+  }
+
+  private invalidateSpotRowReadsCore(cacheKey: string): void {
+    const state = this.inFlightSpotRowReads.get(cacheKey);
+    if (state === undefined) return;
+    state.joinable = undefined;
+    for (const read of state.active) read.invalidated = true;
+  }
+
   private async executeSpotRowRead(
     key: ZLinkSpotLocationKey,
     cacheKey: string,
@@ -776,7 +817,8 @@ export class ZLinkStoreLocationResolvers
           readonly entry: CachedReadyRoute<ZLinkSpotLocation>;
         }
       | undefined,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    canCache?: () => boolean
   ): Promise<ZLinkSpotLocation | undefined> {
     let row: ZLinkSpotLocation | undefined;
     try {
@@ -816,7 +858,8 @@ export class ZLinkStoreLocationResolvers
         row.ownerId,
         row.leaseGeneration,
         signal,
-        cacheEpoch
+        cacheEpoch,
+        canCache
       ))
     ) {
       this.options.events?.spotResolveMiss(key);
@@ -941,13 +984,13 @@ export class ZLinkStoreLocationResolvers
     if (meshName !== undefined) {
       const cacheKey = `${meshName}\u0000${spotId}`;
       this.spotRoutes.delete(cacheKey);
-      this.joinableSpotReads.delete(cacheKey);
+      this.invalidateSpotRowReadsCore(cacheKey);
     } else {
       for (const key of this.spotRoutes.keys()) {
         if (key.endsWith(`\u0000${spotId}`)) this.spotRoutes.delete(key);
       }
-      for (const key of this.joinableSpotReads.keys()) {
-        if (key.endsWith(`\u0000${spotId}`)) this.joinableSpotReads.delete(key);
+      for (const key of this.inFlightSpotRowReads.keys()) {
+        if (key.endsWith(`\u0000${spotId}`)) this.invalidateSpotRowReadsCore(key);
       }
     }
     for (const [key, cached] of this.actorRoutes) {
@@ -964,7 +1007,7 @@ export class ZLinkStoreLocationResolvers
     for (const [key, cached] of this.spotRoutes) {
       if (spotRouteMatchesFence(cached.row, fence)) {
         this.spotRoutes.delete(key);
-        this.joinableSpotReads.delete(key);
+        this.invalidateSpotRowReadsCore(key);
         invalidated = true;
       }
     }
@@ -988,7 +1031,9 @@ export class ZLinkStoreLocationResolvers
     this.actorRoutes.clear();
     this.directActorRoutes.clear();
     this.spotRoutes.clear();
-    this.joinableSpotReads.clear();
+    for (const key of this.inFlightSpotRowReads.keys()) {
+      this.invalidateSpotRowReadsCore(key);
+    }
   }
 
   private canUseStaleOnFailure<TRow>(
@@ -1031,7 +1076,8 @@ export class ZLinkStoreLocationResolvers
     ownerId: string,
     ownerLeaseGeneration: bigint,
     signal: AbortSignal | undefined,
-    cacheEpoch: number
+    cacheEpoch: number,
+    canCache?: () => boolean
   ): Promise<boolean> {
     const maxAgeMs =
       this.options.routeCacheMaxAgeMs ?? zlinkDefaultLocationOptions.routeCacheMaxAgeMs;
@@ -1049,7 +1095,7 @@ export class ZLinkStoreLocationResolvers
     if (maxAgeMs <= 0) return live;
     return await this.lane.run(() => {
       if (!live) return false;
-      if (this.cacheEpoch !== cacheEpoch) return true;
+      if (this.cacheEpoch !== cacheEpoch || canCache?.() === false) return true;
       const now = this.monotonicNowMs();
       if (
         leaseExpiresAt !== undefined &&
@@ -1333,8 +1379,9 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
     if (this.routeCacheMaxAgeMs <= 0 || instanceIntent === true) {
       const prepared = await this.lane.run(() => this.beginDirectReadCore(key));
       if (prepared.cached !== undefined) return prepared.cached;
+      let outcome: SpotSharedReadOutcome;
       try {
-        const outcome = await this.executeSpotRead(
+        outcome = await this.executeSpotRead(
           spotId,
           key,
           prepared.read,
@@ -1342,7 +1389,6 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
           signal,
           instanceIntent
         );
-        return unwrapSpotReadOutcome(outcome);
       } catch (error) {
         if (this.canUseStaleFallback(prepared.stale, prepared.read.cacheEpoch, error, signal)) {
           return prepared.stale.row;
@@ -1351,9 +1397,10 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
       } finally {
         await this.lane.run(() => this.finishReadCore(key, prepared.read));
       }
+      return unwrapSpotReadOutcome(outcome);
     }
 
-    while (true) {
+    for (;;) {
       throwIfAborted(signal);
       const step = await this.lane.run(() => this.beginOrJoinReadCore(key));
       if (step.kind === 'hit') return step.cached;
@@ -1385,10 +1432,19 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
   ): Promise<void> {
     try {
       const outcome = await this.executeSpotRead(spotId, key, read, stale, undefined, undefined);
-      await this.lane.run(() => this.finishReadCore(key, read));
+      try {
+        await this.lane.run(() => this.finishReadCore(key, read));
+      } catch (cleanupError) {
+        read.reject(cleanupError);
+        return;
+      }
       read.resolve(outcome);
     } catch (error) {
-      await this.lane.run(() => this.finishReadCore(key, read));
+      try {
+        await this.lane.run(() => this.finishReadCore(key, read));
+      } catch {
+        // Preserve the primary read failure when the state lane is already closed.
+      }
       read.reject(error);
     }
   }
@@ -1514,8 +1570,12 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
       };
     }
     if (this.fallback !== undefined) {
-      const target = await this.fallback.resolve(spotId, signal);
-      return { kind: 'non_shareable_return', value: target };
+      try {
+        const target = await this.fallback.resolve(spotId, signal);
+        return { kind: 'non_shareable_return', value: target };
+      } catch (error) {
+        return { kind: 'non_shareable_throw', error };
+      }
     }
     return {
       kind: 'non_shareable_throw',

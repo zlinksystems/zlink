@@ -420,3 +420,221 @@ test('ZLinkStoreLocationResolvers.resolveSpotRow coalesces concurrent expired re
   for (const r of results) assert.equal(r.ownerId, 'owner-a');
   assert.equal(reads, 2);
 });
+
+test('confirmed Missing with fallback Unavailable does not return stale cache (coalesced and direct)', async () => {
+  let nowMs = 1_000;
+  let authReads = 0;
+  let fallbackCalls = 0;
+  const spotId = 'spot-sf-missing-fallback';
+  const snapV1 = makeReadySnapshot(spotId, 'owner-a', 'v1', 1n);
+  const snapV2 = makeReadySnapshot(spotId, 'owner-b', 'v2', 2n);
+
+  let currentResponse = snapV1;
+  let gate = null;
+
+  const store = {
+    async readAuthority() {
+      authReads++;
+      const snapshot = currentResponse;
+      if (gate) {
+        const g = gate;
+        gate = null;
+        g.entered.resolve();
+        await g.release.promise;
+      }
+      return snapshot;
+    }
+  };
+  const fallback = {
+    async resolve() {
+      fallbackCalls++;
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.Unavailable,
+        'fallback spot lookup unavailable'
+      );
+    }
+  };
+  const leaseTracker = {
+    async isOwnerTokenLive() {
+      return true;
+    },
+    async ownerTokenLeaseDeadlineMs() {
+      return nowMs + 300_000;
+    }
+  };
+
+  const resolver = new ZLinkAuthoritySpotRouteResolver(
+    store,
+    (mesh) => `router-${mesh}`,
+    fallback,
+    leaseTracker,
+    15_000,
+    () => nowMs
+  );
+
+  // Prime cache with v1.
+  const primed = await resolver.resolve(spotId);
+  assert.equal(primed.targetOwnerId, 'owner-a');
+  assert.equal(authReads, 1);
+
+  // Expire cache and transition authority to Missing while fallback throws Unavailable.
+  nowMs += 16_000;
+  currentResponse = { kind: 'missing' };
+
+  // Coalesced path: initiator sees Unavailable (not stale v1); joiner re-reads and finds newly published v2.
+  const g1 = { entered: deferred(), release: deferred() };
+  gate = g1;
+  const callInitiator = resolver.resolve(spotId);
+  await g1.entered.promise;
+  const callJoiner = resolver.resolve(spotId);
+  await flushMicrotasks();
+
+  currentResponse = snapV2;
+  g1.release.resolve();
+
+  await assert.rejects(callInitiator, /fallback spot lookup unavailable/);
+  const joinerResult = await callJoiner;
+  assert.equal(joinerResult.targetOwnerId, 'owner-b');
+  assert.equal(authReads, 3);
+  assert.equal(fallbackCalls, 1);
+
+  // Direct path (instanceIntent === true) with expired stale cache and confirmed Missing + fallback Unavailable.
+  nowMs += 16_000;
+  currentResponse = { kind: 'missing' };
+  await assert.rejects(
+    resolver.resolve(spotId, undefined, true),
+    /fallback spot lookup unavailable/
+  );
+  assert.equal(authReads, 4);
+  assert.equal(fallbackCalls, 2);
+});
+
+test('ZLinkStoreLocationResolvers.resolveSpotRow invalidated in-flight read does not populate cache', async () => {
+  let nowMs = 1_000;
+  let reads = 0;
+  let gate = null;
+  let currentRow = {
+    meshName: 'mesh',
+    spotId: 'spot-legacy-inv',
+    ownerId: 'owner-a',
+    leaseGeneration: 1n
+  };
+  const resolvers = new ZLinkStoreLocationResolvers({
+    stores: {
+      authorityStore: {},
+      locationStore: {},
+      peerStore: {},
+      actorStore: {},
+      routeStore: {},
+      spotStore: {
+        async resolveSpot() {
+          reads++;
+          const snapshot = currentRow;
+          if (gate) {
+            const g = gate;
+            gate = null;
+            g.entered.resolve();
+            await g.release.promise;
+          }
+          return snapshot;
+        }
+      }
+    },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      },
+      async ownerTokenLeaseDeadlineMs() {
+        return nowMs + 300_000;
+      }
+    },
+    routeCacheMaxAgeMs: 15_000,
+    monotonicNowMs: () => nowMs
+  });
+
+  const g1 = { entered: deferred(), release: deferred() };
+  gate = g1;
+  const call1 = resolvers.resolveSpotRow({ meshName: 'mesh', spotId: 'spot-legacy-inv' });
+  await g1.entered.promise;
+
+  // Invalidate while read 1 is in flight and update store to owner-b.
+  currentRow = {
+    meshName: 'mesh',
+    spotId: 'spot-legacy-inv',
+    ownerId: 'owner-b',
+    leaseGeneration: 2n
+  };
+  resolvers.invalidateSpotRoute('spot-legacy-inv', 'mesh');
+
+  // Release stale read 1; it must not populate cache with owner-a.
+  g1.release.resolve();
+  const r1 = await call1;
+  assert.equal(r1.ownerId, 'owner-a');
+  assert.equal(reads, 1);
+
+  // Next lookup must read from store (owner-b), not stale cached owner-a.
+  const r2 = await resolvers.resolveSpotRow({ meshName: 'mesh', spotId: 'spot-legacy-inv' });
+  assert.equal(r2.ownerId, 'owner-b');
+  assert.equal(reads, 2);
+});
+
+test('ZLinkStoreLocationResolvers.resolveSpotRow checks requireRouteLookup before joining', async () => {
+  let nowMs = 1_000;
+  let reads = 0;
+  let gate = null;
+  let lookupAllowed = true;
+  const resolvers = new ZLinkStoreLocationResolvers({
+    stores: {
+      authorityStore: {},
+      locationStore: {},
+      peerStore: {},
+      actorStore: {},
+      routeStore: {},
+      spotStore: {
+        async resolveSpot() {
+          reads++;
+          if (gate) {
+            const g = gate;
+            gate = null;
+            g.entered.resolve();
+            await g.release.promise;
+          }
+          return {
+            meshName: 'mesh',
+            spotId: 'spot-legacy-closed',
+            ownerId: 'owner-a',
+            leaseGeneration: 1n
+          };
+        }
+      }
+    },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      },
+      async ownerTokenLeaseDeadlineMs() {
+        return nowMs + 300_000;
+      }
+    },
+    routeCacheMaxAgeMs: 15_000,
+    monotonicNowMs: () => nowMs,
+    admissionOpen: () => lookupAllowed
+  });
+
+  const g1 = { entered: deferred(), release: deferred() };
+  gate = g1;
+  const call1 = resolvers.resolveSpotRow({ meshName: 'mesh', spotId: 'spot-legacy-closed' });
+  await g1.entered.promise;
+
+  // Close route lookup admission while read 1 is in flight; joiner must be rejected before joining.
+  lookupAllowed = false;
+  await assert.rejects(
+    resolvers.resolveSpotRow({ meshName: 'mesh', spotId: 'spot-legacy-closed' }),
+    /Location owner admission/
+  );
+
+  g1.release.resolve();
+  const r1 = await call1;
+  assert.equal(r1.ownerId, 'owner-a');
+  assert.equal(reads, 1);
+});
