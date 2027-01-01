@@ -26,7 +26,7 @@ from launchers import Launcher, declared_framework_version, launcher
 from results import aggregate, null_reason, read_binding_result, write_json
 from roles import plan_roles
 from scenarios import (BY_NAME, CLIENT, EXECUTABLES, MODE_VALUES, OPTIONS, PAYLOADS, ROLE_KINDS, TERMINAL_VALUES,
-                       TOPOLOGY_VALUES, Cell, check, expand, owner_files, selected, values)
+                       TOPOLOGY_VALUES, Cell, check, expand, owner_files, selected, setup_timeout_ms_default, values)
 from store import RunStore, check_available
 
 # Framework Host relocation flow spec §2 and §17 define the default Shutdown deadline as 30 seconds.
@@ -536,7 +536,7 @@ def comparison(args: argparse.Namespace, cell: Cell, env: dict) -> tuple[dict, s
                 "connections": v.get("connections"),
                 "logicalStreams": v.get("logical_streams"), "clientCount": v["client_count"],
                 "connectConcurrency": v.get("connect_concurrency"),
-                "drainTimeoutMs": 30000, "setupTimeoutMs": 30000, "adminTimeoutMs": 5000,
+                "drainTimeoutMs": 30000, "setupTimeoutMs": setup_timeout_ms_default(scenario), "adminTimeoutMs": 5000,
                 "socketSendTimeoutMs": math.ceil((args.warmup_seconds + args.duration_seconds) * 1000) + 30000}
     pool = v.get("worker_pool_size")
     comparable = {"language": args.language, "scenario": scenario.name, "mode": cell.mode, "terminal": cell.terminal,
@@ -601,6 +601,8 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
     write_json(cell / "config.json", config)
     owned = OwnedProcesses(cell, None, getattr(store, "provider", "etcd"))
     clients: list[ClientControl] = []
+    setup_started: float | None = None
+    setup_seconds: float | None = None
     client_files = [f"client-{i}.json" for i in range(config["workload"]["clientCount"])]
     owners = owner_files(scenario, client_files, cell_spec.subscriber_count)
     server_files = []
@@ -694,6 +696,7 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
             identity = (role["role"], role["roleInstance"])
             publish_listener_endpoints(role, readiness_by_role[identity])
         write_json(cell / "endpoints.json", manifest)
+        setup_started = time.monotonic()
         for index in range(config["workload"]["clientCount"]):
             name = f"client-{index}"
             process = owned.start(name, [*language.command(args.perf_dir, CLIENT), "--endpoint-config", str(cell / "endpoints.json"),
@@ -712,6 +715,7 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
                 raise InvalidSetupError(f"Global connector preparation {connected}/{requested} is below 99%; see tmp/client-*-setup.json")
         # §16.1: warmup starts after infrastructure and objects; consumersReady (probe echo, PS marker) is the measured barrier.
         wait_ready(owned, roles, "objects", cell, "probe", language, config["workload"])
+        setup_seconds = round(time.monotonic() - setup_started, 3)
         for phase, reset_seq in (("warmup", "0"), ("measured", "1")):
             if phase == "measured":
                 request = {"runId": args.run_id, "cellId": cell_id, "resetSeq": reset_seq}
@@ -794,6 +798,8 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
         write_json(cell / "loaded-artifacts.json", loaded)
         env["coreVersion"] = agreed_core_version(role_versions, env["coreVersion"])
     except (Exception, KeyboardInterrupt) as error:
+        if setup_started is not None and setup_seconds is None:
+            setup_seconds = round(time.monotonic() - setup_started, 3)
         interrupted = isinstance(error, KeyboardInterrupt)
         issues.append({"code": "PublicContractMismatch" if isinstance(error, UnsupportedCellError) else "InvalidSetup" if isinstance(error, InvalidSetupError) else "CollectionFailure",
                        "message": type(error).__name__ + ": " + str(error),
@@ -833,7 +839,8 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
     result = aggregate(cell, config, client_files, server_files, issues, owners, scenario.aggregation,
                        args.binding_input if scenario.comparison and not args.defer_binding_comparison else None,
                        loaded_core_hashes=loaded_core_hashes if scenario.comparison else None,
-                       deferred=scenario.comparison and args.defer_binding_comparison)
+                       deferred=scenario.comparison and args.defer_binding_comparison,
+                       setup_seconds=setup_seconds)
     print(f"cell={cell_id} status={result['status']} result={cell / 'result.json'}", flush=True)
     if interrupted:
         raise KeyboardInterrupt("run interrupted after the cell result was written")

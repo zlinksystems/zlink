@@ -1100,4 +1100,89 @@ public sealed class JsonCollectionValidationTests
             JsonSerializerOptions options
         ) => throw new NotSupportedException();
     }
+
+    [Fact]
+    public void SerializePooledResetsWriterAfterMidWriteException()
+    {
+        Assert.Throws<InvalidOperationException>(() =>
+            ZLinkFrameworkJsonPayloadCodec.SerializePooled(
+                new PartialWriteFailurePayload("boom"),
+                typeof(PartialWriteFailurePayload)
+            )
+        );
+
+        using var valid = ZLinkFrameworkJsonPayloadCodec.SerializePooled(
+            new Item(1, "ok", 0),
+            typeof(Item)
+        );
+        Assert.Equal(
+            "{\"count\":1,\"id\":\"ok\",\"slot\":0}",
+            System.Text.Encoding.UTF8.GetString(valid.WrittenSpan)
+        );
+    }
+
+    [Fact]
+    public void SerializePooledHandlesReentrantSerializationWithoutCorruptingOutput()
+    {
+        using var outer = ZLinkFrameworkJsonPayloadCodec.SerializePooled(
+            new ReentrantPayload("outer", "inner"),
+            typeof(ReentrantPayload)
+        );
+        Assert.Equal(
+            "{\"outer\":\"outer\",\"inner\":{\"count\":2,\"id\":\"inner\",\"slot\":0}}",
+            System.Text.Encoding.UTF8.GetString(outer.WrittenSpan)
+        );
+    }
+
+    [JsonConverter(typeof(PartialWriteFailureConverter))]
+    private sealed record PartialWriteFailurePayload(string Name);
+
+    private sealed class PartialWriteFailureConverter : JsonConverter<PartialWriteFailurePayload>
+    {
+        public override PartialWriteFailurePayload Read(
+            ref Utf8JsonReader reader,
+            Type typeToConvert,
+            JsonSerializerOptions options
+        ) => throw new NotSupportedException();
+
+        public override void Write(
+            Utf8JsonWriter writer,
+            PartialWriteFailurePayload value,
+            JsonSerializerOptions options
+        )
+        {
+            writer.WriteStartObject();
+            writer.WriteString("partial", value.Name);
+            throw new InvalidOperationException("mid-write failure");
+        }
+    }
+
+    [JsonConverter(typeof(ReentrantPayloadConverter))]
+    private sealed record ReentrantPayload(string Outer, string Inner);
+
+    private sealed class ReentrantPayloadConverter : JsonConverter<ReentrantPayload>
+    {
+        public override ReentrantPayload Read(
+            ref Utf8JsonReader reader,
+            Type typeToConvert,
+            JsonSerializerOptions options
+        ) => throw new NotSupportedException();
+
+        public override void Write(
+            Utf8JsonWriter writer,
+            ReentrantPayload value,
+            JsonSerializerOptions options
+        )
+        {
+            using var inner = ZLinkFrameworkJsonPayloadCodec.SerializePooled(
+                new Item(2, value.Inner, 0),
+                typeof(Item)
+            );
+            writer.WriteStartObject();
+            writer.WriteString("outer", value.Outer);
+            writer.WritePropertyName("inner");
+            writer.WriteRawValue(inner.WrittenSpan);
+            writer.WriteEndObject();
+        }
+    }
 }

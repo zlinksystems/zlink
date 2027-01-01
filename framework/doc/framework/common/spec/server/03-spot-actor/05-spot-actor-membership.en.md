@@ -418,7 +418,8 @@ declines isn't an error, so it's `Rejected`, not `Failed`.
 | There's no Entry Spot to move to, or no compatible target node. | `Unavailable` |
 | The target node cannot take any more. | `Unavailable` |
 | The Actor's relocation policy forbids cross-node moves. | `Rejected` |
-| The location change wasn't committed by the deadline. This includes confirmed success of the source `Preserve` after relay-ready is accepted. | `DeadlineExceeded` |
+| The location change wasn't committed by the deadline. This includes confirmed success of the source `Preserve` after relay-ready is accepted. If connection loss or handover made the result unknown before both relay-ready acceptance and the deadline, the next row applies. | `DeadlineExceeded` |
+| Before relay-ready is accepted and before the deadline expires, the connection to the target is lost or handed over and the result becomes unknown, and success of the source `Preserve` is confirmed. This also holds if the deadline passes while `Preserve` is being confirmed ([Relocation flow §9](../05-location-relocation/04-relocation-flow.en.md#9-timeout-failure-and-cancellation)). | `Unavailable` |
 | Capture/factory/restore/staging fails with an internal error. | `InternalFailure` |
 | Authority generation issuance fails with `GenerationExhausted` as defined in [Location runtime §3.2](../05-location-relocation/01-location-runtime.en.md#32-object-re-creation-and-owner-change-use-different-generation-numbers). | `InternalFailure` |
 | Chunk assembly or checksum verification of the transferred relocation payload fails. | `DataLost` |
@@ -1121,6 +1122,10 @@ The Session route contract is defined by
 - The target User Spot's `OnActorJoin` runs before `Capture`, and an
   explicit failure before the relay-ready reply is accepted keeps the
   whole source. Later source resumption follows common relocation §4.4's `Preserve` fence.
+- When connection loss or handover makes the result unknown before the relay-ready reply is accepted, the source starts
+  `Preserve` right away without waiting for the deadline. If success of `Preserve` is confirmed before the deadline, only the
+  source Actor receives `Failed(Unavailable)`, once. The result is still `Unavailable` if the deadline passes while `Preserve`
+  is being confirmed. The source does not resume before that success is confirmed.
 - When relay-ready is accepted, no target commit happens by the deadline, and success of the source `Preserve` is
   confirmed, the source Actor receives `Failed(DeadlineExceeded)`. Only after that callback ends does it process the
   messages behind the barrier, in their original acceptance order. The target Actor receives no result for the same

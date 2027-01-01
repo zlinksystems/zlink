@@ -194,7 +194,7 @@ Shell runner의 옵션 이름과 consumer는 다음과 같다. 미적용 옵션�
 | `--warmup-seconds` | 5, finite > 0 | 같은 owner의 warmup loop |
 | `--payload-size` | scenario 대표값; 1024 또는 4096 | `run_single.sh`와 payload factory가 소비 |
 | `--payload-sizes` | `1024,4096` | `run_perf.sh` matrix 확장; 단일값 옵션과 함께 받지 않음 |
-| `--connect-concurrency` | 256(Actor를 준비하는 server-driven 셀은 128), 양의 int32 | §4 connect/setup의 동시 수. CS는 client process당 connector connect/setup, server-driven은 source role의 객체 준비와 준비된 대상별 probe echo(§16.1). Actor 셀(§10.9·§10.10)의 기본값 128은 Actor Object Server 하나가 동시에 받는 activation 수의 기본 한도([MeshNode §5.1][mesh-node-capacity])다 — 넘게 제출하면 배치가 거절되어 측정 전에 준비가 실패한다 |
+| `--connect-concurrency` | 256(Actor를 준비하는 셀은 128), 양의 int32 | §4 connect/setup의 동시 수. CS는 client process당 connector connect/setup, server-driven은 source role의 객체 준비와 준비된 대상별 probe echo(§16.1). Actor 셀(§10.1·§10.2·§10.9·§10.10)의 기본값 128은 Actor Object Server 하나가 동시에 받는 activation 수의 기본 한도([MeshNode §5.1][mesh-node-capacity])다 — 넘게 제출하면 배치가 거절되어 측정 전에 준비가 실패한다 |
 | `--spot-count` | 16, 양의 int32 | Spot Object Server의 User Spot 준비와 stream→Spot mapping; §10.5 표준 matrix는 1/16 |
 | `--subscriber-count` | 8, 양의 int32 | PS 셀에서 공통 runner가 띄우는 독립 Subscriber process 수 |
 | `--worker-task-millis` | 5, 양의 int32 | Worker callback의 CPU 작업 시간 목표(§10.8) |
@@ -257,7 +257,7 @@ Subscriber는 `role=subscriber`, `roleInstance=subscriberId`로 각각 한 항�
 
 ### 5.2 공통 workload 값
 
-표준 echo의 role config에는 `drainTimeoutMs=30000`, `setupTimeoutMs=30000`, `adminTimeoutMs=5000`을
+표준 echo의 role config에는 `drainTimeoutMs=30000`, `setupTimeoutMs=30000`(Actor를 준비하는 셀은 `90000`), `adminTimeoutMs=5000`을
 기록한다. 이 값의 소유자는 공통 runner이며 role과 client는 role config에서 읽기만 한다.
 
 - **측정 call의 deadline은 그 call이 속한 phase(warmup 또는 measured)가 끝나는 시각에
@@ -1446,6 +1446,7 @@ PerfResult {
   metricOwners: Text[]                  // primary 원본 상대 경로
   ownerWindows: Object                 // 원본 파일명 → 그 window
   measuredSeconds: Number | null       // primary owner 하나일 때만 값; CS 복수 owner는 null+MULTIPLE_OWNERS
+  setupSeconds: Number | null          // endpoints 파일을 쓴 뒤 §4 준비가 끝날 때까지 걸린 초. 준비 중 실패하면 그때까지, 시작 전이면 null
   aggregation: {
     rateMethod: "single-owner" | "sum-owner-rates"  // primary echo rate
     applicationRateMethod: "sum-role-rates"

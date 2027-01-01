@@ -248,7 +248,8 @@ public sealed partial class RelocationBehaviorConformanceTests
             trace,
             store,
             registerTargetSpot: true,
-            canonicalTransportProbe: transport
+            canonicalTransportProbe: transport,
+            timeProvider: sourceTime
         );
         trace.TargetNodeRid = target.LocalNodeRid;
         var spot = await source
@@ -480,19 +481,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                 // Location runtime §5.1: lease loss discards the source Actor before
                 // OnJoinCompletedAsync starts, so the callback is omitted while the
                 // handoff still settles and leaves the source closed.
-                await source
-                    .Runtime.WaitForAcceptedActorHandoffsAsync(CancellationToken.None)
-                    .WaitAsync(TimeSpan.FromSeconds(5));
-                Assert.Empty(trace.DeliveredMarkers);
-                Assert.Single(prepares);
-                Assert.Equal(1, store.SourceAbortWriteCount);
-                Assert.Empty(trace.JoinCompletions);
-                Assert.False(transport.ReadyReplyReceived.Task.IsCompleted);
-                Assert.False(transport.CutoverSendStarted.Task.IsCompleted);
-                Assert.Equal(0, trace.TargetAuthorityMutationCount);
-                Assert.True(
-                    sourceState.Handoff.RetainsSourceTombstone || sourceState.Actor is null
-                );
                 Assert.Equal(
                     ZLinkFrameworkErrorKind.Unavailable,
                     (
@@ -508,6 +496,22 @@ public sealed partial class RelocationBehaviorConformanceTests
                             await prefix.WaitAsync(TimeSpan.FromSeconds(5))
                         )
                     ).Kind
+                );
+                await source
+                    .Runtime.WaitForAcceptedActorHandoffsAsync(CancellationToken.None)
+                    .WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Empty(trace.DeliveredMarkers);
+                Assert.Single(prepares);
+                Assert.Equal(1, store.SourceAbortWriteCount);
+                Assert.Empty(trace.JoinCompletions);
+                Assert.False(transport.ReadyReplyReceived.Task.IsCompleted);
+                Assert.False(transport.CutoverSendStarted.Task.IsCompleted);
+                Assert.Equal(0, trace.TargetAuthorityMutationCount);
+                // Lease loss concurrently tears down the discarded source actor:
+                // InvalidateRuntimeGenerationCore clears the handoff tombstone before
+                // clearing sourceState.Actor, so wait for the terminal state to settle.
+                await WaitUntilAsync(() =>
+                    sourceState.Handoff.RetainsSourceTombstone || sourceState.Actor is null
                 );
                 return;
             }

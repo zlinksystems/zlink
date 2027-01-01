@@ -202,7 +202,7 @@ to applicable consumers.
 | `--warmup-seconds` | 5, finite > 0 | The same owner's warmup loop |
 | `--payload-size` | Scenario representative; 1024 or 4096 | `run_single.sh` and payload factory |
 | `--payload-sizes` | `1024,4096` | `run_perf.sh` matrix expansion; mutually exclusive with the single-value option |
-| `--connect-concurrency` | 256 (128 for server-driven cells that prepare Actors), positive int32 | Concurrency of the §4 connect/setup phase: per client process connector connect/setup for CS, the source role's object preparation and per-target probe echo (§16.1) for server-driven cells. The Actor cells (§10.9, §10.10) default to 128, the default number of activations one Actor Object Server accepts at once ([MeshNode §5.1][mesh-node-capacity]) — submitting more makes placement refuse and preparation fail before measurement |
+| `--connect-concurrency` | 256 (128 for cells that prepare Actors), positive int32 | Concurrency of the §4 connect/setup phase: per client process connector connect/setup for CS, the source role's object preparation and per-target probe echo (§16.1) for server-driven cells. The Actor cells (§10.1, §10.2, §10.9, §10.10) default to 128, the default number of activations one Actor Object Server accepts at once ([MeshNode §5.1][mesh-node-capacity]) — submitting more makes placement refuse and preparation fail before measurement |
 | `--spot-count` | 16, positive int32 | Spot Object Server preparation and stream→Spot mapping; §10.5 standard matrix uses 1/16 |
 | `--subscriber-count` | 8, positive int32 | Count of independent Subscriber processes the shared runner starts for PS |
 | `--worker-task-millis` | 5, positive int32 | CPU-duration target in the worker callback (§10.8) |
@@ -266,8 +266,8 @@ Each subscriber has an entry with `role=subscriber`, `roleInstance=subscriberId`
 
 ### 5.2 Common workload values
 
-Standard echo role config records `drainTimeoutMs=30000`, `setupTimeoutMs=30000`, and
-`adminTimeoutMs=5000`. The shared runner owns these values; roles and clients only read them from role
+Standard echo role config records `drainTimeoutMs=30000`, `setupTimeoutMs=30000` (`90000` for cells
+that prepare Actors), and `adminTimeoutMs=5000`. The shared runner owns these values; roles and clients only read them from role
 config.
 
 - **A measured call's deadline is the end of the phase it belongs to (warmup or measured) plus
@@ -1420,6 +1420,7 @@ PerfResult {
   metricOwners: Text[]                  // Primary original relative paths
   ownerWindows: Object                 // Original filename → its window
   measuredSeconds: Number | null       // Value for one primary owner; null+MULTIPLE_OWNERS for multiple CS owners
+  setupSeconds: Number | null          // Seconds from writing the endpoints file to the end of §4 preparation; until the failure if preparation fails, null if it never starts
   aggregation: {
     rateMethod: "single-owner" | "sum-owner-rates"  // Primary echo rate
     applicationRateMethod: "sum-role-rates"

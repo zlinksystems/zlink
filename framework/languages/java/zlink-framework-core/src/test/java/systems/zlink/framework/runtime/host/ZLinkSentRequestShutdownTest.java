@@ -35,6 +35,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreLifetime;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -332,8 +333,7 @@ class ZLinkSentRequestShutdownTest {
             var result = await(hosts.source.shutdown(Duration.ofSeconds(1)));
 
             assertShuttingDown(reply);
-            assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
-            assertEquals(ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED, result.reason());
+            assertForcedByDeadline(hosts.source, hosts.sourceStoreLifetime, result);
             assertFalse(drainContinued.get(), "the drain continued behind the forced stop");
         }
     }
@@ -350,8 +350,7 @@ class ZLinkSentRequestShutdownTest {
             var result = await(hosts.source.shutdown(Duration.ofSeconds(1)));
 
             assertShuttingDown(reply);
-            assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
-            assertEquals(ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED, result.reason());
+            assertForcedByDeadline(hosts.source, hosts.sourceStoreLifetime, result);
             assertFalse(drainContinued.get(), "the drain continued behind the forced stop");
         }
     }
@@ -595,7 +594,10 @@ class ZLinkSentRequestShutdownTest {
         }
     }
 
-    private record Hosts(ZLinkFrameworkRuntime source, ZLinkFrameworkRuntime target)
+    private record Hosts(
+            ZLinkFrameworkRuntime source,
+            ZLinkFrameworkRuntime target,
+            ZLinkStoreLifetime sourceStoreLifetime)
             implements AutoCloseable {
         /** A source that owns nothing, and the target that answers every kind of request. */
         static Hosts connected() throws Exception {
@@ -637,7 +639,8 @@ class ZLinkSentRequestShutdownTest {
                         ZLinkStatusAwait.matching(
                                 source.routeMeshRuntime().observe(MESH, 64),
                                 status -> status.readyPeerCount() == 1));
-                return new Hosts(source, target).withObjects(target, TARGET);
+                return new Hosts(source, target, options.registration().locations().storeLifetime())
+                        .withObjects(target, TARGET);
             } catch (Exception | Error failure) {
                 target.close();
                 throw failure;
@@ -645,8 +648,10 @@ class ZLinkSentRequestShutdownTest {
         }
 
         static Hosts single() throws Exception {
-            var host = start(server(SOURCE, new ZLinkInMemoryLocationStore()));
-            return new Hosts(host, host).withObjects(host, SOURCE);
+            var options = server(SOURCE, new ZLinkInMemoryLocationStore());
+            var host = start(options);
+            return new Hosts(host, host, options.registration().locations().storeLifetime())
+                    .withObjects(host, SOURCE);
         }
 
         private Hosts withObjects(ZLinkFrameworkRuntime owner, RoutingId rid) throws Exception {
@@ -687,6 +692,11 @@ class ZLinkSentRequestShutdownTest {
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         }
         if (locations != null) {
+            // Keep periodic discovery scans and lease renewals outside the short shutdown deadline.
+            options.configureLocations().setPollingInterval(Duration.ofSeconds(30));
+            options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofSeconds(30));
+            options.configureLocations().setOwnerLeaseTtl(Duration.ofSeconds(60));
+            options.configureLocations().setOwnerIsolationTimeout(Duration.ofMinutes(2));
             options.addLocationStore(locations);
         }
         return options;
@@ -809,6 +819,20 @@ class ZLinkSentRequestShutdownTest {
 
     private static void assertStopped(ZLinkFrameworkTerminationResult result) {
         assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, result.outcome(), result::toString);
+    }
+
+    private static void assertForcedByDeadline(
+            ZLinkFrameworkRuntime source,
+            ZLinkStoreLifetime storeLifetime,
+            ZLinkFrameworkTerminationResult result)
+            throws Exception {
+        var outcome = await(source.hostStop.result());
+        boolean handedOff = storeLifetime != null && storeLifetime.handedOff();
+        String diagnostics =
+                "result=" + result + ", handedOff=" + handedOff + ", failure=" + outcome.failure();
+        assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome(), diagnostics);
+        assertEquals(
+                ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED, result.reason(), diagnostics);
     }
 
     private static void assertShuttingDown(CompletableFuture<?> reply) {

@@ -2111,6 +2111,10 @@ Relay-ready reply가 accepted 상태가 되기 전 명시적으로 취소할 때
 Location Store에서 진행 정보를 지우는 §8.1 변경과 그 뒤의 이동 대상 목록 정리(§8.3)는 위 순서에 들지 않으며,
 source가 새 작업을 받는 조건이 아니다.
 
+Relay-ready reply가 accepted 상태가 되기 전에 PREPARE나 chunk 전송의 결과가 불명확해지면([공통 relocation §9](04-relocation-flow.ko.md#9-timeout-failure와-cancellation))
+명시적 취소가 아니다. Source는 새 작업을 받지 않는 상태로 [§10](#10-store-응답을-받지-못했을-때)의 `Preserve`를 실행하고, 성공을 확인한 뒤에 위
+순서대로 source queue를 복원하고 command 44 abort를 보낸다. 5번의 Store 접근 생략은 이 경우에 적용하지 않는다.
+
 Relay-ready 뒤의 source 재개는 [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 `Preserve` fence 성공으로 결정한다. Target CAS가 실패하면 target staging을 정리한다.
 
 ## 10. Store 응답을 받지 못했을 때
@@ -2126,7 +2130,8 @@ completion reply가 없으며, source는 Location Store를 대신 갱신하지 �
 Commit 없이 staging을 폐기하는 standalone Actor target은 relocation `phase`를 `aborted`(§9.1)로 바꾸는 CAS도 이 규칙으로 다시 제출하며, 이 재제출은 위 종료 조건에 더해 그 CAS의 적용으로도 끝난다. Expected `StoreVersion`이 그대로인 `Conflict`는 target commit을 배제하지 않으므로 불확정 응답으로 다룬다.
 
 Restore 유효시간(relocation을 시작한 operation의 deadline)은 source가 판정한다. Source는 이 시각에 target `NewOwner` CAS가 기대하는 `StoreVersion`을 조건으로 §6.1의
-`Preserve`를 실행한다. Source `Preserve` 성공이 확인되면 target의 늦은 CAS는 commit할 수
+`Preserve`를 실행한다. 다만 cutover를 제출하기 전에 PREPARE나 chunk 전송이 결과를 알 수 없는 실패로 끝나면
+([공통 relocation §9](04-relocation-flow.ko.md#9-timeout-failure와-cancellation)) 이 시각을 기다리지 않고 바로 같은 조건으로 `Preserve`를 실행한다. Source `Preserve` 성공이 확인되면 target의 늦은 CAS는 commit할 수
 없다. Source는 owner로 남아 [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의
 보관 작업을 다시 처리한다. 같은 `RelocationId`의 target owner가 이미 확인되면 source는
 target route를 채택한다.

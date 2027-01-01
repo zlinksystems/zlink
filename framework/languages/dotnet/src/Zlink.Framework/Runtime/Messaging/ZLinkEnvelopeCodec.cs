@@ -247,18 +247,26 @@ internal static class ZLinkEnvelopeCodec
 
     private static Message WriteChannelRecord(EncodedHeader head, ReadOnlySpan<byte> payload)
     {
-        var message = ZLinkRecordCodec.Allocate(ZLinkRecordKind.Channel, head.Size, payload.Length);
-        try
+        using (head)
         {
-            var bytes = message.AsSpan()[ZLinkRecordCodec.PrefixSize..];
-            head.WriteTo(bytes[..head.Size]);
-            payload.CopyTo(bytes[head.Size..]);
-            return message;
-        }
-        catch
-        {
-            message.Dispose();
-            throw;
+            var headSize = head.Size;
+            var message = ZLinkRecordCodec.Allocate(
+                ZLinkRecordKind.Channel,
+                headSize,
+                payload.Length
+            );
+            try
+            {
+                var bytes = message.AsSpan()[ZLinkRecordCodec.PrefixSize..];
+                head.WriteTo(bytes[..headSize]);
+                payload.CopyTo(bytes[headSize..]);
+                return message;
+            }
+            catch
+            {
+                message.Dispose();
+                throw;
+            }
         }
     }
 
@@ -308,7 +316,7 @@ internal static class ZLinkEnvelopeCodec
     // record clone just to stamp the resolved serializer's content type.
     public static Message EncodeHeader(ZLinkEnvelopeHeader header, string contentType)
     {
-        var encoded = PrepareHeader(header, contentType);
+        using var encoded = PrepareHeader(header, contentType);
         var message = Message.Allocate(encoded.Size);
         try
         {
@@ -365,16 +373,73 @@ internal static class ZLinkEnvelopeCodec
             ref contentType
         );
         if (body is null && bodyType != typeof(ZLinkMessage) || bodyType is null)
-            return write(state, PrepareHeader(header, contentType), ReadOnlySpan<byte>.Empty);
+            return WriteMultipartWithHeader(
+                header,
+                contentType,
+                state,
+                write,
+                ReadOnlySpan<byte>.Empty
+            );
 
         if (serializer is null && bodyType != typeof(Message) && bodyType != typeof(ZLinkMessage))
         {
             using var payload = ZLinkFrameworkJsonPayloadCodec.SerializePooled(body, bodyType);
-            return write(state, PrepareHeader(header, contentType), payload.WrittenSpan);
+            return WriteMultipartWithHeader(header, contentType, state, write, payload.WrittenSpan);
         }
 
         using var bodyMessage = EncodeBody(body, bodyType, serializer, codecs, ref contentType);
-        return write(state, PrepareHeader(header, contentType), bodyMessage.AsReadOnlySpan());
+        return WriteMultipartWithHeader(
+            header,
+            contentType,
+            state,
+            write,
+            bodyMessage.AsReadOnlySpan()
+        );
+    }
+
+    [ThreadStatic]
+    private static ProtoChannelHeader? _spareHeader;
+
+    private static ProtoChannelHeader TakeScratchHeader()
+    {
+        var proto = _spareHeader;
+        if (proto is not null)
+        {
+            _spareHeader = null;
+            return proto;
+        }
+        return new ProtoChannelHeader();
+    }
+
+    private static void ReturnScratchHeader(ProtoChannelHeader proto)
+    {
+        proto.Kind = (ProtoChannelKind)0;
+        proto.ChannelName = string.Empty;
+        proto.MessageName = string.Empty;
+        proto.ContentType = string.Empty;
+        proto.ClearCorrelationId();
+        proto.ClearDeadline();
+        proto.ClearErrorCode();
+        proto.ClearErrorMessage();
+        proto.ClearFlowId();
+        proto.ClearFlowOrigin();
+        proto.ClearSource();
+        proto.ClearTopic();
+        proto.Metadata.Clear();
+        if (_spareHeader is null)
+            _spareHeader = proto;
+    }
+
+    private static TResult WriteMultipartWithHeader<TState, TResult>(
+        ZLinkEnvelopeHeader header,
+        string contentType,
+        TState state,
+        MultipartPayloadWriter<TState, TResult> write,
+        ReadOnlySpan<byte> payload
+    )
+    {
+        using var encoded = PrepareHeader(header, contentType);
+        return write(state, encoded, payload);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -395,10 +460,18 @@ internal static class ZLinkEnvelopeCodec
         );
         if (prefix is null && prepared is not null)
             prefix = prepared.Encode(header, contentType);
-        return new EncodedHeader(ToProto(header, contentType, flowId, flowOrigin, prefix), prefix);
+        return new EncodedHeader(
+            ToProto(header, contentType, flowId, flowOrigin, prefix),
+            prefix,
+            pooled: true
+        );
     }
 
-    internal readonly struct EncodedHeader(ProtoChannelHeader protobuf, byte[]? prefix)
+    internal readonly struct EncodedHeader(
+        ProtoChannelHeader protobuf,
+        byte[]? prefix,
+        bool pooled = false
+    ) : IDisposable
     {
         internal int Size => (prefix?.Length ?? 0) + protobuf.CalculateSize();
 
@@ -411,6 +484,12 @@ internal static class ZLinkEnvelopeCodec
                 destination = destination[prefix.Length..];
             }
             protobuf.WriteTo(destination);
+        }
+
+        public void Dispose()
+        {
+            if (pooled)
+                ReturnScratchHeader(protobuf);
         }
     }
 
@@ -636,27 +715,42 @@ internal static class ZLinkEnvelopeCodec
         byte[]? prefix
     )
     {
-        var proto = prefix is null ? FixedFields(header, contentType) : new ProtoChannelHeader();
-        if (header.CorrelationId is not null)
-            proto.CorrelationId = header.CorrelationId;
-        var deadline = header.DeadlineText ?? FormatHeaderDeadline(header.Deadline);
-        if (deadline is not null)
-            proto.Deadline = deadline;
-        if (header.ErrorCode is not null)
-            proto.ErrorCode = header.ErrorCode;
-        if (header.ErrorMessage is not null)
-            proto.ErrorMessage = header.ErrorMessage;
-        if (flowId is not null)
-            proto.FlowId = flowId;
-        if (flowOrigin is { } origin)
-            proto.FlowOrigin = (ProtoFlowOrigin)(int)origin;
-        if (header.Source is not null)
-            proto.Source = header.Source;
-        if (header.Topic is not null)
-            proto.Topic = header.Topic;
-        if (header.Metadata is { Count: > 0 } metadata)
-            WriteMetadata(proto, metadata);
-        return proto;
+        var proto = TakeScratchHeader();
+        try
+        {
+            if (prefix is null)
+            {
+                proto.Kind = (ProtoChannelKind)(int)header.Kind;
+                proto.ChannelName = header.ChannelName;
+                proto.MessageName = header.MessageName;
+                proto.ContentType = contentType;
+            }
+            if (header.CorrelationId is not null)
+                proto.CorrelationId = header.CorrelationId;
+            var deadline = header.DeadlineText ?? FormatHeaderDeadline(header.Deadline);
+            if (deadline is not null)
+                proto.Deadline = deadline;
+            if (header.ErrorCode is not null)
+                proto.ErrorCode = header.ErrorCode;
+            if (header.ErrorMessage is not null)
+                proto.ErrorMessage = header.ErrorMessage;
+            if (flowId is not null)
+                proto.FlowId = flowId;
+            if (flowOrigin is { } origin)
+                proto.FlowOrigin = (ProtoFlowOrigin)(int)origin;
+            if (header.Source is not null)
+                proto.Source = header.Source;
+            if (header.Topic is not null)
+                proto.Topic = header.Topic;
+            if (header.Metadata is { Count: > 0 } metadata)
+                WriteMetadata(proto, metadata);
+            return proto;
+        }
+        catch
+        {
+            ReturnScratchHeader(proto);
+            throw;
+        }
     }
 
     private static void WriteMetadata(
