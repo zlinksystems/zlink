@@ -8,6 +8,7 @@
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/streams/stream_header_codec.hpp"
 
 #include <runtime/locations/location_repository.hpp>
 #include "runtime/locations/live_location_reader.hpp"
@@ -308,6 +309,15 @@ make_store_authority_resolver (std::shared_ptr<live_location_reader_t> reader)
 
                     target_lease = static_cast<std::uint64_t> (
                       snapshot->allocation.target.owner.lease_generation);
+                    if (query.disconnect_notification) {
+                        const auto &owner = snapshot->allocation.target.owner;
+                        if (owner.owner_id.empty () || owner.lease_generation <= 0)
+                            co_return std::nullopt;
+                        co_return accepted_record_authority_t{{owner.owner_id, target_lease,
+                                                               query.target_node_routing_id,
+                                                               query.target_node_generation},
+                                                              target_lease};
+                    }
                 }
                 const auto cached = reader->cached_request_source (query.target.mesh_name,
                                                                    query.source_node_routing_id,
@@ -1003,6 +1013,9 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
         if (validation.value () != stateful_error_t::none)
             throw protocol::service_wire_error_t ("invalid application wire record");
         const auto header = prepared->service_header.value ();
+        const auto &route = *prepared->application_route;
+        payload = protocol::application_payload_t::from_service_frame (
+          route.packet_name, route.content_type, std::move (*prepared->body));
 
         if (validation.value () == stateful_error_t::none && owner.kind == object_kind_t::actor) {
             if (header.kind != protocol::service_command_t::kActorSend
@@ -1014,7 +1027,8 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
                 auto [error, authority] = co_await accepted_actor_authority (
                   owner, actor, std::move (prepared->source_routing_id),
                   prepared->source_node_generation, std::move (prepared->source_original),
-                  prepared->bound_session, std::move (retained));
+                  prepared->bound_session, std::move (retained),
+                  header.kind == protocol::service_command_t::kActorRequest ? &payload : nullptr);
                 validation = result_t<stateful_error_t>::success (error);
                 if (validation.value () == stateful_error_t::none) {
                     application_command = header.kind;
@@ -1053,9 +1067,6 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
     bool malformed = false;
     if (validation && validation.value () == stateful_error_t::none) {
         try {
-            const auto &route = *prepared->application_route;
-            payload = protocol::application_payload_t::from_service_frame (
-              route.packet_name, route.content_type, std::move (*prepared->body));
             if (actor_header) {
                 auto accepted_target = actor_header->target;
                 accepted_target.object_generation = owner.object_generation;
@@ -1367,6 +1378,23 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::accept_local (
     co_return accepted;
 }
 
+namespace
+{
+bool is_disconnect_notification (const protocol::application_payload_t &request)
+{
+    if (request.packet_name () != protocol::framework_multipart_packet_name_text ()
+        || request.content_type () != protocol::framework_multipart_content_type_text ())
+        return false;
+    // A third slot distinguishes an exact pair from a longer multipart message.
+    std::array<std::span<const std::byte>, 3> parts;
+    if (protocol::decode_application_part_views (request, parts) != 2)
+        return false;
+    const auto header = detail::decode_stream_header_view (parts[0], false, [] (auto, auto) {});
+    return header && header.value ().kind == detail::stream_message_kind_t::request
+           && header.value ().packet_name == protocol::session_disconnected_packet_name;
+}
+} // namespace
+
 task_t<std::pair<stateful_error_t, std::optional<accepted_record_authority_t>>>
 raw_stateful_dispatch_t::accepted_actor_authority (
   object_ref_t owner,
@@ -1375,7 +1403,8 @@ raw_stateful_dispatch_t::accepted_actor_authority (
   std::uint64_t source_node_generation,
   std::optional<mesh::request_source_t> source_original,
   bool bound_session_routed,
-  std::optional<retained_relocation_source_t> retained) const
+  std::optional<retained_relocation_source_t> retained,
+  const protocol::application_payload_t *request) const
 {
     if (!matches_application_route (owner, actor.target))
         return task_t<authority_result_t> (
@@ -1391,6 +1420,14 @@ raw_stateful_dispatch_t::accepted_actor_authority (
     query.requested_authority_owner_generation = actor.target.authority_owner_generation;
     query.requested_object_generation = actor.target.object_generation;
     query.direct_actor_message = !actor.bound_session_source && actor.message_follow_hop_count == 0;
+    // Session binding §7 checks the body in the Actor turn, even after Message Follow.
+    // Keep an already accepted sender for relocation replies, but never wait for a
+    // departed Session owner's descriptor to admit a disconnect.
+    query.disconnect_notification =
+      request && !actor.source_actor && !actor.bound_session_source
+      && (!source_original
+          || std::holds_alternative<mesh::request_source_lookup_t> (*source_original))
+      && is_disconnect_notification (*request);
     query.source_node_routing_id = std::move (source_node_routing_id);
     query.source_node_generation = source_node_generation;
     query.source_original = std::move (source_original);
