@@ -924,7 +924,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
             _node->forward_relocation_application (
               owner, record, target.node_rid.to_bytes (), target.node_generation,
               static_cast<std::uint64_t> (target.owner.lease_generation),
-              _state->default_request_timeout, target_authority_generation);
+              default_request_timeout (), target_authority_generation);
         },
       .send_cutover = [this,
                        s] (const runtime::protocol::relocation_cutover_t &cutover) -> task_t<bool> {

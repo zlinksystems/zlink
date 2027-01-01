@@ -2,6 +2,7 @@ using Systems.Zlink;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
@@ -73,7 +74,8 @@ public sealed class ActorCreateCommandRuntimeTests
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var source = NewNode(context, "actor-command-source");
-        await using var target = NewNode(context, "actor-command-target");
+        var admission = new ZLinkDrainAdmissionGate();
+        await using var target = NewNode(context, "actor-command-target", admission);
         var suffix = Guid.NewGuid().ToString("N");
         var sourceEndpoint = $"inproc://actor-command-source-{suffix}";
         var targetEndpoint = $"inproc://actor-command-target-{suffix}";
@@ -132,8 +134,15 @@ public sealed class ActorCreateCommandRuntimeTests
                 TimeSpan.FromSeconds(5)
             )
         );
-        await Task.Delay(50);
-        releaseFirst.TrySetResult();
+        try
+        {
+            // Each request holds a reply lease until its response is sent.
+            await WaitUntilAsync(() => admission.SnapshotActorAdmissions().ActiveCount == 2);
+        }
+        finally
+        {
+            releaseFirst.TrySetResult();
+        }
 
         var completions = new Dictionary<MeshOperationId, MeshReceiveRecord>();
         await WaitUntilAsync(() =>
@@ -228,9 +237,13 @@ public sealed class ActorCreateCommandRuntimeTests
         Assert.Equal(23UL, received.AuthorityOwnerGeneration);
     }
 
-    private static ZLinkManagedMeshNode NewNode(IContext context, string rid)
+    private static ZLinkManagedMeshNode NewNode(
+        IContext context,
+        string rid,
+        ZLinkDrainAdmissionGate? admission = null
+    )
     {
-        var node = new ZLinkManagedMeshNode(context, "mesh");
+        var node = new ZLinkManagedMeshNode(context, "mesh", drainAdmission: admission);
         node.SetRoutingId(RoutingId.From(rid));
         return node;
     }
