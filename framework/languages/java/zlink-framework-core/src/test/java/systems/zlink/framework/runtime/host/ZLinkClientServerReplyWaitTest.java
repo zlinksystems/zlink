@@ -76,7 +76,7 @@ import java.util.stream.Stream;
 final class ZLinkClientServerReplyWaitTest {
     static final int REPLY_BYTES = 256 * 1024;
     // Far more replies than one connection takes while its Client does not read.
-    private static final int BURST = 48;
+    static final int BURST = 48;
     static final String CHANNEL = "orders";
 
     public record Ping(String value) {}
