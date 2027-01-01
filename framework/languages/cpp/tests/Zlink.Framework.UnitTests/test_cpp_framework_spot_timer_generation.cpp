@@ -425,9 +425,9 @@ TEST_F (SpotTimerGeneration, SharedSchedulerSection4Order)
     using access = fw::detail::deadline_scheduler_test_access_t;
     std::vector<int> order;
     spot->on_first_old_callback = [&] { order.push_back (spot->new_calls); };
-    auto later = context.add_timer<old_handler_t> ("later", 48h);
+    auto later = context.add_timer<old_handler_t> ("later", 36h);
     auto earlier = context.add_timer<new_handler_t> ("earlier", 24h);
-    access::advance_to (clock::now () + 49h);
+    access::advance_to (clock::now () + 37h);
     state->node->lane.run ([] {}).get ();
     scheduler.run_all ();
     EXPECT_EQ (order, std::vector<int>{1});
