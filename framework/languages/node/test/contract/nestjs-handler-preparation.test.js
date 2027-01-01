@@ -16,6 +16,9 @@ test('adapters and runtime resolvers share the registration factory map', async 
   const registration = framework.createFrameworkRegistration();
   registration.filterTypes.push(Handler);
   const moduleRef = {
+    introspect() {
+      return { scope: 0 };
+    },
     get() {
       return undefined;
     }
@@ -65,7 +68,7 @@ test('one registration prepares a repeated manual handler type once', () => {
         { handlerType: Handler, packetName: 'first' },
         { handlerType: Handler, packetName: 'second' }
       ],
-      {}
+      { introspect: () => ({ scope: 0 }) }
     );
     assert.equal(constructorReads, 1);
   } finally {
@@ -85,7 +88,7 @@ test('registered manual handler prepares metadata before dispatch and constructs
   }
   const [registration] = createManualSendHandlers(
     [{ handlerType: Handler, packetName: 'message' }],
-    { registerRequestByContextId() {} }
+    { introspect: () => ({ scope: 0 }), registerRequestByContextId() {} }
   );
   const original = Reflect.getMetadata;
   let metadataReads = 0;
@@ -165,7 +168,7 @@ const {
 
 for (const registration of ['manual', 'discovered']) {
   function register(Handler) {
-    const ref = { registerRequestByContextId() {} };
+    const ref = { introspect: () => ({ scope: 0 }), registerRequestByContextId() {} };
     const [entry] =
       registration === 'manual'
         ? createManualSendHandlers([{ handlerType: Handler, packetName: 'one' }], ref)
@@ -353,7 +356,10 @@ test('synchronous Nest sends yield to a timer and another connection after the o
       now += 1;
     }
   }
-  const [entry] = createManualSendHandlers([{ handlerType: Handler, packetName: 'one' }], {});
+  const [entry] = createManualSendHandlers(
+    [{ handlerType: Handler, packetName: 'one' }],
+    { introspect: () => ({ scope: 0 }) }
+  );
   const timer = new Promise((resolve) => {
     setTimeout(() => {
       observations.push(count);
@@ -378,10 +384,7 @@ test('synchronous Nest sends yield to a timer and another connection after the o
 
 const { Injectable, Scope } = require('@nestjs/common');
 const {
-  GUARDS_METADATA,
-  INTERCEPTORS_METADATA,
   PARAMTYPES_METADATA,
-  PIPES_METADATA,
   PROPERTY_DEPS_METADATA
 } = require('@nestjs/common/constants');
 const {
@@ -489,33 +492,6 @@ test('transient handler and transient dependency receive fresh instances on ever
   assert.equal(first.depId, 1);
   assert.equal(second.depId, 2);
   assert.notEqual(first.instance, second.instance);
-});
-
-test('handler with NestJS interceptor, guard, or pipe metadata bypasses scope-free fast path', () => {
-  class Dep {}
-  const dep = new Dep();
-  const ref = {
-    introspect: () => ({ scope: Scope.DEFAULT }),
-    get: () => dep,
-    resolve: () => Promise.resolve(dep),
-    registerRequestByContextId() {}
-  };
-  for (const [label, key, onMethod] of [
-    ['class interceptor', INTERCEPTORS_METADATA, false],
-    ['method guard', GUARDS_METADATA, true],
-    ['method pipe', PIPES_METADATA, true]
-  ]) {
-    class EnhancedHandler {
-      constructor(d) {
-        this.d = d;
-      }
-      handle() {}
-    }
-    Reflect.defineMetadata(PARAMTYPES_METADATA, [Dep], EnhancedHandler);
-    Reflect.defineMetadata(key, [{}], onMethod ? EnhancedHandler.prototype.handle : EnhancedHandler);
-    const factory = prepareNestHandlerFactory(EnhancedHandler, ref);
-    assert.equal(factory.scopeFree, undefined, `${label} must not use scopeFree fast path`);
-  }
 });
 
 test('singleton handler with default dependencies preserves exceptions, async results, cancellation, and order', async () => {

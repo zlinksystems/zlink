@@ -36,7 +36,7 @@ export function createDiscoveredRequestHandlers(
       if (encodeResult === undefined) {
         return {
           handle(payload: Buffer, context: ZLinkMessageContext) {
-            return invoke(payload, context) as Promise<unknown>;
+            return invoke(payload, context);
           }
         };
       }
@@ -47,7 +47,7 @@ export function createDiscoveredRequestHandlers(
           if (pending !== undefined) {
             return pending.then((value) => encodeResult(value, context));
           }
-          return encodeResult(result, context) as Promise<unknown>;
+          return encodeResult(result, context);
         }
       };
     }
@@ -68,7 +68,7 @@ export function createDiscoveredSendHandlers(
     factories,
     (_metadata, invoke) => ({
       handle(payload: Buffer, context: ZLinkRouteMessageContext) {
-        return invoke(payload, context) as Promise<void>;
+        return invoke(payload, context) as void | Promise<void>;
       }
     })
   );
@@ -108,7 +108,7 @@ export function createDiscoveredPublishHandlers(
     factories,
     (_metadata, invoke) => ({
       handle(payload: Buffer, context: ZLinkPublishMessageContext) {
-        return invoke(payload, context) as Promise<void>;
+        return invoke(payload, context) as void | Promise<void>;
       }
     })
   );
@@ -119,11 +119,11 @@ export function createManualRequestHandlers(
   moduleRef: ModuleRef,
   factories: NestHandlerFactories = new Map()
 ): NonNullable<ZLinkChannelOptions['requestHandlers']> {
-  return createManualHandlerRegistrations<ZLinkMessageContext, Promise<unknown>>(
+  return createManualHandlerRegistrations<ZLinkMessageContext, unknown>(
     handlerTypes,
     moduleRef,
     factories,
-    (invoke, payload, context) => invoke(payload, context) as Promise<unknown>
+    (invoke, payload, context) => invoke(payload, context)
   );
 }
 
@@ -132,11 +132,11 @@ export function createManualPublishHandlers(
   moduleRef: ModuleRef,
   factories: NestHandlerFactories = new Map()
 ): NonNullable<ZLinkChannelOptions['publishHandlers']> {
-  return createManualHandlerRegistrations<ZLinkPublishMessageContext, Promise<void>>(
+  return createManualHandlerRegistrations<ZLinkPublishMessageContext, void | Promise<void>>(
     handlerTypes,
     moduleRef,
     factories,
-    (invoke, payload, context) => invoke(payload, context) as Promise<void>
+    (invoke, payload, context) => invoke(payload, context) as void | Promise<void>
   );
 }
 
