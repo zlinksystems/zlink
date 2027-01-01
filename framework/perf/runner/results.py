@@ -386,6 +386,15 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
         status = "invalid"
         issues.append({"code": "ZeroDenominator" if ps else "NoCompletedEcho",
                        "message": "No window publish success." if ps else "No window echo success.", "sourceFile": ",".join(owners)})
+    shutdown_by_source, shutdown_by_pid = _load_cleanup_shutdown_durations(cell)
+
+    def _shutdown_fields(source_file: str, pid: object) -> dict:
+        if source_file in shutdown_by_source:
+            return {"shutdownDurationMs": shutdown_by_source[source_file]}
+        if isinstance(pid, int) and pid in shutdown_by_pid:
+            return {"shutdownDurationMs": shutdown_by_pid[pid]}
+        return {}
+
     result = {
         "schemaVersion": 2, **{key: config[key] for key in ("runId", "cellId", "configHash", "scenario")},
         "language": config["language"], "configFile": "config.json", "endpointsFile": "endpoints.json",
@@ -399,6 +408,7 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
         "processes": [{"sourceFile": name, "pid": value["provenance"]["pid"], "clock": value["clock"],
                        "resources": {key: value["metrics"][key] for key in value["metrics"] if key.startswith(("process.", "gc."))},
                        "publicStatusFile": name,
+                       **_shutdown_fields(name, value["provenance"]["pid"]),
                        **_process_provenance(name, value, binding, loaded_core_hashes),
                        **({"nodeRuntime": value["provenance"]["nodeRuntime"]}
                           if "nodeRuntime" in value["provenance"] else {}),
@@ -414,7 +424,9 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
     summary.update({"payloadSize": config["workload"]["payloadSize"], "topology": config["topology"],
                     "diagnostics": config.get("diagnostics", "Off"),
                     "metrics": {key: value for key, value in metrics.items() if key.startswith(("throughput.", "latency.", "messages.", "errors.", "connections.", "fanout."))},
-                    "processes": [{"sourceFile": p["sourceFile"], "pid": p["pid"], "resources": p["resources"]} for p in result["processes"]],
+                    "processes": [{"sourceFile": p["sourceFile"], "pid": p["pid"], "resources": p["resources"],
+                                   **({"shutdownDurationMs": p["shutdownDurationMs"]} if "shutdownDurationMs" in p else {})}
+                                  for p in result["processes"]],
                     "limitations": ["Percentiles are nearest-rank bucket upper-bound estimates, not exact observations.",
                         "Same-host loopback includes CPU competition. Process CPU is one-core=100%.",
                         "Unobservable internal metrics and serialized byte sizes remain null with reasons in result.json."],
@@ -446,6 +458,29 @@ QUEUE_SATURATION_FRACTION = {
     "send": 0.95,
     "request": 1.0,
 }
+
+
+def _load_cleanup_shutdown_durations(cell: Path) -> tuple[dict[str, float | None], dict[int, float | None]]:
+    path = cell / "cleanup.json"
+    if not path.exists():
+        return {}, {}
+    try:
+        cleanup = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}, {}
+    by_source: dict[str, float | None] = {}
+    by_pid: dict[int, float | None] = {}
+    for entry in cleanup.get("ownedProcesses", ()):
+        if not isinstance(entry, dict) or "shutdownDurationMs" not in entry:
+            continue
+        duration = entry["shutdownDurationMs"]
+        name = entry.get("name")
+        if isinstance(name, str) and name:
+            by_source[name + ".json"] = duration
+        pid = entry.get("pid")
+        if isinstance(pid, int):
+            by_pid[pid] = duration
+    return by_source, by_pid
 
 
 def _finite_nonnegative(value: object) -> int | float | None:
