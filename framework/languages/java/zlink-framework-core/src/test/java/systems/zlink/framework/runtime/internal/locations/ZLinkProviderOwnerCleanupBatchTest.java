@@ -34,8 +34,8 @@ import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.spots.ZLinkSpotKind;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.spots.ZLinkSpotKind;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -56,12 +56,17 @@ final class ZLinkProviderOwnerCleanupBatchTest {
     private static final Instant UPDATED_AT = Instant.parse("2026-06-03T00:00:00Z");
 
     private static final class RecordingProvider implements ZLinkLocationStore {
-        final ZLinkInMemoryProviderLocationStore delegate = new ZLinkInMemoryProviderLocationStore();
+        final ZLinkInMemoryProviderLocationStore delegate =
+                new ZLinkInMemoryProviderLocationStore();
         final List<ZLinkStoreWriteRequest> writes = Collections.synchronizedList(new ArrayList<>());
         final List<ZLinkStoreKey> reads = Collections.synchronizedList(new ArrayList<>());
         final List<ZLinkStoreScanRequest> scans = Collections.synchronizedList(new ArrayList<>());
         volatile Consumer<ZLinkStoreWriteRequest> beforeWrite;
-        volatile BiFunction<ZLinkStoreWriteRequest, ZLinkStoreWriteResult, CompletionStage<ZLinkStoreWriteResult>> afterWrite;
+        volatile BiFunction<
+                        ZLinkStoreWriteRequest,
+                        ZLinkStoreWriteResult,
+                        CompletionStage<ZLinkStoreWriteResult>>
+                afterWrite;
 
         void resetCounts() {
             writes.clear();
@@ -171,7 +176,19 @@ final class ZLinkProviderOwnerCleanupBatchTest {
                         new ZLinkMeshNodeDescriptorKey("game", rid),
                         1L,
                         owner,
-                        new ZLinkActorAuthorityPayloadCodec().encode(ZLinkActorAuthorityPayloadCodec.State.CREATING, "player", id, "entry-" + rid.toHex(), 1, ZLinkSpotKind.ENTRY.value(), owner.ownerId(), owner.leaseGeneration(), "game", rid, 1L),
+                        new ZLinkActorAuthorityPayloadCodec()
+                                .encode(
+                                        ZLinkActorAuthorityPayloadCodec.State.CREATING,
+                                        "player",
+                                        id,
+                                        "entry-" + rid.toHex(),
+                                        1,
+                                        ZLinkSpotKind.ENTRY.value(),
+                                        owner.ownerId(),
+                                        owner.leaseGeneration(),
+                                        "game",
+                                        rid,
+                                        1L),
                         ZLinkPlacementCapacityBundle.actor(1));
         var reserved =
                 assertInstanceOf(
@@ -179,7 +196,22 @@ final class ZLinkProviderOwnerCleanupBatchTest {
                         repo.reserve(req, () -> false).toCompletableFuture().get());
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
-                repo.commit(reserved.reservation(), new ZLinkActorAuthorityPayloadCodec().encode(ZLinkActorAuthorityPayloadCodec.State.READY, "player", id, "entry-" + rid.toHex(), 1, ZLinkSpotKind.ENTRY.value(), owner.ownerId(), owner.leaseGeneration(), "game", rid, 1L), () -> false)
+                repo.commit(
+                                reserved.reservation(),
+                                new ZLinkActorAuthorityPayloadCodec()
+                                        .encode(
+                                                ZLinkActorAuthorityPayloadCodec.State.READY,
+                                                "player",
+                                                id,
+                                                "entry-" + rid.toHex(),
+                                                1,
+                                                ZLinkSpotKind.ENTRY.value(),
+                                                owner.ownerId(),
+                                                owner.leaseGeneration(),
+                                                "game",
+                                                rid,
+                                                1L),
+                                () -> false)
                         .toCompletableFuture()
                         .get());
         return assertInstanceOf(
@@ -188,7 +220,8 @@ final class ZLinkProviderOwnerCleanupBatchTest {
     }
 
     @Test
-    void batchesActiveRowsUpTo512WithAggregatedCapacityAddAndNoDescriptorCondition() throws Exception {
+    void batchesActiveRowsUpTo512WithAggregatedCapacityAddAndNoDescriptorCondition()
+            throws Exception {
         var provider = new RecordingProvider();
         var repo = new ZLinkProviderLocationRepository(provider);
         var rid = RoutingId.from(new byte[] {0x01});
@@ -201,18 +234,29 @@ final class ZLinkProviderOwnerCleanupBatchTest {
 
         long removed = repo.removeAllByOwner(owner).toCompletableFuture().get();
         assertEquals(515L, removed);
-        assertEquals(2, provider.writes.size(), "expected 515 active actors to be deleted in 2 batches");
+        assertEquals(
+                2, provider.writes.size(), "expected 515 active actors to be deleted in 2 batches");
 
         var first = provider.writes.get(0);
-        long firstDeletes = first.mutations().stream().filter(m -> m instanceof ZLinkStoreDelete).count();
-        var firstAdds = first.mutations().stream().filter(m -> m instanceof ZLinkStoreAdd).map(m -> (ZLinkStoreAdd) m).toList();
-        long firstOwnerConds = first.conditions().stream()
-                .filter(c -> c instanceof ZLinkStoreValueCondition vc && vc.key().value().startsWith("owner-lease\0"))
-                .count();
-        long firstDescConds = first.conditions().stream()
-                .flatMap(c -> c.keys().stream())
-                .filter(k -> k.value().startsWith("mesh-node\0"))
-                .count();
+        long firstDeletes =
+                first.mutations().stream().filter(m -> m instanceof ZLinkStoreDelete).count();
+        var firstAdds =
+                first.mutations().stream()
+                        .filter(m -> m instanceof ZLinkStoreAdd)
+                        .map(m -> (ZLinkStoreAdd) m)
+                        .toList();
+        long firstOwnerConds =
+                first.conditions().stream()
+                        .filter(
+                                c ->
+                                        c instanceof ZLinkStoreValueCondition vc
+                                                && vc.key().value().startsWith("owner-lease\0"))
+                        .count();
+        long firstDescConds =
+                first.conditions().stream()
+                        .flatMap(c -> c.keys().stream())
+                        .filter(k -> k.value().startsWith("mesh-node\0"))
+                        .count();
         assertEquals(512L, firstDeletes);
         assertEquals(1, firstAdds.size());
         assertEquals(-512L, firstAdds.get(0).delta());
@@ -220,13 +264,21 @@ final class ZLinkProviderOwnerCleanupBatchTest {
         assertEquals(0L, firstDescConds);
 
         var second = provider.writes.get(1);
-        long secondDeletes = second.mutations().stream().filter(m -> m instanceof ZLinkStoreDelete).count();
-        var secondAdds = second.mutations().stream().filter(m -> m instanceof ZLinkStoreAdd).map(m -> (ZLinkStoreAdd) m).toList();
+        long secondDeletes =
+                second.mutations().stream().filter(m -> m instanceof ZLinkStoreDelete).count();
+        var secondAdds =
+                second.mutations().stream()
+                        .filter(m -> m instanceof ZLinkStoreAdd)
+                        .map(m -> (ZLinkStoreAdd) m)
+                        .toList();
         assertEquals(3L, secondDeletes);
         assertEquals(1, secondAdds.size());
         assertEquals(-3L, secondAdds.get(0).delta());
 
-        var nodes = repo.listMeshNodes("game", ZLinkPageRequest.firstPage()).toCompletableFuture().get();
+        var nodes =
+                repo.listMeshNodes("game", ZLinkPageRequest.firstPage())
+                        .toCompletableFuture()
+                        .get();
         assertEquals(0, nodes.items().getFirst().capacity().actors().active());
     }
 
@@ -251,7 +303,21 @@ final class ZLinkProviderOwnerCleanupBatchTest {
                     repo.compareExchange(
                                     key,
                                     new ZLinkAuthorityExpectFound(snapshots.get(6).storeVersion()),
-                                    new ZLinkAuthorityPut(new ZLinkActorAuthorityPayloadCodec().encode(ZLinkActorAuthorityPayloadCodec.State.READY, "player", "actor-6", "entry-" + rid.toHex(), 1, ZLinkSpotKind.ENTRY.value(), owner.ownerId(), owner.leaseGeneration(), "game", rid, 1L)),
+                                    new ZLinkAuthorityPut(
+                                            new ZLinkActorAuthorityPayloadCodec()
+                                                    .encode(
+                                                            ZLinkActorAuthorityPayloadCodec.State
+                                                                    .READY,
+                                                            "player",
+                                                            "actor-6",
+                                                            "entry-" + rid.toHex(),
+                                                            1,
+                                                            ZLinkSpotKind.ENTRY.value(),
+                                                            owner.ownerId(),
+                                                            owner.leaseGeneration(),
+                                                            "game",
+                                                            rid,
+                                                            1L)),
                                     () -> false)
                             .toCompletableFuture()
                             .join();
@@ -261,14 +327,21 @@ final class ZLinkProviderOwnerCleanupBatchTest {
         assertEquals(9L, removed);
         assertInstanceOf(
                 ZLinkAuthoritySnapshot.class,
-                repo.read(ZLinkAuthorityKeyCodec.actor("actor-6"), () -> false).toCompletableFuture().get());
+                repo.read(ZLinkAuthorityKeyCodec.actor("actor-6"), () -> false)
+                        .toCompletableFuture()
+                        .get());
         for (int i = 0; i < 10; i++) {
             if (i == 6) continue;
             assertInstanceOf(
                     ZLinkAuthorityMissing.class,
-                    repo.read(ZLinkAuthorityKeyCodec.actor("actor-" + i), () -> false).toCompletableFuture().get());
+                    repo.read(ZLinkAuthorityKeyCodec.actor("actor-" + i), () -> false)
+                            .toCompletableFuture()
+                            .get());
         }
-        var nodes = repo.listMeshNodes("game", ZLinkPageRequest.firstPage()).toCompletableFuture().get();
+        var nodes =
+                repo.listMeshNodes("game", ZLinkPageRequest.firstPage())
+                        .toCompletableFuture()
+                        .get();
         assertEquals(1, nodes.items().getFirst().capacity().actors().active());
     }
 
@@ -295,7 +368,16 @@ final class ZLinkProviderOwnerCleanupBatchTest {
         assertEquals(0L, removed);
         long authorityDeletes =
                 provider.writes.stream()
-                        .filter(w -> w.mutations().stream().anyMatch(m -> m instanceof ZLinkStoreDelete d && d.key().value().startsWith("authority\0")))
+                        .filter(
+                                w ->
+                                        w.mutations().stream()
+                                                .anyMatch(
+                                                        m ->
+                                                                m instanceof ZLinkStoreDelete d
+                                                                        && d.key()
+                                                                                .value()
+                                                                                .startsWith(
+                                                                                        "authority\0")))
                         .count();
         assertEquals(1L, authorityDeletes, "must not bisect after owner lease is invalid");
     }
@@ -315,7 +397,10 @@ final class ZLinkProviderOwnerCleanupBatchTest {
         var pre =
                 assertThrows(
                         CompletionException.class,
-                        () -> repo.removeAllByOwner(owner, () -> true).toCompletableFuture().join());
+                        () ->
+                                repo.removeAllByOwner(owner, () -> true)
+                                        .toCompletableFuture()
+                                        .join());
         assertInstanceOf(TimeoutException.class, pre.getCause());
         assertEquals(0, provider.scans.size());
         assertEquals(0, provider.writes.size());
@@ -334,7 +419,8 @@ final class ZLinkProviderOwnerCleanupBatchTest {
                                         .toCompletableFuture()
                                         .join());
         assertInstanceOf(TimeoutException.class, mid.getCause());
-        assertEquals(1, provider.writes.size(), "must not start second batch write after cancellation");
+        assertEquals(
+                1, provider.writes.size(), "must not start second batch write after cancellation");
     }
 
     @Test
@@ -349,17 +435,22 @@ final class ZLinkProviderOwnerCleanupBatchTest {
         }
         var iso = new ZLinkAuthorityIsolation(provider);
         String isolatedKey = ZLinkAuthorityKeyCodec.actor("actor-4");
-        var raw = provider.read(ZLinkOpaqueRecordKey.of("authority", "actor", "actor-4"), () -> false)
-                .toCompletableFuture()
-                .get();
-        assertTrue(iso.isolate(isolatedKey, ((ZLinkStoreReadFound) raw).value(), () -> false)
-                .toCompletableFuture()
-                .get());
+        var raw =
+                provider.read(ZLinkOpaqueRecordKey.of("authority", "actor", "actor-4"), () -> false)
+                        .toCompletableFuture()
+                        .get();
+        assertTrue(
+                iso.isolate(isolatedKey, ((ZLinkStoreReadFound) raw).value(), () -> false)
+                        .toCompletableFuture()
+                        .get());
         provider.resetCounts();
 
         long removed = repo.removeAllByOwner(owner).toCompletableFuture().get();
         assertEquals(9L, removed);
-        var nodes = repo.listMeshNodes("game", ZLinkPageRequest.firstPage()).toCompletableFuture().get();
+        var nodes =
+                repo.listMeshNodes("game", ZLinkPageRequest.firstPage())
+                        .toCompletableFuture()
+                        .get();
         assertEquals(1, nodes.items().getFirst().capacity().actors().active());
     }
 
@@ -383,7 +474,8 @@ final class ZLinkProviderOwnerCleanupBatchTest {
                         captured.set(req);
                         return CompletableFuture.failedFuture(
                                 new ZLinkFrameworkException(
-                                        ZLinkFrameworkErrorKind.UNAVAILABLE, "simulated lost response"));
+                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                        "simulated lost response"));
                     }
                     return CompletableFuture.completedFuture(res);
                 };
@@ -403,7 +495,10 @@ final class ZLinkProviderOwnerCleanupBatchTest {
 
         long retryRemoved = repo.removeAllByOwner(owner).toCompletableFuture().get();
         assertEquals(0L, retryRemoved);
-        var nodes = repo.listMeshNodes("game", ZLinkPageRequest.firstPage()).toCompletableFuture().get();
+        var nodes =
+                repo.listMeshNodes("game", ZLinkPageRequest.firstPage())
+                        .toCompletableFuture()
+                        .get();
         assertEquals(0, nodes.items().getFirst().capacity().actors().active());
     }
 
@@ -492,8 +587,12 @@ final class ZLinkProviderOwnerCleanupBatchTest {
                 repo.read(ZLinkAuthorityKeyCodec.actor("actor-b-0"), () -> false)
                         .toCompletableFuture()
                         .get());
-        var nodes = repo.listMeshNodes("game", ZLinkPageRequest.firstPage()).toCompletableFuture().get();
-        var nodeA = nodes.items().stream().filter(n -> n.rid().equals(ridA)).findFirst().orElseThrow();
+        var nodes =
+                repo.listMeshNodes("game", ZLinkPageRequest.firstPage())
+                        .toCompletableFuture()
+                        .get();
+        var nodeA =
+                nodes.items().stream().filter(n -> n.rid().equals(ridA)).findFirst().orElseThrow();
         assertEquals(0, nodeA.capacity().actors().active());
         assertEquals(0, nodeA.capacity().actors().reserved());
     }

@@ -3693,9 +3693,7 @@ final class ZLinkProviderAuthorityRepository {
                             "0".repeat(ZLinkLocationStoreLimits.MAXIMUM_VERSION_BYTES)));
 
     private record OwnerCleanupActiveItem(
-            ZLinkStoreKey rowKey,
-            ZLinkStoreVersion version,
-            ZLinkPlacementAllocation allocation) {}
+            ZLinkStoreKey rowKey, ZLinkStoreVersion version, ZLinkPlacementAllocation allocation) {}
 
     private record OwnerCleanupBatchResult(long removed, boolean ownerInvalid) {}
 
@@ -3790,9 +3788,7 @@ final class ZLinkProviderAuthorityRepository {
                                                     item.value().version().value(),
                                                     record.objectGeneration(),
                                                     record.authorityOwnerGeneration(),
-                                                    record.pendingCreation()
-                                                            .get()
-                                                            .reservationId(),
+                                                    record.pendingCreation().get().reservationId(),
                                                     record.allocation().descriptor(),
                                                     record.allocation()
                                                             .descriptorLifecycleGeneration(),
@@ -3874,7 +3870,8 @@ final class ZLinkProviderAuthorityRepository {
                 state ->
                         state.ownerInvalid()
                                 ? completed(state)
-                                : flushActiveCleanupItems(owner, batch, 0, state.removed(), cancellation));
+                                : flushActiveCleanupItems(
+                                        owner, batch, 0, state.removed(), cancellation));
     }
 
     private static ZLinkStoreWriteRequest buildOwnerCleanupBatchRequest(
