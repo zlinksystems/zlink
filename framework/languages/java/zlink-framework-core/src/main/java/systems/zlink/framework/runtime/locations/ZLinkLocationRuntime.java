@@ -2093,7 +2093,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             return runRenewalInStateLane(
                             () -> ownerLeaseRenewalCore(startupCompletion(), ownerToken))
                     .thenCompose(Supplier::get)
-                    .thenCompose(Supplier::get);
+                    .thenComposeAsync(
+                            Supplier::get, ZLinkExecutionSubmission.infrastructureExecutor());
         } catch (IllegalStateException laneClosed) {
             if (closed.get()) return CompletableFuture.completedFuture(false);
             throw laneClosed;
@@ -3602,7 +3603,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                             }
                                             return CompletableFuture.completedFuture(null);
                                         }))
-                .thenCompose(Supplier::get);
+                .thenComposeAsync(Supplier::get, ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private void recordSuccessfulLeaseCore(Instant storeNow) {

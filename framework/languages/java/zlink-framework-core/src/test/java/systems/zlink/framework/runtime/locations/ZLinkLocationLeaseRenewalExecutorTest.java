@@ -161,8 +161,7 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
                     "Rule 4 must close admission after an actual stall past interval + timeout");
             var nextScheduled = scheduler.nextTask(t -> t.getDelay(TimeUnit.SECONDS) == 5);
             pending.complete(
-                    new ZLinkOwnerLeaseRenewed(
-                            Instant.EPOCH.plusSeconds(15), Instant.EPOCH));
+                    new ZLinkOwnerLeaseRenewed(Instant.EPOCH.plusSeconds(15), Instant.EPOCH));
             nextScheduled.get(1, TimeUnit.SECONDS);
             assertTrue(
                     runtime.isOwnerAdmissionOpen(),
@@ -206,13 +205,16 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
                             .runAsync(Thread::currentThread)
                             .toCompletableFuture()
                             .get(2, TimeUnit.SECONDS);
-            assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().get(2, TimeUnit.SECONDS));
+            assertTrue(
+                    runtime.renewOwnerLeaseOnce().toCompletableFuture().get(2, TimeUnit.SECONDS));
             assertNotNull(dedicated);
             assertFalse(dedicated.isVirtual(), "state lane must use a dedicated platform thread");
             assertEquals("zlink-location-state-lane", dedicated.getName());
             assertTrue(dedicated.isAlive());
             assertNotNull(laneThread.get());
-            assertFalse(laneThread.get().isVirtual(), "renewal continuation must not use a virtual thread");
+            assertFalse(
+                    laneThread.get().isVirtual(),
+                    "renewal continuation must not use a virtual thread");
             assertEquals("zlink-location-renewal-completion", laneThread.get().getName());
             var holdLane = new CountDownLatch(1);
             var laneHeld = new CountDownLatch(1);
@@ -246,7 +248,8 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
 
             runtime.close();
             dedicated.join(TimeUnit.SECONDS.toMillis(2));
-            assertFalse(dedicated.isAlive(), "close must terminate the dedicated state lane thread");
+            assertFalse(
+                    dedicated.isAlive(), "close must terminate the dedicated state lane thread");
             assertDoesNotThrow(runtime::close, "close must be idempotent");
         } finally {
             runtime.close();
@@ -290,6 +293,77 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
         } finally {
             releaseProvider.countDown();
             runtime.close();
+        }
+    }
+
+    @Test
+    void blockedListAllMeshNodesInLeaseWorkDoesNotStallNextRenewal() throws Exception {
+        var scanEntered = new CountDownLatch(1);
+        var releaseScan = new CountDownLatch(1);
+        var secondRenewalEntered = new CountDownLatch(1);
+        var renewalCount = new AtomicInteger();
+        var store =
+                new LeaseStore() {
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+                            ZLinkLocationOwnerToken token, Duration ttl) {
+                        if (renewalCount.incrementAndGet() >= 2) {
+                            secondRenewalEntered.countDown();
+                        }
+                        return CompletableFuture.completedFuture(
+                                new ZLinkOwnerLeaseRenewed(Instant.EPOCH.plus(ttl), Instant.EPOCH));
+                    }
+
+                    @Override
+                    public CompletionStage<
+                                    java.util.List<
+                                            systems.zlink.framework.runtime.internal.locations
+                                                    .ZLinkMeshNodeDescriptor>>
+                            listAllMeshNodes() {
+                        scanEntered.countDown();
+                        try {
+                            releaseScan.await(30, TimeUnit.SECONDS);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return CompletableFuture.completedFuture(java.util.List.of());
+                    }
+                };
+        var clock = new AtomicLong(1L);
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(store),
+                        "owner",
+                        Duration.ofSeconds(15),
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(3),
+                        clock::get,
+                        scheduler)) {
+            runtime.start(RoutingId.from("node")).toCompletableFuture().join();
+            var firstHeartbeat =
+                    scheduler.tasks.stream()
+                            .filter(
+                                    t ->
+                                            !t.isDone()
+                                                    && !t.isCancelled()
+                                                    && t.getDelay(TimeUnit.SECONDS) == 5)
+                            .findFirst()
+                            .orElseThrow();
+            clock.addAndGet(Duration.ofSeconds(5).toNanos());
+            var nextScheduled = scheduler.nextTask(t -> t.getDelay(TimeUnit.SECONDS) == 5);
+            firstHeartbeat.run();
+            assertTrue(
+                    scanEntered.await(2, TimeUnit.SECONDS),
+                    "first renewal must invoke listAllMeshNodes");
+            var secondHeartbeat = nextScheduled.get(2, TimeUnit.SECONDS);
+            clock.addAndGet(Duration.ofSeconds(5).toNanos());
+            secondHeartbeat.run();
+            assertTrue(
+                    secondRenewalEntered.await(2, TimeUnit.SECONDS),
+                    "next renewal must reach Store even while listAllMeshNodes blocks its thread");
+        } finally {
+            releaseScan.countDown();
         }
     }
 
