@@ -675,6 +675,12 @@ internal static class ZLinkEnvelopeCodec
 
     internal static int DecodedPrefixCacheCapacity => DecodedHeaderPrefixCache.MaxEntries;
 
+    internal static int DecodedPrefixLengthHint(ReadOnlySpan<byte> bytes) =>
+        DecodedHeaderPrefixCache.PrefixLengthHint(bytes);
+
+    internal static bool IsDecodedPrefixCached(ReadOnlySpan<byte> bytes) =>
+        DecodedHeaderPrefixCache.TryMatch(bytes) is not null;
+
     [ThreadStatic]
     private static ProtoChannelHeader? _decodeScratchHeader;
 
@@ -764,28 +770,34 @@ internal static class ZLinkEnvelopeCodec
         // Computes canonical fixed-field prefix length hint (tags 1..4) for O(1) bucket lookup.
         // Used only as a hash index; TryMatch always verifies exact prefix bytes with SequenceEqual.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static int PrefixLengthHint(ReadOnlySpan<byte> bytes)
+        internal static int PrefixLengthHint(ReadOnlySpan<byte> bytes)
         {
             var len = bytes.Length;
             if (len < 2 || bytes[0] != 0x08 || bytes[1] >= 0x80)
                 return 0;
             var pos = 2;
-            if (pos + 2 <= len && bytes[pos] == 0x12 && bytes[pos + 1] < 0x80)
+            if (pos + 2 <= len && bytes[pos] == 0x12)
             {
+                if (bytes[pos + 1] >= 0x80)
+                    return 0;
                 var next = pos + 2 + bytes[pos + 1];
                 if (next > len)
                     return 0;
                 pos = next;
             }
-            if (pos + 2 <= len && bytes[pos] == 0x1A && bytes[pos + 1] < 0x80)
+            if (pos + 2 <= len && bytes[pos] == 0x1A)
             {
+                if (bytes[pos + 1] >= 0x80)
+                    return 0;
                 var next = pos + 2 + bytes[pos + 1];
                 if (next > len)
                     return 0;
                 pos = next;
             }
-            if (pos + 2 <= len && bytes[pos] == 0x22 && bytes[pos + 1] < 0x80)
+            if (pos + 2 <= len && bytes[pos] == 0x22)
             {
+                if (bytes[pos + 1] >= 0x80)
+                    return 0;
                 var next = pos + 2 + bytes[pos + 1];
                 if (next > len)
                     return 0;
@@ -818,7 +830,7 @@ internal static class ZLinkEnvelopeCodec
         internal static Entry? TryMatch(ReadOnlySpan<byte> bytes)
         {
             var prefixLen = PrefixLengthHint(bytes);
-            if (prefixLen == 0)
+            if (prefixLen == 0 || prefixLen > MaxPrefixBytes)
                 return null;
             var bucket = ComputeBucket(bytes[..prefixLen]);
             var entry = Volatile.Read(ref _buckets[bucket]);

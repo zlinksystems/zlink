@@ -893,6 +893,67 @@ public sealed class EnvelopeCodecTests
     }
 
     [Fact]
+    public void DecodeHeader_skips_prefix_cache_for_128_byte_channel_or_message_names()
+    {
+        var longChannel = new string('c', 128);
+        var longMessage = new string('m', 128);
+
+        var longChannelHeader = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Request,
+            longChannel,
+            "Ping",
+            "application/json",
+            "corr-long-channel",
+            null,
+            null,
+            null,
+            null
+        );
+        using var longChannelWire = ZLinkEnvelopeCodec.EncodeHeader(longChannelHeader);
+        var longChannelBytes = longChannelWire.AsReadOnlySpan().ToArray();
+
+        for (var i = 0; i < 64; i++)
+        {
+            var decoded = ZLinkEnvelopeCodec.DecodeHeader(longChannelBytes, validateFlow: false);
+            Assert.Equal(ZLinkMessageKind.Request, decoded.Kind);
+            Assert.Equal(longChannel, decoded.ChannelName);
+            Assert.Equal("Ping", decoded.MessageName);
+            Assert.Equal("application/json", decoded.ContentType);
+            Assert.Equal("corr-long-channel", decoded.CorrelationId);
+        }
+
+        Assert.Equal(0, ZLinkEnvelopeCodec.DecodedPrefixLengthHint(longChannelBytes));
+        Assert.False(ZLinkEnvelopeCodec.IsDecodedPrefixCached(longChannelBytes));
+
+        var longMessageHeader = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Request,
+            "orders",
+            longMessage,
+            "application/json",
+            "corr-long-message",
+            null,
+            null,
+            null,
+            null
+        );
+        using var longMessageWire = ZLinkEnvelopeCodec.EncodeHeader(longMessageHeader);
+        var longMessageBytes = longMessageWire.AsReadOnlySpan().ToArray();
+
+        for (var i = 0; i < 64; i++)
+        {
+            var decoded = ZLinkEnvelopeCodec.DecodeHeader(longMessageBytes, validateFlow: false);
+            Assert.Equal(ZLinkMessageKind.Request, decoded.Kind);
+            Assert.Equal("orders", decoded.ChannelName);
+            Assert.Equal(longMessage, decoded.MessageName);
+            Assert.Equal("application/json", decoded.ContentType);
+            Assert.Equal("corr-long-message", decoded.CorrelationId);
+        }
+
+        Assert.Equal(0, ZLinkEnvelopeCodec.DecodedPrefixLengthHint(longMessageBytes));
+        Assert.False(ZLinkEnvelopeCodec.IsDecodedPrefixCached(longMessageBytes));
+    }
+
+    [Fact]
     public void DecodeHeader_prefix_cache_is_bounded_and_thread_safe()
     {
         // Feed many distinct remote headers and oversized headers: cache must stay bounded.
