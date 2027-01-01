@@ -249,6 +249,18 @@ class service_topology_registry_t
     std::function<void ()> expect_peer_on_lane (const service_node_descriptor_t &descriptor);
     std::function<void ()> forget_peer_on_lane (const std::vector<std::uint8_t> &node_routing_id,
                                                 const std::string &endpoint);
+    std::function<void ()>
+    retire_ended_admissions_at_endpoint_on_lane (const std::string &endpoint,
+                                                 const std::vector<std::uint8_t> &node_routing_id);
+    std::uint64_t begin_receive () noexcept
+    {
+        return _receive_start_seq.fetch_add (1, std::memory_order_acq_rel) + 1;
+    }
+    bool has_retired_ended_admissions () const noexcept
+    {
+        return _retired_ended_count.load (std::memory_order_acquire) != 0;
+    }
+    void clear_retired_ended_admissions_on_empty_receive (std::uint64_t started_receive_seq);
     std::tuple<service_node_descriptor_t, std::vector<admitted_peer_t>, std::function<void ()>>
     publish_draining_on_lane ();
     std::pair<peer_admission_result_t, std::function<void ()>>
@@ -285,6 +297,16 @@ class service_topology_registry_t
     runtime::state_lane_t &_lane;
 
   private:
+    struct ended_admission_t
+    {
+        admitted_peer_t peer;
+        std::optional<std::uint64_t> retired_after_receive_seq;
+    };
+    using ended_admissions_t =
+      std::map<std::vector<std::uint8_t>, ended_admission_t, raw_mesh_byte_vector_less_t>;
+    using withdrawn_admitted_lifecycles_t =
+      std::map<std::vector<std::uint8_t>, std::uint64_t, raw_mesh_byte_vector_less_t>;
+
     struct topology_state_t
     {
         service_node_descriptor_t local;
@@ -292,7 +314,8 @@ class service_topology_registry_t
         std::shared_ptr<task_completion_source_t<void>> changed =
           std::make_shared<task_completion_source_t<void>> ();
         peers_t peers;
-        peers_t ended_admissions;
+        ended_admissions_t ended_admissions;
+        withdrawn_admitted_lifecycles_t withdrawn_admitted_lifecycles;
         expected_peers_t expected_peers;
         not_required_peers_t not_required;
     };
@@ -305,6 +328,8 @@ class service_topology_registry_t
     std::shared_ptr<peer_owner_tracker_t> _channel_owners;
     void refresh_channel_owners (const topology_state_t &topology);
     std::shared_ptr<std::shared_ptr<const topology_state_t>> _topology;
+    std::atomic<std::uint64_t> _receive_start_seq{0};
+    std::atomic<std::size_t> _retired_ended_count{0};
     service_liveness_registry_t *const _liveness_owner;
     struct selection_state_t
     {

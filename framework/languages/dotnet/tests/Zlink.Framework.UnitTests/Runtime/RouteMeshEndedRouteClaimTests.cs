@@ -154,7 +154,144 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         fixture.Node.RemovePeerExpectation(fixture.PeerRid, fixture.PeerEndpoint + "-other");
         Assert.True(fixture.Claims(generation, WireCommand.ChannelSend));
         fixture.Node.RemovePeerExpectation(fixture.PeerRid, fixture.PeerEndpoint);
-        Assert.False(fixture.Claims(generation, WireCommand.ChannelSend));
+        await WaitUntilAsync(() => !fixture.Claims(generation, WireCommand.ChannelSend));
+    }
+
+    [Fact]
+    public async Task BufferedChannelSendReachesHandlerAfterWithdrawalBeforeEmptyReceiveRetiresAdmission()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(RouteMeshEndedRouteClaimTests),
+                nameof(
+                    BufferedChannelSendReachesHandlerAfterWithdrawalBeforeEmptyReceiveRetiresAdmission
+                )
+            )
+        )
+            return;
+
+        const PollEventFlags infrastructure =
+            PollEventFlags.PollErr
+            | PollEventFlags.PollOut
+            | PollEventFlags.PollCompletion
+            | PollEventFlags.PollRoute
+            | PollEventFlags.PollConnect;
+        TaskCompletionSource infrastructureApplied = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        ObservedRouter? router = null;
+        await using var fixture = new Fixture(
+            (owner, native) =>
+                router = new ObservedRouter(
+                    native,
+                    owner.PeerRid,
+                    () => owner.Route.SelectedGeneration
+                ),
+            () =>
+                new MeshReceiveWakeTests.ControlledReceivePoller(socket =>
+                    socket is ObservedRouter decorated ? decorated.Native : socket
+                )
+                {
+                    CaptureIdleWait = true,
+                    BeforeWait = () => router?.ObserveReceiveTurnEnd(),
+                    AfterModify = events =>
+                    {
+                        if (events == infrastructure)
+                            infrastructureApplied.TrySetResult();
+                    },
+                }
+        );
+        var observedRouter = Assert.IsType<ObservedRouter>(router);
+        await using var first = fixture.Connect();
+        var generation = await fixture.AdmitAsync(first);
+        SendChannel(first, "current");
+        Assert.Equal("current", await fixture.NextDeliveryAsync());
+        await observedRouter.CurrentDataDrained.WaitAsync(ObservationTimeout);
+
+        fixture.Node._poller!.Modify(observedRouter, infrastructure);
+        await infrastructureApplied.Task.WaitAsync(ObservationTimeout);
+        var receipt = observedRouter.ObserveNextChannelRecord();
+        SendChannel(first, "ended");
+        first.Close();
+        await WaitUntilAsync(() => fixture.Route.SelectedGeneration == 0);
+
+        fixture.Node.RemovePeerExpectation(fixture.PeerRid, fixture.PeerEndpoint);
+        fixture.Node._poller.Modify(observedRouter, infrastructure | PollEventFlags.PollIn);
+
+        var observed = await receipt.WaitAsync(ObservationTimeout);
+        Assert.Equal((generation, 0UL), observed);
+        Assert.Equal("ended", await fixture.NextDeliveryAsync());
+        await WaitUntilAsync(() => !fixture.Claims(generation, WireCommand.ChannelSend));
+    }
+
+    [Fact]
+    public async Task WithdrawalWhileRouteSelectedRetiresEndedAdmissionAfterEmptyReceive()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(RouteMeshEndedRouteClaimTests),
+                nameof(WithdrawalWhileRouteSelectedRetiresEndedAdmissionAfterEmptyReceive)
+            )
+        )
+            return;
+
+        const PollEventFlags infrastructure =
+            PollEventFlags.PollErr
+            | PollEventFlags.PollOut
+            | PollEventFlags.PollCompletion
+            | PollEventFlags.PollRoute
+            | PollEventFlags.PollConnect;
+        TaskCompletionSource infrastructureApplied = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        ObservedRouter? router = null;
+        await using var fixture = new Fixture(
+            (owner, native) =>
+                router = new ObservedRouter(
+                    native,
+                    owner.PeerRid,
+                    () => owner.Route.SelectedGeneration
+                ),
+            () =>
+                new MeshReceiveWakeTests.ControlledReceivePoller(socket =>
+                    socket is ObservedRouter decorated ? decorated.Native : socket
+                )
+                {
+                    CaptureIdleWait = true,
+                    BeforeWait = () => router?.ObserveReceiveTurnEnd(),
+                    AfterModify = events =>
+                    {
+                        if (events == infrastructure)
+                            infrastructureApplied.TrySetResult();
+                    },
+                }
+        );
+        var observedRouter = Assert.IsType<ObservedRouter>(router);
+        await using var first = fixture.Connect();
+        var generation = await fixture.AdmitAsync(first);
+        fixture.Node.SetPeerExpectation(
+            fixture.PeerRid,
+            fixture.PeerEndpoint,
+            ZLinkServiceSecurityIdentity.Plaintext,
+            Lifecycle
+        );
+        SendChannel(first, "current");
+        Assert.Equal("current", await fixture.NextDeliveryAsync());
+        await observedRouter.CurrentDataDrained.WaitAsync(ObservationTimeout);
+
+        fixture.Node._poller!.Modify(observedRouter, infrastructure);
+        await infrastructureApplied.Task.WaitAsync(ObservationTimeout);
+        var receipt = observedRouter.ObserveNextChannelRecord();
+        SendChannel(first, "ended");
+        fixture.Node.RemovePeerExpectation(fixture.PeerRid, fixture.PeerEndpoint);
+        first.Close();
+        await WaitUntilAsync(() => fixture.Route.SelectedGeneration == 0);
+        fixture.Node._poller.Modify(observedRouter, infrastructure | PollEventFlags.PollIn);
+
+        var observed = await receipt.WaitAsync(ObservationTimeout);
+        Assert.Equal((generation, 0UL), observed);
+        Assert.Equal("ended", await fixture.NextDeliveryAsync());
+        await WaitUntilAsync(() => !fixture.Claims(generation, WireCommand.ChannelSend));
     }
 
     [Fact]
@@ -194,6 +331,17 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         var expiredAt = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 60;
         fixture.Node.ProcessInfrastructure(expiredAt);
         Assert.False(fixture.Claims(generation, WireCommand.ChannelSend));
+    }
+
+    [Fact]
+    public async Task DirectDisconnectOfAdmittedPeerClearsWithdrawnLifecycleRecord()
+    {
+        await using var fixture = new Fixture();
+        await using var first = fixture.Connect();
+        await fixture.AdmitAsync(first);
+
+        fixture.Node.DisconnectPeer(fixture.PeerRid);
+        Assert.False(fixture.Node.HasWithdrawnAdmittedLifecycle(fixture.PeerRid));
     }
 
     private static void SendChannel(IDealerSocket dealer, string value)

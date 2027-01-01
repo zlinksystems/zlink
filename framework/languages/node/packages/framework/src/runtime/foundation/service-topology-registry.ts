@@ -67,6 +67,7 @@ interface EndedServiceAdmission {
   readonly routeGeneration: bigint;
   readonly descriptor: Pick<ServiceNodeDescriptor, 'advertisedEndpoint' | 'lifecycleGeneration'>;
   readonly liveness?: undefined;
+  retiredAfterReceiveSeq?: number;
 }
 
 export interface ServicePeerAdmissionExpectation {
@@ -89,6 +90,7 @@ export class ServiceTopologyRegistry {
   private local: ServiceNodeDescriptor;
   private readonly peersByRid = new Map<string, AdmittedServicePeer>();
   private readonly endedByRid = new Map<string, EndedServiceAdmission>();
+  private readonly withdrawnAdmittedLifecycles = new Map<string, bigint>();
   private readonly notRequiredByRid = new Map<string, ServiceRouteAdmission>();
   private readonly knownByRid = new Map<string, ServiceNodeDescriptor>();
   private excludedTargets = new Set<string>();
@@ -232,6 +234,7 @@ export class ServiceTopologyRegistry {
 
     // Core selects the one route per RID (Core ROUTER §10.1); an admission on
     // that route replaces the admission of a route it replaced.
+    this.withdrawnAdmittedLifecycles.delete(descriptor.nodeRoutingId);
     this.peersByRid.set(descriptor.nodeRoutingId, {
       ...admission,
       connectionId,
@@ -245,18 +248,28 @@ export class ServiceTopologyRegistry {
   disconnect(
     nodeRoutingId: string,
     connectionId: string | bigint,
-    endedRoute?: { readonly generation: bigint; readonly expectedLifecycle?: bigint }
+    endedRoute?: {
+      readonly generation: bigint;
+      readonly expectedLifecycle?: bigint;
+      readonly receiveSeq: number;
+    }
   ): boolean {
     const current = this.peersByRid.get(nodeRoutingId);
     if (current === undefined || current.connectionId !== connectionId) return false;
+    const withdrawnLifecycle = this.withdrawnAdmittedLifecycles.get(nodeRoutingId);
+    this.withdrawnAdmittedLifecycles.delete(nodeRoutingId);
     if (endedRoute === undefined) {
       this.endedByRid.delete(nodeRoutingId);
     } else if (this.hasRemoteAdmit(nodeRoutingId)) {
       const { advertisedEndpoint, lifecycleGeneration } = current.descriptor;
-      this.endedByRid.set(nodeRoutingId, {
+      const ended: EndedServiceAdmission = {
         routeGeneration: endedRoute.generation,
         descriptor: { advertisedEndpoint, lifecycleGeneration }
-      });
+      };
+      if (withdrawnLifecycle === lifecycleGeneration) {
+        ended.retiredAfterReceiveSeq = endedRoute.receiveSeq;
+      }
+      this.endedByRid.set(nodeRoutingId, ended);
       this.discardEndedAdmissionFromPreviousLifecycle(nodeRoutingId, endedRoute.expectedLifecycle);
     }
     this.peersByRid.delete(nodeRoutingId);
@@ -265,6 +278,12 @@ export class ServiceTopologyRegistry {
   }
 
   discardEndedAdmissionFromPreviousLifecycle(nodeRoutingId: string, lifecycle?: bigint): void {
+    if (lifecycle !== undefined && lifecycle !== 0n) {
+      const withdrawn = this.withdrawnAdmittedLifecycles.get(nodeRoutingId);
+      if (withdrawn !== undefined && withdrawn !== lifecycle) {
+        this.withdrawnAdmittedLifecycles.delete(nodeRoutingId);
+      }
+    }
     const ended = this.endedByRid.get(nodeRoutingId);
     if (
       ended !== undefined &&
@@ -276,31 +295,71 @@ export class ServiceTopologyRegistry {
     }
   }
 
-  forgetEndedAdmission(nodeRoutingId: string, endpoint?: string, lifecycle?: bigint): void {
-    const descriptor = this.endedByRid.get(nodeRoutingId)?.descriptor;
-    if (
-      descriptor !== undefined &&
-      (endpoint === undefined || descriptor.advertisedEndpoint === endpoint) &&
-      (lifecycle === undefined || descriptor.lifecycleGeneration === lifecycle)
-    ) {
-      this.endedByRid.delete(nodeRoutingId);
+  clearAdmittedWithdrawal(nodeRoutingId: string, lifecycle?: bigint): void {
+    const withdrawn = this.withdrawnAdmittedLifecycles.get(nodeRoutingId);
+    if (withdrawn !== undefined && (lifecycle === undefined || withdrawn === lifecycle)) {
+      this.withdrawnAdmittedLifecycles.delete(nodeRoutingId);
     }
   }
 
-  forgetEndedAdmissionsAtEndpoint(
+  retireEndedAdmission(
+    nodeRoutingId: string,
+    receiveSeq: number,
+    endpoint?: string,
+    lifecycle?: bigint
+  ): void {
+    const ended = this.endedByRid.get(nodeRoutingId);
+    if (
+      ended !== undefined &&
+      (endpoint === undefined || ended.descriptor.advertisedEndpoint === endpoint) &&
+      (lifecycle === undefined || ended.descriptor.lifecycleGeneration === lifecycle)
+    ) {
+      if (ended.retiredAfterReceiveSeq === undefined || receiveSeq < ended.retiredAfterReceiveSeq) {
+        ended.retiredAfterReceiveSeq = receiveSeq;
+      }
+    }
+    const current = this.peersByRid.get(nodeRoutingId);
+    if (
+      current !== undefined &&
+      (endpoint === undefined || current.descriptor.advertisedEndpoint === endpoint) &&
+      (lifecycle === undefined || current.descriptor.lifecycleGeneration === lifecycle)
+    ) {
+      this.withdrawnAdmittedLifecycles.set(nodeRoutingId, current.descriptor.lifecycleGeneration);
+    }
+  }
+
+  retireEndedAdmissionsAtEndpoint(
     endpoint: string,
+    receiveSeq: number,
     nodeRoutingId?: string,
     lifecycle?: bigint
   ): void {
     if (nodeRoutingId !== undefined) {
-      this.forgetEndedAdmission(nodeRoutingId, endpoint, lifecycle);
+      this.retireEndedAdmission(nodeRoutingId, receiveSeq, endpoint, lifecycle);
       return;
     }
-    for (const rid of this.endedByRid.keys()) this.forgetEndedAdmission(rid, endpoint, lifecycle);
+    for (const rid of this.endedByRid.keys()) {
+      this.retireEndedAdmission(rid, receiveSeq, endpoint, lifecycle);
+    }
+    for (const rid of this.peersByRid.keys()) {
+      this.retireEndedAdmission(rid, receiveSeq, endpoint, lifecycle);
+    }
+  }
+
+  clearRetiredEndedAdmissionsOnEmptyReceive(startedReceiveSeq: number): void {
+    for (const [rid, ended] of this.endedByRid) {
+      if (
+        ended.retiredAfterReceiveSeq !== undefined &&
+        ended.retiredAfterReceiveSeq < startedReceiveSeq
+      ) {
+        this.endedByRid.delete(rid);
+      }
+    }
   }
 
   clearEndedAdmissions(): void {
     this.endedByRid.clear();
+    this.withdrawnAdmittedLifecycles.clear();
   }
 
   claimIngress(
