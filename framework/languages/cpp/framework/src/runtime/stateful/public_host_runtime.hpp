@@ -704,7 +704,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     node_status_t status () const;
     std::size_t pending_operation_count () const noexcept;
     std::size_t pending_drain_operation_count () const noexcept;
-    task_t<void> seal_relocation_targets ();
+    task_t<void> seal_relocation_targets (
+      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
     task_t<bool> await_previous_relocation_target (protocol::relocation_id_t relocation,
                                                    std::uint64_t attempt_generation,
                                                    const stateful::object_ref_t &object,
@@ -901,6 +902,17 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     std::function<task_t<bool> (const protocol::session_relocation_route_t &)>
       session_route_submit_probe;
+    std::size_t pending_relocation_ready_reply_count () const
+    {
+        std::lock_guard lock (_relocation_ready_reply_mutex);
+        return _relocation_ready_replies.size ();
+    }
+    void observe_relocation_ready_for_test (std::shared_ptr<task_completion_source_t<void>> ready,
+                                            mesh::service_mailbox_record_t request,
+                                            protocol::relocation_prepare_t prepare)
+    {
+        observe_relocation_ready (std::move (ready), std::move (request), std::move (prepare));
+    }
 #endif
     void submit_session_route_commit (const protocol::session_relocation_route_t &route,
                                       std::function<void (bool)> settled = {});
@@ -1628,6 +1640,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                        std::stop_token stop);
     std::mutex _actor_discard_mutex;
     std::set<std::shared_ptr<task_completion_source_t<void>>> _actor_discards;
+    mutable std::mutex _relocation_ready_reply_mutex;
+    bool _relocation_ready_replies_sealed = false;
+    std::optional<std::chrono::steady_clock::time_point> _relocation_ready_reply_deadline;
+    std::set<std::shared_ptr<task_completion_source_t<void>>> _relocation_ready_replies;
     std::map<relocation_attempt_key_t, relocation_target_attempt_t> _relocation_target_attempts;
     std::function<void ()> _finishing_relocation_target_wait_observer;
     std::shared_ptr<stateful::authority_relocation_port_t> _relocation_authority;

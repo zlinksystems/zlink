@@ -1705,6 +1705,10 @@ raw_mesh_node_owner_t::prepare_relocation_ready_reply (service_mailbox_reply_vie
     auto port = co_await _lane.run_task ([this] { return _port; });
     if (!port)
         co_return std::function<bool ()>{};
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (detail::before_relocation_ready_reply_submit)
+        co_await detail::before_relocation_ready_reply_submit ();
+#endif
     co_return std::function<bool ()>{
       [port = std::move (port), source = request.source_rid (), token = request.reply_token (),
        parts = detail::backend::raw_message_t{

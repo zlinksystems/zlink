@@ -48,6 +48,11 @@ int main (int argc, char **argv)
         std::cerr << "Telemetry consumers helpers=5 failures=" << test.failures << '\n';
         return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
     }
+    if (argc == 2 && std::string_view (argv[1]) == "--target-ready-reply-close") {
+        test_relocation_target_ready_reply_close (test);
+        std::cerr << "target-ready-reply-close failures=" << test.failures << '\n';
+        return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--target-cutover") {
         test_relocation_target_cutover_and_authority_settlement (test);
         std::cerr << "target-cutover failures=" << test.failures << '\n';
@@ -297,5 +302,6 @@ int main (int argc, char **argv)
     test_stateful_application_queue_accepts_active_backlog (test);
     test_advertised_receive_chunk_limit_wiring (test);
     test_actor_join_wire_gate_records_target_authority (test);
+    test_relocation_target_ready_reply_close (test);
     return test.failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

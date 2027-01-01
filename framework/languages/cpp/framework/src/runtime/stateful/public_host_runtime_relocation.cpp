@@ -772,7 +772,8 @@ void public_host_runtime_t::cancel_actor_join_relocation (std::string handoff_id
       });
 }
 
-task_t<void> public_host_runtime_t::seal_relocation_targets ()
+task_t<void> public_host_runtime_t::seal_relocation_targets (
+  std::optional<std::chrono::steady_clock::time_point> deadline)
 {
     // A forced teardown can release the MeshNode while a target terminal settles.
     const auto lifetime = weak_from_this ().lock ();
@@ -828,6 +829,20 @@ task_t<void> public_host_runtime_t::seal_relocation_targets ()
     for (auto &discard : discards)
         (void) co_await observe_until (std::move (discard),
                                        std::chrono::steady_clock::time_point::max (), stop);
+    std::vector<task_t<void>> ready_replies;
+    std::optional<std::chrono::steady_clock::time_point> effective_deadline = deadline;
+    {
+        std::lock_guard lock (_relocation_ready_reply_mutex);
+        _relocation_ready_replies_sealed = true;
+        if (!effective_deadline)
+            effective_deadline = _relocation_ready_reply_deadline;
+        for (const auto &done : _relocation_ready_replies)
+            ready_replies.push_back (done->task ());
+    }
+    const auto ready_reply_deadline =
+      effective_deadline.value_or (std::chrono::steady_clock::time_point::max ());
+    for (auto &reply : ready_replies)
+        (void) co_await observe_until (std::move (reply), ready_reply_deadline, stop);
     if (_discard_unclaimed_actor_join_admissions)
         co_await _discard_unclaimed_actor_join_admissions ();
     if (stage_failure)
@@ -1297,6 +1312,20 @@ void public_host_runtime_t::observe_relocation_ready (
       ready_task, [self = shared_from_this (),
                    request = std::make_shared<mesh::service_mailbox_record_t> (std::move (request)),
                    prepare = std::move (prepare)] (const result_t<void> &result) {
+          auto done = std::make_shared<task_completion_source_t<void>> ();
+          {
+              std::lock_guard lock (self->_relocation_ready_reply_mutex);
+              if (self->_relocation_ready_replies_sealed)
+                  return;
+              self->_relocation_ready_replies.insert (done);
+          }
+          const auto complete_reply = [self, done] () noexcept {
+              {
+                  std::lock_guard lock (self->_relocation_ready_reply_mutex);
+                  self->_relocation_ready_replies.erase (done);
+              }
+              done->complete (result_t<void>::success ());
+          };
           const auto failed = [self, request, prepare] (const framework_exception_t &error) {
               (void) self->_transport->reply_relocation_failed (
                 *request,
@@ -1307,19 +1336,48 @@ void public_host_runtime_t::observe_relocation_ready (
                     error.kind (), detail::failure_code (error))});
           };
           if (!result) {
-              failed (result.error ()
-                        ? *result.error ()
-                        : framework_exception_t (framework_error_kind_t::internal_failure,
-                                                 "Relocation readiness failed without a cause"));
+              try {
+                  failed (result.error () ? *result.error ()
+                                          : framework_exception_t (
+                                              framework_error_kind_t::internal_failure,
+                                              "Relocation readiness failed without a cause"));
+              }
+              catch (...) {
+                  self->_options.mesh.runtime_failures->report (std::current_exception ());
+              }
+              complete_reply ();
               return;
           }
-          auto submitted = std::make_shared<task_t<bool>> (
-            self->submit_relocation_ready_reply (prepare, *request));
-          detail::observe_task_completion (
-            *submitted, [self, submitted] (const result_t<bool> &sent) {
-                if (!sent)
-                    self->_options.mesh.runtime_failures->report (sent.exception ());
-            });
+          std::shared_ptr<task_t<bool>> submitted;
+          try {
+              submitted = std::make_shared<task_t<bool>> (
+                self->submit_relocation_ready_reply (prepare, *request));
+          }
+          catch (...) {
+              self->_options.mesh.runtime_failures->report (std::current_exception ());
+              complete_reply ();
+              return;
+          }
+          detail::observe_task_completion (*submitted, [self, submitted, failed, complete_reply] (
+                                                         const result_t<bool> &sent) {
+              if (!sent) {
+                  const bool sealed_shutdown =
+                    sent.error () && sent.error ()->kind () == framework_error_kind_t::shutting_down
+                    && self->_options.mesh.shutdown_admission_seal->load (
+                      std::memory_order_acquire);
+                  if (sealed_shutdown) {
+                      try {
+                          failed (*sent.error ());
+                      }
+                      catch (...) {
+                          self->_options.mesh.runtime_failures->report (std::current_exception ());
+                      }
+                  } else {
+                      self->_options.mesh.runtime_failures->report (sent.exception ());
+                  }
+              }
+              complete_reply ();
+          });
       });
 }
 
