@@ -5,6 +5,7 @@ import {
   OPTIONAL_PROPERTY_DEPS_METADATA,
   PARAMTYPES_METADATA,
   PROPERTY_DEPS_METADATA,
+  SCOPE_OPTIONS_METADATA,
   SELF_DECLARED_DEPS_METADATA
 } from '@nestjs/common/constants';
 import { ContextIdFactory, DiscoveryService, ModuleRef } from '@nestjs/core';
@@ -574,17 +575,27 @@ export function prepareNestHandlerFactory<T>(
   const properties = (
     (Reflect.getMetadata(PROPERTY_DEPS_METADATA, type) as
       readonly { readonly key: string | symbol; readonly type: InjectionToken }[] | undefined) ?? []
-  ).map((property) => ({
-    key: property.key,
-    resolve: prepareNestDependency(
+  ).map((property) => {
+    const dep = prepareNestDependency(
       nestDependencyToken(property.type),
       optionalProperties.has(property.key),
       moduleRef
-    )
-  }));
+    );
+    return { key: property.key, dep, resolve: dep.resolve };
+  });
   const Constructor = type as unknown as new (...args: unknown[]) => T;
-  if (parameters.length === 0 && properties.length === 0) {
+  const canUseScopeFree = !isScopedOrTransientHandler(type, moduleRef);
+  if (canUseScopeFree && parameters.length === 0 && properties.length === 0) {
     const activate = () => new Constructor();
+    return Object.assign(activate, { scopeFree: activate });
+  }
+  if (
+    canUseScopeFree &&
+    moduleRef !== undefined &&
+    parameters.every((parameter) => parameter.isStatic) &&
+    properties.every((property) => property.dep.isStatic)
+  ) {
+    const activate = createStaticNestHandlerActivator(Constructor, parameters, properties, moduleRef);
     return Object.assign(activate, { scopeFree: activate });
   }
   return (moduleRef, contextId, dependencies) => {
@@ -597,7 +608,9 @@ export function prepareNestHandlerFactory<T>(
         contextId,
         dependencies
       );
-    const arguments_ = parameters.map((resolve) => resolve(moduleRef, contextId, dependencies));
+    const arguments_ = parameters.map((parameter) =>
+      parameter.resolve(moduleRef, contextId, dependencies)
+    );
     return arguments_.some(isNestPromiseLike)
       ? Promise.all(arguments_).then(create)
       : create(arguments_);
@@ -610,11 +623,21 @@ type NestDependencyResolver = (
   dependencies: Map<unknown, unknown>
 ) => unknown;
 
+interface PreparedNestDependency {
+  readonly token: unknown;
+  readonly optional: boolean;
+  readonly isStatic: boolean;
+  readonly missingOptional: boolean;
+  readonly resolve: NestDependencyResolver;
+}
+
 function prepareNestDependency(
   token: unknown,
   optional: boolean,
   moduleRef?: ModuleRef
-): NestDependencyResolver {
+): PreparedNestDependency {
+  let isStatic = false;
+  let missingOptional = false;
   let lookup = (ref: ModuleRef, contextId: import('@nestjs/core').ContextId): unknown =>
     ref.resolve(token as Parameters<ModuleRef['resolve']>[0], contextId, { strict: false });
   if (moduleRef !== undefined) {
@@ -623,14 +646,95 @@ function prepareNestDependency(
         moduleRef.introspect(token as Parameters<ModuleRef['introspect']>[0]).scope ===
         Scope.DEFAULT
       ) {
+        isStatic = true;
         lookup = (ref) => ref.get(token as Parameters<ModuleRef['get']>[0], { strict: false });
       }
     } catch (error) {
       if (!(error instanceof UnknownElementException) || !optional) throw error;
+      isStatic = true;
+      missingOptional = true;
     }
   }
-  return (ref, contextId, dependencies) =>
-    resolveNestHandlerDependency(dependencies, token, optional, lookup, ref, contextId);
+  return {
+    token,
+    optional,
+    isStatic,
+    missingOptional,
+    resolve: (ref, contextId, dependencies) =>
+      resolveNestHandlerDependency(dependencies, token, optional, lookup, ref, contextId)
+  };
+}
+
+function isScopedOrTransientHandler(type: Type, moduleRef?: ModuleRef): boolean {
+  const scopeOptions = Reflect.getMetadata(SCOPE_OPTIONS_METADATA, type) as
+    | { readonly scope?: Scope }
+    | undefined;
+  if (scopeOptions?.scope === Scope.REQUEST || scopeOptions?.scope === Scope.TRANSIENT) {
+    return true;
+  }
+  if (moduleRef !== undefined) {
+    try {
+      const { scope } = moduleRef.introspect(type as Parameters<ModuleRef['introspect']>[0]);
+      return scope === Scope.REQUEST || scope === Scope.TRANSIENT;
+    } catch (error) {
+      if (error instanceof UnknownElementException) return false;
+      return true;
+    }
+  }
+  return false;
+}
+
+function createStaticNestHandlerActivator<T>(
+  Constructor: new (...args: unknown[]) => T,
+  parameters: readonly PreparedNestDependency[],
+  properties: readonly {
+    readonly key: string | symbol;
+    readonly dep: PreparedNestDependency;
+  }[],
+  moduleRef: ModuleRef
+): () => T {
+  let initialized = false;
+  let resolvedArgs: unknown[] = [];
+  let resolvedProps: Array<{ readonly key: string | symbol; readonly value: unknown }> = [];
+  const initialize = () => {
+    const seen = new Map<unknown, unknown>();
+    const resolve = (dep: PreparedNestDependency) => {
+      if (seen.has(dep.token)) return seen.get(dep.token);
+      const value = resolveStaticNestDependency(moduleRef, dep);
+      seen.set(dep.token, value);
+      return value;
+    };
+    resolvedArgs = parameters.map(resolve);
+    const nextProps: Array<{ readonly key: string | symbol; readonly value: unknown }> = [];
+    for (const property of properties) {
+      const value = resolve(property.dep);
+      if (value !== undefined) nextProps.push({ key: property.key, value });
+    }
+    resolvedProps = nextProps;
+    initialized = true;
+  };
+  return () => {
+    if (!initialized) initialize();
+    const instance = new Constructor(...resolvedArgs);
+    for (let index = 0; index < resolvedProps.length; index++) {
+      const property = resolvedProps[index]!;
+      (instance as Record<string | symbol, unknown>)[property.key] = property.value;
+    }
+    return instance;
+  };
+}
+
+function resolveStaticNestDependency(
+  moduleRef: ModuleRef,
+  dep: PreparedNestDependency
+): unknown {
+  if (dep.missingOptional) return undefined;
+  try {
+    return moduleRef.get(dep.token as Parameters<ModuleRef['get']>[0], { strict: false });
+  } catch (error) {
+    if (dep.optional) return undefined;
+    throw error;
+  }
 }
 
 function injectNestHandlerProperties<T>(

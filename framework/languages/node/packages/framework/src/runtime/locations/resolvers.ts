@@ -355,13 +355,7 @@ export class ZLinkStoreLocationResolvers
         nodeRid: String(row.ownerNodeRid),
         spotId: String(row.spotId),
         spotKind: row.spotKind,
-        spotGeneration: row.spotGeneration,
-        targetNodeState: await this.resolveMeshNodeState(
-          row.meshName,
-          row.ownerNodeRid,
-          row.ownerNodeGeneration,
-          signal
-        )
+        spotGeneration: row.spotGeneration
       };
     }
     const entrySpot = await resolveEntrySpotPeerInMeshes(this, spotId, [meshName], signal);
@@ -370,8 +364,7 @@ export class ZLinkStoreLocationResolvers
         meshName: entrySpot.meshName,
         nodeRid: String(entrySpot.nodeRid),
         spotId: entrySpot.spotId,
-        spotKind: ZLinkSpotKind.Entry,
-        targetNodeState: ZLinkFrameworkRuntimeState.Serving
+        spotKind: ZLinkSpotKind.Entry
       };
     }
     return undefined;
@@ -738,23 +731,6 @@ export class ZLinkStoreLocationResolvers
     return undefined;
   }
 
-  async resolveMeshNodeState(
-    meshName: string,
-    nodeRid: RoutingId,
-    expectedLifecycleGeneration?: bigint,
-    signal?: AbortSignal
-  ): Promise<ZLinkFrameworkRuntimeState | undefined> {
-    const descriptor = (
-      await listAllMeshNodeDescriptors(this.options.stores.locationStore, meshName, signal)
-    ).find(
-      (candidate) =>
-        routingIdsEqual(candidate.rid, nodeRid) &&
-        (expectedLifecycleGeneration === undefined ||
-          candidate.lifecycleGeneration === expectedLifecycleGeneration)
-    );
-    return descriptor?.state;
-  }
-
   async resolveActorRow(
     key: ZLinkActorLocationKey,
     signal?: AbortSignal
@@ -1085,13 +1061,7 @@ export class ZLinkLocationSpotRouteResolver implements ZLinkSpotRouteResolver {
         spotId: row.spotId,
         spotKind: row.spotKind,
         targetSpotGeneration: row.spotGeneration,
-        ownerLeaseGeneration: row.leaseGeneration,
-        targetNodeState: await this.rows.resolveMeshNodeState(
-          row.meshName,
-          row.ownerNodeRid,
-          row.ownerNodeGeneration,
-          signal
-        )
+        ownerLeaseGeneration: row.leaseGeneration
       };
     }
     const local = this.resolveLocalSpot?.(spotId);
@@ -1109,8 +1079,7 @@ export class ZLinkLocationSpotRouteResolver implements ZLinkSpotRouteResolver {
         targetNodeGeneration: entrySpot.targetNodeGeneration,
         authorityOwnerGeneration: entrySpot.targetNodeGeneration,
         targetOwnerId: entrySpot.targetOwnerId,
-        ownerLeaseGeneration: entrySpot.ownerLeaseGeneration,
-        targetNodeState: ZLinkFrameworkRuntimeState.Serving
+        ownerLeaseGeneration: entrySpot.ownerLeaseGeneration
       };
     }
     throw createInternalFrameworkException(
@@ -1138,12 +1107,6 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
     private readonly leaseTracker?: ZLinkOwnerLeaseTracker,
     private readonly routeCacheMaxAgeMs = zlinkDefaultLocationOptions.routeCacheMaxAgeMs,
     private readonly monotonicNowMs: () => number = () => performance.now(),
-    private readonly targetNodeStateResolver?: (
-      meshName: string,
-      nodeRid: RoutingId,
-      expectedLifecycleGeneration: bigint,
-      signal?: AbortSignal
-    ) => Promise<ZLinkFrameworkRuntimeState | undefined>,
     private readonly isStoreReachable?: () => boolean,
     private readonly hasStoreTimeReached?: (storeTime: Date) => boolean
   ) {}
@@ -1251,13 +1214,7 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
             authorityOwnerGeneration: current.authorityOwnerGeneration,
             targetOwnerId: current.ownerId,
             ownerLeaseGeneration: current.ownerLeaseGeneration,
-            authorityStoreVersion: current.storeVersion.value,
-            targetNodeState: await this.targetNodeStateResolver?.(
-              decoded.ownerMeshName,
-              decoded.ownerNodeRid,
-              current.allocation.descriptorLifecycleGeneration,
-              signal
-            )
+            authorityStoreVersion: current.storeVersion.value
           };
           if (ready !== undefined) cacheTarget = target;
           return target;

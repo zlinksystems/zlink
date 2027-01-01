@@ -625,23 +625,18 @@ final class ZLinkCompositeRelocationBarrierTest {
 
         ZLinkPendingRelocationBoundaries.Attempt<ZLinkCompositeRelocationBarrier.Seal> attempt =
                 pending.beginAttempt();
-        ZLinkSerialExecutionQueue.RelocationBoundary boundaryA =
-                laneA.reserveRelocationTurnBoundary().orElseThrow();
-        attempt.addBoundary(boundaryA);
+        attempt.reserveBoundary(laneA::reserveRelocationTurnBoundary).orElseThrow();
 
         pending.cancelPending().toCompletableFuture().get(3, TimeUnit.SECONDS);
         assertTrue(pending.cancelledByDirectClose());
 
-        ZLinkSerialExecutionQueue.RelocationBoundary boundaryB =
-                laneB.reserveRelocationTurnBoundary().orElseThrow();
-        boundaryB.reached().toCompletableFuture().get(3, TimeUnit.SECONDS);
-        ZLinkSpotCloseCallAccess.SharedBoundaryReservation sharedReservation =
-                ZLinkSpotCloseCallAccess.reserveSharedSpotBoundary(
-                        gate, java.util.List.of(spot, actor));
-        var sharedMap = sharedReservation.reserved().toCompletableFuture().get(3, TimeUnit.SECONDS);
-        for (var sharedBoundary : sharedMap.values()) {
-            sharedBoundary.reached().toCompletableFuture().get(3, TimeUnit.SECONDS);
-        }
+        assertTrue(attempt.reserveBoundary(laneB::reserveRelocationTurnBoundary).isEmpty());
+        assertTrue(
+                attempt.reserveShared(
+                                () ->
+                                        ZLinkSpotCloseCallAccess.reserveSharedSpotBoundary(
+                                                gate, java.util.List.of(spot, actor)))
+                        .isEmpty());
 
         CompletableFuture<Void> laneBFollowUp = new CompletableFuture<>();
         laneB.enqueue(
@@ -657,11 +652,6 @@ final class ZLinkCompositeRelocationBarrierTest {
                     return CompletableFuture.completedFuture(null);
                 },
                 null);
-        assertFalse(laneBFollowUp.isDone());
-        assertFalse(spotFollowUp.isDone());
-
-        attempt.addBoundary(boundaryB);
-        attempt.addSharedReservation(sharedReservation);
 
         laneBFollowUp.get(3, TimeUnit.SECONDS);
         spotFollowUp.get(3, TimeUnit.SECONDS);
