@@ -1407,15 +1407,17 @@ export class ServiceStatefulRuntime {
         : decodeRoutingId(ingress.sourceRoutingId, sourceRouteHex);
     const wire = Object.getOwnPropertyDescriptor(ingress, 'wire')?.value as
       RawServiceIngressRecord['wire'] | undefined;
-    const record =
+    const actorBody =
       wire?.command === 'actorRequest' || wire?.command === 'actorSend'
-        ? decodeStatefulHeader(wire)
+        ? (wire[wire.command] as
+            { boundSessionTail?: unknown; messageFollowHopCount?: number } | undefined)
+        : undefined;
+    const record =
+      actorBody?.boundSessionTail !== undefined && actorBody.messageFollowHopCount === 0
+        ? decodeStatefulHeader(wire!)
         : undefined;
     const actorRecord =
-      (record?.kind === 'actorRequest' || record?.kind === 'actorSend') &&
-      record.messageFollowHopCount === 0
-        ? record
-        : undefined;
+      record?.kind === 'actorRequest' || record?.kind === 'actorSend' ? record : undefined;
     const boundSession = actorRecord?.boundSession;
     const session =
       boundSession !== undefined ? this.registry.binding(actorRecord!.target.actor) : undefined;
@@ -3237,7 +3239,10 @@ export class ServiceStatefulRuntime {
               record.target.actor,
               record.boundSession,
               record.messageFollowHopCount === 0 ? ingress.sourceRoutingId : undefined,
-              record.messageFollowHopCount === 0 ? this.ingressSourceGeneration(ingress) : undefined
+              record.messageFollowHopCount === 0
+                ? (ingress.sourceNodeGeneration ??
+                    (ingress.sourceRoutingId === this.nodeRid ? this.nodeGeneration : undefined))
+                : undefined
             )
           ) {
             const error = new ZLinkFrameworkException(

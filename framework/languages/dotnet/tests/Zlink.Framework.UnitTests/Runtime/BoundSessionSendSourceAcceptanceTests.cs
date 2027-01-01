@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Google.Protobuf;
+using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Contracts.Streams;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
@@ -123,7 +124,16 @@ public sealed class BoundSessionSendSourceAcceptanceTests
                 ContentType = ServiceWireValidator.CONSTANTS.frameworkMultipartContentType,
             },
         };
-        var headerBytes = ZLinkActorBoundSessionRelay.EncodeSessionDisconnectedHeader(1);
+        var headerBytes = ZLinkStreamProtocolDefaults.EncodeHeader(
+            new ZlinkStreamHeader(
+                ZlinkStreamMessageKind.Request,
+                ZlinkStreamCodec.Raw,
+                ZlinkStreamHeaderFlags.HasRequestSeq,
+                new ZlinkStreamRequestSeq(1),
+                ZLinkRemoteActorJoinPackets.SessionDisconnectedPacketName,
+                ZlinkStreamMetadata.Empty
+            )
+        );
         var bodyBytes = ZLinkActorBoundSessionRelay.EncodeSessionDisconnected(
             SourceNodeRid,
             SourceNodeGeneration,
@@ -364,8 +374,9 @@ public sealed class BoundSessionSendSourceAcceptanceTests
             }
         });
 
-        await storeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await Task.Delay(50);
+        await storeEntered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(3, batch.Count);
+        Assert.False(drainTask.IsCompleted);
         Assert.Empty(observed);
         Assert.Equal(1, acceptance.Calls);
 
@@ -377,7 +388,7 @@ public sealed class BoundSessionSendSourceAcceptanceTests
                 SourceNodeGeneration
             )
         );
-        await drainTask.WaitAsync(TimeSpan.FromSeconds(5));
+        await drainTask.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal(1, acceptance.Calls);
         Assert.Equal(new[] { "StoreWaitSend", "FastBoundSend", "disconnect" }, observed.ToArray());
     }

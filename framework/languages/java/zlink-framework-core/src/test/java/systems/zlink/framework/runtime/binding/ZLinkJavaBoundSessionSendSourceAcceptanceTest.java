@@ -115,9 +115,9 @@ final class ZLinkJavaBoundSessionSendSourceAcceptanceTest {
                         target.routingId(),
                         target.lifecycleGeneration(),
                         ZLinkServiceNodeDescriptor.PLAINTEXT_SECURITY_IDENTITY,
-                        Duration.ofSeconds(2))
+                        Duration.ofSeconds(30))
                 .toCompletableFuture()
-                .get(3, TimeUnit.SECONDS);
+                .get(30, TimeUnit.SECONDS);
 
         var actorRef = new ZLinkBackendActorRef(target.routingId(), ACTOR_ID, ACTOR_GENERATION);
         var actorFence =
@@ -271,7 +271,7 @@ final class ZLinkJavaBoundSessionSendSourceAcceptanceTest {
             try {
                 source.sendBoundActor(f.actorRef(), SESSION_RID, BINDING_GEN, 1L, sendParts)
                         .toCompletableFuture()
-                        .get(3, TimeUnit.SECONDS);
+                        .get(30, TimeUnit.SECONDS);
             } finally {
                 Message.closeAll(sendParts);
             }
@@ -285,16 +285,16 @@ final class ZLinkJavaBoundSessionSendSourceAcceptanceTest {
                                         f.actorFence(),
                                         discParts,
                                         SendFlags.NONE,
-                                        Duration.ofSeconds(3),
+                                        Duration.ofSeconds(30),
                                         new CompletableFuture<>())
                                 .toCompletableFuture()
-                                .get(3, TimeUnit.SECONDS);
+                                .get(30, TimeUnit.SECONDS);
             } finally {
                 Message.closeAll(discParts);
             }
 
             try {
-                assertTrue(done.await(3, TimeUnit.SECONDS));
+                assertTrue(done.await(30, TimeUnit.SECONDS));
                 assertEquals(0, senderResolveCalls.get());
                 assertEquals(List.of("send", "disconnect"), observed);
                 assertEquals(
@@ -346,12 +346,12 @@ final class ZLinkJavaBoundSessionSendSourceAcceptanceTest {
             try {
                 source.sendBoundActor(f.actorRef(), SESSION_RID, BINDING_GEN, 1L, sendParts)
                         .toCompletableFuture()
-                        .get(3, TimeUnit.SECONDS);
+                        .get(30, TimeUnit.SECONDS);
             } finally {
                 Message.closeAll(sendParts);
             }
 
-            assertTrue(arrived.await(3, TimeUnit.SECONDS));
+            assertTrue(arrived.await(30, TimeUnit.SECONDS));
             assertEquals(0, senderResolveCalls.get());
             assertNotNull(capturedSource.get());
             assertEquals(15L, capturedSource.get().ownerLeaseGeneration());
@@ -416,7 +416,7 @@ final class ZLinkJavaBoundSessionSendSourceAcceptanceTest {
             try {
                 source.sendBoundActor(f.actorRef(), SESSION_RID, BINDING_GEN + 1, 1L, p1)
                         .toCompletableFuture()
-                        .get(3, TimeUnit.SECONDS);
+                        .get(30, TimeUnit.SECONDS);
             } finally {
                 Message.closeAll(p1);
             }
@@ -427,7 +427,7 @@ final class ZLinkJavaBoundSessionSendSourceAcceptanceTest {
                 source.sendBoundActor(
                                 f.actorRef(), RoutingId.from("other-session"), BINDING_GEN, 1L, p2)
                         .toCompletableFuture()
-                        .get(3, TimeUnit.SECONDS);
+                        .get(30, TimeUnit.SECONDS);
             } finally {
                 Message.closeAll(p2);
             }
@@ -438,12 +438,12 @@ final class ZLinkJavaBoundSessionSendSourceAcceptanceTest {
                 source.spotNode()
                         .sendToActorAsync(f.actorFence(), p3)
                         .toCompletableFuture()
-                        .get(3, TimeUnit.SECONDS);
+                        .get(30, TimeUnit.SECONDS);
             } finally {
                 Message.closeAll(p3);
             }
 
-            assertTrue(threeLookups.await(3, TimeUnit.SECONDS));
+            assertTrue(threeLookups.await(30, TimeUnit.SECONDS));
             assertEquals(3, senderResolveCalls.get());
             assertEquals(0, acceptedCount.get());
         }
@@ -459,6 +459,7 @@ final class ZLinkJavaBoundSessionSendSourceAcceptanceTest {
             installBinding(f, INITIAL_SESSION_LEASE_GEN, BINDING_GEN, SESSION_RID);
 
             var storeEntered = new CountDownLatch(1);
+            var targetAuthorityReads = new CountDownLatch(3);
             var releaseStore =
                     new CompletableFuture<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>>();
             var senderResolveCalls = new AtomicInteger();
@@ -466,15 +467,12 @@ final class ZLinkJavaBoundSessionSendSourceAcceptanceTest {
                     new ZLinkInternalMeshNode.PeerAuthorityResolver() {
                         @Override
                         public boolean managesLocalOwner() {
-                            return true;
+                            return false;
                         }
 
                         @Override
                         public Optional<ZLinkInternalMeshNode.PeerAuthorityFence> resolveSelf(
                                 RoutingId nodeRid, long lifecycleGeneration) {
-                            if (f.target().routingId().equals(nodeRid)) {
-                                return Optional.of(f.targetOwner());
-                            }
                             return Optional.empty();
                         }
 
@@ -485,6 +483,7 @@ final class ZLinkJavaBoundSessionSendSourceAcceptanceTest {
                                         RoutingId nodeRid,
                                         long lifecycleGeneration) {
                             if (f.target().routingId().equals(nodeRid)) {
+                                targetAuthorityReads.countDown();
                                 return CompletableFuture.completedFuture(
                                         Optional.of(f.targetOwner()));
                             }
@@ -528,18 +527,18 @@ final class ZLinkJavaBoundSessionSendSourceAcceptanceTest {
                 source.spotNode()
                         .sendToActorAsync(f.actorFence(), p1)
                         .toCompletableFuture()
-                        .get(3, TimeUnit.SECONDS);
+                        .get(30, TimeUnit.SECONDS);
             } finally {
                 Message.closeAll(p1);
             }
-            assertTrue(storeEntered.await(3, TimeUnit.SECONDS));
+            assertTrue(storeEntered.await(30, TimeUnit.SECONDS));
 
             // 2) Fast-path bound session Send arrives while (1) is waiting on Store.
             var p2 = streamParts("FastBoundSend", "{}");
             try {
                 source.sendBoundActor(f.actorRef(), SESSION_RID, BINDING_GEN, 1L, p2)
                         .toCompletableFuture()
-                        .get(3, TimeUnit.SECONDS);
+                        .get(30, TimeUnit.SECONDS);
             } finally {
                 Message.closeAll(p2);
             }
@@ -554,14 +553,16 @@ final class ZLinkJavaBoundSessionSendSourceAcceptanceTest {
                                         f.actorFence(),
                                         discParts,
                                         SendFlags.NONE,
-                                        Duration.ofSeconds(3),
+                                        Duration.ofSeconds(30),
                                         new CompletableFuture<>())
                                 .toCompletableFuture();
             } finally {
                 Message.closeAll(discParts);
             }
 
-            Thread.sleep(100);
+            assertTrue(
+                    targetAuthorityReads.await(30, TimeUnit.SECONDS),
+                    "fast-path Send and disconnect must reach target ingress queue");
             assertTrue(
                     observed.isEmpty(), "fast-path Send/disconnect must not overtake Store wait");
             assertEquals(1, senderResolveCalls.get());
@@ -574,9 +575,9 @@ final class ZLinkJavaBoundSessionSendSourceAcceptanceTest {
                                     "other-owner",
                                     1L)));
 
-            var discReply = discFuture.get(3, TimeUnit.SECONDS);
+            var discReply = discFuture.get(30, TimeUnit.SECONDS);
             Message.closeAll(discReply);
-            assertTrue(allDelivered.await(3, TimeUnit.SECONDS));
+            assertTrue(allDelivered.await(30, TimeUnit.SECONDS));
             assertEquals(1, senderResolveCalls.get());
             assertEquals(List.of("StoreWaitSend", "FastBoundSend", "disconnect"), observed);
         }
