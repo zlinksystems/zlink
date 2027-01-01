@@ -186,6 +186,37 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
         }
     }
 
+    @Test
+    void directDisconnectOfAdmittedPeerClearsWithdrawnLifecycleRecord() throws Exception {
+        try (var fixture = new EndedRouteFixture()) {
+            fixture.observeDescriptor(1);
+            try (var source = fixture.connect()) {
+                long generation = fixture.handshake(source, ServiceRecord.ADMIT_FIELD_NUMBER);
+                assertTrue(fixture.topology.isReady(fixture.sourceRid));
+
+                fixture.node
+                        .forgetPeerAdmissionExpectation(fixture.sourceRid)
+                        .toCompletableFuture()
+                        .join();
+                assertTrue(fixture.node.hasWithdrawnAdmittedLifecycleForTest(fixture.sourceRid));
+
+                String connectionId =
+                        fixture.port.inStateLane(
+                                () ->
+                                        fixture.topology
+                                                .peerFromOwner(fixture.sourceRid)
+                                                .orElseThrow()
+                                                .connectionId());
+                assertTrue(
+                        fixture.port.inStateLane(
+                                () ->
+                                        fixture.node.disconnectAdmitted(
+                                                fixture.sourceRid, connectionId)));
+                assertFalse(fixture.node.hasWithdrawnAdmittedLifecycleForTest(fixture.sourceRid));
+            }
+        }
+    }
+
     private static final class EndedRouteFixture implements AutoCloseable {
         private final String id = UUID.randomUUID().toString();
         private final String mesh = "ended-route-" + id;

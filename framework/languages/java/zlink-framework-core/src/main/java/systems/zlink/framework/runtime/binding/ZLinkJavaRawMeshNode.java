@@ -6834,6 +6834,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         }
     }
 
+    boolean hasWithdrawnAdmittedLifecycleForTest(RoutingId peerRid) {
+        return port.inStateLane(() -> withdrawnAdmittedLifecycles.containsKey(peerRid));
+    }
+
     void drainIngressBatchForTest(RouterSocket pumpSocket) {
         if (pumpClaim == null) pumpClaim = () -> claimRecord(pumpSocket);
         drainIngressBatch(pumpSocket, null);
@@ -10470,8 +10474,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 (ignored, exchange) -> exchange.routeGeneration() == generation ? null : exchange);
         var peer = topology.peerOrNullFromOwner(peerRid);
         boolean ready = topology.isReady(peer);
+        Long withdrawnLifecycle = withdrawnAdmittedLifecycles.get(peerRid);
         if (disconnectAdmitted(peerRid, routeConnectionId(generation))) {
-            Long withdrawnLifecycle = withdrawnAdmittedLifecycles.remove(peerRid);
             if (ready) {
                 long lifecycle = peer.descriptor().lifecycleGeneration();
                 long retiredAt =
@@ -10631,7 +10635,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         List<RoutingId> disconnected = null;
         for (RoutingId peer : tick.timedOutNodes()) {
             endedAdmissions.remove(peer);
-            withdrawnAdmittedLifecycles.remove(peer);
             if (disconnectAdmitted(peer, admittedConnectionId(peer))) {
                 if (disconnected == null) disconnected = new ArrayList<>();
                 disconnected.add(peer);
@@ -10766,6 +10769,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         if (connectionId.isEmpty() || current == null || !current.disconnect(peer, connectionId)) {
             return false;
         }
+        withdrawnAdmittedLifecycles.remove(peer);
         sessionSubmissions.disconnect(peer, new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
         var failure = new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
         operations.failMatching(

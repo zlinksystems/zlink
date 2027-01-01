@@ -775,6 +775,9 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         return true;
     }
 
+    internal bool HasWithdrawnAdmittedLifecycle(RoutingId peerRid) =>
+        RunState(() => _withdrawnAdmittedLifecycles.ContainsKey(peerRid));
+
     private void ClearAllEndedAdmissionsUnderLock()
     {
         _endedAdmissions.Clear();
@@ -12000,7 +12003,6 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             )
             {
                 RemoveEndedAdmissionUnderLock(previousPeer.RoutingId, out _);
-                _withdrawnAdmittedLifecycles.Remove(previousPeer.RoutingId);
                 RetireSourceMembershipNotices(
                     previousPeer.RoutingId,
                     previousPeer.LifecycleGeneration
@@ -12182,6 +12184,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             && ReferenceEquals(current, peer)
         )
             _peersByRid.Remove(peer.RoutingId);
+        _withdrawnAdmittedLifecycles.Remove(peer.RoutingId);
         RebuildChannelSelectionPlansUnderLock();
     }
 
@@ -16132,6 +16135,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             && ReferenceEquals(indexed, peer)
         )
             _peersByRid.Remove(peer.RoutingId);
+        _withdrawnAdmittedLifecycles.Remove(peer.RoutingId);
         peer.Admitted = false;
         peer.State = MeshPeerState.Closed;
         PeerOwnerValues?.PruneMissingDescriptorEntry(

@@ -333,6 +333,17 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         Assert.False(fixture.Claims(generation, WireCommand.ChannelSend));
     }
 
+    [Fact]
+    public async Task DirectDisconnectOfAdmittedPeerClearsWithdrawnLifecycleRecord()
+    {
+        await using var fixture = new Fixture();
+        await using var first = fixture.Connect();
+        await fixture.AdmitAsync(first);
+
+        fixture.Node.DisconnectPeer(fixture.PeerRid);
+        Assert.False(fixture.Node.HasWithdrawnAdmittedLifecycle(fixture.PeerRid));
+    }
+
     private static void SendChannel(IDealerSocket dealer, string value)
     {
         var envelope = new ZLinkEnvelopeHeader(
