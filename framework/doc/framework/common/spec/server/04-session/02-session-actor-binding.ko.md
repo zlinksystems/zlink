@@ -792,7 +792,7 @@ ACK를 추가하지 않으며, `request`는 기존 correlation, deadline과 call
 Target이 relay-ready reply가 accepted 상태가 되기 전에 명시적으로 실패하면 source가
 owner다. Relocation coordinator는 durable abort와 source queue 복원을 먼저 확정한 뒤 command
 44 abort를 one-way로 보낸다. Session owner는 matching seal을 해제하고 보관한 Session
-message를 source route로 다시 제출하며 reply를 만들지 않는다. Relay-ready 뒤에는 CAS 또는 cutover submit 결과만으로 source route를 열지 않는다. Source `Preserve` fence가 성공하면 coordinator는 같은 command 44 abort로 matching seal을 해제하고 보관한 message를 source route에 제출한다. Authority 판정 중 seal timeout은 기존 규칙을 따른다.
+message를 source route로 다시 제출하며 reply를 만들지 않는다. Relay-ready reply가 accepted 상태가 되기 전에 PREPARE나 chunk 전송의 결과가 불명확해지면 coordinator는 source `Preserve` 성공을 확인한 뒤에 같은 순서로 source queue를 복원하고 command 44 abort를 보낸다([Location runtime §9.4](../05-location-relocation/01-location-runtime.ko.md#94-relay-ready-accepted-전-취소)). Relay-ready 뒤에는 CAS 또는 cutover submit 결과만으로 source route를 열지 않는다. Source `Preserve` fence가 성공하면 coordinator는 같은 command 44 abort로 matching seal을 해제하고 보관한 message를 source route에 제출한다. Authority 판정 중 seal timeout은 기존 규칙을 따른다.
 
 ### 8.2 Control message 42·43·44
 

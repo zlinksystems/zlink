@@ -824,10 +824,11 @@ called [`DeadlineExceeded`](../00-foundation/02-glossary.en.md#deadlineexceeded)
 | After target selection, the transferred state schema/type adapter is incompatible, or `Capture` and `Restore` both fail across every allowed retry. | `Blocked/StateIncompatible` |
 | Before relay-ready reply acceptance, the Framework cancels a callback due to the deadline or work exceeds the deadline. | `Blocked/DeadlineExceeded` |
 | Target explicitly rejects Restore before relay-ready reply, so the source queue can be restored. This includes a PREPARE rejected by the target's Shutdown admission seal. | Restores source workload that hasn't attempted cutover and returns `Blocked/RelocationFailed` |
+| Connection loss or handover makes the result unknown before the relay-ready reply is accepted. | Starts `Preserve` right away under [common relocation §9](04-relocation-flow.en.md#9-timeout-failure-and-cancellation). Only after its success is confirmed, restores the source workload and returns `Blocked/RelocationFailed` |
 | Target commit remains unconfirmed at Restore expiry after relay-ready. | The source settles authority with the `Preserve` fence in [Location runtime §6.1 and §10](01-location-runtime.en.md#61-read-and-cas). If every unit's source fence wins, the host returns to `Serving` with `Blocked/RelocationFailed`; if every target commit is confirmed, it returns `Relocated/None`; if units committed on both sides, it ends in `Error` with `Blocked/RelocationFailed`. An indeterminate fence retains the work under the existing Store-failure policy while the source lease is valid. |
 | [Location runtime §10](01-location-runtime.en.md#10-when-a-store-response-isnt-received) ends source work under the expired-owner terminal (source owner lease expiry or authority `Missing`). | The unit fails under the expired-owner terminal in [common relocation §4.4](04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover); the host enters `Error` and returns `Blocked/RelocationFailed`. The cause is the condition §10 settled. Target staging follows [Location runtime §10](01-location-runtime.en.md#10-when-a-store-response-isnt-received). |
 
-An explicit failure before relay-ready or a later successful source `Preserve` fence
+An explicit failure before relay-ready or a successful source `Preserve` fence
 resumes that unit's source authority and queue. A unit with confirmed target commit does
 not return to source. The host result follows the settled per-unit authority in the table.
 

@@ -2460,6 +2460,12 @@ The source must not accept new work before the cleanup above finishes.
 The §8.1 change that removes the progress info from the Location Store, and the inventory cleanup that follows it
 (§8.3), are not part of the order above and are not conditions for the source to accept new work.
 
+An unknown result of a PREPARE or chunk transfer before the relay-ready reply is accepted
+([common relocation §9](04-relocation-flow.en.md#9-timeout-failure-and-cancellation)) is not an explicit cancellation.
+The source keeps not accepting new work and runs the `Preserve` of [§10](#10-when-a-store-response-isnt-received). Only after
+its success is confirmed does the source restore its queue and send the command 44 abort in the order above. Step 5's rule of
+not accessing the Store does not apply to this case.
+
 After relay-ready, source resumption follows a successful `Preserve` fence under
 [common relocation §4.4](04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover).
 A failed target CAS removes target staging.

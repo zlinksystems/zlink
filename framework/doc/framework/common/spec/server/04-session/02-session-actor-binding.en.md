@@ -972,6 +972,10 @@ accepted, the source remains owner. The relocation coordinator first
 confirms a durable abort and source queue restoration, then sends the
 command 44 abort one-way. The Session owner releases the matching seal and
 resubmits held Session messages to the source route, and sends no reply.
+If the result of a PREPARE or chunk transfer becomes unknown before the relay-ready
+reply is accepted, the coordinator first confirms success of the source `Preserve`,
+then restores the source queue and sends the command 44 abort in the same order
+([Location runtime §9.4](../05-location-relocation/01-location-runtime.en.md#94-cancellation-before-relay-ready-is-accepted)).
 After relay-ready, neither a CAS nor a cutover-submit result alone reopens the
 source route. When the source `Preserve` fence wins, the coordinator sends the same
 command 44 abort to release the matching seal and submit held messages to the source

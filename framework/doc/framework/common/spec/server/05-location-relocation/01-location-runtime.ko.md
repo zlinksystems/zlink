@@ -2111,6 +2111,10 @@ Relay-ready reply가 accepted 상태가 되기 전 명시적으로 취소할 때
 Location Store에서 진행 정보를 지우는 §8.1 변경과 그 뒤의 이동 대상 목록 정리(§8.3)는 위 순서에 들지 않으며,
 source가 새 작업을 받는 조건이 아니다.
 
+Relay-ready reply가 accepted 상태가 되기 전에 PREPARE나 chunk 전송의 결과가 불명확해지면([공통 relocation §9](04-relocation-flow.ko.md#9-timeout-failure와-cancellation))
+명시적 취소가 아니다. Source는 새 작업을 받지 않는 상태로 [§10](#10-store-응답을-받지-못했을-때)의 `Preserve`를 실행하고, 성공을 확인한 뒤에 위
+순서대로 source queue를 복원하고 command 44 abort를 보낸다. 5번의 Store 접근 생략은 이 경우에 적용하지 않는다.
+
 Relay-ready 뒤의 source 재개는 [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 `Preserve` fence 성공으로 결정한다. Target CAS가 실패하면 target staging을 정리한다.
 
 ## 10. Store 응답을 받지 못했을 때
