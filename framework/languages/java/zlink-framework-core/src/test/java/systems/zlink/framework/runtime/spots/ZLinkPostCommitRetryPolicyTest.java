@@ -693,6 +693,9 @@ final class ZLinkPostCommitRetryPolicyTest {
                             check(application);
                             return ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
                         }
+
+                        @Override
+                        public void lifecycleSettled() {}
                     });
             var seal = queue.trySealRelocation().toCompletableFuture().join().orElseThrow();
             var opens = new AtomicInteger();

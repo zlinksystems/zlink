@@ -33,6 +33,8 @@ public final class ZLinkSpotCloseCallAccess {
         void checkStarted(boolean application);
 
         StartOutcome tryStart(boolean application);
+
+        void lifecycleSettled();
     }
 
     public record SharedBoundaryReservation(

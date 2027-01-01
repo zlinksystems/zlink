@@ -200,17 +200,20 @@ test('ended-route handshake cannot change selected-route admission', async (t) =
   assert.equal(f.runtime.isPeerRouteReady(rid), true);
 });
 
-test('descriptor withdrawal retires only the matching ended lifecycle', async (t) => {
+test('descriptor withdrawal retires only the matching ended lifecycle after an empty receive', async (t) => {
   const f = setup(t);
   await f.admitFirst();
   await f.endFirst();
   const { lifecycleGeneration } = f.descriptor;
   f.runtime.forgetPeerExpectation(rid, lifecycleGeneration + 1n);
-  assert.equal(await f.send(first, 'retained'), 'application');
+  assert.equal(await f.runtime.pumpOne(), 'noData');
+  assert.equal(await f.send(first, 'retained-other-lifecycle'), 'application');
   f.runtime.forgetPeerExpectation(rid, lifecycleGeneration);
+  assert.equal(await f.send(first, 'buffered-before-empty'), 'application');
+  assert.equal(await f.runtime.pumpOne(), 'noData');
   assert.equal(await f.send(first, 'withdrawn'), 'dropped');
   await f.dispatch();
-  assert.deepEqual(f.delivered, ['retained']);
+  assert.deepEqual(f.delivered, ['retained-other-lifecycle', 'buffered-before-empty']);
 });
 
 test('a replacement descriptor retires an ended admission of the previous lifecycle', async (t) => {
@@ -228,13 +231,33 @@ test('a replacement descriptor retires an ended admission of the previous lifecy
   assert.equal(await f.send(first, 'previous-lifecycle'), 'dropped');
 });
 
-test('explicit peer removal retires its admission after the selected route disappears', async (t) => {
+test('explicit peer removal retires its admission after an empty receive', async (t) => {
   const f = setup(t);
   await f.admitFirst();
   await f.endFirst();
   assert.equal(await f.send(first, 'retained'), 'application');
   f.backend.disconnectPeer(rid, f.descriptor.lifecycleGeneration);
+  assert.equal(await f.send(first, 'buffered-before-empty'), 'application');
+  assert.equal(await f.runtime.pumpOne(), 'noData');
   assert.equal(await f.send(first, 'removed'), 'dropped');
   await f.dispatch();
-  assert.deepEqual(f.delivered, ['retained']);
+  assert.deepEqual(f.delivered, ['retained', 'buffered-before-empty']);
+});
+
+test('withdrawal while selected retires the ended admission after route end and empty receive', async (t) => {
+  const f = setup(t);
+  f.backend.expectPeer({
+    nodeRoutingId: rid,
+    endpoint: f.descriptor.advertisedEndpoint,
+    lifecycleGeneration: f.descriptor.lifecycleGeneration
+  });
+  await f.admitFirst();
+  f.runtime.forgetPeerExpectation(rid, f.descriptor.lifecycleGeneration);
+  assert.equal(await f.runtime.pumpOne(), 'noData');
+  await f.endFirst();
+  assert.equal(await f.send(first, 'buffered-after-end'), 'application');
+  assert.equal(await f.runtime.pumpOne(), 'noData');
+  assert.equal(await f.send(first, 'after-empty'), 'dropped');
+  await f.dispatch();
+  assert.deepEqual(f.delivered, ['buffered-after-end']);
 });

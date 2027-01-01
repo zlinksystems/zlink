@@ -916,6 +916,7 @@ final class ZLinkRelocationMembershipAdmissionTest {
             String room = hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "room", "");
             String incoming = hosts.createOnTarget(Kind.ACTOR, "incoming", "");
             var node = ZLinkFrameworkRuntimeTestAccess.meshNode(hosts.source, MESH);
+            var beforePrepare = failSubmission ? null : hosts.holdBeforePrepareOnTarget(incoming);
             var join = hosts.beginJoinFromTarget(incoming, room);
             try {
                 assertTrue(await(gate.submitting));
@@ -929,7 +930,9 @@ final class ZLinkRelocationMembershipAdmissionTest {
                 await(gate.submitted);
                 await(drained);
                 await(shutdown);
-                if (!failSubmission) {
+                if (beforePrepare != null) {
+                    await(beforePrepare.entered);
+                    beforePrepare.release.complete(null);
                     var failed =
                             assertInstanceOf(ZLinkActorJoinCompletion.Failed.class, await(join));
                     assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failed.kind());
@@ -938,6 +941,7 @@ final class ZLinkRelocationMembershipAdmissionTest {
                 assertEquals(MeshNodeState.STOPPED, node.status().state());
             } finally {
                 gate.release.complete(null);
+                if (beforePrepare != null) beforePrepare.release.complete(null);
             }
         }
     }

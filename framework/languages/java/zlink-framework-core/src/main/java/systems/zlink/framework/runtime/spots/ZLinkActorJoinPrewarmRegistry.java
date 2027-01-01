@@ -114,6 +114,7 @@ final class ZLinkActorJoinPrewarmRegistry {
     private final ZLinkStateLane stateLane = new ZLinkStateLane();
     private final Map<UUID, Attempt> byRelocation = new HashMap<>();
     private final Map<ObjectKey, UUID> byObject = new HashMap<>();
+    private boolean shutdownSealed;
 
     private <T> T inStateLane(Supplier<T> work) {
         return stateLane.awaitResult(work);
@@ -229,6 +230,11 @@ final class ZLinkActorJoinPrewarmRegistry {
         ObjectKey key = new ObjectKey(actorId, objectGeneration);
         Attempt existing = byRelocation.get(relocationId);
         if (existing != null) return new RegistrationState(null, null);
+        if (shutdownSealed) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                    "Actor Join preparation is sealed for shutdown");
+        }
         Attempt attempt = new Attempt(relocationId, key, admissionPermit, owner);
         if (admissionPermit != null) {
             admissionPermit.transfer();
@@ -388,22 +394,20 @@ final class ZLinkActorJoinPrewarmRegistry {
     }
 
     CompletionStage<Void> discardUnclaimedForShutdown() {
-        return stateLane
-                .runAsync(
+        var releases =
+                inStateLane(
                         () -> {
-                            var releases = new ArrayList<Release>();
+                            shutdownSealed = true;
+                            var discarded = new ArrayList<Release>();
                             for (Attempt attempt : List.copyOf(byRelocation.values())) {
                                 var release = releaseUnclaimedOnLane(attempt);
-                                if (release != null) releases.add(release);
+                                if (release != null) discarded.add(release);
                             }
-                            return releases;
-                        })
-                .thenCompose(
-                        releases ->
-                                releases.isEmpty()
-                                        ? CompletableFuture.completedFuture(null)
-                                        : ZLinkTeardownExecutor.submit(
-                                                () -> releases.forEach(this::finishRelease)));
+                            return discarded;
+                        });
+        return releases.isEmpty()
+                ? CompletableFuture.completedFuture(null)
+                : ZLinkTeardownExecutor.submit(() -> releases.forEach(this::finishRelease));
     }
 
     private Release releaseUnclaimedOnLane(Attempt expected) {

@@ -105,19 +105,58 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
     }
 
     @Test
-    void descriptorWithdrawalRetiresTheEndedAdmission() throws Exception {
+    void descriptorWithdrawalRetiresTheEndedAdmissionAfterEmptyReceive() throws Exception {
         try (var fixture = new EndedRouteFixture()) {
             fixture.observeDescriptor(1);
             long ended = fixture.queueAndEndRoute();
-            fixture.dispatch(ended);
-            assertEquals(List.of("buffered"), fixture.channelPayloads);
+            try (var afterEmpty = fixture.receive(ended)) {
+                fixture.node
+                        .forgetPeerAdmissionExpectation(fixture.sourceRid)
+                        .toCompletableFuture()
+                        .join();
+                fixture.dispatch(ended);
+                assertEquals(List.of("buffered"), fixture.channelPayloads);
 
-            fixture.node
-                    .forgetPeerAdmissionExpectation(fixture.sourceRid)
-                    .toCompletableFuture()
-                    .join();
-            fixture.dispatch(ended);
-            assertEquals(List.of("buffered"), fixture.channelPayloads);
+                fixture.node.drainIngressBatchForTest(fixture.target);
+                fixture.node.dispatch(afterEmpty);
+                assertEquals(List.of("buffered"), fixture.channelPayloads);
+            }
+        }
+    }
+
+    @Test
+    void withdrawalWhileSelectedRetiresTheEndedAdmissionAfterRouteEndAndEmptyReceive()
+            throws Exception {
+        try (var fixture = new EndedRouteFixture()) {
+            fixture.observeDescriptor(1);
+            long ended;
+            try (var source = fixture.connect()) {
+                ended = fixture.handshake(source, ServiceRecord.ADMIT_FIELD_NUMBER);
+                assertTrue(fixture.topology.isReady(fixture.sourceRid));
+                fixture.node
+                        .forgetPeerAdmissionExpectation(fixture.sourceRid)
+                        .toCompletableFuture()
+                        .join();
+                fixture.node.drainIngressBatchForTest(fixture.target);
+                fixture.sendChannel(source, "buffered");
+                fixture.sendChannel(source, "buffered-second");
+            }
+            long deadline = System.nanoTime() + WAIT.toNanos();
+            while (!fixture.port.routesSnapshot(fixture.target).isEmpty()) {
+                assertTrue(System.nanoTime() < deadline, "Core did not observe route loss");
+                fixture.port.waitForReady(fixture.target, Duration.ZERO);
+            }
+            fixture.node.observeTransportState(ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+            assertTrue(fixture.topology.peer(fixture.sourceRid).isEmpty());
+
+            try (var afterEmpty = fixture.receive(ended)) {
+                fixture.dispatch(ended);
+                assertEquals(List.of("buffered-second"), fixture.channelPayloads);
+
+                fixture.node.drainIngressBatchForTest(fixture.target);
+                fixture.node.dispatch(afterEmpty);
+                assertEquals(List.of("buffered-second"), fixture.channelPayloads);
+            }
         }
     }
 
@@ -144,6 +183,37 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
             fixture.dispatch(ended);
             assertEquals(List.of("buffered", "buffered"), fixture.channelPayloads);
             assertTrue(fixture.topology.peer(fixture.sourceRid).isEmpty());
+        }
+    }
+
+    @Test
+    void directDisconnectOfAdmittedPeerClearsWithdrawnLifecycleRecord() throws Exception {
+        try (var fixture = new EndedRouteFixture()) {
+            fixture.observeDescriptor(1);
+            try (var source = fixture.connect()) {
+                long generation = fixture.handshake(source, ServiceRecord.ADMIT_FIELD_NUMBER);
+                assertTrue(fixture.topology.isReady(fixture.sourceRid));
+
+                fixture.node
+                        .forgetPeerAdmissionExpectation(fixture.sourceRid)
+                        .toCompletableFuture()
+                        .join();
+                assertTrue(fixture.node.hasWithdrawnAdmittedLifecycleForTest(fixture.sourceRid));
+
+                String connectionId =
+                        fixture.port.inStateLane(
+                                () ->
+                                        fixture.topology
+                                                .peerFromOwner(fixture.sourceRid)
+                                                .orElseThrow()
+                                                .connectionId());
+                assertTrue(
+                        fixture.port.inStateLane(
+                                () ->
+                                        fixture.node.disconnectAdmitted(
+                                                fixture.sourceRid, connectionId)));
+                assertFalse(fixture.node.hasWithdrawnAdmittedLifecycleForTest(fixture.sourceRid));
+            }
         }
     }
 

@@ -121,6 +121,9 @@ final class ZLinkPausedExecutionContractTest {
             this.resume = action;
         }
 
+        @Override
+        public void lifecycleSettled() {}
+
         void setMode(Mode next) {
             this.mode = next;
         }

@@ -340,6 +340,11 @@ final class ZLinkActorDispatchSerials {
         public void onResume(Runnable resume) {
             if (context.execution != null) context.execution.onResume(resume);
         }
+
+        @Override
+        public void lifecycleSettled() {
+            if (context.execution != null) context.execution.lifecycleSettled();
+        }
     }
 
     private void retainLifecycleBarrierOnRegistry(
@@ -1340,6 +1345,11 @@ final class ZLinkActorDispatchSerials {
                             }
                             setup.accepted().completeExceptionally(failure);
                             setup.terminal().completeExceptionally(failure);
+                            if (setup.incarnation()
+                                            instanceof ZLinkActorRuntime.DefaultActorContext context
+                                    && context.execution != null) {
+                                context.execution.lifecycleSettled();
+                            }
                         });
     }
 
@@ -1641,19 +1651,26 @@ final class ZLinkActorDispatchSerials {
     private CompletionStage<Void> removeReopenedDestroy(
             String actorId, UncertainClosing uncertain) {
         return onRegistry(
-                () -> {
-                    var registered = teardowns.get(actorId);
-                    if (registered == null || registered.uncertain() != uncertain) {
-                        return null;
-                    }
-                    actorTargets.compute(actorId, (id, turn) -> uncertain.previousTurn);
-                    var attempt = uncertain.registered.accepted();
-                    for (var lane : closingLanes(uncertain.claimed, uncertain.registered)) {
-                        ZLinkSpotCloseCallAccess.reopenActorDestroyAdmission(lane, attempt);
-                    }
-                    teardowns.remove(actorId, registered);
-                    return null;
-                });
+                        () -> {
+                            var registered = teardowns.get(actorId);
+                            if (registered == null || registered.uncertain() != uncertain) {
+                                return null;
+                            }
+                            actorTargets.compute(actorId, (id, turn) -> uncertain.previousTurn);
+                            var attempt = uncertain.registered.accepted();
+                            for (var lane : closingLanes(uncertain.claimed, uncertain.registered)) {
+                                ZLinkSpotCloseCallAccess.reopenActorDestroyAdmission(lane, attempt);
+                            }
+                            teardowns.remove(actorId, registered);
+                            return registered.incarnation();
+                        })
+                .thenAccept(
+                        incarnation -> {
+                            if (incarnation instanceof ZLinkActorRuntime.DefaultActorContext context
+                                    && context.execution != null) {
+                                context.execution.lifecycleSettled();
+                            }
+                        });
     }
 
     private void leaveUncertainClosing(
