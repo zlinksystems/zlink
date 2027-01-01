@@ -207,7 +207,7 @@ void test_entry_spot_actor_relocation_restore_resolves_local_entry_spot (test_co
     const auto imported = runtime.actor_instance<entry_relocation_test_actor_t> (
       ::zlink::framework::detail::actor_ref_access_t::make (
         zlink::framework::node_rid_t::from_string (target_actor.node_id), frozen.stable_type,
-        target_actor.key, target_actor.object_generation));
+        target_actor.key, target_actor.object_generation, {}));
     test.require (
       entry && imported,
       "the relocated Actor must be registered in the target Entry without joined callbacks");
@@ -316,10 +316,10 @@ void test_return_actor_relocation_replaces_departed_spot_instance (test_context_
     const auto old_instance = state->actor_instances.at (key);
     const auto source_actor = zlink::framework::detail::actor_ref_access_t::make (
       zlink::framework::node_rid_t::from_string ("node-a"), "entry-relocation-test-actor",
-      "returning-entry-actor", 1);
+      "returning-entry-actor", 1, {});
     const auto returned_source = zlink::framework::detail::actor_ref_access_t::make (
       zlink::framework::node_rid_t::from_string ("node-b"), "entry-relocation-test-actor",
-      "returning-entry-actor", 1);
+      "returning-entry-actor", 1, {});
     state->lane.run ([&] { state->actor_authority_fences.at (key).target_node_generation = 1; })
       .get ();
     test.require (runtime.adopt_committed_actor_relocation_authority (first_target, 1, 1),

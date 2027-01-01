@@ -292,6 +292,14 @@ an Actor use the same header, so an Actor receives one header format whatever th
 | `actorSend`·`actorRequest` | Part 0 is a STREAM header that carries the packet name. Its kind is `Send` for `actorSend` and `Request` for `actorRequest`. Part 1 is the payload made with the header's codec. |
 | Payload of a command 20 or command 56 that carries the result of an `actorRequest` | One part holding a complete [STREAM frame](../../stream-connector/32-stream-connector.en.md#41-frame). The header kind is `Response` or `Error` and the packet name is empty. The payload and codec of an `Error` follow the [error payload](../../stream-connector/32-stream-connector.en.md#53-error-payload). |
 
+For command 25, the source host writes the end of the timeout actually applied to this request into
+`ActorRequest.deadline_unix_ms` (optional field 9), in milliseconds since the Unix epoch (UTC).
+A relay forwards the original value or preserves its absence. The receiver rejects an explicit zero
+under the `nonzero-u64` rule. On receipt it computes the remaining time once and then measures it
+with a monotonic clock. An absent value or one at or before the time of receipt means no deadline.
+Older senders omit the field. Older receivers skip it under [Service wire schema §9](07-service-wire-schema.en.md#9-invalid-input-and-decode-results).
+Command 24 (`ActorSend`) has no such field.
+
 - The receiver decodes part 0 only as a STREAM header. A message whose decode fails is an invalid frame; the
   receiver doesn't reinterpret the header bytes as a packet name or as another header format.
 - Dispatch errors such as a missing handler, and application errors, are replied with a STREAM frame that has

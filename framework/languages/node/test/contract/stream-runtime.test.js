@@ -1502,10 +1502,12 @@ test('managed stream actor bind opens the exact native route before local bindin
 
   assert.equal(actor.actorId, 'actor-a');
   assert.equal(socket.boundActors.length, 1);
+  const { timeoutMs } = socket.boundActors[0];
+  assert.ok(timeoutMs > 0 && timeoutMs <= 1234);
   assert.deepEqual(socket.boundActors[0], {
     sessionRid: 'backend-rid',
     actor: actorRef,
-    timeoutMs: 1234
+    timeoutMs
   });
   assert.equal(socket.boundActorSends.length, 0);
   assert.equal(await context.actors.find('actor-a'), actor);
@@ -1525,7 +1527,43 @@ test('managed stream actor bind uses the framework request timeout by default', 
     generation: 1n
   });
 
-  assert.equal(socket.boundActors[0].timeoutMs, 30_000);
+  assert.ok(socket.boundActors[0].timeoutMs > 0 && socket.boundActors[0].timeoutMs <= 30_000);
+});
+
+test('runtime host passes the app request timeout to native session bind', async () => {
+  const registration = framework.createFrameworkRegistration();
+  registration.requestTimeoutMs = 1735;
+  const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
+  const socket = new FakeStreamSocket();
+  const context = host.streamBindingRuntime.createSessionContext(
+    new framework.ZLinkManagedStream(socket, 'backend-rid', 'public-session')
+  );
+  await context.actors.bind({ nodeRid: 'node-a', actorId: 'actor-a', generation: 1n });
+  const { timeoutMs } = socket.boundActors[0];
+  assert.ok(timeoutMs > 0 && timeoutMs <= 1735);
+});
+
+test('owner lookup consumes the session bind budget before native submission', async () => {
+  for (const timeout of [5000, 1]) {
+    const socket = new FakeStreamSocket();
+    const runtime = new framework.ZLinkStreamBindingRuntime({
+      actorBindTimeoutMs: timeout,
+      actorAuthorityFenceResolver: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      }
+    });
+    const context = runtime.createSessionContext(
+      new framework.ZLinkManagedStream(socket, 'backend-rid', 'public-session')
+    );
+    const binding = context.actors.bind({ nodeRid: 'node-a', actorId: 'actor-a', generation: 1n });
+    if (timeout === 1) {
+      await assert.rejects(binding, { kind: framework.ZLinkFrameworkErrorKind.DeadlineExceeded });
+      assert.equal(socket.boundActors.length, 0);
+    } else {
+      await binding;
+      assert.ok(socket.boundActors[0].timeoutMs > 0 && socket.boundActors[0].timeoutMs <= 4990);
+    }
+  }
 });
 
 test('managed stream remote actor bind records the remote actor ref on the stream', async () => {
@@ -1544,10 +1582,12 @@ test('managed stream remote actor bind records the remote actor ref on the strea
 
   assert.equal(actor.actorId, 'actor-a');
   assert.equal(socket.boundActors.length, 1);
+  const { timeoutMs } = socket.boundActors[0];
+  assert.ok(timeoutMs > 0 && timeoutMs <= 1234);
   assert.deepEqual(socket.boundActors[0], {
     sessionRid: 'backend-rid',
     actor: actorRef,
-    timeoutMs: 1234
+    timeoutMs
   });
   assert.deepEqual(node.remoteSessionBinds, []);
   assert.equal(await context.actors.find('actor-a'), actor);
@@ -2422,13 +2462,13 @@ test('runtime host bound session disconnect awaits the native close terminal for
     finishClose = resolve;
   });
   Object.assign(hostMesh, {
-    primaryMeshCompletions: {
+    meshCompletionTable: () => ({
       async submit(start) {
         start();
         await closed;
         return { terminalResult: 0, failureCode: 0, parts: [] };
       }
-    },
+    }),
     primaryMeshNode: {
       closeActorBoundSession(actor, generation, timeoutMs) {
         nativeDisconnects.push({ actor, generation, timeoutMs });
@@ -2625,7 +2665,8 @@ test('runtime host local spot join preserves routed Session target for stream-bo
   });
   const manager = new framework.DefaultZLinkActorManager(
     {
-      actorFactories: new Map([['player', PlayerFactory]])
+      actorFactories: new Map([['player', PlayerFactory]]),
+      actorMeshNameProvider: () => 'play'
     },
     detachedTaskRunner
   );
@@ -3506,8 +3547,7 @@ test('route replacement survives retired unbound rejection and reports it', asyn
   };
 
   await registry.bind(oldContext, actor, 'old-token');
-  const previous = await registry.requireRoute(actor.actorId);
-  await registry.replace(previous, newContext, actor, 'new-token');
+  await registry.bind(newContext, actor, 'new-token');
   await new Promise((resolve) => setImmediate(resolve));
 
   assert.deepEqual(oldControls, [
@@ -3585,8 +3625,7 @@ test('route replacement survives synchronous retired unbound failure', async () 
   };
 
   await registry.bind(oldContext, actor, 'old-token');
-  await registry.replace(
-    await registry.requireRoute(actor.actorId),
+  await registry.bind(
     newContext,
     actor,
     'new-token'
@@ -3628,8 +3667,7 @@ test('route replacement completes while retired unbound is pending', async () =>
   };
 
   await registry.bind(oldContext, actor, 'old-token');
-  const replacement = registry.replace(
-    await registry.requireRoute(actor.actorId),
+  const replacement = registry.bind(
     newContext,
     actor,
     'new-token'
@@ -3717,9 +3755,7 @@ test('route replacement shares the pre-bind active-frame drain with command 42',
       })
   );
   await new Promise((resolve) => setImmediate(resolve));
-  const previous = await registry.requireRoute(actorId);
-  await registry.replace(
-    previous,
+  await registry.bind(
     newContext,
     {
       actorId,
@@ -4228,6 +4264,157 @@ test('Session relocation seal timeout uses the configured Location option', asyn
   releaseFrame();
   await frame;
   context.exitDispatch();
+});
+
+test('Session relocation seal timeout stops admission before physical close and delivers one disconnect', async () => {
+  const registration = framework.createFrameworkRegistration(
+    framework.createFrameworkOptions((builder) => {
+      builder.configureLocations().sessionRelocationSealTimeoutMs(10);
+    })
+  );
+  const { host, relay: hostRelay } = createRelayHost({ registration });
+  let releaseFrame;
+  const disconnects = [];
+  host.streamBindingRuntime = new framework.ZLinkStreamBindingRuntime({
+    messageFactory: binaryMessageFactory(),
+    async relay() {
+      await new Promise((resolve) => {
+        releaseFrame = resolve;
+      });
+      return true;
+    },
+    async notifyDisconnected(actor) {
+      disconnects.push(actor.actorId);
+    },
+    sessionRelocationSealTimeoutMs: 10
+  });
+  const stream = fakeStream('session-seal-timeout-admission', 'session');
+  const context = host.streamBindingRuntime.createSessionContext(stream);
+  const actor1 = await context.actors.bind({
+    nodeRid: 'source',
+    actorId: 'actor-seal-timeout-admission-1',
+    generation: 5n,
+    ownershipGeneration: 11n,
+    ownerLeaseGeneration: 13n,
+    bindingGeneration: 6n,
+    acceptedHighWater: 41n
+  });
+  const actor2 = await context.actors.bind({
+    nodeRid: 'source',
+    actorId: 'actor-seal-timeout-admission-2',
+    generation: 5n,
+    ownershipGeneration: 11n,
+    ownerLeaseGeneration: 13n,
+    bindingGeneration: 7n,
+    acceptedHighWater: 41n
+  });
+  const closeRequests = [];
+  const originalClose = host.streamBindingRuntime.closeSessionBinding.bind(
+    host.streamBindingRuntime
+  );
+  host.streamBindingRuntime.closeSessionBinding = async (actorId, expected, signal) => {
+    closeRequests.push({ actorId, expected, signal });
+  };
+
+  context.enterDispatch(serviceRelayDispatchHeader('FrameHeldAcrossSeal'));
+  const frame = actor1.relay(serviceRelayMessage('{"held":true}'));
+  await waitForCondition(() => releaseFrame !== undefined, 'active Session frame');
+  const keepAlive = setTimeout(() => {}, 1_000);
+  try {
+    await assert.rejects(
+      hostRelay.boundSessions.receiveServiceWireSessionRelocationSeal(
+        serviceSessionRelocationSeal(actor1.actorId)
+      ),
+      (error) => error.kind === framework.ZLinkFrameworkErrorKind.DeadlineExceeded
+    );
+  } finally {
+    clearTimeout(keepAlive);
+  }
+  assert.equal(closeRequests.length, 1);
+  assert.equal(closeRequests[0].actorId, actor1.actorId);
+  assert.equal(disconnects.length, 0);
+
+  const routes = host.streamBindingRuntime.routes;
+  assert.equal(await routes.find(actor1.actorId), undefined);
+  assert.equal(await routes.find(actor2.actorId), undefined);
+  assert.equal(await routes.route(actor1.actorId), undefined);
+  assert.equal(await routes.route(actor2.actorId), undefined);
+  assert.equal(
+    await routes.submitCurrent(actor1.actorId, actor1.bindingToken, async () => 'sent'),
+    undefined
+  );
+  assert.equal(
+    await routes.submitCurrent(actor2.actorId, actor2.bindingToken, async () => 'sent'),
+    undefined
+  );
+  assert.equal(
+    await routes.capturePendingReplyClaim(actor1.actorId, actor1, actor1.bindingToken),
+    undefined
+  );
+  await assert.rejects(routes.accept(actor1.actorId, actor1.bindingToken));
+  await assert.rejects(routes.accept(actor2.actorId, actor2.bindingToken));
+  await assert.rejects(
+    context.actors.bind({
+      nodeRid: 'source',
+      actorId: 'actor-seal-timeout-admission-3',
+      generation: 5n,
+      ownershipGeneration: 11n,
+      ownerLeaseGeneration: 13n,
+      bindingGeneration: 8n,
+      acceptedHighWater: 41n
+    }),
+    (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
+  );
+
+  // Release the in-flight relay frame while keeping the timed-out Session's physical close held.
+  releaseFrame();
+  await frame;
+  context.exitDispatch();
+  assert.equal(disconnects.length, 0);
+
+  // While the timed-out Session's physical disconnect is still held, another Session can bind
+  // the same Actor immediately (§13), receives pushes exclusively, and survives old cleanup.
+  const context2 = host.streamBindingRuntime.createSessionContext(
+    fakeStream('session-seal-timeout-successor', 'session-2')
+  );
+  const successor = await context2.actors.bind({
+    nodeRid: 'source',
+    actorId: actor1.actorId,
+    generation: 5n,
+    ownershipGeneration: 11n,
+    ownerLeaseGeneration: 13n,
+    bindingGeneration: 9n,
+    acceptedHighWater: 41n
+  });
+  assert.equal(await routes.find(actor1.actorId), successor);
+  assert.equal(
+    await routes.submitCurrent(actor1.actorId, actor1.bindingToken, async () => 'old'),
+    undefined
+  );
+  assert.equal(
+    await routes.submitCurrent(actor1.actorId, successor.bindingToken, async () => 'new'),
+    'new'
+  );
+
+  // Releasing old Session's physical close notifies remaining bound actor2 once and leaves
+  // the successor binding untouched; stale seal timeout also has no effect.
+  await originalClose(closeRequests[0].actorId, closeRequests[0].expected);
+  await host.streamBindingRuntime.cleanup(context);
+  assert.deepEqual(disconnects.sort(), [actor2.actorId]);
+
+  await routes.clearRelocation(
+    actor1.actorId,
+    new framework.ZLinkFrameworkException(
+      framework.ZLinkFrameworkErrorKind.DeadlineExceeded,
+      'stale seal timeout'
+    ),
+    'stale-seal-id'
+  );
+  assert.equal(await routes.find(actor1.actorId), successor);
+  assert.equal(
+    await routes.submitCurrent(actor1.actorId, successor.bindingToken, async () => 'sent'),
+    'sent'
+  );
 });
 
 test('command 42 sender deadline terminates even while RouteMesh submit is pending', async () => {
@@ -6015,7 +6202,7 @@ test('remote Actor packet target refresh updates Actor state after a Spot transf
   const store = new ZLinkRemoteActorPacketTargetStore({
     actorManager: () => ({ getState: () => state }),
     meshRouters: {},
-    primaryNodeRid: () => 'session-node'
+    nodeRidForMesh: () => 'session-node'
   });
   await store.updateFromWire(actorId, {
     routerChannelId: 'zoneworld.zones',
@@ -6116,7 +6303,7 @@ test('remote actor packet target wire preserves the complete Ready authority fen
   const store = new ZLinkRemoteActorPacketTargetStore({
     actorManager: () => ({ getState: () => state }),
     meshRouters: {},
-    primaryNodeRid: () => 'session-node'
+    nodeRidForMesh: () => 'session-node'
   });
 
   await store.updateFromWire(actorId, actorPacketWire.encodeRemoteActorPacketTarget(target));
@@ -6149,7 +6336,7 @@ test('actor packet target keeps a Ready snapshot across equivalent routing-id in
     }),
     streamBindingRuntime: () => ({ find: () => undefined }),
     meshRouters: {},
-    primaryNodeRid: () => 'session-node'
+    nodeRidForMesh: () => 'session-node'
   });
 
   assert.strictEqual(store.targetForState('actor-ready-fence'), target);
@@ -6179,7 +6366,7 @@ test('actor packet target does not fabricate a Ready hint from native membership
         return 'game';
       }
     },
-    primaryNodeRid: () => zlink.RoutingId.from('actor-node')
+    nodeRidForMesh: () => zlink.RoutingId.from('actor-node')
   });
   assert.equal(store.targetForState('actor-no-ready'), undefined);
 });
@@ -8406,6 +8593,7 @@ test('bound Session errors preserve Framework messages and hide ordinary excepti
             sendLocalBoundSessionError: (...args) => runtime.sendLocalBoundSessionError(...args)
           }),
           spotNodeRuntime: () => ({
+            resolveMeshNode: () => undefined,
             dispatchEntryActorPacket: () => Promise.resolve().then(handler)
           }),
           applicationJobQueue: new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()),
@@ -10084,7 +10272,7 @@ async function testActorRouteAggregate(
           : { ownerNodeGeneration: actorRef.ownerNodeGeneration })
       };
       if (releaseSeal === undefined) {
-        await registry.replace(previous, context, replacement, bindingToken, authority);
+        await registry.bind(context, replacement, bindingToken, authority);
       } else {
         await registry.replaceAndReleaseSeal(
           previous,

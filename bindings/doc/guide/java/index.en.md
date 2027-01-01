@@ -187,10 +187,15 @@ thread must keep `wait()` looping while a blocking request or CompletionStage is
 pending. `wait()` drains native completions and settles or cleans Java state;
 calling a blocking terminal between waits on the same thread can stall it.
 
-While a socket is open, non-async continuations such as `whenComplete` and
-`thenApply` registered before a public-poller completion run in order on that
-socket's completion strand in `ForkJoinPool.commonPool()`, off the poller's
-`wait()` thread. The result itself is already decided when the poller's `wait()`
+While a socket is open, the binding runs pre-registered non-async continuations
+such as `whenComplete` and `thenApply` in socket order on dedicated daemon platform
+threads, off the poller's `wait()` thread. The pool starts a worker when none is
+idle. Bursts of short continuations and blocked callbacks on different sockets
+can both grow the pool. After 10 seconds of inactivity, one worker remains.
+If you replace the library in a running JVM, that worker can keep the previous
+class loader alive.
+
+The result itself is already decided when the poller's `wait()`
 returns (`isDone()` is true), so code that polls on one thread and checks results
 behaves as in the other languages. Strands for different sockets can run in parallel. Without a
 poller owner, blocking terminal calls such as `submit_sync()` complete inline

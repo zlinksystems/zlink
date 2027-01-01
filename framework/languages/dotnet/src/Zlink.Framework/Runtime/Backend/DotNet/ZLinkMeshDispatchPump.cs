@@ -171,7 +171,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         if (_applicationTaskRunner is { } taskRunner)
             _sourceExecution = taskRunner.RegisterSource(
                 "mesh-application-source",
-                _applicationSource.Completion
+                _applicationSource
             );
         _applicationSource.StopOnCancellation(_stop.Token);
         if (Volatile.Read(ref _pendingReadyDomains) != 0)
@@ -699,14 +699,12 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                                 continue;
                             }
                         }
-                        requestSource = AcceptsRequestSource(receiveBatch[record].Kind)
-                            ? await AcceptRequestSourceAsync(
-                                    receiveBatch[record].SourceNodeRid,
-                                    receiveBatch[record].SourceBindingGeneration,
-                                    cancellationToken
-                                )
-                                .ConfigureAwait(false)
-                            : null;
+                        requestSource = await AcceptRecordSourceAsync(
+                                receiveBatch,
+                                record,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
                     }
                     catch (Exception error) when (!cancellationToken.IsCancellationRequested)
                     {
@@ -798,6 +796,25 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
                 receiveBatch.Reset();
             }
         }
+    }
+
+    internal ValueTask<ZLinkServiceWireCodec.RequestSourceFence?> AcceptRecordSourceAsync(
+        MeshReceiveBatch batch,
+        int index,
+        CancellationToken cancellationToken
+    )
+    {
+        var record = batch[index];
+        if (
+            !AcceptsRequestSource(record.Kind)
+            || ZLinkMeshRecordAdapters.IsDisconnectNotification(batch, index)
+        )
+            return default;
+        return AcceptRequestSourceAsync(
+            record.SourceNodeRid,
+            record.SourceBindingGeneration,
+            cancellationToken
+        );
     }
 
     private static bool AcceptsRequestSource(MeshRecordKind kind) =>

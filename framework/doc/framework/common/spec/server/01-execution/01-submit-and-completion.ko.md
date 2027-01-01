@@ -272,7 +272,7 @@ admission 한 곳에서 한다.
 - Binding operation을 시작한 뒤에는 application request와 lifecycle request 모두 같은 operation을 다시
   제출하지 않는다. 연결 손실, handover, 선택 route 변경과 reply 유실은 binding의 typed 결과로 끝난다.
   Relocation relay·cutover batch와 Store authority settlement는 각 transaction 계약을 따르며 request 재시작으로
-  구현하지 않는다. Instance intent request의 admission 전 stale route 거부에 따른 authority 추종은 같은 terminal entry를 유지하는 [Spot address messaging §9](../03-spot-actor/06-spot-address-messaging.ko.md#9-실패와-관측)의 절차를 따른다.
+  구현하지 않는다. Instance intent request의 admission 전 stale route 거부에 따른 authority 추종은 같은 terminal entry를 유지하는 [Spot address messaging §9](../03-spot-actor/06-spot-address-messaging.ko.md#9-실패와-관측)의 절차를, 최초 request를 시작하지 못했다는 답에 따른 재선택은 [Location runtime §7.1](../05-location-relocation/01-location-runtime.ko.md#instance-first-request-refusal)을 따른다.
 - One-way send의 대기는 [§7](#7-one-way-send의-대기-종료와-classic-fanout-send-timeout)이 정하며 이 규칙을 적용하지 않는다.
 
 ## 6. Logical Multicast와 Classic fanout
@@ -407,7 +407,8 @@ job permit·capacity 대기)과 stale route 무효화를 끝낸다. Caller가 �
 Target queue가 이미 수락했지만 handler가 아직 시작하지 않은 request는 caller의 취소·deadline과 관계없이
 기존 FIFO 위치에서 실행한다. 보관하면서 permit을 반환했던 request는 실행 가능해질 때 기다리지 않고
 다시 얻는다([Application job queue §3](04-application-job-queue-and-backpressure.ko.md#3-ordinary-ingress-permit-순서)). 원격 handler의 업무를
-되돌리지 않는 규칙과 같다.
+되돌리지 않는 규칙과 같다. Host가 실행권을 확인하느라 보류한 request만 예외다. 다시 열릴 때 deadline이 이미 지났으면
+[Location runtime §5](../05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)에 따라 실행하지 않는다.
 
 ## 10. Operation identity와 완료 자리 (구현)
 

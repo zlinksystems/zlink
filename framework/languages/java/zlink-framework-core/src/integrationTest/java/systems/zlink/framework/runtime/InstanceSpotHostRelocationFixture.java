@@ -26,6 +26,7 @@ import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
+import systems.zlink.framework.spots.ZLinkSpotCloseReason;
 import systems.zlink.framework.spots.ZLinkSpotClosingContext;
 import systems.zlink.framework.spots.ZLinkSpotRelocationAdapter;
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
@@ -35,6 +36,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -67,6 +69,7 @@ abstract class InstanceSpotHostRelocationFixture {
         Client.address = new CompletableFuture<>();
         Room.sourceContext = new CompletableFuture<>();
         Room.closingEntered = new CompletableFuture<>();
+        Room.sourceClosingReasons.clear();
         Room.releaseClose = CompletableFuture.completedFuture(null);
         Room.additionalHandlers = List.of();
         Room.restoreEntered = new CompletableFuture<>();
@@ -182,6 +185,8 @@ abstract class InstanceSpotHostRelocationFixture {
         static List<Class<?>> additionalHandlers;
         static CompletableFuture<ZLinkInstanceSpotContext> sourceContext;
         static CompletableFuture<Void> closingEntered;
+        static final CopyOnWriteArrayList<ZLinkSpotCloseReason> sourceClosingReasons =
+                new CopyOnWriteArrayList<>();
         static CompletableFuture<Void> releaseClose;
         static CompletableFuture<Void> restoreEntered;
         static CompletableFuture<Void> releaseRestore;
@@ -209,6 +214,7 @@ abstract class InstanceSpotHostRelocationFixture {
         @Override
         public CompletionStage<Void> onClosing(ZLinkSpotClosingContext closing) {
             if (context.nodeRid().equals(SOURCE)) {
+                sourceClosingReasons.add(closing.reason());
                 closingEntered.complete(null);
                 return releaseClose;
             }

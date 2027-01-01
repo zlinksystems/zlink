@@ -25,6 +25,7 @@ internal sealed class ZLinkTargetPreparation(
     internal ZLinkAuthorityKey[] Keys => keys;
 
     internal Task Prepared => _prepared.Task;
+    internal Task? Terminal => _terminal;
     internal bool HasStage => Prepared.IsCompleted && _terminal is { IsCompleted: false };
     internal bool Released { get; set; }
     internal ZLinkTargetPreparation? Replaces { get; set; }

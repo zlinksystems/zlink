@@ -13,6 +13,7 @@ internal static class Program
         var options = TicTacToeClientOptions.CreateDefault() with
         {
             ApiUrl = new Uri(configuration.ApiPublicUrls[0]),
+            LifecycleCompletionFile = configuration.LifecycleCompletionFile,
         };
         using var loggerFactory = SampleLogging.CreateFactory(configuration.LogDirectory, "client");
         var logger = loggerFactory.CreateLogger("TicTacToe.Client");
@@ -24,6 +25,8 @@ internal static class Program
 internal sealed class TicTacToeClientConfiguration
 {
     public string[] ApiPublicUrls { get; set; } = [];
+
+    public string? LifecycleCompletionFile { get; set; }
 
     public string LogDirectory { get; set; } = string.Empty;
 
@@ -59,6 +62,8 @@ public sealed record TicTacToeClientOptions(
     TimeSpan StreamTimeout
 )
 {
+    public string? LifecycleCompletionFile { get; init; }
+
     public static TicTacToeClientOptions CreateDefault()
     {
         return new TicTacToeClientOptions(

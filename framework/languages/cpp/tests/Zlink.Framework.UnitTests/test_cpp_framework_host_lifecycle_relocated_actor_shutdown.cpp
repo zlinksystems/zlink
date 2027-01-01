@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "../support/owner_lease_options.hpp"
 #include "../support/host_lifecycle_remote_create_spot.hpp"
 #include "host_lifecycle_tests.hpp"
 
@@ -102,10 +101,6 @@ bool verify_relocated_actor_follow_and_shutdown (bool aggregate, bool missing_so
             detail::dispatch_options_access_t::set_logger (
               options.configure_dispatch (),
               host->logging ().factory ().create ("relocation.flow"));
-            options.configure_locations ().owner_lease_renew_interval =
-              std::chrono::milliseconds (10);
-            options.configure_locations ().owner_lease_fencing_margin =
-              zlink::framework::test::short_owner_lease_fencing_margin;
             options.add_location_store (locations);
             options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
             auto mesh = options.add_route_mesh ("relocated-actor-shutdown");

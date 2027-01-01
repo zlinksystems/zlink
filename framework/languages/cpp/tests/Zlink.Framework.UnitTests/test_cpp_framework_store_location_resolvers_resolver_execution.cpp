@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
-#include "../support/owner_lease_options.hpp"
 #include "../support/spot_authority_fixture.hpp"
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
@@ -315,9 +314,6 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
     auto app = fw::app_t::create ();
     app.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
         options.handler_coroutine_workers (2);
-        options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin =
-          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (store);
         options.add_route_mesh ("yielding-spot-mesh")
           .set_object_role (fw::object_role_t::server)

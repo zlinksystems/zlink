@@ -700,7 +700,7 @@ TEST (ZLinkFrameworkSyncSubmit, RelayRequestMatchesAsyncAfterRuntimeRejection)
     auto manager = gateway.manager ();
     detail::session_actor_manager_access_t::attach (manager, stream_t{});
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-owner"),
-                                                         "game.actor", "relay-actor", 1);
+                                                         "game.actor", "relay-actor", 1, {});
     auto binding = manager.bind (actor).async ().result ().value ();
     gateway.on_relay ([&] (const actor_ref_t &, actor_context_t, const detail::stream_header_t &,
                            const zlink::message_t &payload,

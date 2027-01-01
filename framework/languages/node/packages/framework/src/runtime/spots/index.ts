@@ -1,4 +1,4 @@
-import { withLocalSpotClosingDeadline, type SpotClosingDeadline } from './spot-closing';
+import { type ExplicitCloseDeadlineSpec, type SpotClosingDeadline } from './spot-closing';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { actorRelayFailure } from '../actors/actor-client';
@@ -181,6 +181,7 @@ export {
 export { ZLinkPublicSpotManager, type ZLinkPublicSpotManagerOptions } from './spot-manager-public';
 
 export interface ZLinkSpotManagerOptions {
+  readonly getHostShutdownDeadline?: () => SpotClosingDeadline | undefined;
   readonly defaultRequestTimeoutMs?: number;
   readonly spotFactories: readonly Type<ZLinkSpot>[];
   readonly instanceSpotFactories?: ReadonlyMap<
@@ -384,6 +385,7 @@ export class DefaultZLinkSpotManager {
   }
   private readonly pendingInstanceTerminals = new Map<string, number>();
   private readonly discardDisposals = new Map<string, Set<Promise<void>>>();
+  private readonly hostShutdownDeadlines = new Map<string, SpotClosingDeadline>();
   private readonly pendingInstanceTerminalGenerations = new Map<string, Map<string, number>>();
   private readonly deferredInstanceAuthorityReleases = new Map<string, Set<bigint>>();
   private idleSweepTimer?: ReturnType<typeof scheduleDeadline>;
@@ -414,8 +416,13 @@ export class DefaultZLinkSpotManager {
       claimApplicationWork:
         options.admission === undefined
           ? undefined
-          : (meshName) =>
-              options.admission!.claim(meshName, 'Spot route dispatch', ReceiveKind.SpotRequest),
+          : (meshName, queued) =>
+              options.admission!.claim(
+                meshName,
+                'Spot route dispatch',
+                ReceiveKind.SpotRequest,
+                queued
+              ),
       providerResolver: options.providerResolver,
       dispatchErrors: options.dispatchErrors
     });
@@ -475,6 +482,9 @@ export class DefaultZLinkSpotManager {
       actorHandoffRuntime: options.actorHandoffRuntime,
       admission: options.admission,
       statefulExecutionAllowed: options.statefulExecution?.admissionOpen,
+      defaultRequestTimeoutMs: options.defaultRequestTimeoutMs,
+      getHostShutdownDeadline: (meshName) =>
+        options.getHostShutdownDeadline?.() ?? this.hostShutdownDeadlines.get(meshName),
       leaveActor: (spotId, actor, signal, meshName) =>
         this.actorMembership.leaveActor(spotId, actor, signal, meshName),
       requestContextClose: (activation, objectGeneration, signal) =>
@@ -1364,6 +1374,9 @@ export class DefaultZLinkSpotManager {
     _signal?: AbortSignal,
     deadline?: SpotClosingDeadline
   ): Promise<void> {
+    if (deadline !== undefined) {
+      this.hostShutdownDeadlines.set(meshName, deadline);
+    }
     // A deadline requests cancellation. The lifecycle turn still owns the scope.
     const results = await Promise.allSettled([
       ...this.activations
@@ -1573,26 +1586,31 @@ export class DefaultZLinkSpotManager {
     }
     if (operation.ready === undefined) {
       const active = operation;
-      const execute = (closingDeadline?: SpotClosingDeadline) =>
-        active.activation.serial.executeControlLifecycleOperation(
-          () => this.runCloseOperation(meshName, spotId, active, signal, closingDeadline),
-          active.canExecuteApplication === undefined
-            ? undefined
-            : (active as import('../execution/serial-execution-queue').ZLinkSerialLifecycleContext)
-        );
-      const run =
+      const explicitCloseDeadline: ExplicitCloseDeadlineSpec | undefined =
         reason === ZLinkSpotCloseReason.ExplicitClose
-          ? withLocalSpotClosingDeadline(
-              execute,
-              this.options.defaultRequestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
-              explicitDeadline
-            )
-          : execute(deadline);
+          ? (() => {
+              const timeoutMs =
+                explicitDeadline !== undefined
+                  ? Math.max(0, explicitDeadline.getTime() - Date.now())
+                  : (this.options.defaultRequestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
+              return {
+                timeoutMs,
+                queuedWallTime: explicitDeadline ?? new Date(Date.now() + timeoutMs)
+              };
+            })()
+          : undefined;
+      const run = active.activation.serial.executeControlLifecycleOperation(
+        () =>
+          this.runCloseOperation(meshName, spotId, active, signal, deadline, explicitCloseDeadline),
+        active.canExecuteApplication === undefined
+          ? undefined
+          : (active as import('../execution/serial-execution-queue').ZLinkSerialLifecycleContext)
+      );
       active.ready = run;
       // Joiners wait on run itself. Its outcome settles before registration cleanup.
       const release = () => this.releaseCloseOperation(key, active);
       void run.then(release, release);
-      return await run;
+      return await awaitWithAbort(run, signal);
     }
     return await awaitWithAbort(operation.ready, signal);
   }
@@ -1602,7 +1620,8 @@ export class DefaultZLinkSpotManager {
     spotId: RoutingId,
     operation: ZLinkTargetSpotCloseOperation,
     signal?: AbortSignal,
-    deadline?: SpotClosingDeadline
+    deadline?: SpotClosingDeadline,
+    explicitCloseDeadline?: ExplicitCloseDeadlineSpec
   ): Promise<boolean> {
     if (this.activations.resolve(meshName, spotId) !== operation.activation) return false;
     const seal = await this.beginCloseAuthority(spotId, operation);
@@ -1615,7 +1634,8 @@ export class DefaultZLinkSpotManager {
     const closingFailure = await this.activationLifecycle.cleanupClosedActivation(
       operation.activation,
       operation.reason,
-      deadline
+      deadline,
+      explicitCloseDeadline
     );
     this.activations.finishClose(meshName, spotId, operation.activation);
     const intentRecords: unknown[] = [];
@@ -1721,6 +1741,16 @@ export class DefaultZLinkSpotManager {
     operation: ZLinkTargetSpotCloseOperation
   ): Promise<import('../execution').ZLinkExecutionBarrierSeal | true | undefined> {
     if (!operation.activation.canClose(operation.reason)) return undefined;
+    if (operation.reason === ZLinkSpotCloseReason.IdleEvicted) {
+      const timeoutMs =
+        this.options.instanceSpotIdleTimeoutMs?.get(operation.activation.meshName) ?? 0;
+      if (
+        timeoutMs <= 0 ||
+        !operation.activation.canIdleEvictOnLifecycle(performance.now(), timeoutMs)
+      ) {
+        return undefined;
+      }
+    }
     if (operation.activation.executionBarrier.isSealed) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.SpotMoving,
@@ -2172,6 +2202,7 @@ export class DefaultZLinkSpotManager {
       inboundFlow,
       sourceRid: record.sourceNodeRid === null ? undefined : String(record.sourceNodeRid),
       relocationAdmission,
+      queued: record.acceptedObjectWork,
       requestDeadline: heldRequestDeadline(
         envelope.header.deadline,
         record.receivedAt ?? record.statefulMailboxRecord?.receivedAt
@@ -2704,6 +2735,25 @@ export class DefaultZLinkSpotManager {
     const spotId = owner.spotId as unknown as RoutingId | null;
     const replyState = { targetCommitPublished: false };
     try {
+      const transferRequest =
+        record.parts.length === 0 ? undefined : decodeFormalRemoteTransferRequest(record.parts[0]!);
+      const dispatchJoin = async (): Promise<void> => {
+        const applicationClaim =
+          transferRequest === undefined
+            ? this.options.admission?.claim(meshName, 'Actor join dispatch')
+            : undefined;
+        try {
+          await this.dispatchMeshActorJoinCore(
+            meshName,
+            owner,
+            record,
+            replyState,
+            transferRequest
+          );
+        } finally {
+          applicationClaim?.close();
+        }
+      };
       const dispatch = async (): Promise<void> => {
         const canonical =
           record.kindData?.kind === 'actorControl' &&
@@ -2714,16 +2764,12 @@ export class DefaultZLinkSpotManager {
             ? undefined
             : this.activations.resolve(meshName, spotId);
         if (activation?.domain.kind === 'user') {
-          await activation.serial.executeLifecycleOperation(() =>
-            this.dispatchMeshActorJoinCore(meshName, owner, record, replyState)
-          );
+          await activation.serial.executeLifecycleOperation(dispatchJoin);
           return;
         }
-        await this.dispatchMeshActorJoinCore(meshName, owner, record, replyState);
+        await dispatchJoin();
       };
-      const isRemoteAbort =
-        record.parts.length > 0 &&
-        decodeFormalRemoteTransferRequest(record.parts[0]!)?.phase === REMOTE_ACTOR_JOIN_ABORT;
+      const isRemoteAbort = transferRequest?.phase === REMOTE_ACTOR_JOIN_ABORT;
       if (this.options.admission !== undefined && !isRemoteAbort) {
         await this.options.admission.runMembershipOperation('Remote Actor join', dispatch);
         return;
@@ -2748,7 +2794,8 @@ export class DefaultZLinkSpotManager {
     meshName: string,
     owner: ReadyRecord,
     record: ReceiveRecord,
-    replyState: { targetCommitPublished: boolean }
+    replyState: { targetCommitPublished: boolean },
+    transferRequest: ZLinkFormalRemoteTransferRequest | undefined
   ): Promise<void> {
     const spotId = owner.spotId as unknown as RoutingId | null;
     const control = record.kindData;
@@ -2766,8 +2813,6 @@ export class DefaultZLinkSpotManager {
     let requestContentType = record.contentType ?? JSON_CONTENT_TYPE;
     const targetsEntrySpot = isEntrySpot(this.options, meshName, spotId);
     const activation = this.activations.resolve(meshName, spotId);
-    const transferRequest =
-      record.parts.length === 0 ? undefined : decodeFormalRemoteTransferRequest(record.parts[0]!);
     const remoteJoinPhase = transferRequest?.phase;
     const isRemoteAdmission = remoteJoinPhase === REMOTE_ACTOR_JOIN_ADMISSION;
     const isRemoteAbort = remoteJoinPhase === REMOTE_ACTOR_JOIN_ABORT;
@@ -2776,10 +2821,6 @@ export class DefaultZLinkSpotManager {
         ? this.formalRemoteActorAdmissions.get(transferRequest.transferId)
         : undefined;
     let canonicalAdmissionCreated = false;
-    const applicationClaim =
-      transferRequest === undefined
-        ? this.options.admission?.claim(meshName, 'Actor join dispatch')
-        : undefined;
     let canonicalActorType: string | undefined;
     if (control.canonicalActorJoin !== undefined) {
       const resolver = this.options.canonicalActorJoinResolver;
@@ -3140,7 +3181,6 @@ export class DefaultZLinkSpotManager {
     } finally {
       ownedCallbackRequest?.close();
       reply?.close();
-      applicationClaim?.close();
     }
   }
 
@@ -3307,16 +3347,15 @@ export class DefaultZLinkSpotManager {
     if (activation === undefined) {
       await this.options.dispatchEntryActorJoin?.(meshName, actor, [], onJoinedFailure);
     } else {
-      // Leave can yield the Spot gate. Keep the lifecycle item until onJoinedActor
-      // returns so the queued onLeaveActor cannot overtake it.
+      const runJoined = async () => {
+        try {
+          await activation.spot.onJoinedActor(actor);
+        } catch (error) {
+          onJoinedFailure(error);
+        }
+      };
       await activation.serial.executeLifecycleOperation(() =>
-        activation.serial.execute(async () => {
-          try {
-            await activation.spot.onJoinedActor(actor);
-          } catch (error) {
-            onJoinedFailure(error);
-          }
-        })
+        activation.serial.execute(() => activation.runJoinedActor(actorId, runJoined))
       );
     }
     try {

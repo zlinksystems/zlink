@@ -46,6 +46,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -98,6 +99,12 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     default void removePeerConnectionWithoutDisconnect(long connectionIntentId) {
         removePeerConnection(connectionIntentId);
     }
+
+    /**
+     * Runtime monitoring §5·§11: updates the set of peer routing IDs whose Location descriptors
+     * were live in the last successful Store read (plus any manually configured peers).
+     */
+    default void updateLiveDiscoveryPeers(java.util.Set<RoutingId> liveNodeRids) {}
 
     default RoutingId routingId() {
         return null;
@@ -530,8 +537,15 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         // Alternate backends may not yet own Framework Actor creation.
     }
 
-    /** Installs the canonical service-wire actorJoin(28) admission owner. */
+    /** Adapts a stage-only actorJoin(28) handler with no additional drain ownership. */
     default void setCanonicalActorJoinHandler(CanonicalActorJoinHandler handler) {
+        setCanonicalActorJoinReceiver(
+                (source, join, payload, reply) ->
+                        handler.admit(source, join, payload).whenComplete(reply));
+    }
+
+    /** The receiver owns admission through the synchronous reply submission. */
+    default void setCanonicalActorJoinReceiver(CanonicalActorJoinReceiver receiver) {
         // Alternate backends may not accept canonical actorJoin service records.
     }
 
@@ -682,6 +696,9 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     default void setSessionRelocationSealHandler(SessionRelocationSealHandler handler) {
         // Alternate backends may not support command 42/43 dispatch.
     }
+
+    /** Orders command 56 completion with STREAM push admission. */
+    default void setBoundSessionReplyHandler(Function<Runnable, CompletionStage<Void>> handler) {}
 
     default void setBoundSessionSendHandler(BoundSessionSendHandler handler) {
         // Alternate backends may not support command 36 dispatch.
@@ -977,6 +994,16 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     interface CanonicalActorJoinHandler {
         CompletionStage<CanonicalActorJoinResponse> admit(
                 RoutingId sourceNodeRid, ServiceWireV1.ActorJoin join, byte[] payload);
+    }
+
+    @FunctionalInterface
+    interface CanonicalActorJoinReceiver {
+        /** Invoke reply once with the admission result or its failure. */
+        void receive(
+                RoutingId sourceNodeRid,
+                ServiceWireV1.ActorJoin join,
+                byte[] payload,
+                BiConsumer<CanonicalActorJoinResponse, Throwable> reply);
     }
 
     record CanonicalActorJoinRequest(

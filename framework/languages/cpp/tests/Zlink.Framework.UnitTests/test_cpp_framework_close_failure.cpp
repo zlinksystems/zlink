@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
-#include "../support/owner_lease_options.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/relocation_unit_fixture.hpp"
@@ -541,10 +540,6 @@ int main (int argc, char **argv)
         source.add_zlink_framework (
           [location_store] (zlink::framework::zlink_framework_options_t &options) {
               options.handler_coroutine_workers (1);
-              options.configure_locations ().owner_lease_renew_interval =
-                std::chrono::milliseconds (10);
-              options.configure_locations ().owner_lease_fencing_margin =
-                zlink::framework::test::short_owner_lease_fencing_margin;
               options.add_location_store (location_store);
               options.configure_locations ().polling_interval = std::chrono::hours (24);
               auto mesh = options.add_route_mesh ("delay-preflight-mesh");
@@ -893,7 +888,7 @@ int main (int argc, char **argv)
                 throw std::logic_error (
                   "session creation is unexpected before the injected worker failure");
             }}},
-          std::chrono::seconds{30}, mesh);
+          std::chrono::seconds{30}, {mesh});
         if (owner == "stream-worker")
             host.bind_monitoring (monitoring);
         auto provider = services.build_provider ();

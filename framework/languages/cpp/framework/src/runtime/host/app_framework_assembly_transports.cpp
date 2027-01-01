@@ -150,8 +150,8 @@ void app_state_t::framework_assembly_t::register_transport_services (
         auto stream_service = std::make_unique<runtime::stream_host_service_t> (
           _state->monitoring->runtime_failures, stream_runtime, stream_snapshot,
           options.stream_session_factories (), options.session_replacement_callback_timeout (),
-          mesh_nodes.empty () ? nullptr : mesh_nodes.front (), stream_runtime.advertise_hosts (),
-          _state->listener_statuses, _state->application_job_queue, _state->host_capacity,
+          mesh_nodes, stream_runtime.advertise_hosts (), _state->listener_statuses,
+          _state->application_job_queue, _state->host_capacity,
           detail::zlink_builder_access_t::shared_core_context (_state->zlink));
         stream_service->bind_drain_flag (_state->draining);
         stream_service->bind_shutdown_cancellation (

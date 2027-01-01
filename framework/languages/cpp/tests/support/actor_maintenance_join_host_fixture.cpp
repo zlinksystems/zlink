@@ -137,7 +137,7 @@ void configure (host_t &host,
                 bool application_signaled,
                 entry_kind_t entry,
                 std::optional<int> placement_weight,
-                std::chrono::milliseconds owner_lease_renew_interval)
+                std::optional<std::chrono::milliseconds> owner_lease_renew_interval)
 {
     auto &options = host.app.add_zlink_framework ();
     if (follow_duration != default_follow_duration) {
@@ -171,20 +171,23 @@ void configure (host_t &host,
           }
           obs->changed.notify_all ();
       });
-    options.configure_locations ().owner_lease_renew_interval = owner_lease_renew_interval;
-    if (owner_lease_renew_interval >= std::chrono::seconds (10)) {
-        options.configure_locations ().owner_lease_ttl =
-          owner_lease_renew_interval * 2 + options.configure_locations ().owner_lease_renew_timeout;
-        options.configure_locations ().owner_isolation_timeout =
-          options.configure_locations ().owner_lease_ttl + owner_lease_renew_interval
-          + std::chrono::seconds (30);
+    if (owner_lease_renew_interval) {
+        options.configure_locations ().owner_lease_renew_interval = *owner_lease_renew_interval;
+        if (*owner_lease_renew_interval >= std::chrono::seconds (10)) {
+            options.configure_locations ().owner_lease_ttl =
+              *owner_lease_renew_interval * 2
+              + options.configure_locations ().owner_lease_renew_timeout;
+            options.configure_locations ().owner_isolation_timeout =
+              options.configure_locations ().owner_lease_ttl + *owner_lease_renew_interval
+              + std::chrono::seconds (30);
+        }
+        const auto isolation = options.configure_locations ().owner_isolation_timeout.value_or (
+          options.configure_locations ().owner_lease_ttl + std::chrono::seconds (30));
+        const auto required_margin =
+          std::chrono::milliseconds ((isolation.count () + 2'000'000 + 1998) / 1999);
+        options.configure_locations ().owner_lease_fencing_margin =
+          std::max (zlink::framework::test::short_owner_lease_fencing_margin, required_margin);
     }
-    const auto isolation = options.configure_locations ().owner_isolation_timeout.value_or (
-      options.configure_locations ().owner_lease_ttl + std::chrono::seconds (30));
-    const auto required_margin =
-      std::chrono::milliseconds ((isolation.count () + 2'000'000 + 1998) / 1999);
-    options.configure_locations ().owner_lease_fencing_margin =
-      std::max (zlink::framework::test::short_owner_lease_fencing_margin, required_margin);
     options.add_location_store (store);
     auto mesh = options.add_route_mesh (mesh_name);
     mesh.set_object_role (fw::object_role_t::server)

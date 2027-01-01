@@ -227,7 +227,7 @@ TEST (ActorMaintenanceJoin, SourcePreserveDiscardsRawIdentityPreparedBeforeTarge
        key] (const fw::store_write_request_t &request) mutable -> fw::task_t<bool> {
           // Read-only observation of the raw index; the failure is injected
           // through the Store provider, without a relocation runtime hook.
-          if (!native->resolve_actor_async (candidate).result ().value ())
+          if (!(co_await native->resolve_actor_async (candidate)))
               co_return false;
           const auto location =
             co_await target_services.get_required<fw::location_runtime_query_t> ()

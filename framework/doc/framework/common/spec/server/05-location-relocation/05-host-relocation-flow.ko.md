@@ -403,7 +403,8 @@ membership으로 target에 있고, 다른 node에서 Join을 요청한 Actor는 
 - 다른 node가 보낸 생성 요청을 수락을 닫은 뒤에 받으면, 이 host를 `Serving`이 아닌 target으로 보고
   [Location runtime §7](01-location-runtime.ko.md#7-actor와-user-spot을-만든다)의 표대로 답한다. 같은 operation의 최종 결과가 이미
   있으면 그 결과로 답하는 규칙도 그대로다.
-- Instance Spot을 만들게 하는 message는 이 규칙에 들지 않는다. 이 host는 그 배치 대상에서 빠진다.
+- Instance Spot을 만들게 하는 message는 이 규칙에 들지 않는다. 이 host는 그 배치 대상에서 빠진다. 수락을 닫은 뒤에 도착한
+  message에는 [Location runtime §7.1](01-location-runtime.ko.md#instance-first-request-refusal)의 표대로 답한다.
 
 Host relocation은 다음 batch 순서로 실행한다. 여기서 batch는 dependency가 같은 unit 묶음을
 뜻하며, unit 수를 숫자로 나눈 고정 크기 묶음이 아니다.

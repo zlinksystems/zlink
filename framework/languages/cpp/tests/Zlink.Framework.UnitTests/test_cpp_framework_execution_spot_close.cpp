@@ -40,7 +40,7 @@ bool verify_draining_host_refuses_new_admission_with_shutting_down ()
     spot_node_runtime_t runtime (node);
     runtime.bind_drain_flag (std::make_shared<std::atomic_bool> (true));
     const auto draining_actor = actor_ref_access_t::make (
-      node_rid_t::from_string ("draining-host-node"), "player", "draining-actor", 1);
+      node_rid_t::from_string ("draining-host-node"), "player", "draining-actor", 1, {});
     const auto shutting_down = [] (const auto &result) {
         return !result && result.error_kind () == framework_error_kind_t::shutting_down;
     };

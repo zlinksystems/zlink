@@ -42,19 +42,12 @@ let spotManager;
 let locationQuery;
 let routeMeshRuntime;
 let currentSpot;
-let stopping = false;
 let closeExecutions = 0;
 let releaseFirstClose;
 
-void start().catch((error) => {
-  send({
-    type: 'fatal',
-    message: error?.stack ?? String(error)
-  });
-  process.exitCode = 1;
-});
+void require('../helpers/run-native-fixture')(start, onMessage, closeFixture);
 
-async function start() {
+async function start(signal) {
   store = new ZLinkEtcdLocationStore({
     endpoints: [etcdEndpoint],
     namespace
@@ -98,22 +91,19 @@ async function start() {
   locationQuery = app.get(nestjs.ZLINK_LOCATION_RUNTIME_QUERY, { strict: false });
   routeMeshRuntime = app.get(nestjs.ZLINK_ROUTE_MESH_RUNTIME, { strict: false });
   // The published descriptor carries the endpoint this node bound.
-  const descriptor = await waitForPublishedNode();
-  process.on('message', onMessage);
-  process.once('disconnect', () => void stop(0));
-  process.once('SIGTERM', () => void stop(0));
-  process.once('SIGINT', () => void stop(0));
-  send({
-    type: 'ready',
+  const descriptor = await waitForPublishedNode(signal);
+  if (signal.aborted) return;
+  return {
     role,
     pid: process.pid,
     endpoint: descriptor.endpoint
-  });
+  };
 }
 
-async function waitForPublishedNode() {
+async function waitForPublishedNode(signal) {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
+    if (signal.aborted) return;
     const page = await locationQuery.listMeshNodeDescriptors(meshName);
     const descriptor = page.items.find(
       (candidate) => String(candidate.rid) === routingId && candidate.state === 1
@@ -149,10 +139,6 @@ async function waitForRouteReady() {
 }
 
 async function onMessage(message) {
-  if (message?.type === 'stop') {
-    await stop(0);
-    return;
-  }
   if (typeof message?.id !== 'number') return;
   if (role === 'target') {
     if (message.action === 'releaseFirstClose') {
@@ -234,14 +220,11 @@ function normalizeSpot(spot) {
   };
 }
 
-async function stop(exitCode) {
-  if (stopping) return;
-  stopping = true;
+async function closeFixture() {
   try {
     await app?.close();
   } finally {
     await store?.dispose();
-    process.exit(exitCode);
   }
 }
 

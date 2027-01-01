@@ -760,11 +760,6 @@ class location_repository_t
     friend struct location_reclaim_test_access_t;
 
   public:
-    virtual bool wait_for_renewals_until (std::chrono::steady_clock::time_point) noexcept
-    {
-        return true;
-    }
-
     struct access_t
     {
         std::function<bool ()> admit;
@@ -1004,6 +999,11 @@ class location_repository_t
     }
     virtual task_t<owner_lease_read_result_t>
     read_owner_lease (std::string owner_id, location_store_cancellation_t cancellation = {}) = 0;
+    virtual task_t<owner_lease_read_result_t> confirm_owner_lease (std::string owner_id)
+    {
+        return read_owner_lease (std::move (owner_id));
+    }
+
     virtual task_t<owner_lease_renew_result_t>
     renew_owner_lease (location_owner_token_t token, std::chrono::milliseconds lease_ttl) = 0;
     virtual task_t<owner_lease_renew_result_t>

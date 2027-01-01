@@ -2879,7 +2879,7 @@ function boundSessionCommand44Harness(overrides = {}) {
     },
     spotManager: () => undefined,
     actorManager: () => ({ getState: () => state }),
-    primaryMeshNode: () => ({}),
+    requireMeshNode: () => ({}),
     async notifyEntrySpotActorLeft() {},
     locationLifecycle: () => undefined,
     actorHandoff: {},
@@ -3006,7 +3006,7 @@ test('target route opening remains a no-op when no relocation route was publishe
     },
     spotManager: () => undefined,
     actorManager: () => undefined,
-    primaryMeshNode: () => ({}),
+    requireMeshNode: () => ({}),
     async notifyEntrySpotActorLeft() {},
     locationLifecycle: () => undefined,
     actorHandoff: {},
@@ -3044,7 +3044,7 @@ test('ordinary remote Session binding does not publish command 44 before relocat
     routeTransport: {},
     spotManager: () => undefined,
     actorManager: () => ({ getState: () => state }),
-    primaryMeshNode: () => ({}),
+    requireMeshNode: () => ({}),
     async notifyEntrySpotActorLeft() {},
     locationLifecycle: () => undefined,
     actorHandoff: {},
@@ -3065,7 +3065,7 @@ test('ordinary remote Session binding does not publish command 44 before relocat
 });
 
 test('source command 42 seal captures the exact fence and rollback submits one-way command 44 abort', async () => {
-  const actor = { context: { actorId: 'actor-seal' } };
+  const actor = { context: { actorId: 'actor-seal', meshName: 'play' } };
   let moving = false;
   let remoteTarget = {
     routerChannelId: 'session.route',
@@ -3119,7 +3119,7 @@ test('source command 42 seal captures the exact fence and rollback submits one-w
     routeTransport: {},
     spotManager: () => undefined,
     actorManager: () => ({ getState: () => state }),
-    primaryMeshNode: () => ({
+    requireMeshNode: () => ({
       status() {
         return { routingId: rid('source-node'), lifecycleGeneration: 2n };
       }
@@ -3227,7 +3227,7 @@ test('source command 42 seal captures the exact fence and rollback submits one-w
 });
 
 test('precommit abort reopens source admission and replays backlog before one-way command 44 abort', async () => {
-  const actor = { context: { actorId: 'actor-abort-reopen' } };
+  const actor = { context: { actorId: 'actor-abort-reopen', meshName: 'play' } };
   const events = [];
   const mailbox = new ZLinkActorSerialExecutor(actor.context.actorId, rid('room-source'));
   const applicationQueue = new ApplicationJobQueue(
@@ -3356,7 +3356,7 @@ test('precommit abort reopens source admission and replays backlog before one-wa
       };
     },
     actorManager: () => ({ getState: () => state }),
-    primaryMeshNode: () => ({
+    requireMeshNode: () => ({
       status() {
         return { routingId: rid('source-node'), lifecycleGeneration: 2n };
       }
@@ -3465,7 +3465,7 @@ test('target route opening never submits a second route after command 44', async
     },
     spotManager: () => undefined,
     actorManager: () => undefined,
-    primaryMeshNode: () => ({}),
+    requireMeshNode: () => ({}),
     async notifyEntrySpotActorLeft() {},
     locationLifecycle: () => undefined,
     actorHandoff: {},
@@ -3583,7 +3583,7 @@ test('one-way command 44 shutdown failure preserves the committed target without
       getState: () => state,
       async rollbackTransferredActor() {}
     }),
-    primaryMeshNode: () => ({
+    requireMeshNode: () => ({
       actorLookup() {
         return {
           actor: state.nativeActorRef,
@@ -3661,7 +3661,7 @@ test('native target actor location installs its enclosing User Spot Ready route'
     routeTransport: {},
     spotManager: () => undefined,
     actorManager: () => ({ getState: () => state }),
-    primaryMeshNode: () => ({
+    requireMeshNode: () => ({
       actorLookup() {
         return {
           actor: state.nativeActorRef,
@@ -3766,7 +3766,10 @@ test('Entry actor transaction keeps committed entry state when joined callback r
     spotNodeRuntime: () => ({
       primaryMeshNode: {
         status: () => ({ routingId: rid('entry-node') })
-      }
+      },
+      resolveMeshNode: () => ({
+        status: () => ({ routingId: rid('entry-node') })
+      })
     }),
     streamBindingRuntime: { async refreshActor() {} },
     boundSessionRelay: { clearRemoteActorPacketTarget() { clearedTargets++; } }
@@ -4327,7 +4330,10 @@ test('Entry actor commit keeps accepted state while stream binding retries post-
     spotNodeRuntime: () => ({
       primaryMeshNode: {
         status: () => ({ routingId: rid('entry-node') })
-      }
+      },
+      resolveMeshNode: () => ({
+        status: () => ({ routingId: rid('entry-node') })
+      })
     }),
     streamBindingRuntime: {
       async refreshActor(actorRef) {

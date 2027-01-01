@@ -49,12 +49,13 @@ interface ZLinkRoutedSpotPacketActivation {
 interface ZLinkRoutedSpotPacketDispatchOptions {
   readonly admission?: import('../admission').ZLinkRuntimeAdmissionGate;
   readonly resolveActivation: (spotId: RoutingId) => ZLinkRoutedSpotPacketActivation | undefined;
-  readonly claimApplicationWork?: (meshName: string) => ZLinkApplicationWorkClaim;
+  readonly claimApplicationWork?: (meshName: string, queued: boolean) => ZLinkApplicationWorkClaim;
   readonly providerResolver?: ZLinkProviderResolver;
   readonly dispatchErrors?: ZLinkDispatchErrorReporter;
 }
 
 interface ZLinkRoutedSpotPacketContext {
+  readonly queued?: boolean;
   readonly channelName: string;
   readonly onAdmitted?: () => void;
   readonly contentType?: string;
@@ -178,7 +179,7 @@ export class ZLinkRoutedSpotPacketDispatch {
     const applicationClaim =
       activation.meshName === undefined
         ? undefined
-        : this.options.claimApplicationWork?.(activation.meshName);
+        : this.options.claimApplicationWork?.(activation.meshName, context.queued === true);
     const originalRecord = context.activationRecord?.activationRecord;
     const instanceIntent =
       context.relocationAdmission === undefined &&
@@ -277,18 +278,27 @@ export class ZLinkRoutedSpotPacketDispatch {
       if (!returnResponse && context.relocationAdmission === undefined) {
         detached = true;
         const detachedApplicationPermit = detachApplicationJobPermit();
+        // A discarded turn ends before its handler owns the work (Location runtime §5).
+        let started = false;
+        const execute = async (failure?: unknown) => {
+          started = true;
+          try {
+            await runHandler(failure);
+          } finally {
+            detachedApplicationPermit?.releaseAfterInternalProcessing();
+            applicationClaim?.close();
+          }
+        };
         try {
           await runOutsideZLinkActorExecution(() =>
             activation.serial.postOneWay(
-              async () => {
-                try {
-                  await runHandler();
-                } finally {
+              execute,
+              (error) => {
+                if (!started) {
                   detachedApplicationPermit?.releaseAfterInternalProcessing();
                   applicationClaim?.close();
+                  rejectFirstHandlerTurn?.(error);
                 }
-              },
-              (error) => {
                 if (context.onOneWayError === undefined) {
                   this.reportFailure(spotId, packetName, context, false, error);
                 } else if (resolveFirstHandlerTurn === undefined) {
@@ -297,16 +307,7 @@ export class ZLinkRoutedSpotPacketDispatch {
               },
               context.workOptions,
               { signal: context.signal },
-              instanceIntent
-                ? async (failure?: unknown) => {
-                    try {
-                      await runHandler(failure);
-                    } finally {
-                      detachedApplicationPermit?.releaseAfterInternalProcessing();
-                      applicationClaim?.close();
-                    }
-                  }
-                : undefined
+              instanceIntent ? execute : undefined
             )
           );
         } catch (error) {

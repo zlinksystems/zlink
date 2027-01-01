@@ -202,35 +202,55 @@ public final class ZLinkCompositeRelocationBarrier {
      */
     public CompletionStage<Optional<Seal>> sealAtTurnBoundary(
             Map<String, ZLinkSerialExecutionQueue> lanes, BooleanSupplier cancelled) {
+        return sealAtTurnBoundary(lanes, cancelled, null);
+    }
+
+    public CompletionStage<Optional<Seal>> sealAtTurnBoundary(
+            Map<String, ZLinkSerialExecutionQueue> lanes,
+            BooleanSupplier cancelled,
+            ZLinkPendingRelocationBoundaries pendingBoundaries) {
         Objects.requireNonNull(cancelled, "cancelled");
         LinkedHashMap<String, ZLinkSerialExecutionQueue> snapshot = validateLanes(lanes);
-        return attemptTurnBoundary(snapshot, cancelled);
+        return attemptTurnBoundary(snapshot, cancelled, pendingBoundaries);
     }
 
     private CompletionStage<Optional<Seal>> attemptTurnBoundary(
-            LinkedHashMap<String, ZLinkSerialExecutionQueue> lanes, BooleanSupplier cancelled) {
+            LinkedHashMap<String, ZLinkSerialExecutionQueue> lanes,
+            BooleanSupplier cancelled,
+            ZLinkPendingRelocationBoundaries pendingBoundaries) {
         if (cancelled.getAsBoolean()) {
             return CompletableFuture.completedFuture(Optional.empty());
         }
         LinkedHashMap<String, ZLinkSerialExecutionQueue.RelocationBoundary> boundaries =
                 new LinkedHashMap<>();
-        return reserveTurnBoundaries(lanes, new ArrayList<>(lanes.entrySet()), 0, boundaries)
-                .thenCompose(
-                        reserved ->
-                                reserved
-                                        ? sealAtBoundaries(lanes, boundaries, cancelled)
-                                        : CompletableFuture.completedFuture(Optional.empty()));
+        ZLinkPendingRelocationBoundaries.Attempt<Seal> attempt =
+                pendingBoundaries == null ? null : pendingBoundaries.beginAttempt();
+        CompletionStage<Optional<Seal>> sealStage =
+                reserveTurnBoundaries(
+                                lanes, new ArrayList<>(lanes.entrySet()), 0, boundaries, attempt)
+                        .thenCompose(
+                                reserved ->
+                                        reserved
+                                                ? sealAtBoundaries(
+                                                        lanes,
+                                                        boundaries,
+                                                        cancelled,
+                                                        pendingBoundaries)
+                                                : CompletableFuture.completedFuture(
+                                                        Optional.empty()));
+        return attempt == null ? sealStage : attempt.completeWith(sealStage);
     }
 
     private CompletionStage<Boolean> reserveTurnBoundaries(
             LinkedHashMap<String, ZLinkSerialExecutionQueue> lanes,
             List<Map.Entry<String, ZLinkSerialExecutionQueue>> entries,
             int index,
-            LinkedHashMap<String, ZLinkSerialExecutionQueue.RelocationBoundary> boundaries) {
+            LinkedHashMap<String, ZLinkSerialExecutionQueue.RelocationBoundary> boundaries,
+            ZLinkPendingRelocationBoundaries.Attempt<Seal> attempt) {
         if (index == entries.size()) return CompletableFuture.completedFuture(true);
         Map.Entry<String, ZLinkSerialExecutionQueue> lane = entries.get(index);
         if (boundaries.containsKey(lane.getKey())) {
-            return reserveTurnBoundaries(lanes, entries, index + 1, boundaries);
+            return reserveTurnBoundaries(lanes, entries, index + 1, boundaries, attempt);
         }
         ZLinkSerialExecutionQueue.SharedSpotGate gate = lane.getValue().sharedSpotGate();
         if (gate == null) {
@@ -240,35 +260,52 @@ public final class ZLinkCompositeRelocationBarrier {
                 release(boundaries);
                 return awaitFinished(boundaries).thenApply(ignored -> false);
             }
-            boundaries.put(lane.getKey(), boundary.orElseThrow());
-            return reserveTurnBoundaries(lanes, entries, index + 1, boundaries);
+            ZLinkSerialExecutionQueue.RelocationBoundary reserved = boundary.orElseThrow();
+            boundaries.put(lane.getKey(), reserved);
+            if (attempt != null) {
+                attempt.addBoundary(reserved);
+            }
+            return reserveTurnBoundaries(lanes, entries, index + 1, boundaries, attempt);
         }
         List<ZLinkSerialExecutionQueue> members =
                 lanes.values().stream()
                         .filter(queue -> queue.sharedSpotGate() == gate)
                         .distinct()
                         .toList();
-        return gate.reserveBoundary(members)
-                .thenCompose(
-                        shared -> {
-                            if (shared.isEmpty()) {
-                                release(boundaries);
-                                return awaitFinished(boundaries).thenApply(ignored -> false);
-                            }
-                            lanes.forEach(
-                                    (laneId, queue) -> {
-                                        if (queue.sharedSpotGate() == gate) {
-                                            boundaries.put(laneId, shared.get(queue));
-                                        }
-                                    });
-                            return reserveTurnBoundaries(lanes, entries, index + 1, boundaries);
-                        });
+        CompletionStage<
+                        Map<
+                                ZLinkSerialExecutionQueue,
+                                ZLinkSerialExecutionQueue.RelocationBoundary>>
+                reservedStage;
+        if (attempt != null) {
+            ZLinkSpotCloseCallAccess.SharedBoundaryReservation reservation =
+                    ZLinkSpotCloseCallAccess.reserveSharedSpotBoundary(gate, members);
+            attempt.addSharedReservation(reservation);
+            reservedStage = reservation.reserved();
+        } else {
+            reservedStage = gate.reserveBoundary(members);
+        }
+        return reservedStage.thenCompose(
+                shared -> {
+                    if (shared.isEmpty()) {
+                        release(boundaries);
+                        return awaitFinished(boundaries).thenApply(ignored -> false);
+                    }
+                    lanes.forEach(
+                            (laneId, queue) -> {
+                                if (queue.sharedSpotGate() == gate) {
+                                    boundaries.put(laneId, shared.get(queue));
+                                }
+                            });
+                    return reserveTurnBoundaries(lanes, entries, index + 1, boundaries, attempt);
+                });
     }
 
     private CompletionStage<Optional<Seal>> sealAtBoundaries(
             LinkedHashMap<String, ZLinkSerialExecutionQueue> lanes,
             LinkedHashMap<String, ZLinkSerialExecutionQueue.RelocationBoundary> boundaries,
-            BooleanSupplier cancelled) {
+            BooleanSupplier cancelled,
+            ZLinkPendingRelocationBoundaries pendingBoundaries) {
         CompletableFuture<?>[] reached =
                 boundaries.values().stream()
                         .map(boundary -> boundary.reached().toCompletableFuture())
@@ -299,7 +336,9 @@ public final class ZLinkCompositeRelocationBarrier {
                                                                                         sealResult);
                                                                     }
                                                                     return attemptTurnBoundary(
-                                                                            lanes, cancelled);
+                                                                            lanes,
+                                                                            cancelled,
+                                                                            pendingBoundaries);
                                                                 });
                                             });
                         });

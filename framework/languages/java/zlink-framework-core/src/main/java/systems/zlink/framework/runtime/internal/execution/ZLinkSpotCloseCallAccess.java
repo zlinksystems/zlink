@@ -5,7 +5,9 @@ import systems.zlink.framework.execution.ZLinkWorkerPool;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
+import java.lang.invoke.MethodHandles;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -24,6 +26,14 @@ public final class ZLinkSpotCloseCallAccess {
     public interface ExecutionPolicy {
         void check(boolean application);
     }
+
+    public record SharedBoundaryReservation(
+            CompletionStage<
+                            Map<
+                                    ZLinkSerialExecutionQueue,
+                                    ZLinkSerialExecutionQueue.RelocationBoundary>>
+                    reserved,
+            Supplier<CompletionStage<Boolean>> withdraw) {}
 
     /** Implemented by the execution queue, which owns the package-private controls. */
     public static void collectRunning(
@@ -93,6 +103,13 @@ public final class ZLinkSpotCloseCallAccess {
                 ZLinkSerialExecutionQueue queue,
                 ZLinkSerialExecutionQueue.RelocationBoundary boundary);
 
+        CompletionStage<Boolean> withdrawRelocationBoundary(
+                ZLinkSerialExecutionQueue.RelocationBoundary boundary);
+
+        SharedBoundaryReservation reserveSharedSpotBoundary(
+                ZLinkSerialExecutionQueue.SharedSpotGate gate,
+                List<ZLinkSerialExecutionQueue> mailboxes);
+
         CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealActiveRelocation(
                 ZLinkSerialExecutionQueue queue,
                 ZLinkSerialExecutionQueue.ActiveTurnSealHandle handle);
@@ -115,6 +132,8 @@ public final class ZLinkSpotCloseCallAccess {
                 ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal);
 
         void ensureAllowed(ZLinkSerialExecutionQueue queue);
+
+        boolean isLifecycleCurrent(ZLinkSerialExecutionQueue queue);
 
         void executionPolicy(ZLinkSerialExecutionQueue queue, ExecutionPolicy policy);
 
@@ -181,6 +200,11 @@ public final class ZLinkSpotCloseCallAccess {
     /** Enforces the queue's Spot Close execution gate check. */
     public static void ensureAllowed(ZLinkSerialExecutionQueue queue) {
         selectedAccess().ensureAllowed(Objects.requireNonNull(queue, "queue"));
+    }
+
+    /** Returns whether {@code queue} currently owns the calling thread's lifecycle serial turn. */
+    public static boolean isLifecycleCurrent(ZLinkSerialExecutionQueue queue) {
+        return selectedAccess().isLifecycleCurrent(Objects.requireNonNull(queue, "queue"));
     }
 
     public static void executionPolicy(ZLinkSerialExecutionQueue queue, ExecutionPolicy policy) {
@@ -366,6 +390,17 @@ public final class ZLinkSpotCloseCallAccess {
         return selectedAccess().trySealRelocation(queue, boundary);
     }
 
+    public static CompletionStage<Boolean> withdrawRelocationBoundary(
+            ZLinkSerialExecutionQueue.RelocationBoundary boundary) {
+        return selectedAccess().withdrawRelocationBoundary(boundary);
+    }
+
+    public static SharedBoundaryReservation reserveSharedSpotBoundary(
+            ZLinkSerialExecutionQueue.SharedSpotGate gate,
+            List<ZLinkSerialExecutionQueue> mailboxes) {
+        return selectedAccess().reserveSharedSpotBoundary(gate, mailboxes);
+    }
+
     public static CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealActiveRelocation(
             ZLinkSerialExecutionQueue queue,
             ZLinkSerialExecutionQueue.ActiveTurnSealHandle handle) {
@@ -407,8 +442,16 @@ public final class ZLinkSpotCloseCallAccess {
     private static SpotCloseCallAccess selectedAccess() {
         SpotCloseCallAccess selected = access;
         if (selected == null) {
-            // The queue instance implies its class initializer registered this bridge.
-            throw new IllegalStateException("Spot Close access is not registered");
+            // A host can wait for workers during shutdown without ever creating a queue.
+            try {
+                MethodHandles.lookup().ensureInitialized(ZLinkSerialExecutionQueue.class);
+            } catch (IllegalAccessException failure) {
+                throw new IllegalStateException("Cannot initialize the execution queue", failure);
+            }
+            selected = access;
+            if (selected == null) {
+                throw new IllegalStateException("Spot Close access is not registered");
+            }
         }
         return selected;
     }

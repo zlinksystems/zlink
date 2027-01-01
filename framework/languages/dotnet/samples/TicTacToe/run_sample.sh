@@ -72,7 +72,7 @@ cat >"$PLAY_B_CONFIG_FILE" <<EOF
 {"Sample":{"InstanceName":"play-b","MeshEndpoint":"${PLAY_B_MESH_ENDPOINT}","PeerMeshEndpoints":["${PLAY_A_MESH_ENDPOINT}"],"ApiChannelPeerEndpoints":["${API_A_CHANNEL_ENDPOINT}","${API_B_CHANNEL_ENDPOINT}"],"PlayEndpoint":"${PLAY_B_ENDPOINT}","PlayEndpoints":["${PLAY_A_ENDPOINT}","${PLAY_B_ENDPOINT}"],"LocationEndpoint":"${ZLINK_LOCATION_ENDPOINT}","LocationNamespace":"${ZLINK_LOCATION_NAMESPACE}","LogDirectory":"${SAMPLE_LOG_DIR}"}}
 EOF
 cat >"$CLIENT_CONFIG_FILE" <<EOF
-{"Sample":{"ApiPublicUrls":["${API_A_PUBLIC_URL}"],"LogDirectory":"${SAMPLE_LOG_DIR}"}}
+{"Sample":{"ApiPublicUrls":["${API_A_PUBLIC_URL}"],"LifecycleCompletionFile":"${RUN_DIR}/lifecycle-complete","LogDirectory":"${SAMPLE_LOG_DIR}"}}
 EOF
 
 endpoint_host() {
@@ -161,18 +161,21 @@ wait_log_count 1 "tictactoe-ready kind=http node=api-b" "${LOG_DIR}/api-b.log"
 wait_log_count 1 "tictactoe-ready kind=spot-route node=api-a mesh=tictactoe" "${LOG_DIR}/api-a.log"
 wait_log_count 1 "tictactoe-ready kind=spot-route node=api-b mesh=tictactoe" "${LOG_DIR}/api-b.log"
 
-dotnet run --no-build --project "${SCRIPT_DIR}/Client/TicTacToe.Client.csproj" -- \
-  --config "${CLIENT_CONFIG_FILE}" >"${LOG_DIR}/client.log" 2>&1
+start_server client "${SCRIPT_DIR}/Client/bin/Debug/net8.0/TicTacToe.Client.dll" "${CLIENT_CONFIG_FILE}"
+client_pid=$!
 wait_log_count 1 "observer-connected endpoint=${PLAY_B_ENDPOINT}" "${LOG_DIR}/client.log"
 wait_log_count 1 "observer-subscription=verified subscribed=true" "${LOG_DIR}/client.log"
 wait_log_count 1 "observer-win-milestone=verified actor=player-x wins=100" "${LOG_DIR}/client.log"
 wait_log_count 1 "reconnected-game-state=verified actor=player-x room=" "${LOG_DIR}/client.log"
-wait_log_count 1 "tictactoe=completed" "${LOG_DIR}/client.log"
 wait_log_count 1 "tictactoe-lifecycle actor-bound actor=player-x" "${LOG_DIR}"/play-*.log
 wait_log_count 1 "tictactoe-lifecycle leave-completed actor=player-x" "${LOG_DIR}"/play-*.log
 wait_log_count 1 "tictactoe-lifecycle leave-completed actor=player-o" "${LOG_DIR}"/play-*.log
 wait_log_count 1 "tictactoe-lifecycle actor-destroy-complete actor=player-x" "${LOG_DIR}"/play-*.log
 wait_log_count 1 "tictactoe-lifecycle actor-destroy-complete actor=player-o" "${LOG_DIR}"/play-*.log
+touch "${RUN_DIR}/lifecycle-complete"
+wait "${client_pid}"
+unset 'PIDS[-1]'
+wait_log_count 1 "tictactoe=completed" "${LOG_DIR}/client.log"
 wait_log_count 0 "tictactoe-lifecycle actor-destroy-complete actor=observer" "${LOG_DIR}"/play-*.log
 if grep -R -q "dispatch-error" "${LOG_DIR}"; then
   echo "Unexpected dispatch-error in TicTacToe sample logs." >&2

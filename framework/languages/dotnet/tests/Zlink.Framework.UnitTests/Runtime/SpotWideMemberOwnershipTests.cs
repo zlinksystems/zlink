@@ -221,6 +221,18 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .Async<BehaviorAck>();
             if (drain || loseLease)
                 options.PollingInterval = TimeSpan.FromMinutes(1);
+            // An outstanding write owns its slot until the next pass collects it.
+            // Finish that write before asking a single pass to retry the failed marker.
+            var pendingStage = Assert.Single(stages.ActiveStages);
+            Assert.True(await pendingStage.PublishGate.WaitAsync(timeout, CancellationToken.None));
+            try
+            {
+                await Task.WhenAll(pendingStage.InFlight.Values).WaitAsync(timeout);
+            }
+            finally
+            {
+                pendingStage.PublishGate.Release();
+            }
             var beforeJoin = drain || loseLease ? beforeRelease : Volatile.Read(ref attempts);
             stages.ScheduleReconciliation();
             await WaitUntilAsync(() => Volatile.Read(ref attempts) > beforeJoin);

@@ -593,6 +593,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             : null;
             if (this.locationRuntime != null) {
                 var meshPeerAuthorityResolver = peerAuthorityResolver;
+                this.locationRuntime.setStoreHealthSignal(routeMeshRuntime::signalAll);
                 this.locationRuntime.setStoreReplacedListener(
                         () -> {
                             this.storeLocationResolvers.invalidateAllRoutes();
@@ -778,9 +779,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         .nodesByName()
                         .values()
                         .forEach(
-                                node ->
-                                        node.setBoundSessionSendHandler(
-                                                this.streams::handleBoundSessionSend));
+                                node -> {
+                                    node.setBoundSessionSendHandler(
+                                            this.streams::handleBoundSessionSend);
+                                    node.setBoundSessionReplyHandler(
+                                            this.streams::handleBoundSessionReply);
+                                });
                 this.meshNodes
                         .nodesByName()
                         .forEach(
@@ -1748,8 +1752,10 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                     Throwable relocationCause = unwrapCompletionFailure(relocationFailure);
                     ZLinkFrameworkRelocationReason failureReason =
                             relocationReason(relocationCause, ZLinkFrameworkRelocationReason.NONE);
+                    boolean stoppedByClose =
+                            activeTermination.get() != null || relocationCancelledByDirectClose();
                     ZLinkFrameworkRelocationResult result =
-                            relocationFailure == null && activeTermination.get() == null
+                            relocationFailure == null && !stoppedByClose
                                     ? new ZLinkFrameworkRelocationResult(
                                             options.mode(),
                                             effectiveTargetVersion,
@@ -1767,7 +1773,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             result.outcome() == ZLinkFrameworkRelocationOutcome.RELOCATED
                                     ? ZLinkFrameworkRuntimeState.RELOCATED
                                     : relocationCause instanceof RelocationAuthorityErrorException
-                                                    && activeTermination.get() == null
+                                                    && !stoppedByClose
                                             ? ZLinkFrameworkRuntimeState.ERROR
                                             : ZLinkFrameworkRuntimeState.SERVING);
                 });
@@ -2093,13 +2099,17 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         return false;
     }
 
+    private boolean relocationCancelledByDirectClose() {
+        return spotRetire != null && spotRetire.hasCancelledBoundary();
+    }
+
     private ZLinkFrameworkRelocationReason relocationReason(
             Throwable failure, ZLinkFrameworkRelocationReason successReason) {
         if (failure != null) {
             Logger.getLogger(ZLinkFrameworkRuntime.class.getName())
                     .log(java.util.logging.Level.WARNING, "Host relocation failed", failure);
         }
-        if (activeTermination.get() != null) {
+        if (activeTermination.get() != null || relocationCancelledByDirectClose()) {
             return ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED;
         }
         if (failure == null) {
@@ -2730,10 +2740,19 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 () -> {
                     var directDeadline =
                             hostStop.startDirectClose(directCloseBudget, closeGate.closed());
+                    CompletionStage<Void> cancelledBoundaries =
+                            directDeadline != null && spotRetire != null
+                                    ? spotRetire
+                                            .cancelPendingBoundaries()
+                                            .toCompletableFuture()
+                                            .applyToEither(
+                                                    hostStop.directDeadlineElapsed, ignored -> null)
+                                    : CompletableFuture.completedFuture(null);
                     CompletionStage<Void> settlements =
                             spotRetire == null
                                     ? CompletableFuture.completedFuture(null)
-                                    : spotRetire.closeSourceSettlements();
+                                    : cancelledBoundaries.thenCompose(
+                                            ignored -> spotRetire.closeSourceSettlements());
                     return settlements
                             .thenCompose(ignored -> closeCoreAsync(directDeadline))
                             .whenComplete((ignored, failure) -> telemetryHost.close());

@@ -35,7 +35,10 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
+import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
+import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -69,6 +72,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 
 /**
  * Objects that appear, disappear or change membership while the host preflight runs (spec
@@ -853,13 +857,23 @@ final class ZLinkRelocationPreflightWorkloadTest {
         }
 
         Hosts(Duration defaultRequestTimeout) throws Exception {
+            this(defaultRequestTimeout, null);
+        }
+
+        Hosts(Duration defaultRequestTimeout, UnaryOperator<ZLinkInternalMeshNode> decorateSource)
+                throws Exception {
             var locations = new ZLinkInMemoryLocationStore();
             repository = new ZLinkProviderLocationRepository(locations);
             sourceStore = new HeldStore(locations);
             targetStore = new HeldStore(locations);
+            var sourceOptions = options(SOURCE, sourceStore, null, defaultRequestTimeout);
             source =
-                    ZLinkFrameworkRuntimeTestAccess.start(
-                            options(SOURCE, sourceStore, null, defaultRequestTimeout));
+                    decorateSource == null
+                            ? ZLinkFrameworkRuntimeTestAccess.start(sourceOptions)
+                            : ZLinkFrameworkRuntimeTestAccess.startHost(
+                                    sourceOptions,
+                                    ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
+                                            new ZLinkJavaBackendAdapterFactory(), decorateSource));
             awaitReady(source);
             await(source.spotManager().getOrCreate(ANCHOR, "spot-wide").submit());
             target =
@@ -1180,16 +1194,13 @@ final class ZLinkRelocationPreflightWorkloadTest {
 
         boolean placementClosed() {
             var admission = ZLinkFrameworkRuntimeTestAccess.spots(source).activationAdmission(MESH);
-            try (var permit = admission.acquire("probe")) {
-                return false;
-            } catch (systems.zlink.framework.errors.ZLinkFrameworkException closed) {
-                return true;
-            }
+            return isClosed(admission);
         }
 
         private static boolean isClosed(
                 systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission admission) {
-            try (var permit = admission.acquire("probe")) {
+            try {
+                admission.requireOpen("probe");
                 return false;
             } catch (systems.zlink.framework.errors.ZLinkFrameworkException closed) {
                 return true;
@@ -1239,7 +1250,7 @@ final class ZLinkRelocationPreflightWorkloadTest {
                                         .isPrewarmEmpty(
                                                 ZLinkFrameworkRuntimeTestAccess.spotRetire(source));
                         obs.membershipSettled =
-                                actors.awaitMembershipSettled().toCompletableFuture().isDone();
+                                ZLinkActorRuntimeTestAccess.membershipSettled(actors);
                         obs.ownerAtRead =
                                 observedActorId == null ? null : owner(actorKind, observedActorId);
                         obs.entered.complete(null);
@@ -1271,7 +1282,7 @@ final class ZLinkRelocationPreflightWorkloadTest {
         volatile RoutingId ownerAtRead;
     }
 
-    private record HeldCall(ZLinkStoreKey key, Gate gate, BooleanSupplier condition) {
+    record HeldCall(ZLinkStoreKey key, Gate gate, BooleanSupplier condition) {
         HeldCall(ZLinkStoreKey key, Gate gate) {
             this(key, gate, () -> true);
         }

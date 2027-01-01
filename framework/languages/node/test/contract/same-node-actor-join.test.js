@@ -110,6 +110,7 @@ function fixture({
     meshName: 'game',
     serial: new ZLinkSpotSerialTurnExecutor(),
     actorHandlers: {},
+    isJoiningActor: () => false,
     commitActorJoin() {
       frameworkJoined = true;
       return () => {

@@ -19,7 +19,7 @@ using namespace zlink::framework::runtime::stateful;
 
 std::string authority_key (object_kind_t kind, const std::string &key);
 
-class memory_authority_store_t final : public authority_relocation_port_t
+class memory_authority_store_t : public authority_relocation_port_t
 {
   public:
     zlink::framework::task_t<zlink::framework::runtime::stateful::source_relocation_settlement_t>
@@ -67,6 +67,9 @@ class memory_authority_store_t final : public authority_relocation_port_t
     bool fail_read_after_publish = false;
     bool throw_on_read = false;
     bool throw_before_publish = false;
+    int inventory_reads = 0;
+    int observations = 0;
+    std::map<std::uint64_t, relocation_authority_t> observed_moves;
     bool source_preserved = false;
     int publish_count = 0;
     int conflict_on_publish = 0;

@@ -375,7 +375,7 @@ final class ZLinkBoundSessionPushIngressTest {
         return record.build().toByteArray();
     }
 
-    private static Message streamFrame(boolean compressed) {
+    static Message streamFrame(boolean compressed) {
         var flags =
                 compressed
                         ? EnumSet.of(ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED)
@@ -391,7 +391,7 @@ final class ZLinkBoundSessionPushIngressTest {
         return Message.from(ZLinkStreamFrameCodec.encode(header, new byte[] {1}));
     }
 
-    private static void withNode(Consumer<ZLinkJavaRawMeshNode> test) {
+    static void withNode(Consumer<ZLinkJavaRawMeshNode> test) {
         var local = descriptor(RoutingId.from("session-owner"));
         var topology = new ZLinkServiceTopologyRegistry(local);
         topology.admit(descriptor(SOURCE), "0", ServiceRecord.HELLO_FIELD_NUMBER);

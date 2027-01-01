@@ -266,7 +266,6 @@ verify_ended_instance_intent (bool provider,
       store->release_owner_lease (owner).result ().value ()));
     auto app = fw::app_t::create ();
     auto &options = app.add_zlink_framework ();
-    options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
     // The Store clock advances by the release wait below; the new host's lease must outlive it.
     options.configure_locations ().owner_lease_ttl = 600s;
     options.add_location_store (opaque);

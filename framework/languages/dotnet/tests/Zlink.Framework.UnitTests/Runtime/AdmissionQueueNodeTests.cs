@@ -346,8 +346,8 @@ public sealed class AdmissionQueueNodeTests
             var first = Join(15);
             var original = await spot.Enqueues.Reader.ReadAsync(token);
             // The host scheduler can register unrelated timers while the queue drains.
-            var expiryTimer = clock.FindTimerDueIn(original.Timeout);
-            Assert.NotNull(expiryTimer);
+            var expiry = clock.FindTimerDueIn(original.Timeout);
+            Assert.NotNull(expiry);
             clock.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(25));
             var survivor = Join(15);
             var active = Enumerable.Range(0, 15).Select(Join).ToArray();
@@ -374,7 +374,29 @@ public sealed class AdmissionQueueNodeTests
                 request.Reply.SetResult();
             await Task.WhenAll(active.Concat(new[] { survivor, waiting })).WaitAsync(token);
             await node.ReportAsync(default, token);
-            Assert.False(clock.IsActive(expiryTimer));
+            if (clock.IsRegistered(expiry))
+            {
+                var expiryDisposed = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                void OnTimerDisposed()
+                {
+                    if (!clock.IsRegistered(expiry))
+                        expiryDisposed.TrySetResult();
+                }
+
+                clock.TimerDisposed += OnTimerDisposed;
+                try
+                {
+                    OnTimerDisposed();
+                    await expiryDisposed.Task.WaitAsync(token);
+                }
+                finally
+                {
+                    clock.TimerDisposed -= OnTimerDisposed;
+                }
+            }
+            Assert.False(clock.IsRegistered(expiry));
             await host.StopAsync(CancellationToken.None);
             Assert.Equal(0, clock.ActiveTimerCount);
 

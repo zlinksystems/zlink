@@ -2769,11 +2769,27 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     // The host passes the release wait in one step and keeps its own lease.
     private static readonly TimeSpan FixedRidReleaseWait = TimeSpan.FromSeconds(23);
 
+    private static readonly TimeSpan FixedRidRenewTimeout = TimeSpan.FromSeconds(1);
+
+    private static ManualTimeProvider FixedRidClaimClock()
+    {
+        // The test holds a claim across another host's startup. Only the renewal
+        // loop should use wall time while the descriptor write is held.
+        var deadlines = new ControllableTimeProvider();
+        return new ManualTimeProvider
+        {
+            TimerFactory = (callback, state, due, period) =>
+                due == FixedRidRenewTimeout && period == Timeout.InfiniteTimeSpan
+                    ? deadlines.CreateTimer(callback, state, due, period)
+                    : TimeProvider.System.CreateTimer(callback, state, due, period),
+        };
+    }
+
     private static void ConfigureFixedRidLocations(IZLinkFrameworkOptions options)
     {
         var locations = options.ConfigureLocations();
         locations.PollingInterval = TimeSpan.FromDays(1);
-        locations.OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(1);
+        locations.OwnerLeaseRenewTimeout = FixedRidRenewTimeout;
         locations.OwnerIsolationTimeout =
             locations.OwnerLeaseTtl + FixedRidReleaseWait - locations.OwnerLeaseFencingMargin;
     }
@@ -5038,7 +5054,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         const string meshName = "play";
         var fixedRid = RoutingId.From("fixed-rid-race");
-        var time = new ManualTimeProvider();
+        var time = FixedRidClaimClock();
         var backingStore = new ZLinkInMemoryProviderLocationStore(time);
         var seedRepository = new ZLinkProviderLocationRepository(backingStore, time);
         var previousOwner = await ClaimAsync(
@@ -5163,7 +5179,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         const string meshName = "play";
         var fixedRid = RoutingId.From("fixed-rid-race-conflict");
-        var time = new ManualTimeProvider();
+        var time = FixedRidClaimClock();
         var backingStore = new ZLinkInMemoryProviderLocationStore(time);
         var seedRepository = new ZLinkProviderLocationRepository(backingStore, time);
         var previousOwner = await ClaimAsync(
@@ -5356,7 +5372,16 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         const string meshName = "play";
         var fixedRid = RoutingId.From("fixed-rid-cas-stale");
-        var time = new ManualTimeProvider();
+        var heartbeat = new ControllableTimeProvider();
+        var interval = new ZLinkLocationOptions().OwnerLeaseRenewInterval;
+        var armed = heartbeat.WaitForNextTimerAsync(interval);
+        var time = new ManualTimeProvider
+        {
+            TimerFactory = (callback, state, due, period) =>
+                due == interval && period == Timeout.InfiniteTimeSpan
+                    ? heartbeat.CreateTimer(callback, state, due, period)
+                    : TimeProvider.System.CreateTimer(callback, state, due, period),
+        };
         var backingStore = new ZLinkInMemoryProviderLocationStore(time);
         var seedRepository = new ZLinkProviderLocationRepository(backingStore, time);
         var previousOwner = await ClaimAsync(
@@ -5410,10 +5435,14 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 Interlocked.Increment(ref failureCount);
             conflictStore.Arm();
             var firstWrite = conflictStore.WaitForNextDescriptorWriteAttemptAsync();
+            // Let the host own the first renewal. A manual renewal can otherwise
+            // race the heartbeat when startup resumes after the clock advance.
+            await armed.WaitAsync(TimeSpan.FromSeconds(5));
+            var rearmed = heartbeat.WaitForNextTimerAsync(interval);
             time.Advance(FixedRidReleaseWait);
-            Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
-
+            heartbeat.Advance(interval);
             await firstWrite;
+            await rearmed.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(0, locationStore.DescriptorWriteCount);
             Assert.Equal(0, Volatile.Read(ref failureCount));
             Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, host.Status.State);

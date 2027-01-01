@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
+#include "runtime/stateful/outbound_turn.hpp"
 
 #include "runtime/backend/raw_route_port.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
@@ -395,8 +396,8 @@ class raw_mesh_node_owner_t
         std::function<std::pair<task_t<void>, std::shared_ptr<void>> (
           const std::string &, std::uint64_t, std::uint64_t)>
           reserve_slot;
-        std::function<std::pair<bool, std::shared_ptr<void>> (
-          const std::string &, std::uint64_t, std::uint64_t, std::function<void ()>)>
+        std::function<std::pair<bool, stateful::outbound_turn_t> (
+          const std::string &, std::uint64_t, std::uint64_t, const stateful::deferred_reply_t &)>
           reserve_turn;
     };
     void set_bound_session_outbound_order (bound_session_outbound_order_t order);
@@ -886,19 +887,22 @@ class raw_mesh_node_owner_t
     static void publish_peer_metrics (opentelemetry::metrics::ObserverResult result, void *state);
     std::atomic_size_t _last_pump_bytes{0};
     std::shared_ptr<foundation::operation_registry_t> _operations;
-    std::shared_ptr<std::mutex> _bound_session_requests_mutex = std::make_shared<std::mutex> ();
-    std::shared_ptr<
-      std::map<std::pair<std::uint64_t, std::uint64_t>, pending_bound_session_request_t>>
-      _bound_session_requests = std::make_shared<
-        std::map<std::pair<std::uint64_t, std::uint64_t>, pending_bound_session_request_t>> ();
+    struct remote_request_index_t;
+    std::shared_ptr<remote_request_index_t> _remote_requests;
+    std::optional<pending_bound_session_request_t>
+    remote_request (foundation::call_id_t wire_id,
+                    bool take,
+                    const protocol::bound_session_reply_t *reply = nullptr) const;
     std::shared_ptr<std::mutex> _local_hop_bound_session_requests_mutex =
       std::make_shared<std::mutex> ();
     std::shared_ptr<
       std::map<std::pair<std::uint64_t, std::uint64_t>, pending_bound_session_request_t>>
       _local_hop_bound_session_requests = std::make_shared<
         std::map<std::pair<std::uint64_t, std::uint64_t>, pending_bound_session_request_t>> ();
-    mutable std::mutex _bound_session_outbound_order_mutex;
-    bound_session_outbound_order_t _bound_session_outbound_order;
+    // Published callbacks live until node destruction. The host gate detaches sessions on stop.
+    std::mutex _order_registration_mutex;
+    std::vector<std::unique_ptr<const bound_session_outbound_order_t>> _order_registrations;
+    std::atomic<const bound_session_outbound_order_t *> _bound_session_outbound_order{nullptr};
     operation_owner_resolver_t _operation_owner_resolver = [this] (auto operation,
                                                                    auto reply_route_id) {
         return local_operation_owner (operation, reply_route_id);

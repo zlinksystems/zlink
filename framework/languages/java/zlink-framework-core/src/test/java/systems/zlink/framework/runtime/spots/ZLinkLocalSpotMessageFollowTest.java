@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -55,6 +54,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -91,6 +91,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -121,6 +122,8 @@ final class ZLinkLocalSpotMessageFollowTest {
         final CompletableFuture<Void> preGateEntered = new CompletableFuture<>();
         volatile CompletableFuture<Void> holdCapture;
         final CompletableFuture<Void> captureEntered = new CompletableFuture<>();
+        volatile CompletableFuture<Void> holdClosing;
+        final CompletableFuture<Void> closingEntered = new CompletableFuture<>();
 
         CompletableFuture<Held> oneWay(String value) {
             return oneWays.computeIfAbsent(value, ignored -> new CompletableFuture<>());
@@ -368,9 +371,17 @@ final class ZLinkLocalSpotMessageFollowTest {
         var targetCommit =
                 new ZLinkRelocatedWorkFixture.TargetCommit(
                         () -> sourceStore.holdReadsAfterCommit(releaseSettlement));
+        var targetProgressRead = new AtomicBoolean();
         var targetConstruction =
                 new ZLinkFrameworkRuntimeTestAccess.Construction()
-                        .aggregateRelocationAuthorityStoreDecorator(targetCommit::hold);
+                        .aggregateRelocationAuthorityStoreDecorator(
+                                store -> {
+                                    var held = targetCommit.hold(store);
+                                    return result == null
+                                            ? held
+                                            : observeTargetProgress(
+                                                    held, targetCommit, targetProgressRead);
+                                });
         var sourceRecorder = new Recorder();
         var targetRecorder = new Recorder();
         try (var source =
@@ -427,7 +438,14 @@ final class ZLinkLocalSpotMessageFollowTest {
                     try {
                         if (result != null) {
                             verifyRelayFailures(
-                                    source, other, targetNode, targetRecorder, entry, result);
+                                    source,
+                                    other,
+                                    targetNode,
+                                    targetRecorder,
+                                    entry,
+                                    result,
+                                    targetCommit,
+                                    targetProgressRead);
                         } else {
                             assertSameFailure(
                                     relayFailure(entry, "local-spot"),
@@ -506,7 +524,8 @@ final class ZLinkLocalSpotMessageFollowTest {
                                     } else {
                                         preCommitSendStaged.complete(null);
                                     }
-                                }));
+                                },
+                                ignored -> {}));
                 try {
                     awaitPeers(source, 1);
                     var relocating =
@@ -981,13 +1000,16 @@ final class ZLinkLocalSpotMessageFollowTest {
                                             resumeArrivals,
                                             WAIT);
                     }
+                    boolean holdDetachedClosing =
+                            destination == Destination.LOCAL_SPOT
+                                    || destination == Destination.REMOTE_SPOT;
+                    if (holdDetachedClosing) {
+                        sourceRecorder.holdClosing = new CompletableFuture<>();
+                    }
                     assertRelocated(relocate(source));
-                    if (destination == Destination.LOCAL_SPOT
-                            || destination == Destination.REMOTE_SPOT) {
+                    if (holdDetachedClosing) {
                         assertEquals(0, source.activeSpotCount(MESH));
-                        assertNull(
-                                ZLinkJavaRawSpotNodeTestAccess.localSpot(
-                                        sourceNode.spotNode(), SPOT));
+                        await(sourceRecorder.closingEntered);
                     }
                     var replies = new AtomicInteger();
                     try (var observed =
@@ -1010,9 +1032,23 @@ final class ZLinkLocalSpotMessageFollowTest {
                                         .queuedApplicationJobs());
                         assertEquals(request ? 1 : 0, replies.get());
                     }
+                    if (holdDetachedClosing) {
+                        sourceRecorder.holdClosing.complete(null);
+                        long deadline = System.nanoTime() + WAIT.toNanos();
+                        while (ZLinkJavaRawSpotNodeTestAccess.localSpot(sourceNode.spotNode(), SPOT)
+                                != null) {
+                            assertTrue(
+                                    System.nanoTime() < deadline,
+                                    "detached relocation cleanup must close source backend spot");
+                            Thread.sleep(5);
+                        }
+                    }
                 } finally {
                     release.complete(null);
                     resumeArrivals.complete(null);
+                    if (sourceRecorder.holdClosing != null) {
+                        sourceRecorder.holdClosing.complete(null);
+                    }
                 }
             }
         }
@@ -1132,7 +1168,8 @@ final class ZLinkLocalSpotMessageFollowTest {
     private static ZLinkInternalSpotNode.RelocationStagingIngressHandler observeSpotStaging(
             ZLinkInternalSpotNode.RelocationStagingIngressHandler delegate,
             String spotId,
-            Consumer<ZLinkServiceM6BWireCodec.SpotMessage> onAccepted) {
+            Consumer<ZLinkServiceM6BWireCodec.SpotMessage> onAccepted,
+            Consumer<ZLinkServiceM6BWireCodec.ActorMessage> onActorAccepted) {
         return new ZLinkInternalSpotNode.RelocationStagingIngressHandler() {
             @Override
             public long currentOwnerGeneration(
@@ -1250,8 +1287,17 @@ final class ZLinkLocalSpotMessageFollowTest {
                     String contentType,
                     Consumer<List<Message>> reply,
                     Consumer<Throwable> failure) {
-                return delegate.handleActor(
-                        source, header, acceptedJournalRecord, parts, contentType, reply, failure);
+                boolean accepted =
+                        delegate.handleActor(
+                                source,
+                                header,
+                                acceptedJournalRecord,
+                                parts,
+                                contentType,
+                                reply,
+                                failure);
+                if (accepted) onActorAccepted.accept(header);
+                return accepted;
             }
 
             @Override
@@ -1264,15 +1310,18 @@ final class ZLinkLocalSpotMessageFollowTest {
                     Consumer<List<Message>> reply,
                     Consumer<Throwable> failure,
                     Runnable admitted) {
-                return delegate.handleActor(
-                        source,
-                        header,
-                        acceptedJournalRecord,
-                        parts,
-                        contentType,
-                        reply,
-                        failure,
-                        admitted);
+                boolean accepted =
+                        delegate.handleActor(
+                                source,
+                                header,
+                                acceptedJournalRecord,
+                                parts,
+                                contentType,
+                                reply,
+                                failure,
+                                admitted);
+                if (accepted) onActorAccepted.accept(header);
+                return accepted;
             }
         };
     }
@@ -1323,20 +1372,51 @@ final class ZLinkLocalSpotMessageFollowTest {
                 .submit(String.class);
     }
 
+    private static ZLinkLocationRepository observeTargetProgress(
+            ZLinkLocationRepository held, TargetCommit commit, AtomicBoolean progressRead) {
+        return (ZLinkLocationRepository)
+                Proxy.newProxyInstance(
+                        ZLinkLocationRepository.class.getClassLoader(),
+                        new Class<?>[] {ZLinkLocationRepository.class},
+                        (proxy, method, args) -> {
+                            // Store completion precedes the target's post-commit progress read.
+                            if (commit.settled.isDone()
+                                    && method.getName().equals("readAggregateProgress")) {
+                                progressRead.set(true);
+                            }
+                            return invoke(held, method, args);
+                        });
+    }
+
     private static void verifyRelayFailures(
             ZLinkFrameworkRuntime source,
             ZLinkFrameworkRuntime other,
             ZLinkInternalMeshNode target,
             Recorder recorder,
             ZLinkEntrySpotContext entry,
-            RequestResult result)
+            RequestResult result,
+            TargetCommit commit,
+            AtomicBoolean targetProgressRead)
             throws Exception {
         var node = ZLinkFrameworkRuntimeTestAccess.meshNode(source, MESH);
+        var spotNode = target.spotNode();
+        var original = ZLinkJavaRawSpotNodeTestAccess.relocationStagingIngressHandler(spotNode);
         for (var id : List.of("local-spot", "remote-spot", "local-actor", "remote-actor")) {
             try (var relay = new PendingRelay(node, target)) {
                 var held = new CompletableFuture<String>();
                 recorder.heldReply = held;
+                var staged = new AtomicReference<String>("not observed");
                 try {
+                    spotNode.setRelocationStagingIngressHandler(
+                            observeSpotStaging(
+                                    original,
+                                    SPOT,
+                                    header -> {
+                                        if (header.request()) staged.set("spot accepted");
+                                    },
+                                    header -> {
+                                        if (header.request()) staged.set("actor accepted");
+                                    }));
                     var payload = new FailRequest(id);
                     CompletionStage<String> request =
                             switch (id) {
@@ -1356,16 +1436,50 @@ final class ZLinkLocalSpotMessageFollowTest {
                                                 .requestToActor(ACTOR, payload)
                                                 .submit(String.class);
                             };
-                    await(recorder.oneWay("failed-" + id));
-                    var reply = await(relay.reply());
-                    assertTrue(reply.completeExceptionally(new ZlinkRequestException(result)));
-                    assertRelayFailure(request, result, id);
+                    var dispatch = recorder.oneWay("failed-" + id);
+                    var terminal = request.toCompletableFuture();
+                    var submission = relay.reply().toCompletableFuture();
+                    try {
+                        await(CompletableFuture.anyOf(dispatch, terminal));
+                        assertTrue(dispatch.isDone(), "request ended before dispatch");
+                        var reply = await(submission);
+                        assertTrue(reply.completeExceptionally(new ZlinkRequestException(result)));
+                        assertRelayFailure(request, result, id);
+                    } catch (Exception | AssertionError failure) {
+                        var replyState =
+                                submission.state() == Future.State.SUCCESS
+                                        ? state(submission.resultNow())
+                                        : "unobserved";
+                        var details =
+                                ("%s request=%s relaySubmit=%s relayReply=%s staging=%s "
+                                                + "storeCommitResult=%s targetPostCommitRead=%s "
+                                                + "targetSpotNormalized=%s dispatch=%s")
+                                        .formatted(
+                                                id,
+                                                state(terminal),
+                                                state(submission),
+                                                replyState,
+                                                staged.get(),
+                                                state(commit.settled),
+                                                targetProgressRead.get(),
+                                                commit.spotNormalized.isDone(),
+                                                state(dispatch));
+                        throw new AssertionError(details, failure);
+                    }
                 } finally {
                     held.complete("late reply");
                     recorder.heldReply = null;
+                    spotNode.setRelocationStagingIngressHandler(original);
                 }
             }
         }
+    }
+
+    private static String state(CompletableFuture<?> future) {
+        var status = future.state();
+        return status == Future.State.FAILED
+                ? "FAILED(" + future.exceptionNow() + ")"
+                : status.name();
     }
 
     private static void assertRelayFailure(
@@ -1742,6 +1856,15 @@ final class ZLinkLocalSpotMessageFollowTest {
         @Override
         public CompletionStage<Void> onLeaveActor(Player actor) {
             return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> onClosing(
+                systems.zlink.framework.spots.ZLinkSpotClosingContext closing) {
+            recorder.closingEntered.complete(null);
+            return recorder.holdClosing != null
+                    ? recorder.holdClosing
+                    : CompletableFuture.completedFuture(null);
         }
     }
 

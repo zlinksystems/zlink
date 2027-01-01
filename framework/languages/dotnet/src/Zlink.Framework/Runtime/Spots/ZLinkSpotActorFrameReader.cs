@@ -86,6 +86,18 @@ internal sealed class ZLinkSpotActorFrame(
         ApplicationMetadata = default;
     }
 
+    // The capturing Actor host owns the frozen relay and its reply capability.
+    // Keep the original Session identity in the body for the destination Actor turn.
+    internal void BindDisconnectRelay(ZLinkServiceWireCodec.RequestSourceFence local)
+    {
+        if (!RouteContext.IsDisconnectNotification || local.NodeRid != Actor.NodeRid)
+            throw new InvalidOperationException("A disconnect relay needs the local Actor owner.");
+        PreserveFollowedDisconnect();
+        RequestSource = local;
+        SourceNodeRid = local.NodeRid;
+        SourceNodeGeneration = local.NodeGeneration;
+    }
+
     internal void BindSessionIngress(ZLinkActorBoundSession binding, ulong sequence)
     {
         SourceNodeRid = binding.SessionNodeRid ?? Actor.NodeRid;

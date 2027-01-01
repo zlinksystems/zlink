@@ -860,6 +860,7 @@ public sealed partial class RegressionTests
     {
         var sampleRoot = ResolveSampleRoot("TicTacToe");
         var readme = ReadSource(Path.Combine(sampleRoot, "README.md"));
+        var normalizedReadme = readme.Replace('\n', ' ');
         var clientReadme = ReadSource(Path.Combine(sampleRoot, "Client", "README.md"));
         var samplesReadme = ReadSource(Path.Combine(ResolveSamplesRoot(), "README.md"));
 
@@ -867,13 +868,26 @@ public sealed partial class RegressionTests
         Assert.Contains("two Play roles", readme, StringComparison.Ordinal);
         Assert.Contains("`PlayEndpoints` and `PlayNodes`", readme, StringComparison.Ordinal);
         Assert.Contains("host, guest, and observer", readme, StringComparison.Ordinal);
-        Assert.Contains("observer milestone verification", readme, StringComparison.Ordinal);
         Assert.Contains(
-            "`LeaveGameMsg` completion for both players",
-            readme,
+            "Once the runner sees the observer milestone",
+            normalizedReadme,
             StringComparison.Ordinal
         );
-        Assert.Contains("entry-spot actor destroy evidence", readme, StringComparison.Ordinal);
+        Assert.Contains(
+            "after sending the one-way `LeaveGameMsg` messages",
+            normalizedReadme,
+            StringComparison.Ordinal
+        );
+        Assert.Contains(
+            "leave and actor destruction records",
+            normalizedReadme,
+            StringComparison.Ordinal
+        );
+        Assert.Contains(
+            "`lifecycle-complete` in the run directory",
+            normalizedReadme,
+            StringComparison.Ordinal
+        );
         Assert.DoesNotContain("the play server to create a game", readme, StringComparison.Ordinal);
         Assert.DoesNotContain(
             "creates the two stream connectors",

@@ -106,7 +106,7 @@ void verify_actor_route_resolver_preserves_unavailable ()
     using namespace zlink::framework;
     auto registration = make_named_node ("actor-route-unavailable", "actor-route-unavailable-node");
     const auto actor = detail::actor_ref_access_t::make (
-      node_rid_t::from_string ("expired-actor-target"), "player", "expired-actor", 1);
+      node_rid_t::from_string ("expired-actor-target"), "player", "expired-actor", 1, {});
     std::promise<framework_error_kind_t> bind_result;
     auto bind_terminal = bind_result.get_future ();
     serializer_registry_t serializers;
@@ -221,7 +221,7 @@ void verify_actor_route_resolver_preserves_unavailable ()
         [] (service_provider_t &scope) -> packet_stream_session_t & {
             return scope.get_required<expired_actor_bind_session_t> ();
         }}},
-      30s, service.nodes ().front (), {}, stream_listeners);
+      30s, {service.nodes ().front ()}, {}, stream_listeners);
     assert (stream_host.start (provider).result ());
     const auto stream_endpoint =
       stream_listeners->find (zlink::framework::listener_kind_t::stream, "expired-actor-stream")
