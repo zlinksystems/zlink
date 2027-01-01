@@ -452,6 +452,37 @@ internal sealed class ZLinkSessionActorCoordinator(
                 "Actor ref was not created by this framework runtime."
             );
 
+        if (actorRef.Context.RelayDeadlineExpired)
+        {
+            if (runtime.Flow.Enabled(ZLinkMessageFlowOutcome.Dropped))
+            {
+                var expiredFlow = ZLinkFlowContext.Current;
+                runtime.Flow.Trace(
+                    new ZLinkMessageFlowEvent(
+                        ZLinkMessageFlowOutcome.Dropped,
+                        ZLinkDispatchErrorSurface.StreamSession,
+                        header.Kind == ZlinkStreamMessageKind.Request
+                            ? ZLinkDispatchMessageKind.Request
+                            : ZLinkDispatchMessageKind.Send,
+                        header.Name,
+                        CorrelationId: header.CorrelationId,
+                        ActorId: actorRef.ActorId,
+                        Result: ZLinkMessageFlowResult.Dropped,
+                        Reason: ZLinkMessageFlowReason.StaleTarget
+                    )
+                    {
+                        FlowId = expiredFlow?.FlowId ?? string.Empty,
+                        FlowOrigin = expiredFlow?.Origin,
+                        StreamSessionId = actorRef.Context.SessionId,
+                    }
+                );
+            }
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                "Session relay deadline elapsed.",
+                ZLinkRetryAdvice.RetryAfterBackoff
+            );
+        }
         var currentContext = await runtime
             .GetSessionActorContextAsync(actorRef.ActorId, actorRef.BindingToken)
             .ConfigureAwait(false);
@@ -959,9 +990,13 @@ internal sealed class ZLinkSessionActorCoordinator(
         return runtime.NotifyActorDisconnectedAsync(binding, cancellationToken);
     }
 
-    public ValueTask CleanupAsync(ZLinkSessionContext context, CancellationToken cancellationToken)
+    public ValueTask CleanupAsync(
+        ZLinkSessionContext context,
+        CancellationToken cancellationToken,
+        TimeSpan? remaining = null
+    )
     {
-        return _bindings.CleanupAsync(context, cancellationToken);
+        return _bindings.CleanupAsync(context, cancellationToken, remaining);
     }
 
     private async ValueTask<bool> TryDispatchLocalViaPipelineAsync(

@@ -130,7 +130,7 @@ test('Session disconnect shares the binding lifecycle deadline', async (t) => {
   await registry.bind(context, actor, actor.bindingToken);
   let notifications = 0;
   const sender = new ZLinkBoundActorRelaySender(registry, {}, {
-    actorBindTimeoutMs: 10,
+    disconnectTimeoutMs: 10,
     async notifyDisconnected() { notifications++; }
   });
   const logical = sender.notifyDisconnected(actor).catch(() => {});

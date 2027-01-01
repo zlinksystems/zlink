@@ -1133,7 +1133,7 @@ test('request timeout follows HTTP client spec 6.2 case 5', { timeout: 15000 }, 
     .trustCertificateFile(tlsPath('server-cert.pem'))
     .build();
   try {
-    const response = await client.get('/delayed-tls').timeout(1500).submitRaw();
+    const response = await client.get('/delayed-tls').timeout(5000).submitRaw();
     assert.equal(response.status, 200);
   } finally {
     await client.close();

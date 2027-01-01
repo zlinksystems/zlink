@@ -397,6 +397,7 @@ export class ZLinkStreamSessionRuntime {
   private disconnected = false;
   private disconnectQueued = false;
   private disconnectCompletion: Promise<void> | undefined;
+  private physicalCleanup?: Promise<void>;
   private disposed = false;
   private closeReason = 'client_close';
   private metricsClosed = false;
@@ -1359,11 +1360,9 @@ export class ZLinkStreamSessionRuntime {
     this.stopLivenessChecks();
     await this.stream.closeForReason(reason, diagnostic);
     if (this.stream.isShutdownForced()) return;
-    const bindingsCleanup = this.context.cleanupBindings();
-    void Promise.all([
-      bindingsCleanup,
-      this.serial.executeFinal(async () => this.complete(undefined, bindingsCleanup))
-    ]).catch((error) => this.options.onError?.(error));
+    void this.finishAcceptedPackets((cleanup) => this.complete(undefined, cleanup)).catch((error) =>
+      this.options.onError?.(error)
+    );
   }
 
   private markDisconnected(): void {
@@ -1506,6 +1505,31 @@ export class ZLinkStreamSessionRuntime {
     }
   }
 
+  private finishAcceptedPackets(
+    terminal: (bindingsCleanup: Promise<void>) => Promise<void>
+  ): Promise<void> {
+    // Final admission seals the FIFO. Its start excludes the terminal callbacks
+    // from the set of turns that can still choose a bound Actor.
+    if (this.physicalCleanup !== undefined) return this.physicalCleanup;
+    let settle!: (completed: boolean) => void;
+    this.context.acceptedPackets = new Promise<boolean>((resolve) => {
+      settle = resolve;
+    });
+    const bindingsCleanup = this.context.cleanupBindings();
+    const finalTurn = this.serial.executeFinal(async () => {
+      settle(true);
+      await terminal(bindingsCleanup);
+    });
+    // A rejected or discarded final turn never reaches the callback above.
+    // A Promise accepts only the first result, including on callback failure.
+    void finalTurn.then(
+      () => settle(false),
+      () => settle(false)
+    );
+    this.physicalCleanup = Promise.all([bindingsCleanup, finalTurn]).then(() => undefined);
+    return this.physicalCleanup;
+  }
+
   private queueDisconnect(error: unknown, disconnectReason?: ZLinkDisconnectReason): Promise<void> {
     if (this.stream.isShutdownForced()) return Promise.resolve();
     if (this.disconnected) return this.disconnectCompletion ?? Promise.resolve();
@@ -1514,20 +1538,14 @@ export class ZLinkStreamSessionRuntime {
     this.readerLiveness.deactivate(this, this.livenessClock.now());
     this.stopLivenessChecks();
     this.stream.markTransportClosed();
-    const bindingsCleanup = this.context.cleanupBindings();
-    const completion = Promise.all([
-      bindingsCleanup,
-      this.serial.executeFinal(async () => {
-        this.disconnectQueued = false;
-        if (this.disconnected) return;
-        this.markDisconnected();
-        await this.complete(error, bindingsCleanup, disconnectReason);
-      })
-    ])
-      .then(() => undefined)
-      .catch((failure) => {
-        this.options.onError?.(failure);
-      });
+    const completion = this.finishAcceptedPackets(async (bindingsCleanup) => {
+      this.disconnectQueued = false;
+      if (this.disconnected) return;
+      this.markDisconnected();
+      await this.complete(error, bindingsCleanup, disconnectReason);
+    }).catch((failure) => {
+      this.options.onError?.(failure);
+    });
     this.disconnectCompletion = completion;
     return completion;
   }

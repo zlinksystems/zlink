@@ -240,6 +240,11 @@ class session_actor_binding_context_t
                                                                       std::uint64_t)>
       disconnect_snapshot;
     std::function<task_t<void> (runtime::stateful::stream_binding_t)> disconnect_cleanup;
+    // Physical close seals client egress before the accepted Session turns settle.
+    std::chrono::steady_clock::time_point disconnect_deadline =
+      std::chrono::steady_clock::time_point::max ();
+    bool transport_closed = false;
+    bool relay_deadline_elapsed = false;
     std::uint32_t next_actor_slot = 1;
 };
 
@@ -273,6 +278,10 @@ class session_actor_manager_access_t
       const zlink::message_t &payload,
       const std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)>
         &submit);
+    static bool close_egress (session_actor_manager_t &manager,
+                              bound_session_stop_reason_t reason,
+                              std::chrono::steady_clock::time_point deadline);
+    static void expire_relays (session_actor_manager_t &manager);
     static void disconnect (
       session_actor_manager_t &manager,
       bound_session_stop_reason_t reason = bound_session_stop_reason_t::binding_lost) noexcept;

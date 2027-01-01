@@ -94,6 +94,7 @@ placement_candidates (live_location_reader_t &discovery,
                       std::function<bool (const mesh_node_descriptor_t &)> excluded,
                       bool &refresh_available)
 {
+    bool rejected = false;
     while (std::chrono::steady_clock::now () < deadline) {
         if (source->status ().state != host::node_status_t::state_t::serving)
             co_return result_t<std::vector<mesh_node_descriptor_t>>::failure (
@@ -113,15 +114,21 @@ placement_candidates (live_location_reader_t &discovery,
                     refresh_local = true;
                     continue;
                 }
-                if (!row.available () || !supports_placement (descriptor, kind, stable_type)
-                    || excluded (descriptor))
+                if (!row.available () || !supports_placement (descriptor, kind, stable_type))
                     continue;
-                if (descriptor.state == framework_runtime_state_t::serving
-                    && (descriptor.rid == local.routing_id ()
+                if (excluded (descriptor)) {
+                    rejected = true;
+                    continue;
+                }
+                if (descriptor.state == framework_runtime_state_t::preparing) {
+                    wait_for_refresh = true;
+                    continue;
+                }
+                if (descriptor.rid == local.routing_id ()
                           ? descriptor.lifecycle_generation == local.lifecycle_generation ()
                           : detail::mesh_node_runtime_t::admitted_peer_epoch (
                               *source, descriptor.rid, descriptor.lifecycle_generation)
-                              .has_value ()))
+                              .has_value ())
                     serving.push_back (descriptor);
                 else
                     wait_for_refresh = true;
@@ -135,16 +142,28 @@ placement_candidates (live_location_reader_t &discovery,
             co_return serving;
         if (wait_for_refresh && !(refresh_local && refresh_available)) {
             auto changed = co_await observe_until (observation->changed.task (), deadline);
+            if (!changed && rejected
+                && changed.error_kind () == framework_error_kind_t::deadline_exceeded)
+                co_return serving;
             if (!changed)
                 co_return detail::propagate_failure<std::vector<mesh_node_descriptor_t>> (
                   changed, "Placement discovery wait failed");
         } else if (refresh_available) {
             refresh_available = false;
-            co_await discovery.poll_mesh_sources (mesh_name, deadline);
+            const auto refreshed = co_await await_result (
+              discovery.poll_mesh_sources (mesh_name, deadline));
+            if (!refreshed && rejected
+                && refreshed.error_kind () == framework_error_kind_t::deadline_exceeded)
+                co_return serving;
+            if (!refreshed)
+                co_return detail::propagate_failure<std::vector<mesh_node_descriptor_t>> (
+                  refreshed, "Placement discovery refresh failed");
         } else {
             co_return serving;
         }
     }
+    if (rejected)
+        co_return std::vector<mesh_node_descriptor_t>{};
     co_return result_t<std::vector<mesh_node_descriptor_t>>::failure (
       framework_error_kind_t::deadline_exceeded, "Placement deadline exceeded");
 }

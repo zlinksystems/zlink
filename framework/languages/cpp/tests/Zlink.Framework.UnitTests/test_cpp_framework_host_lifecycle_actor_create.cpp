@@ -10,6 +10,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_repository.hpp"
+#include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/location_records.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 
@@ -482,6 +483,23 @@ bool verify_first_request_after_remote_actor_create (int iterations)
         const bool source_ready =
           wait_until ([&] { return source.is_ready (); }, std::chrono::seconds (3));
 
+        task_completion_source_t<void> publication;
+        task_completion_source_t<void> resume;
+        target_location_store->before_write = [&] (const store_write_request_t &request)
+          -> task_t<void> {
+            for (const auto &mutation : request.mutations) {
+                const auto *put = std::get_if<store_put_t> (&mutation);
+                if (!put || !put->key.value.starts_with (std::string ("mesh-node") + '\0'))
+                    continue;
+                const std::string_view record (reinterpret_cast<const char *> (put->bytes.data ()),
+                                               put->bytes.size ());
+                if (record.find ("serving") == std::string_view::npos)
+                    continue;
+                publication.complete (result_t<void>::success ());
+                co_await resume.task ();
+            }
+        };
+        const auto release = [&] { resume.complete (result_t<void>::success ()); };
         auto target = zlink::framework::app_t::create ();
         configure_remote_actor_create_app (target, target_location_store,
                                            "host-first-request-target", true);
@@ -490,6 +508,8 @@ bool verify_first_request_after_remote_actor_create (int iterations)
         int target_exit_code = -1;
         std::thread target_thread ([&] { target_exit_code = target.run (1, target_arguments); });
 
+        const auto publishing = publication.task ().result_for (std::chrono::seconds (5));
+        bool waited = false;
         bool route_ready = false;
         std::string created_error = "-";
         std::string request_error = "-";
@@ -506,12 +526,22 @@ bool verify_first_request_after_remote_actor_create (int iterations)
             const auto actor_id = "actor-first-request-" + std::to_string (iteration);
             if (route_ready) {
                 auto &actors = source_services.get_required<zlink::framework::actor_manager_t> ();
-                const auto result =
-                  actors
-                    .get_or_create (zlink::framework::actor_id_t (actor_id), "remote-create-actor")
+                auto &reader = source_services.get_required<runtime::live_location_reader_t> ();
+                const auto observed = reader.poll_mesh_sources ("host-remote-actor-create-mesh")
+                                        .result ();
+                auto creation =
+                  actors.get_or_create (zlink::framework::actor_id_t (actor_id), "remote-create-actor")
                     .timeout (std::chrono::seconds (5))
-                    .async ()
-                    .result ();
+                    .async ();
+                waited = publishing && observed
+                         && std::any_of (observed.value ()->begin (), observed.value ()->end (),
+                                         [] (const auto &row) {
+                                             return row.descriptor.state
+                                                    == framework_runtime_state_t::preparing;
+                                         })
+                         && !creation.result_for (std::chrono::milliseconds (50));
+                release ();
+                const auto result = creation.result ();
                 created = result
                           && std::holds_alternative<zlink::framework::actor_create_created_t> (
                             result.value ());
@@ -532,14 +562,15 @@ bool verify_first_request_after_remote_actor_create (int iterations)
             }
         }
 
+        release ();
         source.request_stop ();
         target.request_stop ();
         source_thread.join ();
         target_thread.join ();
-        if (!source_ready || !route_ready || !created || !replied) {
+        if (!source_ready || !route_ready || !waited || !created || !replied) {
             std::cerr << "first request after remote Actor create must be accepted: iteration="
                       << iteration << " source-ready=" << source_ready
-                      << " route-ready=" << route_ready << " created=" << created
+                      << " route-ready=" << route_ready << " waited=" << waited << " created=" << created
                       << " create-error=" << created_error << " replied=" << replied
                       << " request-error=" << request_error << '\n';
             return false;

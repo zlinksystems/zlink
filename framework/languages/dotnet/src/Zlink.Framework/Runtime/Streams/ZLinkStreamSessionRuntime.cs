@@ -51,6 +51,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
     private bool _terminalCallbackStopFinalizing;
     private TerminalClose? _terminalClose;
     private Task? _transportCloseTask;
+    private Task _acceptedPackets = Task.CompletedTask;
     private Task? _disposeTask;
     private int _streamMetricActive;
     private int _terminalSucceeded = 1;
@@ -280,7 +281,9 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         async Task CleanupAfterTransportClosedAsync()
         {
             await _transportClosed.Task.ConfigureAwait(false);
-            await _context.CleanupAsync(CancellationToken.None).ConfigureAwait(false);
+            await _context
+                .CleanupAsync(CancellationToken.None, _acceptedPackets)
+                .ConfigureAwait(false);
         }
 
         async ValueTask CaptureAsync(Func<ValueTask> cleanup)
@@ -1315,6 +1318,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
     private void SetTerminalClose(TerminalClose terminal)
     {
+        _acceptedPackets = _serial.SealAcceptedPackets();
         Volatile.Write(ref _terminalClose, terminal);
         StopAdmission();
         _runtime.StopSessionEgress(_context);
