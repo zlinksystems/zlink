@@ -380,4 +380,13 @@ public final class ZLinkSpotRuntimeTestAccess {
         return systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess.activeRecord(
                 context.serials.spotQueue);
     }
+
+    public static systems.zlink.framework.execution.ZLinkSerialExecutionQueue spotQueue(
+            ZLinkSpotRuntime runtime, String spotId) {
+        ZLinkSpot<?> spot = runtime.spotFor(spotId);
+        if (spot == null || !(spot.context() instanceof DefaultSpotContext context)) {
+            return null;
+        }
+        return context.serials.spotQueue;
+    }
 }

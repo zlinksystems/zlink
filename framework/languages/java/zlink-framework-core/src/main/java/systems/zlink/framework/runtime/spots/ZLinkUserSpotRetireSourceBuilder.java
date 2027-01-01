@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkPendingRelocationBoundaries;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -76,6 +77,16 @@ final class ZLinkUserSpotRetireSourceBuilder {
     private final ZLinkServiceAuthorityPayloadCodec spotAuthorities =
             new ZLinkServiceAuthorityPayloadCodec();
     private final UnresolvedPreparations unresolved = new UnresolvedPreparations();
+    private final ZLinkPendingRelocationBoundaries pendingBoundaries =
+            new ZLinkPendingRelocationBoundaries();
+
+    CompletionStage<Void> cancelPendingBoundaries() {
+        return pendingBoundaries.cancelPending();
+    }
+
+    boolean cancelledByDirectClose() {
+        return pendingBoundaries.cancelledByDirectClose();
+    }
 
     ZLinkUserSpotRetireSourceBuilder(
             String meshName,
@@ -301,7 +312,9 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                         || spots.spotActivationFor(unit.id()) == null,
                                 unit.source()::matchesAuthorityFence,
                                 current),
-                cancellation,
+                () ->
+                        cancellation.isCancellationRequested()
+                                || pendingBoundaries.cancelledByDirectClose(),
                 operation);
     }
 
@@ -420,8 +433,10 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                 cancellation.isCancellationRequested()
                                                         || unit.activation()
                                                                 .closingCommitted()
-                                                                .isDone(),
-                                        cancellationSignal))
+                                                                .isDone()
+                                                        || pendingBoundaries.isDirectClosing(),
+                                        cancellationSignal,
+                                        pendingBoundaries))
                 .thenCompose(
                         raced -> {
                             if (raced.isEmpty()) {
@@ -437,19 +452,31 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                 //  A deadline that elapses while draining toward the seal
                                 //  is a Blocked outcome, not a store failure. Diagnostics
                                 //  only; nothing here reaches the wire.
-                                return cancellation.isCancellationRequested()
-                                        ? failed(
-                                                new ZLinkUserSpotRetireRuntime
-                                                        .RelocationBlockedException(
-                                                        systems.zlink.framework.runtime.host
+                                boolean deadline = cancellation.isCancellationRequested();
+                                boolean closing =
+                                        !deadline
+                                                && (pendingBoundaries.isDirectClosing()
+                                                        || (relocationReplies != null
+                                                                && relocationReplies.isClosing()));
+                                if (!deadline && !closing) {
+                                    return failed(
+                                            new IllegalStateException(
+                                                    "User Spot relocation seal was unavailable"));
+                                }
+                                return failed(
+                                        new ZLinkUserSpotRetireRuntime.RelocationBlockedException(
+                                                deadline
+                                                        ? systems.zlink.framework.runtime.host
                                                                 .ZLinkFrameworkRelocationReason
-                                                                .DEADLINE_EXCEEDED,
-                                                        "User Spot drain and seal deadline elapsed "
-                                                                + "before Capture"))
-                                        : failed(
-                                                new IllegalStateException(
-                                                        "User Spot relocation seal was"
-                                                                + " unavailable"));
+                                                                .DEADLINE_EXCEEDED
+                                                        : systems.zlink.framework.runtime.host
+                                                                .ZLinkFrameworkRelocationReason
+                                                                .SHUTDOWN_REQUESTED,
+                                                deadline
+                                                        ? "User Spot drain and seal deadline"
+                                                                + " elapsed before Capture"
+                                                        : "Host is shutting down before User Spot"
+                                                                + " queue seal"));
                             }
                             return captureSealed(
                                             spot,
