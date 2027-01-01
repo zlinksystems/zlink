@@ -418,7 +418,7 @@ declines isn't an error, so it's `Rejected`, not `Failed`.
 | There's no Entry Spot to move to, or no compatible target node. | `Unavailable` |
 | The target node cannot take any more. | `Unavailable` |
 | The Actor's relocation policy forbids cross-node moves. | `Rejected` |
-| The location change wasn't committed by the deadline. This includes confirmed success of the source `Preserve` after relay-ready is accepted. If connection loss or handover came first before relay-ready was accepted, the row below applies. | `DeadlineExceeded` |
+| The location change wasn't committed by the deadline. This includes confirmed success of the source `Preserve` after relay-ready is accepted. If connection loss or handover made the result unknown before both relay-ready acceptance and the deadline, the next row applies. | `DeadlineExceeded` |
 | Before relay-ready is accepted and before the deadline expires, the connection to the target is lost or handed over and the result becomes unknown, and success of the source `Preserve` is confirmed. This also holds if the deadline passes while `Preserve` is being confirmed ([Relocation flow §9](../05-location-relocation/04-relocation-flow.en.md#9-timeout-failure-and-cancellation)). | `Unavailable` |
 | Capture/factory/restore/staging fails with an internal error. | `InternalFailure` |
 | Authority generation issuance fails with `GenerationExhausted` as defined in [Location runtime §3.2](../05-location-relocation/01-location-runtime.en.md#32-object-re-creation-and-owner-change-use-different-generation-numbers). | `InternalFailure` |
