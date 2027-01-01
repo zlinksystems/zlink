@@ -14,6 +14,8 @@ interface ZLinkAutoConnectExecutor {
         return false;
     }
 
+    default void retireDeferredTarget(ZLinkAutoConnectPlanner.Target target) {}
+
     /**
      * Cleans up peer tracking during host shutdown. Backends that close their socket immediately
      * afterward can skip per-peer disconnect.

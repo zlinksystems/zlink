@@ -865,6 +865,14 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     return this.requireRuntime().isPeerRouteReady(String(targetRid), lifecycleGeneration);
   }
 
+  retainsPeerAdmission(targetRid: unknown, lifecycleGeneration?: bigint): boolean {
+    return this.requireRuntime().retainsPeerAdmission(String(targetRid), lifecycleGeneration);
+  }
+
+  retireEndedAdmission(targetRid: unknown, lifecycleGeneration?: bigint): void {
+    this.runtime?.retireEndedAdmission(String(targetRid), lifecycleGeneration);
+  }
+
   sendToNode(
     targetRid: unknown,
     parts: MessageLike | readonly MessageLike[]

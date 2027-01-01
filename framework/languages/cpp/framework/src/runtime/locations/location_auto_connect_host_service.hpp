@@ -383,6 +383,12 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
             });
         }
 
+        void retire_ended_admission (const zlink::routing_id_t &rid, std::uint64_t generation) const
+        {
+            for (const auto &node : mesh_nodes)
+                node->retire_ended_admission (rid, generation);
+        }
+
         bool defer_missing_at (std::chrono::steady_clock::time_point scan_start,
                                std::chrono::steady_clock::duration ttl) const
         {
@@ -1062,6 +1068,9 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
                     && (defer_missing || was_recovering
                         || loop.retains_admission (previous.node_rid,
                                                    previous.lifecycle_generation))) {
+                    if (!defer_missing && !was_recovering)
+                        loop.retire_ended_admission (previous.node_rid,
+                                                     previous.lifecycle_generation);
                     ++it;
                     continue;
                 }
