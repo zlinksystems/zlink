@@ -29,6 +29,13 @@ from scenarios import (BY_NAME, CLIENT, EXECUTABLES, MODE_VALUES, OPTIONS, PAYLO
                        TOPOLOGY_VALUES, Cell, check, expand, owner_files, selected, values)
 from store import RunStore, check_available
 
+# Framework Host relocation flow spec §14 and §17 define the default Shutdown deadline as 30 seconds.
+# Keep a 5-second margin after the spec deadline for post-deadline cleanup and OS process exit.
+SPEC_DEFAULT_SHUTDOWN_DEADLINE_SECONDS = 30.0
+SHUTDOWN_CLEANUP_MARGIN_SECONDS = 5.0
+PROCESS_SHUTDOWN_TIMEOUT_SECONDS = SPEC_DEFAULT_SHUTDOWN_DEADLINE_SECONDS + SHUTDOWN_CLEANUP_MARGIN_SECONDS
+PROCESS_KILL_WAIT_SECONDS = 5.0
+
 
 class UnsupportedCellError(RuntimeError):
     """A required public observation contradicts its contract; measured load must not start."""
@@ -186,10 +193,14 @@ def preflight(args: argparse.Namespace, environment: dict) -> None:
 
 
 class OwnedProcesses:
-    def __init__(self, cell: Path, store_container_id: str | None, store_provider: str = "etcd"):
+    def __init__(self, cell: Path, store_container_id: str | None, store_provider: str = "etcd",
+                 shutdown_timeout_seconds: float = PROCESS_SHUTDOWN_TIMEOUT_SECONDS):
+        if not math.isfinite(shutdown_timeout_seconds) or shutdown_timeout_seconds <= 0:
+            raise ValueError("shutdown_timeout_seconds must be finite and positive")
         self.cell = cell
         self.store_container_id = store_container_id
         self.store_provider = store_provider
+        self.shutdown_timeout_seconds = float(shutdown_timeout_seconds)
         self.processes: list[tuple[str, subprocess.Popen]] = []
         self.logs = []
     def start(self, name: str, command: list[str], client: bool = False,
@@ -226,23 +237,27 @@ class OwnedProcesses:
         # Popen handles are the only process authority. Never search by process name or prefix.
         termination_requested = set()
         killed = set()
+        shutdown_durations_ms: dict[subprocess.Popen, float] = {}
         # A target starts before the process that sends to it. Stop one at a time from the last
         # start, so requests still in flight at the window end get their replies.
         for name, process in reversed(self.processes):
             if process.poll() is not None:
                 continue
             termination_requested.add(process)
+            started_at = time.monotonic()
             process.terminate()
             try:
-                process.wait(timeout=5)
+                process.wait(timeout=self.shutdown_timeout_seconds)
+                shutdown_durations_ms[process] = round((time.monotonic() - started_at) * 1000.0, 3)
             except subprocess.TimeoutExpired:
+                shutdown_durations_ms[process] = round((time.monotonic() - started_at) * 1000.0, 3)
                 try:
                     hang.record(process, self.cell / "logs" / (name + "-hang.txt"))
                 except Exception as error:  # Diagnosis never stops the cleanup.
                     print(f"cannot record hung process {name}: {error}", file=sys.stderr)
                 process.kill()
                 killed.add(process)
-                process.wait(timeout=5)
+                process.wait(timeout=PROCESS_KILL_WAIT_SECONDS)
 
         expected_terminate_exits = (0, -signal.SIGTERM, 128 + signal.SIGTERM) if os.name == "posix" else (0, 1)
         process_results = []
@@ -253,13 +268,14 @@ class OwnedProcesses:
             was_killed = process in killed
             process_results.append({"name": name, "pid": process.pid, "exitCode": exit_code,
                                     "terminated": process.poll() is not None,
-                                    "terminationRequested": was_terminated, "killed": was_killed})
+                                    "terminationRequested": was_terminated, "killed": was_killed,
+                                    "shutdownDurationMs": shutdown_durations_ms.get(process)})
             abnormal = (was_killed or
                         (was_terminated and exit_code not in expected_terminate_exits) or
                         (not was_terminated and exit_code != 0))
             if abnormal:
                 if was_killed:
-                    detail = f"required kill after terminate timed out; see logs/{name}-hang.txt"
+                    detail = f"required kill after terminate timed out ({self.shutdown_timeout_seconds:g}s); see logs/{name}-hang.txt"
                 elif was_terminated:
                     detail = f"exited with unexpected code {exit_code} after terminate"
                 else:
@@ -269,6 +285,7 @@ class OwnedProcesses:
                                "sourceFile": "cleanup.json"})
 
         write_json(self.cell / "cleanup.json", {
+            "shutdownTimeoutSeconds": self.shutdown_timeout_seconds,
             "ownedProcesses": process_results,
             "storeProvider": self.store_provider if self.store_container_id else None,
             "storeContainerId": self.store_container_id,
