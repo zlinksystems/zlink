@@ -255,16 +255,15 @@ public final class ZLinkCompositeRelocationBarrier {
         ZLinkSerialExecutionQueue.SharedSpotGate gate = lane.getValue().sharedSpotGate();
         if (gate == null) {
             Optional<ZLinkSerialExecutionQueue.RelocationBoundary> boundary =
-                    lane.getValue().reserveRelocationTurnBoundary();
+                    attempt == null
+                            ? lane.getValue().reserveRelocationTurnBoundary()
+                            : attempt.reserveBoundary(
+                                    lane.getValue()::reserveRelocationTurnBoundary);
             if (boundary.isEmpty()) {
                 release(boundaries);
                 return awaitFinished(boundaries).thenApply(ignored -> false);
             }
-            ZLinkSerialExecutionQueue.RelocationBoundary reserved = boundary.orElseThrow();
-            boundaries.put(lane.getKey(), reserved);
-            if (attempt != null) {
-                attempt.addBoundary(reserved);
-            }
+            boundaries.put(lane.getKey(), boundary.orElseThrow());
             return reserveTurnBoundaries(lanes, entries, index + 1, boundaries, attempt);
         }
         List<ZLinkSerialExecutionQueue> members =
@@ -278,10 +277,16 @@ public final class ZLinkCompositeRelocationBarrier {
                                 ZLinkSerialExecutionQueue.RelocationBoundary>>
                 reservedStage;
         if (attempt != null) {
-            ZLinkSpotCloseCallAccess.SharedBoundaryReservation reservation =
-                    ZLinkSpotCloseCallAccess.reserveSharedSpotBoundary(gate, members);
-            attempt.addSharedReservation(reservation);
-            reservedStage = reservation.reserved();
+            Optional<ZLinkSpotCloseCallAccess.SharedBoundaryReservation> reservation =
+                    attempt.reserveShared(
+                            () ->
+                                    ZLinkSpotCloseCallAccess.reserveSharedSpotBoundary(
+                                            gate, members));
+            if (reservation.isEmpty()) {
+                release(boundaries);
+                return awaitFinished(boundaries).thenApply(ignored -> false);
+            }
+            reservedStage = reservation.orElseThrow().reserved();
         } else {
             reservedStage = gate.reserveBoundary(members);
         }
