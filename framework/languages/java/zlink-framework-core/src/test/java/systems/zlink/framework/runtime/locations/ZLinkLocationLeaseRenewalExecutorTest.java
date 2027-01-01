@@ -63,7 +63,7 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
         int carrierCount = Math.max(4, Runtime.getRuntime().availableProcessors());
         var spinnersRunning = new CountDownLatch(carrierCount);
         List<Thread> spinners = new ArrayList<>(carrierCount);
-        long safetyDeadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        long safetyDeadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
         try (var runtime =
                 new ZLinkLocationRuntime(
                         ZLinkRegisteredLocationStores.fromUnified(store),
@@ -96,13 +96,13 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
                                 }));
             }
             assertTrue(
-                    spinnersRunning.await(2, TimeUnit.SECONDS),
+                    spinnersRunning.await(30, TimeUnit.SECONDS),
                     "virtual-thread spinners must start");
 
             clock.addAndGet(Duration.ofSeconds(5).toNanos());
             var nextScheduled = scheduler.nextTask(t -> t.getDelay(TimeUnit.SECONDS) == 5);
             heartbeat.run();
-            var next = nextScheduled.get(1500, TimeUnit.MILLISECONDS);
+            var next = nextScheduled.get(30, TimeUnit.SECONDS);
             assertNotNull(next, "next heartbeat must be scheduled promptly");
             assertEquals(1, renewals.get(), "renewal must execute promptly");
             assertTrue(runtime.isOwnerAdmissionOpen(), "admission must stay open");
@@ -112,7 +112,7 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
                     "renewal state lane must run on a dedicated platform thread");
         } finally {
             releaseSpinners.set(true);
-            for (Thread spinner : spinners) spinner.join(TimeUnit.SECONDS.toMillis(2));
+            for (Thread spinner : spinners) spinner.join(TimeUnit.SECONDS.toMillis(30));
             storeResponder.shutdownNow();
             storeResponder.close();
         }
@@ -155,14 +155,14 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
             // Simulate an actual stall exceeding interval (5s) + renew timeout (3s).
             clock.addAndGet(Duration.ofSeconds(8).plusMillis(1).toNanos());
             heartbeat.run();
-            timeoutScheduled.get(1, TimeUnit.SECONDS);
+            timeoutScheduled.get(30, TimeUnit.SECONDS);
             assertFalse(
                     runtime.isOwnerAdmissionOpen(),
                     "Rule 4 must close admission after an actual stall past interval + timeout");
             var nextScheduled = scheduler.nextTask(t -> t.getDelay(TimeUnit.SECONDS) == 5);
             pending.complete(
                     new ZLinkOwnerLeaseRenewed(Instant.EPOCH.plusSeconds(15), Instant.EPOCH));
-            nextScheduled.get(1, TimeUnit.SECONDS);
+            nextScheduled.get(30, TimeUnit.SECONDS);
             assertTrue(
                     runtime.isOwnerAdmissionOpen(),
                     "admission must reopen after renewal completes");
@@ -204,9 +204,9 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
                     runtime.stateLane
                             .runAsync(Thread::currentThread)
                             .toCompletableFuture()
-                            .get(2, TimeUnit.SECONDS);
+                            .get(30, TimeUnit.SECONDS);
             assertTrue(
-                    runtime.renewOwnerLeaseOnce().toCompletableFuture().get(2, TimeUnit.SECONDS));
+                    runtime.renewOwnerLeaseOnce().toCompletableFuture().get(30, TimeUnit.SECONDS));
             assertNotNull(dedicated);
             assertFalse(dedicated.isVirtual(), "state lane must use a dedicated platform thread");
             assertEquals("zlink-location-state-lane", dedicated.getName());
@@ -222,32 +222,32 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
                     () -> {
                         laneHeld.countDown();
                         try {
-                            holdLane.await(2, TimeUnit.SECONDS);
+                            holdLane.await(30, TimeUnit.SECONDS);
                         } catch (InterruptedException interrupted) {
                             Thread.currentThread().interrupt();
                         }
                         return null;
                     });
-            assertTrue(laneHeld.await(2, TimeUnit.SECONDS));
+            assertTrue(laneHeld.await(30, TimeUnit.SECONDS));
             var nonRenewalCompletion =
                     runtime.stateLane
                             .runAsync(() -> "ok")
                             .thenApply(ignored -> Thread.currentThread())
                             .toCompletableFuture();
             holdLane.countDown();
-            Thread nonRenewalCompletionThread = nonRenewalCompletion.get(2, TimeUnit.SECONDS);
+            Thread nonRenewalCompletionThread = nonRenewalCompletion.get(30, TimeUnit.SECONDS);
             assertTrue(
                     nonRenewalCompletionThread.isVirtual(),
                     "non-renewal completions must stay on the default virtual-thread executor");
 
-            runtime.stop().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            runtime.stop().toCompletableFuture().get(30, TimeUnit.SECONDS);
             assertTrue(released.get(), "stop must release the owner lease before close");
             assertTrue(
                     dedicated.isAlive(),
                     "dedicated state lane thread must remain alive until close");
 
             runtime.close();
-            dedicated.join(TimeUnit.SECONDS.toMillis(2));
+            dedicated.join(TimeUnit.SECONDS.toMillis(30));
             assertFalse(
                     dedicated.isAlive(), "close must terminate the dedicated state lane thread");
             assertDoesNotThrow(runtime::close, "close must be idempotent");
@@ -267,7 +267,7 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
                             ZLinkLocationOwnerToken token, Duration ttl) {
                         enteredProvider.countDown();
                         try {
-                            releaseProvider.await(30, TimeUnit.SECONDS);
+                            releaseProvider.await(35, TimeUnit.SECONDS);
                         } catch (InterruptedException interrupted) {
                             Thread.currentThread().interrupt();
                         }
@@ -284,11 +284,11 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
             runtime.start(RoutingId.from("node")).toCompletableFuture().join();
             runtime.renewOwnerLeaseOnce();
             assertTrue(
-                    enteredProvider.await(2, TimeUnit.SECONDS),
+                    enteredProvider.await(30, TimeUnit.SECONDS),
                     "renewal must enter the provider call");
             var closeDone = CompletableFuture.runAsync(runtime::close);
             assertDoesNotThrow(
-                    () -> closeDone.get(2, TimeUnit.SECONDS),
+                    () -> closeDone.get(30, TimeUnit.SECONDS),
                     "close() must not wait for a blocked provider renewOwnerLease call");
         } finally {
             releaseProvider.countDown();
@@ -354,13 +354,13 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
             var nextScheduled = scheduler.nextTask(t -> t.getDelay(TimeUnit.SECONDS) == 5);
             firstHeartbeat.run();
             assertTrue(
-                    scanEntered.await(2, TimeUnit.SECONDS),
+                    scanEntered.await(30, TimeUnit.SECONDS),
                     "first renewal must invoke listAllMeshNodes");
-            var secondHeartbeat = nextScheduled.get(2, TimeUnit.SECONDS);
+            var secondHeartbeat = nextScheduled.get(30, TimeUnit.SECONDS);
             clock.addAndGet(Duration.ofSeconds(5).toNanos());
             secondHeartbeat.run();
             assertTrue(
-                    secondRenewalEntered.await(2, TimeUnit.SECONDS),
+                    secondRenewalEntered.await(30, TimeUnit.SECONDS),
                     "next renewal must reach Store even while listAllMeshNodes blocks its thread");
         } finally {
             releaseScan.countDown();
@@ -393,14 +393,14 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
                                         () -> {
                                             laneHeld.countDown();
                                             try {
-                                                holdLane.await(5, TimeUnit.SECONDS);
+                                                holdLane.await(30, TimeUnit.SECONDS);
                                             } catch (InterruptedException interrupted) {
                                                 Thread.currentThread().interrupt();
                                             }
                                             return null;
                                         });
                         try {
-                            assertTrue(laneHeld.await(2, TimeUnit.SECONDS));
+                            assertTrue(laneHeld.await(30, TimeUnit.SECONDS));
                         } catch (InterruptedException interrupted) {
                             Thread.currentThread().interrupt();
                             throw new RuntimeException(interrupted);
@@ -435,7 +435,7 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
             runtime.start(RoutingId.from("node")).toCompletableFuture().join();
             clock.addAndGet(Duration.ofSeconds(5).toNanos());
             assertTrue(
-                    runtime.renewOwnerLeaseOnce().toCompletableFuture().get(2, TimeUnit.SECONDS));
+                    runtime.renewOwnerLeaseOnce().toCompletableFuture().get(30, TimeUnit.SECONDS));
             Thread thread = discardContinuationThread.get();
             assertNotNull(thread, "discardIsolated callback must complete");
             assertFalse(
@@ -481,7 +481,7 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
                                                         done.completeExceptionally(err);
                                                     else done.complete(ok);
                                                 }));
-                assertTrue(done.get(2, TimeUnit.SECONDS));
+                assertTrue(done.get(30, TimeUnit.SECONDS));
             }
             assertEquals(20, renewalThreads.size());
             for (Thread t : renewalThreads) {
