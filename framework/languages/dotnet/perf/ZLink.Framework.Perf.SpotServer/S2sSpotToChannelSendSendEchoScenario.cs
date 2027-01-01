@@ -12,8 +12,8 @@ namespace ZLink.Framework.Perf;
 // Server + local public driver, this file) x1, Channel target (Object Client) x1. The driver sends PerfDriveRequest
 // to the Spot with IZLinkSpotClient.RequestToSpot; the Spot handler registers the correlation, makes the first
 // SendToChannel and returns once that send is admitted, so the turn is free when the Channel's send comes back to
-// the Spot's return handler. Outside the turn, echo completion records the correlation
-// independently of the next local driver call (§13). One operation: correlation registration / first send -> return handler echo
+// the Spot's return handler. Outside the turn, each local stream awaits echo completion (or existing call deadline
+// expiry) before starting its next local driver call (§4.3, §10.6, §13). One operation: correlation registration / first send -> return handler echo
 // validation. The DTO's returnSpotId names the source User SpotId. send-send; ordinary; payload 4096 bytes.
 // Store: run the etcd Location server. Null: physical connections, worker, Actor, fanout; Spot internals are not observable.
 public sealed class S2sSpotToChannelSendSendEchoScenario(
@@ -179,7 +179,8 @@ public sealed class S2sSpotToChannelSendSendEchoScenario(
                 );
             return;
         }
-        _ = CompleteEchoAsync(entry, driven?.started == true, driverStarted, driverEnded);
+        await CompleteEchoAsync(entry, driven?.started == true, driverStarted, driverEnded)
+            .ConfigureAwait(false);
     }
 
     private async Task CompleteEchoAsync(

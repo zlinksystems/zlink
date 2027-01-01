@@ -1144,6 +1144,74 @@ test('send/send driver latency ends when submit returns and uses primary complet
   }
 });
 
+test('S2sSpotToChannelSendSendEchoScenario stream awaits echo before next drive', async () => {
+  const roleConfig = config({
+    role: 'spot',
+    source: true,
+    scenario: 's2s-spot-to-channel-send-send-echo',
+    spotIds: ['spot-0'],
+    workload: {
+      ...config().workload,
+      payloadSize: 1024,
+      warmupSeconds: 0.05,
+      durationSeconds: 0.05,
+      logicalStreams: 1,
+      drainTimeoutMs: 120
+    }
+  });
+  const measurement = new Measurement(roleConfig, true);
+  const metrics = new ScenarioMetrics(measurement)
+    .counters('driver.issued', 'driver.notStarted', 'driver.failed')
+    .latency('driverLatencyMs', 'driver.latency')
+    .spotInternalsUnsupported();
+  const correlations = new SendSendCorrelation(measurement, metrics);
+  let issued = 0;
+  const spots = {
+    requestToSpot(_spotId, drive) {
+      return {
+        timeout() {
+          return {
+            async submit() {
+              issued += 1;
+              const started = measurement.beginOperation('send');
+              if (started === undefined) return { started: false };
+              const entry = correlations.register(drive.echo, started);
+              correlations.firstSendEnded(entry, undefined);
+              return { started: true };
+            }
+          };
+        }
+      };
+    }
+  };
+  const scenario = new S2sSpotToChannelSendSendEchoScenario(
+    spots,
+    {},
+    measurement,
+    roleConfig,
+    {},
+    new ObjectsReadiness(false, ''),
+    metrics,
+    correlations
+  );
+  scenario.sequences = [0];
+  try {
+    const started = measurement.startPhase(
+      { runId: roleConfig.runId, cellId: roleConfig.cellId, phase: 'warmup', resetSeq: '0' },
+      () => scenario.run()
+    );
+    assert.equal(started.accepted, true);
+    await measurement.phaseTask;
+    assert.equal(issued, 1);
+    const snapshot = measurement.snapshot(null);
+    assert.equal(snapshot.metrics['driver.issued'], '1');
+    assert.equal(snapshot.metrics['messages.expired'], '1');
+    assert.equal(snapshot.metrics['messages.completed'], '0');
+  } finally {
+    measurement.dispose();
+  }
+});
+
 test('public AbortError is classified as cancelled', () => {
   const error = new Error('cancelled');
   error.name = 'AbortError';

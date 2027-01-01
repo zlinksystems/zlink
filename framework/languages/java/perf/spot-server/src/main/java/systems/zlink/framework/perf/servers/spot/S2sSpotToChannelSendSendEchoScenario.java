@@ -41,9 +41,9 @@ import java.util.concurrent.atomic.AtomicLongArray;
 // ZLinkRouteClient.requestToSpot; the Spot handler registers the correlation, makes the first
 // sendToChannel and returns once
 // that send is admitted, so the turn is free when the Channel's send comes back to the Spot's
-// return handler. The driver,
-// outside the turn, records correlation completion independently of the next local driver call
-// (§13). One operation:
+// return handler. Outside the turn, each local stream awaits correlation completion (or existing
+// call deadline expiry) before starting its next local driver call (§4.3, §10.6, §13). One
+// operation:
 // correlation registration / first send -> return handler echo validation. The DTO's returnSpotId
 // names the source User
 // SpotId. send-send; ordinary; payload 4096 bytes. Store: Location server. Null: physical
@@ -76,6 +76,8 @@ public final class S2sSpotToChannelSendSendEchoScenario {
         this.readiness = readiness;
         this.metrics = metrics;
         this.correlations = correlations;
+        Integer streams = config.workload().logicalStreams();
+        this.sequences = new AtomicLongArray(streams != null ? streams : 0);
     }
 
     public static void run(RoleConfig config) {
@@ -284,27 +286,23 @@ public final class S2sSpotToChannelSendSendEchoScenario {
         }
         CompletionStage<Void> operation =
                 call.handle(
-                        (driven, error) -> {
-                            CompletionStage<Void> echoCompletion;
-                            if (error != null) {
-                                driverFailed(error);
-                                echoCompletion = completeCorrelation(echo, driverStarted, 0, false);
-                            } else if (!driven.started()) {
-                                metrics.count("driver.notStarted");
-                                return null;
-                            } else {
-                                // Outside the Spot turn: the final result of the
-                                // correlation the handler registered (§13).
-                                echoCompletion =
-                                        completeCorrelation(
-                                                echo, driverStarted, PerfClock.now(), true);
-                            }
-                            echoCompletion.whenComplete(
-                                    (ignored, failure) -> {
-                                        if (failure != null) measurement.recordDiagnostic(failure);
-                                    });
-                            return null;
-                        });
+                                (driven, error) -> {
+                                    if (error != null) {
+                                        driverFailed(error);
+                                        return completeCorrelation(echo, driverStarted, 0, false);
+                                    }
+                                    if (!driven.started()) {
+                                        metrics.count("driver.notStarted");
+                                        return CompletableFuture.<Void>completedFuture(null);
+                                    }
+                                    // Outside the Spot turn: await the final result of the
+                                    // correlation the handler registered (or its existing call
+                                    // deadline expiry) before the stream issues the next local
+                                    // driver call (§4.3, §10.6, §13).
+                                    return completeCorrelation(
+                                            echo, driverStarted, PerfClock.now(), true);
+                                })
+                        .thenCompose(stage -> stage);
         return Optional.of(
                 new CompletionLoop.Iteration<>(
                         operation,
