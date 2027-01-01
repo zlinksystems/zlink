@@ -407,7 +407,7 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
                         std::optional<std::uint64_t> target_authority_generation) {
             _node->forward_relocation_application (
               owner, record, target.rid.to_bytes (), target.lifecycle_generation,
-              static_cast<std::uint64_t> (target.lease_generation), _state->default_request_timeout,
+              static_cast<std::uint64_t> (target.lease_generation), default_request_timeout (),
               target_authority_generation);
         },
       .send_cutover =
@@ -637,7 +637,7 @@ mesh_node_runtime_t::relocate_application_unit (
                         std::optional<std::uint64_t> target_authority_generation) {
             _node->forward_relocation_application (
               owner, record, target.rid.to_bytes (), target.lifecycle_generation,
-              static_cast<std::uint64_t> (target.lease_generation), _state->default_request_timeout,
+              static_cast<std::uint64_t> (target.lease_generation), default_request_timeout (),
               target_authority_generation);
         },
       .send_cutover =
