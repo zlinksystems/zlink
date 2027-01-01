@@ -755,6 +755,198 @@ int local_turn_registers_reply_before_followup_push ()
     return 0;
 }
 
+int acquire_turn_settles_reply_before_followup_push ()
+{
+    using namespace zlink::framework;
+    using namespace detail;
+    namespace host = runtime::host;
+
+    const auto run = [] (user_spot_execution_mode_t mode, bool fail_reply, bool entry_spot) {
+        const auto fail = [&] (std::string_view stage) {
+            std::cerr << "acquire_reply_order stage=" << stage
+                      << " mode=" << static_cast<int> (mode) << " entry=" << entry_spot
+                      << " error=" << fail_reply << '\n';
+            return false;
+        };
+        auto node = runtime_failure_fixture<spot_node_builder_state_t> ("actor-a");
+        node->worker_executor =
+          std::make_shared<runtime::offload_executor_t> (1, "acquire-reply-order");
+        const auto actor = test_actor_ref ("actor-a", "player", "acquire-reply-order-actor", 1);
+        spot_node_runtime_t spots (node);
+        native_actor_relay_fixture_t fixture (node, actor, false);
+        auto handler_calls = std::make_shared<std::atomic_uint> (0);
+        auto push_calls = std::make_shared<std::atomic_uint> (0);
+        auto turn1_entered = std::make_shared<std::promise<void>> ();
+        auto turn1_entered_future = turn1_entered->get_future ();
+        auto turn1_completion = std::make_shared<task_completion_source_t<zlink::message_t>> ();
+        auto reply_entered = std::make_shared<std::promise<void>> ();
+        auto reply_entered_future = reply_entered->get_future ();
+        auto release_reply = std::make_shared<std::promise<void>> ();
+        auto release_reply_future = release_reply->get_future ().share ();
+        auto reply_released = std::make_shared<std::atomic_bool> (false);
+        auto reply_finished = std::make_shared<std::atomic_bool> (false);
+        auto push_saw_reply_finished = std::make_shared<std::atomic_bool> (false);
+        auto push_entered = std::make_shared<std::promise<void>> ();
+        auto push_entered_future = push_entered->get_future ();
+        const auto ensure_reply_released = [release_reply, reply_released] {
+            if (!reply_released->exchange (true, std::memory_order_acq_rel))
+                release_reply->set_value ();
+        };
+        struct release_guard_t
+        {
+            std::function<void ()> release;
+            ~release_guard_t ()
+            {
+                if (release)
+                    release ();
+            }
+        } release_guard{ensure_reply_released};
+
+        install_native_relay_handler (
+          node, actor, fixture.serializers, "AcquireReplyOrderRequest",
+          [handler_calls, turn1_entered, turn1_completion] (
+            void *, void *, service_provider_t &, serializer_registry_t &, const zlink::message_t &,
+            const spot_inbound_message_t &) -> task_t<zlink::message_t> {
+              handler_calls->fetch_add (1, std::memory_order_relaxed);
+              turn1_entered->set_value ();
+              return turn1_completion->task ();
+          });
+        const auto spot_found = node->spot_contexts_by_id.find (spot_id_t ("stable-spot"));
+        if (spot_found == node->spot_contexts_by_id.end ())
+            return fail ("spot-missing");
+        const auto spot = spot_context_access_t::state (spot_found->second);
+        spot->execution_mode = mode;
+        if (entry_spot)
+            spot->lifecycle_domain = spot_lifecycle_domain_t::entry ();
+        spot->handlers.push_back (spot_handler_descriptor_t{
+          spot_handler_kind_t::actor_send, "AcquireReplyOrderPush", "",
+          std::type_index (typeid (int)), std::type_index (typeid (void)),
+          std::type_index (typeid (int)), std::type_index (typeid (void))});
+        spot->handler_invokers.push_back (
+          [push_calls, reply_finished, push_saw_reply_finished, push_entered] (
+            void *, void *, service_provider_t &, serializer_registry_t &, const zlink::message_t &,
+            const spot_inbound_message_t &) -> task_t<zlink::message_t> {
+              push_calls->fetch_add (1, std::memory_order_relaxed);
+              push_saw_reply_finished->store (reply_finished->load (std::memory_order_acquire),
+                                              std::memory_order_release);
+              push_entered->set_value ();
+              return task_t<zlink::message_t> (
+                result_t<zlink::message_t>::success (zlink::message_t{}));
+          });
+
+        auto request =
+          fixture.request_record (zlink::routing_id_t::from ("session-owner"), {29, 31}, 37);
+        auto original_local_reply = std::move (request.reply_token.local_reply);
+        request.reply_token.local_reply = [original_local_reply = std::move (original_local_reply),
+                                           reply_entered, release_reply_future,
+                                           reply_finished] (const auto &parts) {
+            reply_entered->set_value ();
+            (void) release_reply_future.wait_for (std::chrono::seconds (2));
+            const bool accepted = !original_local_reply || original_local_reply (parts);
+            reply_finished->store (true, std::memory_order_release);
+            return accepted;
+        };
+
+        runtime::messaging::envelope_header_t request_header;
+        request_header.kind = runtime::messaging::message_kind_t::request;
+        request_header.message_name = "AcquireReplyOrderRequest";
+        auto request_parts =
+          encode_actor_packet (request_header, zlink::message_t::from ("request")).take_items ();
+        auto request_terminal = fixture.start_dispatch_parts (spots, request, request_parts);
+        if (!request_terminal)
+            return fail ("request-dispatch");
+
+        const auto limit = std::chrono::seconds (2);
+        if (turn1_entered_future.wait_for (limit) != std::future_status::ready)
+            return fail ("turn1-enter");
+
+        host::receive_record_t followup{.kind = host::record_kind_t::actor_send,
+                                        .domain = host::ready_domain_t::application};
+        followup.source_node_rid = zlink::routing_id_t::from ("session-owner");
+        runtime::messaging::envelope_header_t push_header;
+        push_header.kind = runtime::messaging::message_kind_t::command;
+        push_header.message_name = "AcquireReplyOrderPush";
+        auto push_parts = encode_actor_packet (push_header, zlink::message_t{}).take_items ();
+        auto push_terminal = fixture.start_dispatch_parts (spots, followup, push_parts);
+        if (!push_terminal)
+            return fail ("push-dispatch");
+        if (push_entered_future.wait_for (std::chrono::milliseconds (50))
+            == std::future_status::ready)
+            return fail ("push-before-turn1-complete");
+
+        std::thread completer ([turn1_completion, fail_reply] {
+            if (fail_reply) {
+                turn1_completion->complete (result_t<zlink::message_t>::failure (
+                  framework_error_kind_t::invalid_operation, "request rejected"));
+            } else {
+                turn1_completion->complete (
+                  result_t<zlink::message_t>::success (zlink::message_t::from ("request")));
+            }
+        });
+        struct join_guard_t
+        {
+            std::thread &thread;
+            std::function<void ()> release;
+            ~join_guard_t ()
+            {
+                if (release)
+                    release ();
+                if (thread.joinable ())
+                    thread.join ();
+            }
+        } join_guard{completer, ensure_reply_released};
+
+        if (reply_entered_future.wait_for (limit) != std::future_status::ready)
+            return fail ("reply-enter");
+        if (push_entered_future.wait_for (std::chrono::milliseconds (50))
+            == std::future_status::ready) {
+            ensure_reply_released ();
+            completer.join ();
+            node->worker_executor->drain ();
+            spots.release_native_handles ();
+            return fail ("push-before-reply-settled");
+        }
+
+        ensure_reply_released ();
+        completer.join ();
+        if (push_entered_future.wait_for (limit) != std::future_status::ready)
+            return fail ("push-enter");
+        if (!push_saw_reply_finished->load (std::memory_order_acquire))
+            return fail ("push-saw-unsettled-reply");
+        if (fixture.reply.wait_for (limit) != std::future_status::ready)
+            return fail ("reply-future");
+        const auto response =
+          decode_actor_reply (runtime::messaging::message_parts_t (fixture.reply.get ()));
+        if (fixture.probe->calls.load (std::memory_order_acquire) != 1
+            || (fail_reply
+                  ? response || response.error_kind () != framework_error_kind_t::invalid_operation
+                  : !response || !response.value ()
+                      || response.value ()->to_string () != "request"))
+            return fail ("reply-payload");
+        if (request_terminal->wait_for (limit) != std::future_status::ready
+            || push_terminal->wait_for (limit) != std::future_status::ready
+            || handler_calls->load (std::memory_order_acquire) != 1
+            || push_calls->load (std::memory_order_acquire) != 1)
+            return fail ("turn-release");
+        node->worker_executor->drain ();
+        spots.release_native_handles ();
+        return true;
+    };
+
+    for (const auto mode :
+         {user_spot_execution_mode_t::per_actor, user_spot_execution_mode_t::spot_wide}) {
+        for (const bool fail_reply : {false, true}) {
+            if (!run (mode, fail_reply, false))
+                return 1;
+        }
+    }
+    for (const bool fail_reply : {false, true}) {
+        if (!run (user_spot_execution_mode_t::spot_wide, fail_reply, true))
+            return 2;
+    }
+    return 0;
+}
+
 int session_actor_binding_section5_reply_slot_lifecycle ()
 {
     using namespace zlink::framework::detail;

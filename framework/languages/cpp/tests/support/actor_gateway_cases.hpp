@@ -123,6 +123,7 @@ int actor_native_terminal_cause (std::string_view cause,
 int stable_actor_dispatch_skips_handoff_metadata_allocations ();
 int native_handoff_terminal_races ();
 int local_turn_registers_reply_before_followup_push ();
+int acquire_turn_settles_reply_before_followup_push ();
 int session_actor_binding_section5_reply_slot_lifecycle ();
 int local_relay_failure_returns_without_waiting_for_handoff_deadline ();
 int local_relay_preserves_handoff_request_route (bool has_original_operation,
