@@ -160,11 +160,30 @@ final class ZLinkRelocationHandOff {
                             }
                             Throwable cause = unwrap(failure);
                             if (cause instanceof ExplicitFailure explicit) {
-                                return beforeReady.apply(resumeSource, explicit.getCause());
+                                return beforeReady.apply(
+                                        recoverOrRelease(resumeSource, releaseSource),
+                                        explicit.getCause());
                             }
-                            return beforeReady.apply(abortSource, cause);
+                            return beforeReady.apply(
+                                    recoverOrRelease(abortSource, releaseSource), cause);
                         })
                 .thenCompose(outcome -> outcome);
+    }
+
+    private static Supplier<CompletionStage<Void>> recoverOrRelease(
+            Supplier<CompletionStage<Void>> recover,
+            Supplier<CompletionStage<Void>> releaseSource) {
+        return () ->
+                ZLinkHandlerStages.fromStageSupplier(recover)
+                        .handle(
+                                (ignored, recoverFailure) ->
+                                        recoverFailure == null
+                                                ? CompletableFuture.<Void>completedFuture(null)
+                                                : ZLinkRelocationHandOff.<Void>failAfter(
+                                                        ZLinkHandlerStages.fromStageSupplier(
+                                                                releaseSource),
+                                                        unwrap(recoverFailure)))
+                        .thenCompose(outcome -> outcome);
     }
 
     private static CompletionStage<Void> settleOrRelease(
