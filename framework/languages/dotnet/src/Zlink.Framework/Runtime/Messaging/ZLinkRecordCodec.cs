@@ -65,12 +65,21 @@ internal static class ZLinkRecordCodec
         return true;
     }
 
-    internal static Message Allocate(ZLinkRecordKind kind, int headSize, int payloadSize)
+    internal static Message Allocate(ZLinkRecordKind kind, int headSize, int payloadSize) =>
+        Allocate(kind, headSize, payloadSize, out _);
+
+    internal static Message Allocate(
+        ZLinkRecordKind kind,
+        int headSize,
+        int payloadSize,
+        out Span<byte> body
+    )
     {
         var message = Message.Allocate(checked(PrefixSize + headSize + payloadSize));
         var bytes = message.AsSpan();
         bytes[0] = (byte)kind;
         BinaryPrimitives.WriteUInt32BigEndian(bytes[1..], (uint)headSize);
+        body = bytes[PrefixSize..];
         return message;
     }
 
@@ -80,19 +89,19 @@ internal static class ZLinkRecordCodec
         ReadOnlySpan<byte> payload = default
     )
     {
-        var message = Allocate(kind, head.Length, payload.Length);
-        head.CopyTo(message.AsSpan()[PrefixSize..]);
-        payload.CopyTo(message.AsSpan()[(PrefixSize + head.Length)..]);
+        var message = Allocate(kind, head.Length, payload.Length, out var body);
+        head.CopyTo(body);
+        payload.CopyTo(body[head.Length..]);
         return message;
     }
 
     internal static Message Encode(ZLinkRecordKind kind, IMessage head)
     {
         var headSize = head.CalculateSize();
-        var message = Allocate(kind, headSize, 0);
+        var message = Allocate(kind, headSize, 0, out var body);
         try
         {
-            head.WriteTo(message.AsSpan()[PrefixSize..]);
+            head.WriteTo(body);
             return message;
         }
         catch

@@ -12,6 +12,26 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+## [1.35.0]
+
+### Added
+
+- `ZLINK_DISCONNECT_REASON_MESSAGE_TOO_LARGE` (`6`), with the alias `ZLINK_DISCONNECT_MESSAGE_TOO_LARGE`, is a new value of `zlink_disconnect_reason_t`. The monitor's `DISCONNECTED` event reports it when Core ends a ready ZMP connection because a received message exceeded a size limit (#1016).
+
+### Fixed
+
+- When the parts before the last one already exceeded the receive HWM, the sender got success but the receiver never received that message or the later ones on that connection. The receiving side now follows the same rule as the sending side: once every earlier message has been received, it admits the whole record (#1016).
+- When a ready ZMP connection ended in the middle of a frame or because of a malformed frame, `DISCONNECTED` reported `ZLINK_DISCONNECT_REASON_HANDSHAKE_FAILED` and the connecting side could stop reconnecting. It now reports `ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR`, and the connecting side reconnects according to `ZLINK_OPT_RECONNECT_IVL` (#1222).
+- Messages that a ROUTER had already received could be lost when a connection that it had initiated with `ZLINK_OPT_RECONNECT_IVL` set to 0 or -1 ended. They now stay receivable until another connection is selected for the same routing ID, as the ROUTER specification §10.1 says (#1315).
+- On Linux and macOS, a child process that the application starts with `fork` and `exec` no longer inherits the sockets that Core and the UDP client library open or accept. Before, a port could stay in use while the child was running, and binding it again failed with `EADDRINUSE`. On macOS the flag is set right after the socket is created, not atomically. The UDP client library on Windows also creates non-inheritable socket handles (#1001, #1225).
+
+### Changed
+
+- One record now has a size limit even when `ZLINK_OPT_MAXMSGSIZE` is unlimited: the receiver's payload limit plus 1 MiB, counting the fixed cost of each part. Submitting a record to one peer above the limit that the sender knows ends with `ZLINK_SUBMIT_INVALID_ARGUMENT` and `EMSGSIZE`, and the connection stays up. A receiver that reads a frame header above the limit terminates the connection. The `06-auto-hwm` specification documents the limit (#1016).
+- When several threads use one socket at the same time, a waiting call rechecks the socket briefly before it yields, which can reduce the wait under brief contention (#1902).
+
+The public API gains one enum value. Existing values and functions are unchanged, and the ABI stays compatible; linker SOVERSION remains 0.
+
 ## [1.34.5]
 
 ### Fixed
