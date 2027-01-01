@@ -450,6 +450,82 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
         }
     }
 
+    @Test
+    void renewalContinuationAlwaysRunsOnRenewalCompletionExecutorEvenWhenLaneIsIdle()
+            throws Exception {
+        var renewalThreads = new java.util.concurrent.CopyOnWriteArrayList<Thread>();
+        var store =
+                new LeaseStore() {
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+                            ZLinkLocationOwnerToken token, Duration ttl) {
+                        renewalThreads.add(Thread.currentThread());
+                        return CompletableFuture.completedFuture(
+                                new ZLinkOwnerLeaseRenewed(Instant.EPOCH.plus(ttl), Instant.EPOCH));
+                    }
+                };
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(store),
+                        Duration.ofSeconds(15),
+                        Duration.ofSeconds(5))) {
+            runtime.start(RoutingId.from("node")).toCompletableFuture().join();
+            for (int i = 0; i < 20; i++) {
+                var done = new CompletableFuture<Boolean>();
+                Thread.startVirtualThread(
+                        () ->
+                                runtime.renewOwnerLeaseOnce()
+                                        .whenComplete(
+                                                (ok, err) -> {
+                                                    if (err != null)
+                                                        done.completeExceptionally(err);
+                                                    else done.complete(ok);
+                                                }));
+                assertTrue(done.get(2, TimeUnit.SECONDS));
+            }
+            assertEquals(20, renewalThreads.size());
+            for (Thread t : renewalThreads) {
+                assertFalse(
+                        t.isVirtual(),
+                        "renewal continuation must not run on a virtual thread; ran on "
+                                + t.getName());
+                assertEquals(
+                        "zlink-location-renewal-completion",
+                        t.getName(),
+                        "renewal continuation must always run on zlink-location-renewal-completion");
+            }
+        }
+    }
+
+    @Test
+    void executionCloseAfterRuntimeCloseCompletesCleanupWithoutThrowing() throws Exception {
+        var store =
+                new LeaseStore() {
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+                            ZLinkLocationOwnerToken token, Duration ttl) {
+                        return CompletableFuture.completedFuture(
+                                new ZLinkOwnerLeaseRenewed(Instant.EPOCH.plus(ttl), Instant.EPOCH));
+                    }
+                };
+        var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(store),
+                        Duration.ofSeconds(15),
+                        Duration.ofSeconds(5));
+        try {
+            runtime.start(RoutingId.from("node")).toCompletableFuture().join();
+            var execution = runtime.execution("actor-late-close", () -> true, () -> null, () -> {});
+            runtime.close();
+            assertDoesNotThrow(
+                    () -> execution.close(),
+                    "closing an Execution after runtime.close() must complete cleanup instead of throwing state lane is closed");
+            assertFalse(execution.authorityConfirmed());
+        } finally {
+            runtime.close();
+        }
+    }
+
     private abstract static class LeaseStore extends ZLinkLocationStoreTestAdapter {
         @Override
         public CompletionStage<Long> removeAllByOwner(ZLinkLocationOwnerToken owner) {
