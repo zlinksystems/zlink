@@ -1367,24 +1367,9 @@ var ZlinkStreamConnectorBundle = (() => {
     let keys = 0;
     let pos = text.indexOf('"');
     while (pos !== -1) {
-      let end;
-      if (nextEscape === -1 || pos < nextEscape) {
-        end = text.indexOf('"', pos + 1);
-        if (nextEscape !== -1 && end > nextEscape) {
-          let i = nextEscape;
-          end = len;
-          while (i < len) {
-            const ch = text.charCodeAt(i++);
-            if (ch === 92) i++;
-            else if (ch === 34) {
-              end = i - 1;
-              break;
-            }
-          }
-          nextEscape = text.indexOf("\\", end + 1);
-        }
-      } else {
-        let i = pos + 1;
+      let end = text.indexOf('"', pos + 1);
+      if (nextEscape !== -1 && end > nextEscape) {
+        let i = nextEscape;
         end = len;
         while (i < len) {
           const ch = text.charCodeAt(i++);
@@ -1586,13 +1571,11 @@ var ZlinkStreamConnectorBundle = (() => {
     return plan;
   }
   var JsonPropertyScanner = class {
-    constructor(text, options, countOnly = false) {
+    constructor(text, options) {
       this.text = text;
       this.options = options;
-      this.countOnly = countOnly;
       __publicField(this, "index", 0);
       __publicField(this, "firstEscape");
-      __publicField(this, "keyCount", 0);
       const escape = text.indexOf("\\");
       this.firstEscape = escape === -1 ? text.length : escape;
     }
@@ -1631,34 +1614,29 @@ var ZlinkStreamConnectorBundle = (() => {
       let other;
       for (; ; ) {
         if (this.text[this.index] !== '"') this.fail("object property name");
-        const property = this.scanString(!this.countOnly);
-        let childSchema = recordValue;
-        if (this.countOnly) {
-          this.keyCount++;
+        const property = this.scanString(true);
+        const known = plan == null ? void 0 : plan.get(property);
+        const mask = (_a = known == null ? void 0 : known.mask) != null ? _a : 0;
+        let duplicate;
+        if (mask === 0) {
+          other != null ? other : other = /* @__PURE__ */ new Set();
+          duplicate = other.has(property);
+          other.add(property);
         } else {
-          const known = plan == null ? void 0 : plan.get(property);
-          const mask = (_a = known == null ? void 0 : known.mask) != null ? _a : 0;
-          let duplicate;
-          if (mask === 0) {
-            other != null ? other : other = /* @__PURE__ */ new Set();
-            duplicate = other.has(property);
-            other.add(property);
-          } else {
-            duplicate = (seen & mask) !== 0;
-            seen |= mask;
-          }
-          if (duplicate) {
-            if (this.options.onDuplicateProperty !== void 0) {
-              this.options.onDuplicateProperty(property, path != null ? path : []);
-            } else {
-              throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
-            }
-          }
-          if (((_c = (_b = this.options).rejectPropertyName) == null ? void 0 : _c.call(_b, property)) === true) {
-            throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
-          }
-          childSchema = (_d = known == null ? void 0 : known.schema) != null ? _d : recordValue;
+          duplicate = (seen & mask) !== 0;
+          seen |= mask;
         }
+        if (duplicate) {
+          if (this.options.onDuplicateProperty !== void 0) {
+            this.options.onDuplicateProperty(property, path != null ? path : []);
+          } else {
+            throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
+          }
+        }
+        if (((_c = (_b = this.options).rejectPropertyName) == null ? void 0 : _c.call(_b, property)) === true) {
+          throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
+        }
+        const childSchema = (_d = known == null ? void 0 : known.schema) != null ? _d : recordValue;
         this.skipWhitespace();
         if (this.text[this.index] !== ":") this.fail("':' after object property");
         this.index++;

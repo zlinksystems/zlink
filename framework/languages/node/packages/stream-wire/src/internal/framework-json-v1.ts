@@ -454,24 +454,10 @@ function countJsonKeys(text: string): number {
   let keys = 0;
   let pos = text.indexOf('"');
   while (pos !== -1) {
-    let end: number;
-    if (nextEscape === -1 || pos < nextEscape) {
-      end = text.indexOf('"', pos + 1);
-      if (nextEscape !== -1 && end > nextEscape) {
-        let i = nextEscape;
-        end = len;
-        while (i < len) {
-          const ch = text.charCodeAt(i++);
-          if (ch === 0x5c) i++;
-          else if (ch === 0x22) {
-            end = i - 1;
-            break;
-          }
-        }
-        nextEscape = text.indexOf('\\', end + 1);
-      }
-    } else {
-      let i = pos + 1;
+    // In valid JSON, escapes appear only inside strings and nextEscape moves past each string, so pos < nextEscape always holds.
+    let end = text.indexOf('"', pos + 1);
+    if (nextEscape !== -1 && end > nextEscape) {
+      let i = nextEscape;
       end = len;
       while (i < len) {
         const ch = text.charCodeAt(i++);
@@ -707,12 +693,10 @@ function knownProperties(
 class JsonPropertyScanner {
   private index = 0;
   private readonly firstEscape: number;
-  keyCount = 0;
 
   constructor(
     private readonly text: string,
-    private readonly options: FrameworkJsonParseOptions,
-    private readonly countOnly = false
+    private readonly options: FrameworkJsonParseOptions
   ) {
     const escape = text.indexOf('\\');
     this.firstEscape = escape === -1 ? text.length : escape;
@@ -756,34 +740,29 @@ class JsonPropertyScanner {
     let other: Set<string> | undefined;
     for (;;) {
       if (this.text[this.index] !== '"') this.fail('object property name');
-      const property = this.scanString(!this.countOnly);
-      let childSchema = recordValue;
-      if (this.countOnly) {
-        this.keyCount++;
+      const property = this.scanString(true)!;
+      const known = plan?.get(property);
+      const mask = known?.mask ?? 0;
+      let duplicate: boolean;
+      if (mask === 0) {
+        other ??= new Set();
+        duplicate = other.has(property);
+        other.add(property);
       } else {
-        const known = plan?.get(property!);
-        const mask = known?.mask ?? 0;
-        let duplicate: boolean;
-        if (mask === 0) {
-          other ??= new Set();
-          duplicate = other.has(property!);
-          other.add(property!);
-        } else {
-          duplicate = (seen & mask) !== 0;
-          seen |= mask;
-        }
-        if (duplicate) {
-          if (this.options.onDuplicateProperty !== undefined) {
-            this.options.onDuplicateProperty(property!, path ?? []);
-          } else {
-            throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
-          }
-        }
-        if (this.options.rejectPropertyName?.(property!) === true) {
-          throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
-        }
-        childSchema = known?.schema ?? recordValue;
+        duplicate = (seen & mask) !== 0;
+        seen |= mask;
       }
+      if (duplicate) {
+        if (this.options.onDuplicateProperty !== undefined) {
+          this.options.onDuplicateProperty(property, path ?? []);
+        } else {
+          throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
+        }
+      }
+      if (this.options.rejectPropertyName?.(property) === true) {
+        throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
+      }
+      const childSchema = known?.schema ?? recordValue;
       this.skipWhitespace();
       if (this.text[this.index] !== ':') this.fail("':' after object property");
       this.index++;
