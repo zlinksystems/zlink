@@ -424,7 +424,11 @@ public sealed class RemoteActorJoinStopDeadlineTests
                     backlog,
                     source.Runtime,
                     static (runtime, frame) =>
-                        ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(runtime, frame)
+                        ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(
+                            runtime,
+                            "entry",
+                            frame
+                        )
                 )
             );
             var queued = Assert.Single(

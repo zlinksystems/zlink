@@ -38,6 +38,7 @@ public sealed partial class EntrySpotActorDispatchTests
             using var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
                 ZLinkApplicationJobOrigin.Remote,
                 runtime,
+                "entry",
                 CreateActorRequestParts(
                     actorRef,
                     "owned-context",
@@ -156,6 +157,7 @@ public sealed partial class EntrySpotActorDispatchTests
             var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
                 ZLinkApplicationJobOrigin.Remote,
                 runtime,
+                "entry",
                 CreateActorRequestParts(actorRef, packet, "owned", requestId: 0, flags: 0)
             );
             ZLinkActorReply? reply = null;
@@ -217,6 +219,7 @@ public sealed partial class EntrySpotActorDispatchTests
             var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
                 ZLinkApplicationJobOrigin.Remote,
                 runtime,
+                "entry",
                 CreateActorRequestParts(
                     actorRef,
                     packet,

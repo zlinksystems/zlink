@@ -43,6 +43,7 @@ public sealed partial class EntrySpotActorDispatchTests
             using var incoming = ZLinkActorHandoffIngress.CaptureMovingFrames(
                 ZLinkApplicationJobOrigin.Remote,
                 runtime,
+                "entry",
                 CreateActorRequestParts(actorRef, "move4432", target.Spot.SpotId, 4432, 1)
             );
             await pipeline.DispatchOwnedFrameAsync(incoming, null, default);

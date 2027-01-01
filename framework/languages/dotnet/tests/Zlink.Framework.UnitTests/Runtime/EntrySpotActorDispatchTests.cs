@@ -569,9 +569,16 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Owned_disconnect_finishes_callback_and_the_next_actor_record(bool joined)
+    [InlineData(false, "normal")]
+    [InlineData(true, "normal")]
+    [InlineData(false, "source")]
+    [InlineData(true, "source")]
+    [InlineData(false, "target")]
+    [InlineData(true, "target")]
+    public async Task Owned_disconnect_finishes_callback_and_the_next_actor_record(
+        bool joined,
+        string queue
+    )
     {
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(
             new CapturingSpotNode(),
@@ -614,7 +621,17 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 RoutingId.From("hop-session"),
                 7,
                 ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
-                new ZLinkBackendActorRouteContext(default, 1, 0, 0, 0),
+                new ZLinkBackendActorRouteContext(
+                    new MeshOperationId(3, 7),
+                    1,
+                    1,
+                    1,
+                    1,
+                    ReplyRequestId: 7
+                )
+                {
+                    IsDisconnectNotification = true,
+                },
                 new ZlinkStreamHeader(
                     ZlinkStreamMessageKind.Request,
                     ZlinkStreamCodec.Raw,
@@ -630,8 +647,52 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                         7
                     )
                 ),
-                requestSource: AcceptedRequestSource(RoutingId.From("message-follow-hop"))
+                requestSource: null
             );
+            if (queue == "source")
+            {
+                var source = new ZLinkActorHandoffState(actorRef.ActorId, TimeProvider.System);
+                source.BeginCapture();
+                var local = AcceptedRequestSource(actorRef.NodeRid);
+                Assert.Equal(
+                    ZLinkActorHandoffCaptureResult.Captured,
+                    source.TryCapture(
+                        frame,
+                        local,
+                        static (owner, pending) =>
+                        {
+                            pending.BindDisconnectRelay(owner);
+                            ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(pending);
+                        }
+                    )
+                );
+                var captured = Assert.Single(source.SnapshotFrames());
+                var frozen = ZLinkCanonicalActorAcceptedJournal.Encode(
+                    new(captured, local, actorRef),
+                    actorRef
+                );
+                var decoded = ZLinkCanonicalActorAcceptedJournal.Decode(
+                    frozen,
+                    captured.ArrivalIndex
+                );
+                Assert.Equal(local, decoded.Source);
+                _ = source.AbortCapture();
+                frame = ZLinkActorHandoffFrames.Restore(actorRef, [decoded.Frame])[0];
+            }
+            if (queue == "target")
+            {
+                var target = new ZLinkActorHandoffState("actor-1", TimeProvider.System);
+                Assert.True(target.Import(ActorHandoffTests.CommitRequest("handoff-1", []), out _));
+                _ = target.PrepareImportedReplay([]);
+                Assert.Equal(ZLinkActorHandoffCaptureResult.Captured, target.TryCapture(frame));
+                var journal = target.SnapshotFinalReplay();
+                Assert.Single(journal);
+                target.AcknowledgeReplayedFrame();
+                Assert.True(target.TryCompleteTransferredActorReplay("handoff-1"));
+                frame = ZLinkActorHandoffFrames.Restore(actorRef, journal)[0];
+                Assert.Null(frame.RequestSource);
+                Assert.True(frame.RouteContext.IsDisconnectNotification);
+            }
             var pipeline = new ZLinkActorInboundPipeline(
                 runtime,
                 new ZLinkEntrySpotActorInboundEndpoint(runtime),
@@ -659,6 +720,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                         ZLinkActorHandoffIngress.CaptureMovingFrames(
                             ZLinkApplicationJobOrigin.Remote,
                             runtime,
+                            "entry",
                             CreateActorRequestParts(actorRef, "after-disconnect", "next", 0, 0)
                         ),
                         (_, reply, _) =>
@@ -859,7 +921,10 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                         SourceBindingGeneration = 7,
                         SourceSessionSequence = 1,
                     }
-                ),
+                )
+                {
+                    IsDisconnectNotification = request && scenario != "malformed",
+                },
                 request
                     ? new ZlinkStreamHeader(
                         ZlinkStreamMessageKind.Request,
@@ -879,7 +944,9 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                             7
                         )
                 ),
-                requestSource: AcceptedRequestSource(RoutingId.From("message-follow-hop")),
+                requestSource: request && scenario != "malformed"
+                    ? null
+                    : AcceptedRequestSource(RoutingId.From("message-follow-hop")),
                 directReply: parts =>
                 {
                     replies.Add(parts.Single().AsReadOnlySpan().ToArray());
@@ -2493,7 +2560,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 )
             )
             {
-                ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(runtime, frame);
+                ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(runtime, "entry", frame);
                 Assert.Equal(
                     ZLinkActorHandoffCaptureResult.Captured,
                     state.Handoff.TryCapture(frame)
@@ -2514,7 +2581,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 )
             )
             {
-                ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(runtime, frame);
+                ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(runtime, "entry", frame);
                 Assert.Equal(
                     ZLinkActorHandoffCaptureResult.Captured,
                     state.Handoff.TryCapture(frame)
@@ -2611,6 +2678,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
                 ZLinkApplicationJobOrigin.Remote,
                 runtime,
+                "entry",
                 parts
             );
             Assert.Equal(1, frames.Count);
@@ -2671,6 +2739,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 var first = ZLinkActorHandoffIngress.CaptureMovingFrames(
                     ZLinkApplicationJobOrigin.Remote,
                     runtime,
+                    "entry",
                     earlier
                 );
                 frames = new ZLinkSpotActorFrameBatch(
@@ -2897,6 +2966,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
                 ZLinkApplicationJobOrigin.Remote,
                 runtime,
+                "entry",
                 SelectedActorParts(actor, true)
             );
             state.Handoff.BeginCapture();
@@ -3128,6 +3198,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             using var batch = ZLinkActorHandoffIngress.CaptureMovingFrames(
                 Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
                 runtime,
+                "entry",
                 parts
             );
 
@@ -3346,6 +3417,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                         "unsealed-handoff",
                         frame,
                         runtime,
+                        "entry",
                         out var authorization
                     )
                 );
@@ -6724,7 +6796,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     return SubmitResult.Ok;
                 }
             );
-            ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(runtime, frame);
+            ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(runtime, "entry", frame);
             var lease = new ZLinkActorMessageFollowLease(
                 TimeProvider.System,
                 TimeSpan.FromSeconds(5)
@@ -9911,6 +9983,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
                 Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
                 runtime,
+                "entry",
                 parts
             );
             var manager = runtime._actorSessionManager;
@@ -13531,7 +13604,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 handoff.TryCapture(
                     frame,
                     runtime,
-                    static (rt, fr) => ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(rt, fr)
+                    static (rt, fr) =>
+                        ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(rt, "entry", fr)
                 )
             );
             var captured = Assert.Single(handoff.SnapshotFrames());
@@ -13616,7 +13690,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     return SubmitResult.Ok;
                 }
             );
-            ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(runtime, frame);
+            ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(runtime, "entry", frame);
             var capturedCapability = Assert.IsType<string>(frame.RouteContext.ReplyCapability);
             var target = new ZLinkBackendActorRef(
                 RoutingId.From("remote-owner"),
@@ -13718,7 +13792,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 handoff.TryCapture(
                     frame,
                     runtime,
-                    static (rt, fr) => ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(rt, fr)
+                    static (rt, fr) =>
+                        ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(rt, "entry", fr)
                 )
             );
             Assert.NotNull(frame.DirectReply);
@@ -14568,6 +14643,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         var frames = ZLinkActorHandoffIngress.CaptureMovingFrames(
             Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
             runtime,
+            "entry",
             parts
         );
         return pipeline.DispatchAsync(frames, cancellationToken);

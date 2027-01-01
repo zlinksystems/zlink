@@ -266,6 +266,13 @@ Actor에게 보내는 typed message인 `actorSend`(24)와 `actorRequest`(25)는 
 | `actorSend`·`actorRequest` | part 0은 STREAM header이며 packet name을 담는다. kind는 `actorSend`에서 `Send`, `actorRequest`에서 `Request`다. part 1은 header의 codec으로 만든 payload다. |
 | `actorRequest`의 결과를 싣는 command 20과 command 56의 payload | part는 하나이며 [STREAM frame](../../stream-connector/32-stream-connector.ko.md#41-frame) 전체다. Header kind는 `Response` 또는 `Error`이고 packet name은 비어 있다. `Error`의 payload와 codec은 [error payload](../../stream-connector/32-stream-connector.ko.md#53-error-payload)를 따른다. |
 
+Command 25의 발신 host는 이 요청에 실제로 적용한 timeout이 끝나는 시각을 Unix epoch(UTC)부터의 밀리초로
+`ActorRequest.deadline_unix_ms`(선택 필드 9)에 적는다. 중계 host는 받은 값을 그대로 전달하며, 값이 없으면 그대로 생략한다.
+수신 host는 `nonzero-u64` 규칙에 따라 명시한 0을 거절한다. 받은 때 남은 시간을 한 번 계산하고 이후에는 단조 시계로 잰다.
+값이 없거나 받은 시각과 같거나 그보다 이르면 기한이 없는 요청으로 다룬다.
+예전 발신자는 이 필드를 생략하고 예전 수신자는 [Service wire schema §9](07-service-wire-schema.ko.md#9-잘못된-입력과-decode-결과) 규칙에 따라 건너뛴다.
+Command 24(`ActorSend`)에는 이 필드가 없다.
+
 - 받는 쪽은 part 0을 STREAM header로만 decode한다. Decode에 실패한 message는 invalid frame으로 처리하며,
   header bytes를 packet name이나 다른 header 형식으로 다시 해석하지 않는다.
 - Handler 부재 같은 dispatch 오류와 application 오류도 `Error` header를 가진 STREAM frame으로 reply한다.

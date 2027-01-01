@@ -1526,9 +1526,6 @@ public sealed class RealHostCreationStoredResultTests
 
         var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
         var targetStatus = harness.TargetRuntime.GetSpotNodeRuntime(Mesh).Node.MeshStatus();
-        var deadlineMs = checked(
-            (ulong)DateTimeOffset.UtcNow.AddMilliseconds(500).ToUnixTimeMilliseconds()
-        );
         var encodedReq = ZLinkMessage
             .From(new LookupRequest("detached-spot"))
             .Encode(harness.SourceRuntime.Registration.Codecs);
@@ -1552,7 +1549,12 @@ public sealed class RealHostCreationStoredResultTests
                 981,
                 982
             );
-            using var callerCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            // The target checks UTC directly before committing Ready.
+            var timeout = TimeSpan.FromSeconds(3);
+            var deadlineMs = checked(
+                (ulong)(DateTimeOffset.UtcNow + timeout).ToUnixTimeMilliseconds()
+            );
+            using var callerCts = new CancellationTokenSource();
             var createTask = sourceNode
                 .CreateUserSpotAsync(
                     harness.TargetRid,
@@ -1563,12 +1565,20 @@ public sealed class RealHostCreationStoredResultTests
                     encodedReq.ContentType,
                     encodedReq.Payload.Bytes,
                     deadlineMs,
-                    TimeSpan.FromMilliseconds(500),
+                    timeout,
                     callerCts.Token
                 )
                 .AsTask();
 
             await readyEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var remaining = (long)deadlineMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Assert.True(remaining > 0);
+            while (remaining > 0)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(remaining));
+                remaining = (long)deadlineMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            }
+            callerCts.Cancel();
             var callerError = await Assert.ThrowsAnyAsync<Exception>(() =>
                 createTask.WaitAsync(TimeSpan.FromSeconds(5))
             );
@@ -1581,7 +1591,6 @@ public sealed class RealHostCreationStoredResultTests
                         && error.Kind == ZLinkFrameworkErrorKind.DeadlineExceeded
                     )
             );
-            await Task.Delay(50);
 
             Assert.Equal(
                 1,
@@ -1603,7 +1612,6 @@ public sealed class RealHostCreationStoredResultTests
             while (!harness.TargetRuntime.DrainAdmission.IsDraining)
                 await Task.Delay(5, wait.Token);
 
-            await Task.Delay(100);
             Assert.False(relocateTask.IsCompleted);
 
             releaseReady.TrySetResult();

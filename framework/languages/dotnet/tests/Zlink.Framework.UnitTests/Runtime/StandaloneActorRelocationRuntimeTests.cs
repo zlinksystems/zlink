@@ -799,6 +799,7 @@ public sealed class StandaloneActorRelocationRuntimeTests
         var batch = ZLinkActorHandoffIngress.CaptureMovingFrames(
             Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
             runtime,
+            "mesh",
             parts,
             payloadOwner
         );
@@ -852,6 +853,7 @@ public sealed class StandaloneActorRelocationRuntimeTests
             ZLinkActorHandoffIngress.CaptureMovingFrames(
                 Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
                 runtime,
+                "mesh",
                 rejectedParts,
                 rejectedPayloadOwner
             )
