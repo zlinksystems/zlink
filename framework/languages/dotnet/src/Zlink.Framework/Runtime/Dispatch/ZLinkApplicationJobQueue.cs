@@ -189,15 +189,30 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
     private readonly ulong _jobMemoryLimitBytes;
     private readonly ZLinkReceiveFlowController _receiveFlowController;
 
+    // _queuedState packs queuedApplicationJobs (lower 24 bits) and jobMemoryBytes / 2 (upper 40 bits).
+    // Even though queue limit options accept up to int.MaxValue, each job charges at least
+    // FixedMemoryBytes (4,096 B) and MaximumJobMemoryBytes caps admission at 512 MiB (~131,072 jobs),
+    // which is well within the 24-bit (~16.77M) count field.
+    // Charge is always even (4096 + 2 * payloadBytes), so 40-bit half-bytes covers up to ~2 TiB.
+    internal const int QueuedCountBits = 24;
+    internal const long QueuedCountMask = (1L << QueuedCountBits) - 1L;
+
+    // _unpausableSplit packs reservedSupplyPermits (upper 32 bits) and queuedJobsWithoutPause (lower 32 bits).
     // Only sources without PAUSED count the permits they hold ahead of a receive.
-    // The reservation of another source changes no value here.
-    private ulong _reservedSupplyPermits;
-    private ulong _queuedApplicationJobs;
-    private ulong _queuedJobsWithoutPause;
-    private ulong _jobMemoryBytes;
+    private const long UnpausableReservedUnit = 1L << 32;
+    private const long UnpausableQueuedMask = 0xFFFF_FFFFL;
+
+    private long _queuedState;
+    private long _unpausableSplit;
     private long _replyMemoryBytes;
     private int _hasWaiters;
+
+    // Dekker flag: 1 whenever _disposed || _waiters.Count > 0 || _pressureState == Paused.
+    // Updated via UpdateSlowReleaseFlagOnLane() when lowering to 0; published with Interlocked.Exchange(..., 1)
+    // before re-reading atomic counters when raising to 1.
+    private int _slowReleaseRequired;
     private int _replyReleaseScheduled;
+    private long _releaseSlowPathCount;
     private ulong _peakPermitsInUse;
     private long _localWaiters;
     private bool _localBacklogLogged;
@@ -247,6 +262,90 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
     internal ulong JobMemoryBytes =>
         AwaitStateLane(_lane.RunAsync(static queue => queue.TotalJobMemoryBytesOnLane(), this));
 
+    internal long ReleaseSlowPathCount => Volatile.Read(ref _releaseSlowPathCount);
+
+    internal Action? OnBeforeMarkQueuedTransitionForTesting { get; set; }
+
+    internal Action? OnAfterMarkQueuedTransitionForTesting { get; set; }
+
+    internal Action? OnBetweenSubtractQueuedStepsForTesting { get; set; }
+
+    private static long QueuedStateDelta(ulong memoryBytes)
+    {
+        System.Diagnostics.Debug.Assert(
+            (memoryBytes & 1UL) == 0,
+            "Job memory charge must be even."
+        );
+        return (long)((memoryBytes >> 1) << QueuedCountBits) + 1L;
+    }
+
+    private ulong QueuedApplicationJobsSnapshot() =>
+        (ulong)(Volatile.Read(ref _queuedState) & QueuedCountMask);
+
+    private ulong JobMemoryBytesSnapshot() =>
+        ((ulong)Volatile.Read(ref _queuedState) >> QueuedCountBits) << 1;
+
+    private ulong ReservedSupplyPermitsSnapshot() =>
+        (ulong)Volatile.Read(ref _unpausableSplit) >> 32;
+
+    private void AddReserved(ulong count)
+    {
+        if (count == 0)
+            return;
+        Interlocked.Add(ref _unpausableSplit, checked((long)count) * UnpausableReservedUnit);
+    }
+
+    private void SubtractReserved(ulong count)
+    {
+        if (count == 0)
+            return;
+        var after = Interlocked.Add(
+            ref _unpausableSplit,
+            -checked((long)count) * UnpausableReservedUnit
+        );
+        System.Diagnostics.Debug.Assert(after >= 0, "Reserved supply permits dropped below zero.");
+    }
+
+    private void AddQueued(ZLinkApplicationJobOrigin origin, ulong memoryBytes)
+    {
+        if (origin == ZLinkApplicationJobOrigin.RemoteWithoutPause)
+            Interlocked.Add(ref _unpausableSplit, 1L);
+        Interlocked.Add(ref _queuedState, QueuedStateDelta(memoryBytes));
+    }
+
+    private void SubtractQueued(ZLinkApplicationJobOrigin origin, ulong memoryBytes)
+    {
+        // Decrement _queuedState before freeing the unpausable slot in _unpausableSplit so a
+        // concurrent lane turn that reserves the newly freed slot cannot observe both the new
+        // reservation and the outgoing queued job in ObservePeakOnLane().
+        var stateAfter = Interlocked.Add(ref _queuedState, -QueuedStateDelta(memoryBytes));
+        System.Diagnostics.Debug.Assert(
+            stateAfter >= 0 && (stateAfter & QueuedCountMask) != QueuedCountMask,
+            "Queued application jobs or job memory dropped below zero."
+        );
+        if (origin == ZLinkApplicationJobOrigin.RemoteWithoutPause)
+        {
+            OnBetweenSubtractQueuedStepsForTesting?.Invoke();
+            var splitAfter = Interlocked.Add(ref _unpausableSplit, -1L);
+            System.Diagnostics.Debug.Assert(
+                (splitAfter & UnpausableQueuedMask) != UnpausableQueuedMask,
+                "Queued unpausable jobs dropped below zero."
+            );
+        }
+    }
+
+    private void UpdateSlowReleaseFlagOnLane() =>
+        Volatile.Write(
+            ref _slowReleaseRequired,
+            (
+                _disposed
+                || _waiters.Count > 0
+                || _pressureState == ZLinkApplicationJobQueuePressureState.Paused
+            )
+                ? 1
+                : 0
+        );
+
     public void AddReplyMemory(long payloadBytes)
     {
         var bytes = checked(
@@ -289,8 +388,9 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
 
     private ulong TotalJobMemoryBytesOnLane()
     {
+        var job = JobMemoryBytesSnapshot();
         var reply = (ulong)Math.Max(0, Volatile.Read(ref _replyMemoryBytes));
-        return reply >= ulong.MaxValue - _jobMemoryBytes ? ulong.MaxValue : _jobMemoryBytes + reply;
+        return reply >= ulong.MaxValue - job ? ulong.MaxValue : job + reply;
     }
 
     /// <summary>
@@ -461,11 +561,33 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
             queue._measurementEpoch
         );
         waiter.Node = queue._waiters.AddLast(waiter);
-        // Publish waiter presence before re-checking reply memory so a concurrent
-        // ReleaseReplyMemory cannot miss this waiter.
-        Interlocked.Exchange(ref queue._hasWaiters, 1);
-        if (queue.RoomOnLane(state.Request.Origin, state.Request.Maximum) != 0)
+        // Publish waiter presence and slow-release flag (full fence) before re-checking
+        // room so a concurrent fast-path Release or ReleaseReplyMemory cannot miss this waiter.
+        Volatile.Write(ref queue._hasWaiters, 1);
+        Interlocked.Exchange(ref queue._slowReleaseRequired, 1);
+        if (queue._waiters.Count == 1)
+        {
+            var rechecked = queue.GrantOnLane(state.Request);
+            if (rechecked.Count != 0)
+            {
+                waiter.Node.List!.Remove(waiter.Node);
+                waiter.Node = null;
+                waiter.State = WaiterState.Admitted;
+                Volatile.Write(ref queue._hasWaiters, 0);
+                var pressureChanged = queue.UpdatePressureStateOnLane();
+                queue.UpdateSlowReleaseFlagOnLane();
+                return new AcquireResult(
+                    null,
+                    rechecked,
+                    pressureChanged,
+                    Ended: queue.TakeEndedOnLane()
+                );
+            }
+        }
+        else if (queue.RoomOnLane(state.Request.Origin, state.Request.Maximum) != 0)
+        {
             queue.ScheduleReplyMemoryWake();
+        }
         return new AcquireResult(
             waiter,
             default,
@@ -500,7 +622,8 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
         if (origin != ZLinkApplicationJobOrigin.RemoteWithoutPause)
             return maximum;
         var limit = _capacity.EffectiveMaxQueuedApplicationJobs;
-        var taken = checked(_reservedSupplyPermits + _queuedJobsWithoutPause);
+        var split = (ulong)Volatile.Read(ref _unpausableSplit);
+        var taken = checked((split >> 32) + (split & UnpausableQueuedMask));
         return taken >= limit ? 0 : (int)Math.Min(limit - taken, (ulong)maximum);
     }
 
@@ -517,7 +640,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
         }
         if (request.Origin == ZLinkApplicationJobOrigin.RemoteWithoutPause)
         {
-            _reservedSupplyPermits = checked(_reservedSupplyPermits + (ulong)count);
+            AddReserved((ulong)count);
             ObservePeakOnLane();
         }
         return new Grant(count, null);
@@ -529,18 +652,10 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
     )
     {
         var job = new ZLinkApplicationJobQueueLease(this, origin, payloadBytes);
-        CountQueuedOnLane(job);
-        return job;
-    }
-
-    private void CountQueuedOnLane(ZLinkApplicationJobQueueLease job)
-    {
-        job.State = ZLinkApplicationJobQueueLease.LeaseState.Queued;
-        _queuedApplicationJobs = checked(_queuedApplicationJobs + 1);
-        if (job.Origin == ZLinkApplicationJobOrigin.RemoteWithoutPause)
-            _queuedJobsWithoutPause = checked(_queuedJobsWithoutPause + 1);
-        _jobMemoryBytes = checked(_jobMemoryBytes + job.MemoryBytes);
+        job.MarkQueuedInitially();
+        AddQueued(job.Origin, job.MemoryBytes);
         ObservePeakOnLane();
+        return job;
     }
 
     internal ZLinkApplicationJobQueueStatus GetStatus()
@@ -559,8 +674,8 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
             _capacity.EffectiveMaxQueuedApplicationJobs,
             _capacity.PausePermitCount,
             _capacity.ResumePermitCount,
-            _reservedSupplyPermits,
-            _queuedApplicationJobs,
+            ReservedSupplyPermitsSnapshot(),
+            QueuedApplicationJobsSnapshot(),
             PermitsInUseUnderLock(),
             _peakPermitsInUse,
             (ulong)_waiters.Count,
@@ -650,23 +765,73 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
     {
         if (lease.State != ZLinkApplicationJobQueueLease.LeaseState.Reserved)
             return;
+        // Add queued counters before transitioning state to Queued so a concurrent
+        // off-lane Release that observes Queued can never drive counters negative.
+        AddQueued(lease.Origin, lease.MemoryBytes);
+        OnBeforeMarkQueuedTransitionForTesting?.Invoke();
+        if (!lease.TryTransitionReservedToQueued())
+        {
+            SubtractQueued(lease.Origin, lease.MemoryBytes);
+            return;
+        }
+        OnAfterMarkQueuedTransitionForTesting?.Invoke();
         ReturnReservedOnLane(lease.Origin, 1);
-        CountQueuedOnLane(lease);
+        ObservePeakOnLane();
     }
 
     private void ReturnReservedOnLane(ZLinkApplicationJobOrigin origin, ulong count)
     {
         if (origin == ZLinkApplicationJobOrigin.RemoteWithoutPause)
-            _reservedSupplyPermits = checked(_reservedSupplyPermits - count);
+            SubtractReserved(count);
     }
 
-    internal void Release(ZLinkApplicationJobQueueLease lease) =>
+    internal void Release(ZLinkApplicationJobQueueLease lease)
+    {
+        if (Volatile.Read(ref _slowReleaseRequired) == 0)
+        {
+            var previous = lease.ClaimRelease();
+            if (previous == ZLinkApplicationJobQueueLease.LeaseState.Released)
+                return;
+
+            if (previous == ZLinkApplicationJobQueueLease.LeaseState.Reserved)
+            {
+                if (lease.Origin != ZLinkApplicationJobOrigin.RemoteWithoutPause)
+                    return;
+                SubtractReserved(1);
+            }
+            else
+            {
+                SubtractQueued(lease.Origin, lease.MemoryBytes);
+            }
+
+            if (Volatile.Read(ref _slowReleaseRequired) == 0)
+                return;
+
+            Interlocked.Increment(ref _releaseSlowPathCount);
+            CompleteRelease(RunTurn(static queue => queue.FinishReleaseOnLane(), this));
+            return;
+        }
+
+        Interlocked.Increment(ref _releaseSlowPathCount);
         CompleteRelease(
             RunTurn(
                 static state => state.Queue.ReleaseOnLane(state.Lease),
                 (Queue: this, Lease: lease)
             )
         );
+    }
+
+    private ReleaseResult ReleaseOnLane(ZLinkApplicationJobQueueLease lease)
+    {
+        var previous = lease.ClaimRelease();
+        if (previous == ZLinkApplicationJobQueueLease.LeaseState.Released)
+            return default;
+        if (previous == ZLinkApplicationJobQueueLease.LeaseState.Reserved)
+            ReturnReservedOnLane(lease.Origin, 1);
+        else
+            SubtractQueued(lease.Origin, lease.MemoryBytes);
+        return FinishReleaseOnLane();
+    }
 
     /// <summary>Returns the permit of a job whose operation ended before its handler started.</summary>
     internal void EndLifetime(ZLinkApplicationJobQueueLease lease)
@@ -697,38 +862,34 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
     {
         if (count == 0 || origin != ZLinkApplicationJobOrigin.RemoteWithoutPause)
             return;
+
+        var alreadySubtracted = false;
+        if (Volatile.Read(ref _slowReleaseRequired) == 0)
+        {
+            SubtractReserved((ulong)count);
+            if (Volatile.Read(ref _slowReleaseRequired) == 0)
+                return;
+            alreadySubtracted = true;
+        }
+
+        Interlocked.Increment(ref _releaseSlowPathCount);
         CompleteRelease(
             RunTurn(
                 static state =>
                 {
-                    state.Queue.ReturnReservedOnLane(state.Origin, state.Count);
+                    if (!state.AlreadySubtracted)
+                        state.Queue.SubtractReserved(state.Count);
                     return state.Queue.FinishReleaseOnLane();
                 },
-                (Queue: this, Origin: origin, Count: (ulong)count)
+                (Queue: this, Count: (ulong)count, AlreadySubtracted: alreadySubtracted)
             )
         );
     }
 
-    private ReleaseResult ReleaseOnLane(ZLinkApplicationJobQueueLease lease)
-    {
-        var previous = lease.State;
-        if (previous == ZLinkApplicationJobQueueLease.LeaseState.Released)
-            return default;
-        lease.State = ZLinkApplicationJobQueueLease.LeaseState.Released;
-        if (previous == ZLinkApplicationJobQueueLease.LeaseState.Reserved)
-            ReturnReservedOnLane(lease.Origin, 1);
-        else
-        {
-            _queuedApplicationJobs = checked(_queuedApplicationJobs - 1);
-            if (lease.Origin == ZLinkApplicationJobOrigin.RemoteWithoutPause)
-                _queuedJobsWithoutPause = checked(_queuedJobsWithoutPause - 1);
-            _jobMemoryBytes = checked(_jobMemoryBytes - lease.MemoryBytes);
-        }
-        return FinishReleaseOnLane();
-    }
-
     private ReleaseResult FinishReleaseOnLane()
     {
+        if (_disposed)
+            return default;
         List<Waiter>? granted = null;
         var node = _waiters.First;
         // Without memory no source has room, however many of them wait.
@@ -743,7 +904,9 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
             (granted ??= []).Add(waiter);
         }
         // The grants above belong to the same turn, so it changes the state at most once.
-        return new ReleaseResult(granted, UpdatePressureStateOnLane(), TakeEndedOnLane());
+        var pressureChanged = UpdatePressureStateOnLane();
+        UpdateSlowReleaseFlagOnLane();
+        return new ReleaseResult(granted, pressureChanged, TakeEndedOnLane());
     }
 
     private void EndWaitOnLane(Waiter waiter, WaiterState state)
@@ -753,6 +916,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
         waiter.Node = null;
         if (_waiters.Count == 0)
             Volatile.Write(ref _hasWaiters, 0);
+        UpdateSlowReleaseFlagOnLane();
         RecordCompletedWaitUnderLock(waiter);
     }
 
@@ -847,7 +1011,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
     }
 
     private ulong PermitsInUseUnderLock() =>
-        checked(_reservedSupplyPermits + _queuedApplicationJobs);
+        checked(ReservedSupplyPermitsSnapshot() + QueuedApplicationJobsSnapshot());
 
     private void ObservePeakOnLane()
     {
@@ -893,18 +1057,29 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
 
     private bool UpdatePressureStateOnLane()
     {
-        var jobs = _queuedApplicationJobs;
+        var jobs = QueuedApplicationJobsSnapshot();
         var next = _pressureState;
         if (
             _pressureState == ZLinkApplicationJobQueuePressureState.Running
             && jobs >= _capacity.PausePermitCount
         )
-            next = ZLinkApplicationJobQueuePressureState.Paused;
+        {
+            // Dekker: publish slowReleaseRequired before re-reading queued jobs so no
+            // concurrent fast-path release can drop below PausePermitCount/ResumePermitCount unseen.
+            Interlocked.Exchange(ref _slowReleaseRequired, 1);
+            jobs = QueuedApplicationJobsSnapshot();
+            if (jobs >= _capacity.PausePermitCount)
+                next = ZLinkApplicationJobQueuePressureState.Paused;
+            else
+                UpdateSlowReleaseFlagOnLane();
+        }
         else if (
             _pressureState == ZLinkApplicationJobQueuePressureState.Paused
             && jobs <= _capacity.ResumePermitCount
         )
+        {
             next = ZLinkApplicationJobQueuePressureState.Running;
+        }
         if (next == _pressureState)
             return false;
 
@@ -922,6 +1097,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
             AddCumulativePauseUnderLock(ElapsedSince(_cumulativePauseStartedTimestamp, now));
             _pauseStartedTimestamp = 0;
             _cumulativePauseStartedTimestamp = 0;
+            UpdateSlowReleaseFlagOnLane();
         }
         _receiveFlowController.Transition(next);
         return true;
@@ -972,6 +1148,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServer
                 if (_disposed)
                     return Array.Empty<Waiter>();
                 _disposed = true;
+                Interlocked.Exchange(ref _slowReleaseRequired, 1);
                 _receiveFlowController.BeginClose();
                 var waiting = _waiters.ToArray();
                 foreach (var waiter in waiting)
@@ -1329,10 +1506,12 @@ internal sealed class ZLinkApplicationJobQueueLease : IDisposable
 
     private readonly ZLinkApplicationJobQueue _owner;
 
+    private const int StateMask = 0xFF;
+    private const int OriginShift = 8;
+
     // Every record allocates a lease, so the size, origin and state share 8 bytes.
     private readonly uint _payloadBytes;
-    private readonly ZLinkApplicationJobOrigin _origin;
-    private volatile LeaseState _state;
+    private int _originAndState;
 
     internal ZLinkApplicationJobQueueLease(
         ZLinkApplicationJobQueue owner,
@@ -1341,14 +1520,15 @@ internal sealed class ZLinkApplicationJobQueueLease : IDisposable
     )
     {
         _owner = owner;
-        _origin = origin;
+        _originAndState = ((int)origin << OriginShift) | (int)LeaseState.Reserved;
         // One record past 4 GiB fills the job memory many times over either way.
         _payloadBytes = (uint)Math.Clamp(payloadBytes, 0, uint.MaxValue);
     }
 
     internal ZLinkApplicationJobQueue Owner => _owner;
 
-    internal ZLinkApplicationJobOrigin Origin => _origin;
+    internal ZLinkApplicationJobOrigin Origin =>
+        (ZLinkApplicationJobOrigin)(_originAndState >> OriginShift);
 
     internal long PayloadBytes => _payloadBytes;
 
@@ -1356,13 +1536,34 @@ internal sealed class ZLinkApplicationJobQueueLease : IDisposable
     internal ulong MemoryBytes => MemoryBytesForPayload(_payloadBytes);
 
     /// <summary>
-    /// Only a turn of the owner's lane writes this. It moves forward only, so a
-    /// reader outside the lane may skip work that the state has passed.
+    /// Moves forward only via atomic transitions (Reserved -> Queued -> Released, or Reserved -> Released),
+    /// so readers outside the lane may skip work that the state has passed.
     /// </summary>
-    internal LeaseState State
+    internal LeaseState State => (LeaseState)(Volatile.Read(ref _originAndState) & StateMask);
+
+    internal void MarkQueuedInitially() =>
+        Volatile.Write(
+            ref _originAndState,
+            (_originAndState & ~StateMask) | (int)LeaseState.Queued
+        );
+
+    internal bool TryTransitionReservedToQueued()
     {
-        get => _state;
-        set => _state = value;
+        var originBits = _originAndState & ~StateMask;
+        return Interlocked.CompareExchange(
+                ref _originAndState,
+                originBits | (int)LeaseState.Queued,
+                originBits | (int)LeaseState.Reserved
+            ) == (originBits | (int)LeaseState.Reserved);
+    }
+
+    internal LeaseState ClaimRelease()
+    {
+        var originBits = _originAndState & ~StateMask;
+        return (LeaseState)(
+            Interlocked.Exchange(ref _originAndState, originBits | (int)LeaseState.Released)
+            & StateMask
+        );
     }
 
     internal bool IsReleased => State == LeaseState.Released;
