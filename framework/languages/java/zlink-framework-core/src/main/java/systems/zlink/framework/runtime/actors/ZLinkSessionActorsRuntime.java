@@ -114,6 +114,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     // node lifecycle (Session-Actor binding §4). The node owns the counter.
     private final LongSupplier bindingGenerations;
     private final LongSupplier nanoTime;
+    private Duration bindingTimeout = RELAY_SUBMIT_TIMEOUT;
     final java.util.HashMap<String, IngressGate> ingressGates = new java.util.HashMap<>();
     private long nextFallbackIngressSequence = 1;
     int nextActorSlot = 1;
@@ -121,6 +122,11 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     private volatile ZLinkShutdownDrainSignal drainSignal;
     private boolean relocationStopped;
     private final java.util.Set<SealRecordKey> failedRelocations = new java.util.HashSet<>();
+
+    public ZLinkSessionActorsRuntime bindingTimeout(Duration timeout) {
+        bindingTimeout = Objects.requireNonNull(timeout, "timeout");
+        return this;
+    }
 
     public ZLinkSessionActorsRuntime drainSignal(ZLinkShutdownDrainSignal drainSignal) {
         this.drainSignal = drainSignal;
@@ -818,7 +824,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                                 allocatedActorSlot,
                                                 targetSpotNode,
                                                 ZLinkRequestCalls.remainingTimeout(
-                                                        RELAY_SUBMIT_TIMEOUT, started, nanoTime))
+                                                        bindingTimeout, started, nanoTime))
                                         .thenApply(
                                                 bindIgnored -> {
                                                     AtomicReference<ZLinkBoundActor> binding =
@@ -972,7 +978,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                                             actorSlot,
                                             actorSpotNode,
                                             ZLinkRequestCalls.remainingTimeout(
-                                                    RELAY_SUBMIT_TIMEOUT, started, nanoTime))
+                                                    bindingTimeout, started, nanoTime))
                                     : CompletableFuture.completedFuture(null);
                     return nativeBinding.thenCompose(
                             ignored -> {

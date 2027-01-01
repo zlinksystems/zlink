@@ -372,7 +372,14 @@ class stream_runtime_t
                                          async_dispatch_completion_t completion) const;
 
   public:
-    std::chrono::milliseconds disconnect_timeout () const noexcept { return _disconnect_timeout; }
+    std::chrono::milliseconds default_request_timeout () const noexcept
+    {
+        return _default_request_timeout;
+    }
+    std::chrono::milliseconds disconnect_timeout () const noexcept
+    {
+        return _default_request_timeout;
+    }
     const dispatch_options_t &dispatch_options_ref () const noexcept { return _state->dispatch; }
 
     /* Sends the versioned session-closing control on an active session
@@ -392,7 +399,8 @@ class stream_runtime_t
                                  const zlink::message_t &payload) const;
 
   private:
-    std::chrono::milliseconds _disconnect_timeout{runtime::configuration::default_request_timeout};
+    std::chrono::milliseconds _default_request_timeout{
+      runtime::configuration::default_request_timeout};
     std::shared_ptr<stream_runtime_state_t> _state;
 };
 

@@ -983,6 +983,19 @@ int main ()
                          == std::string::npos,
                   "E2E-CP-14", "SM-D2 Session binding still depends on a RouteMesh request path");
 
+    const auto bind_body =
+      stream_host_session.substr (stream_bind_begin, stream_remote_bind - stream_bind_begin);
+    const auto budget = bind_body.find ("_runtime.default_request_timeout ()");
+    const auto lookup = bind_body.find ("resolve_actor_session_binding_address (actor)");
+    const auto remaining = bind_body.find ("binding_deadline - std::chrono::steady_clock::now ()");
+    const auto expired = bind_body.find ("if (remaining <= std::chrono::milliseconds::zero ())");
+    gate.require (budget < lookup && lookup < remaining && remaining < expired
+                    && bind_body.find ("framework_error_kind_t::deadline_exceeded", expired)
+                         != std::string::npos
+                    && stream_host_session.find ("*actor_route, remaining", stream_remote_bind)
+                         != std::string::npos,
+                  "E2E-CP-14", "Session bind must spend the app request timeout on lookup first");
+
     /* IMP-CP-28 — unsupported extension placeholders are not public package surface. */
     gate.require (
       !std::filesystem::exists (
