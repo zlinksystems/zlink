@@ -93,7 +93,6 @@ import {
   type ServiceMaintenanceRelocationData,
   type ServiceMaintenanceRelocationFailed,
   type ServiceMaintenanceRelocationPrepare,
-  type ServiceMaintenanceRelocationReady,
   type ServiceSessionRelocationRoute,
   type ServiceSessionRelocationSeal,
   type ServiceSessionRelocationSealed
@@ -672,7 +671,7 @@ test('exact duplicate Prepare shares restore while Data and Cutover stay one-way
     await restoring;
     const replies = await harness.deliverPrepareAgain(undefined, false);
     const foreignReplies = await harness.deliverPrepareAgain(4n, false);
-    const conflicts = await harness.deliverPrepareAgain(undefined, true, true);
+    const conflicts = await harness.deliverPrepareAgain(undefined, true, 'length');
     const conflict = decodeServiceRelocationControlResponse(conflicts[0]!);
     assert.equal(conflict.kind, 'failed');
     if (conflict.kind === 'failed') assert.equal(conflict.failureCode, code.relocationDataLost);
@@ -719,99 +718,52 @@ test('exact duplicate Prepare shares restore while Data and Cutover stay one-way
 });
 
 for (const restoreOutcome of ['ready', 'failed'] as const) {
-  test(`Prepare manifest conflict preserves the original ${restoreOutcome} replay`, async () => {
-    const prepare: ServiceMaintenanceRelocationPrepare = {
-      kind: 'prepare',
-      deadlineUnixMs: 1700000000000n,
-      relocation: { high: 107n, low: 109n },
-      targetAttemptGeneration: 1n,
-      coordinator,
-      target,
-      initiatorRole: 'source',
-      object,
-      sourceNodeRid: 'source',
-      sourceNodeGeneration: 2n,
-      payloadTotalLength: 24n,
-      payloadChunkCount: 1,
-      payloadChecksumCrc32c: 123,
-      applicationVersion: 4n
-    };
-    const sent: Buffer[] = [];
+  test(`Prepare manifest conflict preserves the original ${restoreOutcome} replay`, async (t) => {
+    const harness = createActorJoinHostHarness({ readyResult: SubmitResult.NotConnected });
+    harness.location.liveLeases.set('source-owner', 3n);
     let prepareCalls = 0;
-    let readySubmitted = false;
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const runtime = new ZLinkHostServiceRelocationRuntime({
-      spotManager: () => undefined,
-      requests: fixtureRequestRuntime(),
-      meshNode: () => ({})
-    } as never);
-    const internals = runtime as unknown as {
-      handlePrepareControl: () => Promise<ServiceMaintenanceRelocationReady>;
-    };
-    internals.handlePrepareControl = async () => {
-      prepareCalls += 1;
+    const restore = harness.targetActorManager.prepareRelocationActor.bind(
+      harness.targetActorManager
+    );
+    harness.targetActorManager.prepareRelocationActor = async (...args) => {
+      prepareCalls++;
       await held;
       if (restoreOutcome === 'failed') {
         throw new ServiceRelocationDataLostError('restore manifest failed');
       }
-      return {
-        kind: 'ready',
-        relocation: prepare.relocation,
-        targetAttemptGeneration: prepare.targetAttemptGeneration,
-        coordinator,
-        target,
-        object,
-        senderRole: 'target'
-      };
+      return restore(...args);
     };
-    const dispatch = async (request: ServiceMaintenanceRelocationPrepare) => {
-      const part = Message.from(encodeServiceRelocationControlRequest(request));
-      try {
-        return await deliverControl(runtime, 'mesh-a', {
-          kind: ReceiveKind.NodeRequest,
-          sourceNodeRid: 'source',
-          parts: [part],
-          reply: (reply: Uint8Array | readonly Uint8Array[]) => {
-            const bytes = Buffer.from(Array.isArray(reply) ? reply[0]! : reply);
-            sent.push(bytes);
-            if (decodeServiceRelocationControlResponse(bytes).kind === 'ready' && !readySubmitted) {
-              readySubmitted = true;
-              return SubmitResult.NotConnected;
-            }
-            return SubmitResult.Ok;
-          }
-        } as never);
-      } finally {
-        part.close();
-      }
-    };
+    const relocation = harness.relocate();
+    void relocation.catch(() => undefined);
     try {
-      await dispatch(prepare);
-      await dispatch({ ...prepare, payloadChecksumCrc32c: 124 });
-      await waitUntil(() => sent.length === 1);
-      const conflict = decodeServiceRelocationControlResponse(sent[0]!);
+      await waitUntil(() => prepareCalls === 1);
+      const conflicts = await harness.deliverPrepareAgain(undefined, true, 'checksum');
+      const conflict = decodeServiceRelocationControlResponse(conflicts[0]!);
       assert.equal(conflict.kind, 'failed');
-      assert.equal(
-        (conflict as ServiceMaintenanceRelocationFailed).failureCode,
-        code.relocationDataLost
-      );
+      if (conflict.kind === 'failed') assert.equal(conflict.failureCode, code.relocationDataLost);
       assert.equal(prepareCalls, 1, 'conflict must not restart the existing restore');
       release();
-      await waitUntil(() => sent.length === 2);
-      const originalTerminal = sent[1]!;
+      await harness.waitForReadyAttempt(1);
+      const originalTerminal = harness.attemptedReplies[0]!;
       assert.equal(decodeServiceRelocationControlResponse(originalTerminal).kind, restoreOutcome);
-      await dispatch({ ...prepare, sourceNodeGeneration: 3n });
-      assert.equal(sent.length, 2, 'stale identity must not change the terminal reply');
-      await dispatch(prepare);
-      assert.equal(sent.length, 3);
-      assert.deepEqual(sent[2], originalTerminal, 'the accepted restore outcome must still replay');
+      assert.deepEqual(await harness.deliverPrepareAgain(4n, false), []);
+      const replay = await harness.deliverPrepareAgain();
+      assert.deepEqual(
+        replay,
+        [originalTerminal],
+        'the accepted restore outcome must still replay'
+      );
       assert.equal(prepareCalls, 1);
+      harness.reachRestoreDeadline(t);
+      await assert.rejects(relocation, ZLinkBackendResultError);
+      assert.equal(harness.location.preserves, 1);
     } finally {
       release();
-      await runtime.dispose();
+      await harness.dispose();
     }
   });
 }
@@ -3805,31 +3757,36 @@ test('exact ActorJoin Prepare via public ingress reuses staging after an undeliv
   }
 });
 
-test('an undelivered READY expires and cleans up the retained target stage exactly once', async () => {
-  // Spec 28 §9 / finding F3: a Ready that never delivers is bounded by the
-  // Restore validity window (300,000ms), not held forever.
-  const originalSetTimeout = globalThis.setTimeout;
-  let expiryArmed = 0;
-  globalThis.setTimeout = ((callback: (...args: any[]) => void, delay?: number, ...args: any[]) => {
-    if (delay === 300_000) {
-      expiryArmed += 1;
-      return originalSetTimeout(callback, 0, ...args);
-    }
-    return originalSetTimeout(callback, delay, ...args);
-  }) as typeof setTimeout;
+test('ActorJoin target stage follows the source authority decision', async (t) => {
   const harness = createActorJoinHostHarness({ readyResult: SubmitResult.NotConnected });
-  const relocatePromise = harness.relocate();
-  relocatePromise.catch(() => undefined);
+  harness.location.liveLeases.set('source-owner', 3n);
+  harness.location.liveLeases.set('target-owner', 14n);
+  let reportWarning!: () => void;
+  const warning = new Promise<void>((resolve) => {
+    reportWarning = resolve;
+  });
+  const stopObserving = observeRelocationWarnings((marker) => {
+    if (marker === '[zlink.runtime.relocation.cutover_timeout]') reportWarning();
+  });
+  const relocation = harness.relocate();
+  void relocation.catch(() => undefined);
   try {
-    await new Promise<void>((resolve) => setTimeout(resolve, 200));
-    assert.ok(expiryArmed >= 1, 'the Ready delivery must arm the Restore-validity expiry timer');
-    assert.equal(
-      harness.targetStageCount(),
-      0,
-      'the expired Ready must clean up the retained target stage exactly once'
-    );
+    await harness.waitForReadyAttempt(1);
+    await warning;
+    assert.equal(harness.targetStageCount(), 1);
+    assert.equal(harness.location.commits, 0);
+    assert.equal(harness.targetActorManager.published, 0);
+    harness.reachRestoreDeadline(t);
+    await assert.rejects(relocation, ZLinkBackendResultError);
+    assert.equal(harness.location.preserves, 1);
+    await harness.targetIdle();
+    assert.equal(harness.targetActorManager.aborted, 1);
+    assert.equal(harness.location.commits, 0);
+    assert.equal(harness.targetActorManager.published, 0);
+    const late = await harness.deliverPrepareAgain();
+    assert.equal(decodeServiceRelocationControlResponse(late[0]!).kind, 'failed');
   } finally {
-    globalThis.setTimeout = originalSetTimeout;
+    stopObserving();
     await harness.dispose();
   }
 });
@@ -4104,11 +4061,17 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   const controlKinds: string[] = [];
   const prepareFingerprints: string[] = [];
   const readyReplies: Buffer[] = [];
+  const attemptedReplies: Buffer[] = [];
   const relocationId = '00000000-0000-0000-0000-000000000091';
   let canonicalHandoffId: string | undefined;
   const actorId = 'actor-host-profile';
   const completionOperationId = { high: 61n, low: 67n };
-  const sourceActor = { context: { actorId, meshName: 'mesh-a' } };
+  const sourceActor = {
+    context: { actorId, meshName: 'mesh-a' },
+    onJoinCompleted(result: { status: string; kind?: ZLinkFrameworkErrorKind }) {
+      events.push(`source:join:${result.status}:${result.kind}`);
+    }
+  };
   const sourceActorRef = {
     actorId,
     objectGeneration: 5n,
@@ -4691,8 +4654,9 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
               events.push('ready:submit');
               const queuedResult = options.readyResults?.shift();
               const result = queuedResult ?? options.readyResult ?? SubmitResult.Ok;
+              const replyParts = Array.isArray(reply) ? reply : [reply];
+              attemptedReplies.push(Buffer.from(replyParts[0]!));
               if (result === SubmitResult.Ok) {
-                const replyParts = Array.isArray(reply) ? reply : [reply];
                 readyReplies.push(Buffer.from(replyParts[0]!));
                 finish(() =>
                   resolve(
@@ -5264,6 +5228,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     controlKinds,
     prepareFingerprints,
     readyReplies,
+    attemptedReplies,
     location,
     targetActorManager,
     targetRuntime,
@@ -5373,7 +5338,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
     async deliverPrepareAgain(
       leaseGeneration?: bigint,
       waitForReply = true,
-      manifestConflict = false
+      manifestConflict?: 'length' | 'checksum'
     ) {
       const original = Buffer.from(prepareFingerprints[0]!, 'base64');
       const prepare = readRelocationControl(original) as ServiceMaintenanceRelocationPrepare;
@@ -5381,7 +5346,9 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         manifestConflict
           ? encodeServiceRelocationControlRequest({
               ...prepare,
-              payloadTotalLength: prepare.payloadTotalLength + 1n
+              ...(manifestConflict === 'length'
+                ? { payloadTotalLength: prepare.payloadTotalLength + 1n }
+                : { payloadChecksumCrc32c: (prepare.payloadChecksumCrc32c ^ 1) >>> 0 })
             })
           : leaseGeneration === undefined
             ? original
@@ -6110,12 +6077,28 @@ test('processed PREPARE holds real source FIFO until Store Preserve response con
     assert.equal(harness.events.filter((value) => value === 'restore:hidden').length, 1);
     assert.equal(harness.location.commits, 0);
     assert.equal(harness.targetActorManager.published, 0);
+    assert.equal(
+      harness.events.some((event) => event.startsWith('source:join:')),
+      false
+    );
+    assert.equal(harness.targetStageCount(), 1);
+    const replay = await harness.deliverPrepareAgain();
+    assert.equal(decodeServiceRelocationControlResponse(replay[0]!).kind, 'ready');
+    assert.deepEqual(await harness.deliverPrepareAgain(), replay);
+    assert.equal(harness.events.filter((event) => event === 'restore:hidden').length, 1);
     release();
     await assert.rejects(
       relocation,
       (error) =>
         error instanceof ZLinkBackendResultError && error.result === RequestResult.NotConnected
     );
+    const completion = `source:join:failed:${ZLinkFrameworkErrorKind.DeadlineExceeded}`;
+    assert.deepEqual(
+      harness.events.filter((event) => event.startsWith('source:join:')),
+      [completion]
+    );
+    assert(harness.events.indexOf('store:preserve-stored') < harness.events.indexOf(completion));
+    assert(harness.events.indexOf(completion) < harness.events.indexOf('source:fifo-admit'));
     await harness.sourceFifoIdle();
     assert.equal(harness.location.preserves, 1);
     assert.equal(harness.sourceState.isMoving, false);

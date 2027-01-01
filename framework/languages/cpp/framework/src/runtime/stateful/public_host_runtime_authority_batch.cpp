@@ -616,6 +616,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 {
                     fresh,
                     duplicate,
+                    foreign,
                     conflict,
                     rejected
                 };
@@ -626,18 +627,24 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       using state_t =
                         std::tuple<prepare_state_t, std::shared_ptr<task_completion_source_t<void>>,
                                    bool>;
+                      const auto existing = [&] (const auto &prior, auto ready) -> state_t {
+                          if (prior.source_node_routing_id != prepare->source_node_routing_id
+                              || prior.source_node_generation != prepare->source_node_generation
+                              || prior.coordinator != prepare->coordinator
+                              || prior.target != prepare->target || prior.object != prepare->object)
+                              return {prepare_state_t::foreign, nullptr, false};
+                          if (prior != *prepare || !ready)
+                              return {prepare_state_t::conflict, nullptr, false};
+                          return {prepare_state_t::duplicate, ready, false};
+                      };
                       const auto attempt = _relocation_target_attempts.find (key);
                       if (attempt != _relocation_target_attempts.end ())
-                          return attempt->second.prepare == *prepare && attempt->second.pending
-                                   ? state_t{prepare_state_t::duplicate,
-                                             attempt->second.pending->ready, false}
-                                   : state_t{prepare_state_t::conflict, nullptr, false};
+                          return existing (attempt->second.prepare,
+                                           attempt->second.pending ? attempt->second.pending->ready
+                                                                   : nullptr);
                       const auto assembly = _relocation_assemblies.find (key);
-                      if (assembly != _relocation_assemblies.end ()) {
-                          if (assembly->second.prepare != *prepare)
-                              return state_t{prepare_state_t::conflict, nullptr, false};
-                          return state_t{prepare_state_t::duplicate, assembly->second.ready, false};
-                      }
+                      if (assembly != _relocation_assemblies.end ())
+                          return existing (assembly->second.prepare, assembly->second.ready);
                       // The generated Prepare validator owns the wire upper bounds.
                       if (prepare->payload_total_length == 0 || prepare->payload_chunk_count == 0)
                           return state_t{prepare_state_t::conflict, nullptr, false};
@@ -669,7 +676,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                      ? std::make_shared<task_completion_source_t<void>> ()
                                      : nullptr;
                 std::optional<result_t<void>> join_prepare;
-                if (_actor_join_relocation_prepare_validator)
+                if (prepare_state == prepare_state_t::fresh
+                    && _actor_join_relocation_prepare_validator)
                     join_prepare = co_await _actor_join_relocation_prepare_validator (
                       *prepare, received_at, deadline, other_attempt ? nullptr : ready);
                 // The sweep can see the original until the admission decision completes.
@@ -686,6 +694,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         protocol::pb::RELOCATION_ROLE_TARGET,
                         messaging::request_failure_mapper_t{}.target_failure_code (failure)});
                 };
+                if (prepare_state == prepare_state_t::foreign)
+                    continue;
                 if (join_prepare && !*join_prepare) {
                     reply_failed (detail::failure_kind (*join_prepare));
                 } else if (join_prepare && other_attempt) {
@@ -721,20 +731,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         reply_failed (framework_error_kind_t::shutting_down);
                     }
                 } else if (prepare_state == prepare_state_t::duplicate) {
-                    if (!join_prepare)
-                        co_await _relocation_session_terminal_lane.run_task ([&] {
-                            const auto assembly = _relocation_assemblies.find (key);
-                            if (assembly == _relocation_assemblies.end ()
-                                || assembly->second.ready != prior_ready)
-                                return;
-                            assembly->second.expires_at =
-                              std::chrono::steady_clock::now () + relocation_assembly_retention;
-                            lower_relocation_next_due_on_lane (assembly->second.expires_at);
-                        });
                     observe_relocation_ready (prior_ready, std::move (*request), *prepare);
                 } else {
                     reply_failed (prepare_state == prepare_state_t::conflict
-                                    ? framework_error_kind_t::protocol_error
+                                    ? framework_error_kind_t::data_lost
                                     : framework_error_kind_t::shutting_down);
                 }
                 continue;

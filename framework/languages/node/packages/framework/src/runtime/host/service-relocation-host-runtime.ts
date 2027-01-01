@@ -567,7 +567,6 @@ interface SourceActorJoinProfile {
   readonly relayReady: () => void;
   readonly ready: Promise<void>;
   readonly resolveReady: (failure?: ServiceRelocationPostCommitError) => void;
-  relayAccepted?: boolean;
   readonly releaseClaim?: () => void;
   sourcePreservedNotified?: boolean;
   sourceMembership?: PreviousActorMembership;
@@ -623,9 +622,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   }
 
   readonly targetStages = new Map<string, LocalStage>();
-  private readonly terminalTargets = new BoundedReplayMap<string, string>(
-    RELOCATION_TARGET_TOMBSTONE_LIMIT
-  );
+  private readonly terminalTargets = new BoundedReplayMap<
+    string,
+    { fingerprint: string; discarded: boolean }
+  >(RELOCATION_TARGET_TOMBSTONE_LIMIT);
   readonly targetPrepareOperations = new Map<string, TargetPrepareOperation>();
   private readonly pendingReplyRelays = new Map<string, PendingRelocationReplyRelay>();
   readonly waitingSessionSeals = new Map<string, ServiceSessionRelocationSeal>();
@@ -645,15 +645,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   private readonly targetReadyFailures = new Map<
     string,
     { readonly fingerprint: string; readonly response: ServiceMaintenanceRelocationFailed }
-  >();
-  /**
-   * Successful restores retained across a Ready delivery retry: an
-   * exact-identity Prepare resend re-submits Ready against this retained
-   * staging instead of redoing the restore (spec 28).
-   */
-  private readonly targetReadyResponses = new Map<
-    string,
-    { readonly fingerprint: string; readonly response: ServiceMaintenanceRelocationReady }
   >();
   private readonly sourceCutoverWindows = new Map<string, SourceCutoverWindow>();
   private readonly peerPayloadBudgets = new Map<string, ZLinkRelocationInFlightBudget>();
@@ -803,10 +794,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       completionRequested: input.completionRequested,
       releaseClaim: input.releaseClaim,
       canonicalRecovery: input.canonicalRecovery,
-      relayReady: () => {
-        profile.relayAccepted = true;
-        acceptRelay();
-      },
+      relayReady: acceptRelay,
       ready,
       resolveReady
     };
@@ -889,7 +877,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     }
     this.targetAssemblies.clear();
     this.targetReadyFailures.clear();
-    this.targetReadyResponses.clear();
     for (const window of this.sourceCutoverWindows.values()) {
       if (window.followTimer !== undefined) window.followTimer.cancel();
     }
@@ -1442,15 +1429,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       const operationKey = relocationStagingId(request);
       const fingerprint = stringifyWire(request);
       const readyFailure = this.targetReadyFailures.get(operationKey);
-      const readyPending = this.targetReadyResponses.get(operationKey);
+      const stage = this.targetStages.get(operationKey);
+      const terminal = this.terminalTargets.get(operationKey);
       let operation = this.targetPrepareOperations.get(operationKey);
       const acceptedFingerprint =
         readyFailure?.fingerprint ??
-        readyPending?.fingerprint ??
         operation?.fingerprint ??
         this.targetAssemblies.get(operationKey)?.fingerprint ??
-        this.targetStages.get(operationKey)?.offer.prepareFingerprint ??
-        this.terminalTargets.get(operationKey);
+        stage?.offer.prepareFingerprint ??
+        terminal?.fingerprint;
       if (!routingIdsEqual(request.sourceNodeRid, record.sourceNodeRid)) return true;
       if (acceptedFingerprint !== undefined && acceptedFingerprint !== fingerprint) {
         if (!samePrepareIdentity(acceptedFingerprint, request)) return true;
@@ -1467,11 +1454,19 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         this.replyPrepare(record, readyFailure.response);
         return true;
       }
-      // Spec 28: an exact-identity Restore resend against staging that
-      // already restored successfully reuses that staging — it re-submits
-      // READY rather than restarting the restore.
-      if (readyPending !== undefined) {
-        this.submitTargetReady(meshName, operationKey, record, readyPending.response);
+      // A repeated command 40 owns a reply leg, never a second assembly (§4.3).
+      if (stage !== undefined || terminal !== undefined) {
+        if (terminal !== undefined) this.terminalTargets.touch(operationKey);
+        const discarded = stage?.phase === 'failed' || terminal?.discarded === true;
+        this.replyPrepare(
+          record,
+          discarded
+            ? relocationFailed(
+                request,
+                frameworkRelocationFailureCode(ZLinkFrameworkErrorKind.Unavailable)
+              )
+            : relocationReady(request)
+        );
         return true;
       }
       if (operation === undefined) {
@@ -1551,61 +1546,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       }
       return;
     }
-    // Spec 28: staging that finished restoring successfully is retained
-    // across a Ready delivery retry — an identical Prepare resend re-submits
-    // Ready against this staging instead of the restore being redone or the
-    // attempt being failed outright.
-    this.targetReadyResponses.set(operationKey, {
-      fingerprint: stringifyWire(request),
-      response
-    });
-    // A Ready that never delivers within the Restore validity window is
-    // bounded, too: the retained staging, its reservation and hidden objects
-    // are cleaned up exactly once instead of being held indefinitely (spec
-    // 28 §9, finding F3). A successful submit removes the map entry first,
-    // so this fire is then a harmless no-op.
-    const readyExpiry = setTimeout(() => {
-      this.expireTargetReadyResponse(operationKey);
-    }, RELOCATION_OPERATION_RETENTION_MS);
-    readyExpiry.unref();
-    this.submitTargetReady(meshName, operationKey, ingress, response);
-  }
-
-  /** Cleans up a Ready reply that never delivered within the Restore validity window. */
-  private expireTargetReadyResponse(operationKey: string): void {
-    if (!this.targetReadyResponses.delete(operationKey)) return;
-    const stage = this.targetStages.get(operationKey);
-    if (stage === undefined) return;
-    const discard = this.discardTargetStage(operationKey, stage);
-    this.trackTargetFinalize(stage, discard);
-    void discard.catch((error) => {
-      this.diagnostic('error', '[zlink.runtime.relocation.ready_expired_abort_failed]', {
-        detail: { operationKey },
-        error
-      });
-    });
-  }
-
-  /**
-   * Submits one Ready reply. A failed submit is left for the next identical
-   * Prepare resend to retry against the retained staging (spec 28) — it is
-   * not rolled back here and does not arm the cutover fallback.
-   */
-  private submitTargetReady(
-    meshName: string,
-    operationKey: string,
-    ingress: ReceiveRecord,
-    response: ServiceMaintenanceRelocationReady
-  ): void {
-    const submitted = this.replyPrepare(ingress, response);
-    if (submitted !== SubmitResult.Ok) {
-      this.diagnostic('warn', '[zlink.runtime.relocation.ready_submit_pending_resend]', {
+    // The prepared stage waits for cutover or authority settlement even if
+    // the reply never reaches the source (Relocation flow §4.4).
+    this.armTargetCutoverFallback(meshName, operationKey);
+    if (this.replyPrepare(ingress, response) !== SubmitResult.Ok) {
+      this.diagnostic('warn', '[zlink.runtime.relocation.ready_submit_failed]', {
         detail: { operationKey }
       });
-      return;
     }
-    this.targetReadyResponses.delete(operationKey);
-    this.armTargetCutoverFallback(meshName, operationKey);
   }
 
   private replyPrepare(
@@ -3791,7 +3739,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             async () => {
               if (
                 actorJoinProfile !== undefined &&
-                actorJoinProfile.relayAccepted === true &&
+                settled &&
+                actorJoinProfile.completionRequested &&
                 actorJoinProfile.sourcePreservedNotified !== true
               ) {
                 await notifySourcePreservedActorJoinFailure(
@@ -4625,7 +4574,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         );
       }
       claim();
-      this.targetReadyResponses.delete(stagingId);
       const cleanup = this.discardTargetStage(stagingId, stage, undefined, 'replace');
       this.trackTargetFinalize(stage, cleanup);
       await cleanup;
@@ -4715,21 +4663,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       throw new Error('Relocation prepare target fence does not match the target owner.');
     }
     const fingerprint = stringifyWire(request);
-    const existing = this.targetStages.get(stagingId);
-    if (existing !== undefined) {
-      if (existing.phase === 'failed') {
-        throw new ZLinkFrameworkException(
-          ZLinkFrameworkErrorKind.Unavailable,
-          'Relocation target staging has not been released.'
-        );
-      }
-      return relocationReady(request);
-    }
-    const terminal = this.terminalTargets.get(stagingId);
-    if (terminal !== undefined) {
-      this.terminalTargets.touch(stagingId);
-      return relocationReady(request);
-    }
     const pendingAssembly = this.targetAssemblies.get(stagingId);
     if (pendingAssembly === undefined) {
       throw new Error(`Relocation '${stagingId}' has no matching payload assembly.`);
@@ -5301,7 +5234,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         throw error;
       });
       await (normalization ?? normalizePublication());
-      this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
+      this.terminalTargets.remember(stagingId, {
+        fingerprint: stage.offer.prepareFingerprint,
+        discarded: false
+      });
       this.targetStages.delete(stagingId);
       this.targetAssemblies.delete(stagingId);
       // The FIFO still owns the prefix. A late failure cannot cancel a successor's ingress.
@@ -5317,7 +5253,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         if ((stage as LocalStage).phase !== 'failed') await this.abortTargetStage(stagingId, stage);
         throw error;
       }
-      this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
+      this.terminalTargets.remember(stagingId, {
+        fingerprint: stage.offer.prepareFingerprint,
+        discarded: false
+      });
       this.targetStages.delete(stagingId);
       stage.phase = 'failed';
       for (const hidden of stage.staging.hidden.values()) hidden.cancelIngress?.(error);
@@ -6752,7 +6691,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     try {
       await stage.owner.abort(stage.staging);
       // A Store conflict may outlive successful local disposal.
-      this.terminalTargets.remember(stagingId, stage.offer.prepareFingerprint);
+      this.terminalTargets.remember(stagingId, {
+        fingerprint: stage.offer.prepareFingerprint,
+        discarded: true
+      });
       this.targetStages.delete(stagingId);
     } catch (error) {
       failures.push(error);

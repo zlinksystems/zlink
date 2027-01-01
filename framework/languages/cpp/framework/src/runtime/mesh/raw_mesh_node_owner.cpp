@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/spots/join_settlement_test_probe.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
@@ -1653,6 +1654,10 @@ raw_mesh_node_owner_t::prepare_relocation_ready_reply (service_mailbox_reply_vie
       [port = std::move (port), source = request.source_rid (), token = request.reply_token (),
        parts = detail::backend::raw_message_t{
          protocol::encode_relocation_service_record (ready)}] () mutable {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+          if (detail::fail_relocation_ready_submit && detail::fail_relocation_ready_submit ())
+              return false;
+#endif
           return port->reply (source, *token, protocol::service_wire_parts (parts));
       }};
 }

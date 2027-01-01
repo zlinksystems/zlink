@@ -138,10 +138,9 @@ task_t<void> public_host_runtime_t::finish_relocation_assembly (
                     staging->spot_restore = co_await gate->hold_relocation_restore ();
             }
             co_await await_relocation_session_routes (pending, staging->session_routes);
-            if (co_await activate_relocation_assembly (key, pending, staging))
-                co_return;
-            failure.emplace (framework_error_kind_t::unavailable,
-                             "Relocation readiness reply could not be submitted");
+            // A failed reply submission leaves the stage under authority observation (§4.4).
+            (void) co_await activate_relocation_assembly (key, pending, staging);
+            co_return;
         }
     }
     catch (const framework_exception_t &error) {

@@ -329,6 +329,7 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall, ZLinkActo
             const admission = pending ?? start();
             result = await (turn === undefined ? admission : turn.yieldFrameworkPromise(admission));
           } catch (error) {
+            if (isActorJoinSourcePreserved(error)) return;
             await coordinator.abortDeferredJoin?.(actor, state).catch(reportFailure);
             await notifyJoinFailure(state, actor, operationId, error, coordinator, releaseClaim);
             return;

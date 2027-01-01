@@ -1210,12 +1210,9 @@ void public_host_runtime_t::observe_relocation_ready (
           auto submitted = std::make_shared<task_t<bool>> (
             self->submit_relocation_ready_reply (prepare, *request));
           detail::observe_task_completion (
-            *submitted, [submitted, failed] (const result_t<bool> &sent) {
-                if (!sent || !sent.value ())
-                    failed (sent.error () ? *sent.error ()
-                                          : framework_exception_t (
-                                              framework_error_kind_t::unavailable,
-                                              "Relocation readiness reply could not be submitted"));
+            *submitted, [self, submitted] (const result_t<bool> &sent) {
+                if (!sent)
+                    self->_options.mesh.runtime_failures->report (sent.exception ());
             });
       });
 }
@@ -1364,10 +1361,11 @@ task_t<bool> public_host_runtime_t::activate_relocation_assembly (
     if (!co_await *register_indexes)
         throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                      "Relocation target Actor identity is already registered");
-    if (!co_await submit_relocation_ready_reply (pending->prepare, pending->request))
-        co_return false;
+    const auto submitted =
+      co_await submit_relocation_ready_reply (pending->prepare, pending->request);
+    // Duplicates await the shared Restore, independent of each request's reply leg.
     pending->ready->complete (result_t<void>::success ());
-    co_return true;
+    co_return submitted;
 }
 
 task_t<void> public_host_runtime_t::reply_relocation_assembly_failure (

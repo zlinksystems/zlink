@@ -520,11 +520,11 @@ public_host_runtime_t::submit_relocation_ready_reply (protocol::relocation_prepa
     }
     co_return co_await _relocation_session_terminal_lane.run_task ([&] {
         auto &attempt = current_attempt ();
-        const auto sent = submit && submit ();
-        if (sent && !relocation_target_wire_ready (attempt))
+        // §4.4: even an undelivered Ready needs the unverified authority watcher.
+        if (!relocation_target_wire_ready (attempt))
             set_relocation_finalize_at_on_lane (attempt, std::chrono::steady_clock::now ()
                                                            + _relocation_cutover_wait);
-        return sent;
+        return submit && submit ();
     });
 }
 

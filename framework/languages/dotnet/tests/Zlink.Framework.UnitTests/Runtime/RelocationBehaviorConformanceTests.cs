@@ -1910,7 +1910,13 @@ public sealed partial class RelocationBehaviorConformanceTests
 
         var client = source.Services.GetRequiredService<IZLinkActorClient>();
         var join = client
-            .RequestToActor(actorId, new BeginBehaviorJoin(targetSpotId))
+            .RequestToActor(
+                actorId,
+                new BeginBehaviorJoin(
+                    targetSpotId,
+                    replaceRouteAt == 1 ? TimeSpan.FromSeconds(2) : null
+                )
+            )
             .Timeout(TimeSpan.FromSeconds(15))
             .Async<BehaviorAck>()
             .AsTask();
@@ -1972,7 +1978,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 Assert.Equal("prefix", (await prefix.WaitAsync(TimeSpan.FromSeconds(10))).Marker);
                 Assert.Equal(new[] { "saved", "prefix" }, trace.DeliveredMarkers);
                 Assert.Equal(
-                    ZLinkFrameworkErrorKind.Unavailable,
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
                     Assert
                         .IsType<ZLinkActorJoinCompletion.Failed>(
                             Assert.Single(trace.JoinCompletions).Completion
@@ -2243,10 +2249,25 @@ public sealed partial class RelocationBehaviorConformanceTests
     }
 
     [Fact]
-    public async Task ActorJoin_target_cutover_wait_is_a_warning_and_only_the_verified_cutover_commits()
+    public Task ActorJoin_target_cutover_wait_is_a_warning_and_only_the_verified_cutover_commits() =>
+        VerifyTargetReadyAsync(dropReady: false);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ActorJoin_restore_and_preserve_follow_authority_order(bool replay) =>
+        VerifyTargetReadyAsync(dropReady: true, replay);
+
+    private static async Task VerifyTargetReadyAsync(bool dropReady, bool replay = false)
     {
-        var trace = new RelocationBehaviorTrace();
+        var trace = new RelocationBehaviorTrace
+        {
+            ExpectedJoinAccepted = !dropReady,
+            ExpectedDeliveryNode = dropReady ? "source" : "target",
+        };
+        var joinTimeout = TimeSpan.FromSeconds(2);
         var targetTime = new ControllableTimeProvider();
+        using var replyWait = new CancellationTokenSource();
         var cutover = new CanonicalRelocationTransportProbe(trace, holdTargetReady: true);
         var locationStore = new RecordingLocationStore(
             new ZLinkInMemoryProviderLocationStore(),
@@ -2306,8 +2327,19 @@ public sealed partial class RelocationBehaviorConformanceTests
         Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
 
         var client = source.Services.GetRequiredService<IZLinkActorClient>();
+        if (dropReady)
+        {
+            cutover.FailNextTargetReadySend();
+            if (replay)
+                cutover.PrepareReplyStop = replyWait.Token;
+            locationStore.HoldSourcePreserve = true;
+        }
+        var started = Stopwatch.GetTimestamp();
         var join = client
-            .RequestToActor(actorId, new BeginBehaviorJoin(targetSpotId))
+            .RequestToActor(
+                actorId,
+                new BeginBehaviorJoin(targetSpotId, dropReady ? joinTimeout : null)
+            )
             .Timeout(TimeSpan.FromSeconds(15))
             .Async<BehaviorAck>()
             .AsTask();
@@ -2324,12 +2356,73 @@ public sealed partial class RelocationBehaviorConformanceTests
         try
         {
             await cutover.PrepareCallStarted.Task;
+            if (dropReady)
+                locationStore.HeldSourceAbort = cutover.RelocationId;
             cutover.ReleasePrepareCall.TrySetResult();
             await cutover.TargetPreparedBeforeReadySend.Task;
             targetTime.AdvanceMonotonic(TimeSpan.FromMilliseconds(1_100));
             Assert.False(trace.HasTargetAuthorityMutation);
             Assert.DoesNotContain("targetLifecycleStarted", trace.Events);
             cutover.ReleaseTargetReadySend.TrySetResult();
+            if (dropReady)
+            {
+                var budget = TimeSpan.FromSeconds(6);
+                await cutover.TargetReadyFailureInjected.Task.WaitAsync(budget);
+                Assert.Equal(1, GetTargetAttemptState(target.Runtime).Staged);
+                Assert.False(cutover.CutoverSendStarted.Task.IsCompleted);
+                if (replay)
+                {
+                    // End the native request wait while the Join itself is still live.
+                    replyWait.Cancel();
+                    await cutover.PrepareFailure.Task.WaitAsync(budget);
+                }
+                await locationStore.SourceAbortWriteStarted.Task.WaitAsync(budget);
+                Assert.True(Stopwatch.GetElapsedTime(started) >= joinTimeout);
+                Assert.Empty(trace.JoinCompletions);
+                Assert.False(saved.IsCompleted);
+                Assert.False(trace.HasTargetAuthorityMutation);
+                Assert.Equal(1, GetTargetAttemptState(target.Runtime).Staged);
+                if (replay)
+                {
+                    var response = await cutover.RetryPrepareAsync(CancellationToken.None, budget);
+                    Assert.Equal(
+                        response,
+                        await cutover.RetryPrepareAsync(CancellationToken.None, budget)
+                    );
+                }
+                Assert.Equal(1, cutover.TargetPrepareCallCount);
+                Assert.False(cutover.CutoverSendStarted.Task.IsCompleted);
+                locationStore.ReleaseSourceAbortWrite.TrySetResult();
+                await saved.WaitAsync(budget);
+                var result = Assert.Single(trace.JoinCompletions);
+                Assert.Equal("source", result.Node);
+                Assert.Equal(
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    Assert.IsType<ZLinkActorJoinCompletion.Failed>(result.Completion).Kind
+                );
+                Assert.Equal(
+                    new[] { "sourcePreserveConfirmed", "publicJoinCompleted", "savedWorkAdmitted" },
+                    trace.Events.Where(e =>
+                        e
+                            is "sourcePreserveConfirmed"
+                                or "publicJoinCompleted"
+                                or "savedWorkAdmitted"
+                    )
+                );
+                targetTime.AdvanceMonotonic(TimeSpan.FromSeconds(2));
+                await cutover.TargetRollbackDestroyCompleted.Task.WaitAsync(budget);
+                Assert.Equal(0, GetTargetAttemptState(target.Runtime).Staged);
+                Assert.False(
+                    target.Runtime.TryGetCreatedActorState(
+                        actorId,
+                        RelocationBehaviorHost.ActorType,
+                        out _
+                    )
+                );
+                Assert.False(trace.HasTargetAuthorityMutation);
+                Assert.DoesNotContain("targetLifecycleStarted", trace.Events);
+                return;
+            }
             await cutover.ReadyReplyReceived.Task;
             await cutover.CutoverSendStarted.Task;
             Assert.False(cutover.CutoverSendSubmitted.Task.IsCompleted);
@@ -2395,6 +2488,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         }
         finally
         {
+            locationStore.ReleaseSourceAbortWrite.TrySetResult();
             cutover.ReleasePrepareCall.TrySetResult();
             cutover.ReleaseTargetReadySend.TrySetResult();
             cutover.ReleaseCutoverSend.TrySetResult();
@@ -5467,6 +5561,7 @@ internal sealed class CanonicalRelocationTransportProbe
 
     internal TaskCompletionSource PrepareCallStarted { get; } = Signal();
     internal CancellationToken PrepareCancellation { get; private set; }
+    internal CancellationToken PrepareReplyStop { get; set; }
     internal TaskCompletionSource ReleasePrepareCall { get; } = Signal();
     internal ZLinkFrameworkException? PrepareRejection { get; init; }
     internal TaskCompletionSource ReadyReplyReceived { get; } = Signal();
@@ -5542,6 +5637,7 @@ internal sealed class CanonicalRelocationTransportProbe
     internal int ActiveRollbackDestroyCallbacks =>
         Volatile.Read(ref _activeRollbackDestroyCallbacks);
     private int _targetPrepareCallCount;
+    internal int TargetPrepareCallCount => Volatile.Read(ref _targetPrepareCallCount);
     private int _targetAbortCallCount;
 
     internal CanonicalRelocationTransportProbe(
@@ -5666,7 +5762,8 @@ internal sealed class CanonicalRelocationTransportProbe
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationTransferPayload payload,
         TimeSpan timeout,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkRequestAdmission? requestAdmission = null
     )
     {
         if (Command40DeadlineOverride is { } deadline)
@@ -5697,13 +5794,20 @@ internal sealed class CanonicalRelocationTransportProbe
         ZLinkServiceWireCodec.RelocationReadyRecord ready;
         try
         {
+            using var replyWait = PrepareReplyStop.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(
+                    PrepareReplyStop,
+                    cancellationToken
+                )
+                : null;
             ready = await transport
                 .PrepareCanonicalRelocationAsync(
                     targetNodeRid,
                     prepare,
                     payload,
                     timeout,
-                    cancellationToken
+                    replyWait?.Token ?? cancellationToken,
+                    requestAdmission
                 )
                 .ConfigureAwait(false);
         }
@@ -6282,7 +6386,8 @@ internal class ProbedBackendSpotNode : DispatchProxy
                 (ZLinkServiceWireCodec.RelocationPrepareRecord)args[1]!,
                 (ZLinkRelocationTransferPayload)args[2]!,
                 (TimeSpan)args[3]!,
-                (CancellationToken)args[4]!
+                (CancellationToken)args[4]!,
+                (ZLinkRequestAdmission?)args[5]
             );
         if (
             targetMethod.Name

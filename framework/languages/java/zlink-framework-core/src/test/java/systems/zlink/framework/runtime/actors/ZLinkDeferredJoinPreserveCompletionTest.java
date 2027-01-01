@@ -19,6 +19,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
+import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess.ReplyObserver;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
@@ -63,8 +64,10 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
         observations = null;
     }
 
-    @Test
-    void deferredCrossNodeJoinReportsDeadlineExceededWhenSourceIsPreserved() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void deferredCrossNodeJoinReportsDeadlineExceededWhenSourceIsPreserved(boolean dropReady)
+            throws Exception {
         var evidence = new Observations();
         var clock = new JoinClock();
         observations = evidence;
@@ -102,17 +105,27 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                                 .spot()
                                 .nodeRid());
 
-                assertEquals(
-                        "scheduled",
-                        await(
-                                source.actorClient()
-                                        .requestToActor(ACTOR_ID, new Join())
-                                        .submit(String.class)));
+                var rejected = new CompletableFuture<Void>();
+                try (var replies =
+                        dropReady
+                                ? ReplyObserver.rejectReady(
+                                        ZLinkFrameworkRuntimeTestAccess.meshNode(target, MESH),
+                                        rejected)
+                                : null) {
+                    assertEquals(
+                            "scheduled",
+                            await(
+                                    source.actorClient()
+                                            .requestToActor(ACTOR_ID, new Join())
+                                            .submit(String.class)));
 
-                evidence.holdCallback = new CompletableFuture<>();
-                await(store.targetCommitHeld);
+                    evidence.holdCallback = new CompletableFuture<>();
+                    await(dropReady ? rejected : store.targetCommitHeld);
+                    assertEquals(0, evidence.sourceCallbackCount.get());
+                }
                 clock.advance(JOIN_TIMEOUT);
                 await(store.sourcePreserved);
+                if (dropReady) assertFalse(store.targetCommitHeld.isDone());
                 store.releaseTargetCommit();
 
                 await(evidence.sourceCallbackEntered);
