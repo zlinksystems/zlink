@@ -367,6 +367,89 @@ final class ZLinkLocationLeaseRenewalExecutorTest {
         }
     }
 
+    @Test
+    void discardIsolatedDuringRenewalCompletesOnRenewalExecutor() throws Exception {
+        var discardContinuationThread = new AtomicReference<Thread>();
+        var holdLane = new CountDownLatch(1);
+        var laneHeld = new CountDownLatch(1);
+        var runtimeRef = new AtomicReference<ZLinkLocationRuntime>();
+        var store =
+                new LeaseStore() {
+                    @Override
+                    public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+                            ZLinkLocationOwnerToken token,
+                            Duration ttl,
+                            java.util.function.Function<
+                                            java.util.Set<String>,
+                                            CompletionStage<java.util.Set<String>>>
+                                    discard) {
+                        // Hold the state lane briefly so discard.apply(...) completes after
+                        // thenApply(...) attaches, deterministically observing its completion
+                        // executor.
+                        runtimeRef
+                                .get()
+                                .stateLane
+                                .runAsync(
+                                        () -> {
+                                            laneHeld.countDown();
+                                            try {
+                                                holdLane.await(5, TimeUnit.SECONDS);
+                                            } catch (InterruptedException interrupted) {
+                                                Thread.currentThread().interrupt();
+                                            }
+                                            return null;
+                                        });
+                        try {
+                            assertTrue(laneHeld.await(2, TimeUnit.SECONDS));
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new RuntimeException(interrupted);
+                        }
+                        var stage =
+                                discard.apply(java.util.Set.of())
+                                        .thenApply(
+                                                ignored -> {
+                                                    discardContinuationThread.set(
+                                                            Thread.currentThread());
+                                                    return (ZLinkOwnerLeaseRenewResult)
+                                                            new ZLinkOwnerLeaseRenewed(
+                                                                    Instant.EPOCH.plus(ttl),
+                                                                    Instant.EPOCH);
+                                                });
+                        holdLane.countDown();
+                        return stage;
+                    }
+                };
+        var clock = new AtomicLong(1L);
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(store),
+                        "owner",
+                        Duration.ofSeconds(15),
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(3),
+                        clock::get,
+                        scheduler)) {
+            runtimeRef.set(runtime);
+            runtime.start(RoutingId.from("node")).toCompletableFuture().join();
+            clock.addAndGet(Duration.ofSeconds(5).toNanos());
+            assertTrue(
+                    runtime.renewOwnerLeaseOnce().toCompletableFuture().get(2, TimeUnit.SECONDS));
+            Thread thread = discardContinuationThread.get();
+            assertNotNull(thread, "discardIsolated callback must complete");
+            assertFalse(
+                    thread.isVirtual(),
+                    "discardIsolated must not complete on the virtual thread pool; ran on "
+                            + thread.getName());
+            assertTrue(
+                    thread.getName().startsWith("zlink-location-renewal-completion"),
+                    "expected renewal completion thread, got " + thread.getName());
+        } finally {
+            holdLane.countDown();
+        }
+    }
+
     private abstract static class LeaseStore extends ZLinkLocationStoreTestAdapter {
         @Override
         public CompletionStage<Long> removeAllByOwner(ZLinkLocationOwnerToken owner) {

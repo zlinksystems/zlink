@@ -900,7 +900,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             long epoch,
             Attempt attempt,
             ZLinkLocationOwnerToken expectedToken) {
-        return stateLane.runAsync(
+        return runRenewalInStateLane(
                 () -> {
                     requireStoreJoinValidCore(lifecycle, epoch, deadlineOf(attempt));
                     if (!right.isCurrentAttempt(attempt)
@@ -1872,7 +1872,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         : CompletableFuture.completedFuture(start.storeId()))
                 .thenCompose(
                         joined ->
-                                stateLane.runAsync(
+                                runRenewalInStateLane(
                                         () -> {
                                             requireStoreJoinValidCore(
                                                     lifecycle, start.epoch(), deadlineNanos);
@@ -3064,7 +3064,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             ZLinkOwnerLeaseClaimed claimed,
             Throwable failure,
             CompletableFuture<Void> lifecycle) {
-        return stateLane.runAsync(
+        return runRenewalInStateLane(
                 () -> {
                     if (failure != null || !started || !ownsStartupCore(lifecycle)) {
                         right.attemptUnresolved(attempt);
