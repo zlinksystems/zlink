@@ -38,117 +38,69 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkCreationReservationDeadlineTest {
     @ParameterizedTest
-    @CsvSource({"actor,true", "spot,true", "actor,false", "spot,false"})
-    void getOrCreateClassifiesReservationCancellation(String kind, boolean expire) {
-        var store = new ReservationStore(kind, expire, false);
-        var options = options(store);
+    @ValueSource(strings = {"actor", "spot"})
+    void callerDeadlineDuringAuthorityReadPreventsReservation(String kind) throws Exception {
+        var store = new ReservationStore(kind, Gate.READ);
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options(store))) {
+            var call = submitGetOrCreate(runtime, kind, Duration.ofSeconds(1));
+            assertEntered(store, call);
+            assertDeadline(call);
+            assertEquals(0, store.writeAttempts.get());
+        } finally {
+            store.release.complete(null);
+        }
+    }
 
-        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
-            Duration timeout = expire ? Duration.ofSeconds(1) : Duration.ofSeconds(30);
-            CompletionStage<?> call = submitGetOrCreate(runtime, kind, timeout);
-
-            if (expire) {
-                var failure =
-                        assertThrows(
-                                CompletionException.class,
-                                () ->
-                                        call.toCompletableFuture()
-                                                .copy()
-                                                .orTimeout(5, TimeUnit.SECONDS)
-                                                .join());
-                assertTrue(store.writeAttempts.get() >= 1, "the reservation must reach the Store");
-                assertEquals(
-                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                        assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
-            } else {
-                call.toCompletableFuture().copy().orTimeout(5, TimeUnit.SECONDS).join();
-                assertTrue(
-                        store.writeAttempts.get() >= 2,
-                        "an unanswered reservation cancellation before the deadline must be retried");
-            }
+    @ParameterizedTest
+    @CsvSource({"actor,RESERVE", "spot,RESERVE", "actor,READY", "spot,READY"})
+    void callerDeadlineWhileStoreWriteIsPending(String kind, Gate gate) throws Exception {
+        var store = new ReservationStore(kind, gate);
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options(store))) {
+            // Allow cold node placement and lease checks to finish before the selected write.
+            var call = submitGetOrCreate(runtime, kind, Duration.ofSeconds(3));
+            assertEntered(store, call);
+            assertDeadline(call);
+            assertEquals(gate == Gate.RESERVE ? 1 : 2, store.writeAttempts.get());
+        } finally {
+            store.release.complete(null);
         }
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"actor", "spot"})
-    void repeatedReservationCancellationRetriesUntilDeadline(String kind) {
-        var store = new ReservationStore(kind, false, true);
-        var options = options(store);
-
-        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
-            CompletionStage<?> call = submitGetOrCreate(runtime, kind, Duration.ofMillis(300));
-            var failure =
-                    assertThrows(
-                            CompletionException.class,
-                            () ->
-                                    call.toCompletableFuture()
-                                            .copy()
-                                            .orTimeout(5, TimeUnit.SECONDS)
-                                            .join());
-            assertTrue(
-                    store.writeAttempts.get() >= 2,
-                    "repeated unanswered cancellations before the deadline must retry");
-            assertEquals(
-                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+    void unansweredReservationIsRetriedBeforeDeadline(String kind) {
+        var store = new ReservationStore(kind, Gate.CANCEL_ONCE);
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options(store))) {
+            submitGetOrCreate(runtime, kind, Duration.ofSeconds(30))
+                    .toCompletableFuture()
+                    .copy()
+                    .orTimeout(5, TimeUnit.SECONDS)
+                    .join();
+            assertTrue(store.writeAttempts.get() >= 2, "the reservation must be retried");
         }
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"actor", "spot"})
-    void localCreationEndsAtCallerDeadlineWhenReadyCommitNeverAnswers(String kind) {
-        var store = new ReservationStore(kind, false, false, true);
-        var options = options(store);
-
-        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
-            CompletionStage<?> call = submitGetOrCreate(runtime, kind, Duration.ofMillis(400));
-            var failure =
-                    assertThrows(
-                            CompletionException.class,
-                            () ->
-                                    call.toCompletableFuture()
-                                            .copy()
-                                            .orTimeout(4, TimeUnit.SECONDS)
-                                            .join());
-            assertTrue(
-                    store.writeAttempts.get() >= 2,
-                    "both Reserve and Ready commit must have been submitted");
-            assertEquals(
-                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
-        }
+    private static void assertEntered(ReservationStore store, CompletionStage<?> call)
+            throws Exception {
+        assertTrue(
+                CompletableFuture.anyOf(store.entered, call.toCompletableFuture())
+                        .handle((value, failure) -> store.entered.isDone())
+                        .get(5, TimeUnit.SECONDS),
+                "the call ended before the Store entered " + store.gate);
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"actor", "spot"})
-    void reserveRetryPacesAttemptsWhenStoreRejectsWritesImmediately(String kind) {
-        var store = new ReservationStore(kind, false, true);
-        var options = options(store);
-
-        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
-            CompletionStage<?> call = submitGetOrCreate(runtime, kind, Duration.ofMillis(400));
-            var failure =
-                    assertThrows(
-                            CompletionException.class,
-                            () ->
-                                    call.toCompletableFuture()
-                                            .copy()
-                                            .orTimeout(5, TimeUnit.SECONDS)
-                                            .join());
-            int attempts = store.writeAttempts.get();
-            assertTrue(attempts >= 2, "Reserve must retry before the deadline: " + attempts);
-            assertTrue(
-                    attempts <= 25,
-                    "Reserve retry must pause between attempts instead of spinning: " + attempts);
-            assertEquals(
-                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
-        }
+    private static void assertDeadline(CompletionStage<?> call) {
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () -> call.toCompletableFuture().copy().orTimeout(5, TimeUnit.SECONDS).join());
+        assertEquals(
+                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
     }
 
     private static DefaultZLinkFrameworkOptions options(ReservationStore store) {
@@ -183,30 +135,33 @@ final class ZLinkCreationReservationDeadlineTest {
                         .submit();
     }
 
+    private enum Gate {
+        READ,
+        RESERVE,
+        READY,
+        CANCEL_ONCE
+    }
+
     private static final class ReservationStore implements ZLinkLocationStore {
         private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
         private final AtomicInteger writeAttempts = new AtomicInteger();
-        private final AtomicBoolean cancelledOnce = new AtomicBoolean();
+        private final CompletableFuture<Void> entered = new CompletableFuture<>();
+        private final CompletableFuture<Void> release = new CompletableFuture<>();
         private final String authorityKey;
-        private final boolean expire;
-        private final boolean failEveryWrite;
-        private final boolean stallReadyCommit;
+        private final Gate gate;
 
-        ReservationStore(String kind, boolean expire, boolean failEveryWrite) {
-            this(kind, expire, failEveryWrite, false);
-        }
-
-        ReservationStore(
-                String kind, boolean expire, boolean failEveryWrite, boolean stallReadyCommit) {
+        ReservationStore(String kind, Gate gate) {
             this.authorityKey = "authority\0" + kind + "\0deadline-object";
-            this.expire = expire;
-            this.failEveryWrite = failEveryWrite;
-            this.stallReadyCommit = stallReadyCommit;
+            this.gate = gate;
         }
 
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
                 ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            if (gate == Gate.READ && key.value().equals(authorityKey)) {
+                entered.complete(null);
+                return release.thenCompose(ignored -> inner.read(key, cancellation));
+            }
             return inner.read(key, cancellation);
         }
 
@@ -221,25 +176,15 @@ final class ZLinkCreationReservationDeadlineTest {
                 return inner.write(request, cancellation);
             }
             int attempt = writeAttempts.incrementAndGet();
-            if (stallReadyCommit) {
-                return attempt == 1
-                        ? inner.write(request, cancellation)
-                        : new CompletableFuture<>();
-            }
-            if (!expire && !failEveryWrite && !cancelledOnce.compareAndSet(false, true)) {
-                return inner.write(request, cancellation);
-            }
-            return failWhenCancelled(cancellation);
-        }
-
-        private CompletionStage<ZLinkStoreWriteResult> failWhenCancelled(
-                ZLinkStoreCancellation cancellation) {
-            if (!expire || cancellation.isCancellationRequested()) {
+            if (gate == Gate.CANCEL_ONCE && attempt == 1) {
                 return CompletableFuture.failedFuture(new CancellationException("Store cancelled"));
             }
-            return CompletableFuture.runAsync(
-                            () -> {}, CompletableFuture.delayedExecutor(5, TimeUnit.MILLISECONDS))
-                    .thenCompose(ignored -> failWhenCancelled(cancellation));
+            if ((gate == Gate.RESERVE && attempt == 1) || (gate == Gate.READY && attempt == 2)) {
+                entered.complete(null);
+                return release.thenCompose(
+                        ignored -> CompletableFuture.failedFuture(new CancellationException()));
+            }
+            return inner.write(request, cancellation);
         }
 
         @Override

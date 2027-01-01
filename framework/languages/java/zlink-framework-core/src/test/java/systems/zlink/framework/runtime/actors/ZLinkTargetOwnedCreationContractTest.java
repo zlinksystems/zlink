@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.sockets.RequestResult;
@@ -51,6 +53,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescripto
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectAbortResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCommitResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectConflict;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectOperationCompleted;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectRejectResult;
@@ -88,6 +91,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Deterministic contract tests for target-owned creation (#624, Location Runtime §7, §7.1, §12).
@@ -530,6 +534,80 @@ final class ZLinkTargetOwnedCreationContractTest {
                                         .get(5, TimeUnit.SECONDS));
         assertInstanceOf(java.util.concurrent.CancellationException.class, failure.getCause());
         assertEquals(1, reserveCalls.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void reservationDeadlineFollowsTheSelectedWrite(int expireOnAttempt) throws Exception {
+        assertEquals(expireOnAttempt, cancelledReserveAttempts(expireOnAttempt));
+    }
+
+    @Test
+    void reserveBacksOffForFourHundredMillisecondsFromFirstWrite() throws Exception {
+        int attempts = cancelledReserveAttempts(0);
+        assertTrue(attempts >= 2, "Reserve must retry");
+        assertTrue(attempts <= 25, "Reserve must back off: " + attempts);
+    }
+
+    private static int cancelledReserveAttempts(int expireOnAttempt) throws Exception {
+        var delegate = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var owner = claim(delegate, "owner-retry");
+        var desc = descriptor(TARGET_A, owner, 1, 1);
+        delegate.updateMeshNode(desc, ZLinkLocationWriteIntent.NEW_CLAIM)
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+        var request =
+                actorRequest(
+                        "actor-retry",
+                        owner,
+                        desc,
+                        new ZLinkCreationOperationIdentity(SRC_RID, 1, 42, 43));
+        var attempts = new AtomicInteger();
+        var expired = new AtomicBoolean();
+        var started = new AtomicLong();
+        var store =
+                new ZLinkLocationStoreTestAdapter() {
+                    @Override
+                    public CompletionStage<ZLinkObjectReserveResult> reserve(
+                            ZLinkObjectReservationRequest request,
+                            ZLinkStoreCancellation cancellation,
+                            String reservationId) {
+                        int attempt = attempts.incrementAndGet();
+                        if (attempt == 1) {
+                            started.set(System.nanoTime());
+                        }
+                        if (attempt == expireOnAttempt
+                                || (expireOnAttempt == 0
+                                        && attempt >= 2
+                                        && System.nanoTime() - started.get()
+                                                >= TimeUnit.MILLISECONDS.toNanos(400))) {
+                            expired.set(true);
+                        }
+                        return CompletableFuture.failedFuture(
+                                new java.util.concurrent.CancellationException("Store cancelled"));
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkAuthorityReadResult> read(
+                            String key, ZLinkStoreCancellation cancellation) {
+                        return delegate.read(key, cancellation);
+                    }
+
+                    @Override
+                    public CompletionStage<ZLinkCreationTerminalReadResult> readCreationTerminal(
+                            ZLinkCreationOperationIdentity operation,
+                            ZLinkStoreCancellation cancellation) {
+                        return delegate.readCreationTerminal(operation, cancellation);
+                    }
+                };
+        var result =
+                ZLinkTargetReservation.reserve(store, null, request, expired::get, () -> true)
+                        .toCompletableFuture();
+        var failure = assertThrows(ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS));
+        assertEquals(
+                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+        return attempts.get();
     }
 
     @Test
