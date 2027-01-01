@@ -300,6 +300,14 @@ internal sealed class ZLinkSessionActorCoordinator(
         }
     }
 
+    internal static TimeSpan RemainingBindTimeout(
+        Zlink.Framework.Runtime.Configuration.ZLinkFrameworkRegistration registration,
+        long started
+    ) =>
+        ZLinkActorClient
+            .RemainingTimeout(registration.DefaultRequestTimeout, started, registration.TimeProvider)!
+            .Value;
+
     private async ValueTask<ZLinkSessionBindingIdentity> ConfirmBindingAsync(
         ZLinkSessionContext context,
         ActorRef actor,
@@ -372,13 +380,7 @@ internal sealed class ZLinkSessionActorCoordinator(
             await sender
                 .BindBoundSessionAsync(
                     request,
-                    ZLinkActorClient
-                        .RemainingTimeout(
-                            runtime.Registration.DefaultRequestTimeout,
-                            started,
-                            runtime.Registration.TimeProvider
-                        )!
-                        .Value,
+                    RemainingBindTimeout(runtime.Registration, started),
                     cancellationToken
                 )
                 .ConfigureAwait(false)

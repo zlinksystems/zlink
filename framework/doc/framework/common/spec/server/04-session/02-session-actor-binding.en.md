@@ -16,6 +16,8 @@ title: "Session and Actor Binding"
 
 ## 1. Session–Actor Binding Overview
 
+When a Session binds an Actor, the app’s default request timeout starts at bind entry. Only the time remaining after owner lookup is passed to native bind. If lookup exhausts the budget, the operation fails with DeadlineExceeded without submitting native bind.
+
 The application only uses the session object, `ActorRef`, typed
 payload/reply, and the bound-session API. It doesn't directly assemble or
 hold Node RID, STREAM transport handle, raw relay envelope, request

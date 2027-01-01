@@ -30,6 +30,36 @@ namespace Zlink.Framework.UnitTests;
 public sealed partial class BoundSessionReplacementLifecycleTests
 {
     [Theory]
+    [InlineData(10)]
+    [InlineData(17)]
+    public void SessionBindUsesOnlyTheBudgetLeftAfterOwnerLookup(int lookupSeconds)
+    {
+        var clock = new ReplacementTimeProvider();
+        var registration = new Zlink.Framework.Runtime.Configuration.ZLinkFrameworkRegistration
+        {
+            TimeProvider = clock,
+            DefaultRequestTimeout = TimeSpan.FromSeconds(17),
+        };
+        var started = clock.GetTimestamp();
+        clock.Advance(TimeSpan.FromSeconds(lookupSeconds));
+        var submissions = new List<TimeSpan>();
+        void Submit() =>
+            submissions.Add(ZLinkSessionActorCoordinator.RemainingBindTimeout(registration, started));
+
+        if (lookupSeconds == 17)
+        {
+            var error = Assert.Throws<ZLinkFrameworkException>(Submit);
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, error.Kind);
+            Assert.Empty(submissions);
+        }
+        else
+        {
+            Submit();
+            Assert.Equal(TimeSpan.FromSeconds(7), Assert.Single(submissions));
+        }
+    }
+
+    [Theory]
     [InlineData("", 1UL)]
     [InlineData("owner", 0UL)]
     [InlineData(" ", 1UL)]

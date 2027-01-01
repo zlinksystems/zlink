@@ -545,6 +545,7 @@ export class ZLinkFrameworkRuntimeHost
         )
     });
     this.streamBindingRuntime = new ZLinkStreamBindingRuntime({
+      actorBindTimeoutMs: options.registration.requestTimeoutMs,
       disconnectTimeoutMs: options.registration.requestTimeoutMs,
       diagnosticLease: this.diagnosticLease,
       dispatchErrors: this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),

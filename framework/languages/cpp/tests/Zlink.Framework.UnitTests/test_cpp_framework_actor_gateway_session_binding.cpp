@@ -126,8 +126,11 @@ int bound_actors_are_current_ordered_snapshot ()
         return 1;
 
     zlink_builder_t builder = zlink::framework::test::runtime_failure_builder ();
+    builder.default_request_timeout (std::chrono::milliseconds (1735));
     builder.stream ("bound-snapshot").bind ("tcp://127.0.0.1:0");
     auto runtime = stream_runtime_t::from (builder);
+    if (runtime.default_request_timeout () != std::chrono::milliseconds (1735))
+        return 101;
     auto stream = runtime.open_session ("bound-snapshot");
     const auto session_id = stream.session_id ();
     runtime.attach_transport_writer (stream,

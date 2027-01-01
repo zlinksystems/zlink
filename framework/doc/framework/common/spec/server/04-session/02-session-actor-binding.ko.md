@@ -14,6 +14,8 @@ title: "Session과 Actor binding"
 
 ## 1. Session–Actor binding 개요
 
+Session이 Actor를 bind할 때는 앱의 기본 request timeout을 적용한다. bind 시작부터 소유자 조회에 쓴 시간을 뺀 남은 시간만 native bind에 전달한다. 소유자 조회에서 시간을 모두 썼으면 native bind를 제출하지 않고 DeadlineExceeded로 종료한다.
+
 Application은 session object, `ActorRef`, typed payload·reply와 bound-session API만
 사용한다. Node RID, STREAM transport handle, raw relay envelope, request sequence,
 [AuthorityOwnerGeneration](../00-foundation/02-glossary.ko.md#authorityownergeneration)과 endpoint를

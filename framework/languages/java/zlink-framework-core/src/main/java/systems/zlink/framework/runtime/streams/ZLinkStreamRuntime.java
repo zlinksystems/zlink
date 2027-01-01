@@ -3178,6 +3178,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                                 "relocation SessionState"),
                                                         "relocation",
                                                         failure))
+                                .bindingTimeout(registration.defaultRequestTimeout())
                                 .drainSignal(drainSignal)
                                 .metadataPolicy(
                                         metadataPolicy.sessionToActorKeys(),

@@ -1480,7 +1480,7 @@ stream_runtime_t::stream_runtime_t (std::shared_ptr<stream_runtime_state_t> stat
 stream_runtime_t stream_runtime_t::from (const zlink_builder_t &builder)
 {
     stream_runtime_t runtime (builder._state->stream_runtime);
-    runtime._disconnect_timeout = builder._state->runtime->default_request_timeout;
+    runtime._default_request_timeout = builder._state->runtime->default_request_timeout;
     return runtime;
 }
 
