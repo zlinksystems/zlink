@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
@@ -12,6 +13,10 @@ internal static class IsolatedTestProcess
     private const string EnvironmentVariable = "ZLINK_TEST_ISOLATED_PROCESS";
     private const string EntryPointFlag = "--isolated-test";
 
+    // Longest passing isolated test on osx-arm64 Release is ~29.7s; 120s (~4x) bounds a
+    // hung child process while leaving ample headroom on slower Debug CI runners.
+    private static readonly TimeSpan DefaultChildTimeout = TimeSpan.FromSeconds(120);
+
     // The child runs every case of a Theory method; the cases share the result of one child.
     private static readonly ConcurrentDictionary<
         (string TestName, int? ProcessorCount),
@@ -21,7 +26,8 @@ internal static class IsolatedTestProcess
     internal static async Task<bool> RunIsolatedAsync(
         Type testClass,
         string methodName,
-        int? processorCount = null
+        int? processorCount = null,
+        TimeSpan? timeout = null
     )
     {
         var typeName =
@@ -40,7 +46,8 @@ internal static class IsolatedTestProcess
                             testClass.Assembly.Location,
                             typeName,
                             methodName,
-                            processorCount
+                            processorCount,
+                            timeout ?? DefaultChildTimeout
                         )
                     )
             )
@@ -51,7 +58,12 @@ internal static class IsolatedTestProcess
     internal static int RunEntryPoint(string[] args)
     {
         if (args.Length != 3 || !string.Equals(args[0], EntryPointFlag, StringComparison.Ordinal))
-            return 0;
+        {
+            Console.Error.WriteLine(
+                $"Invalid isolated test runner arguments ({args.Length} arg(s)): expected '{EntryPointFlag} <typeName> <methodName>'."
+            );
+            return 1;
+        }
 
         var typeName = args[1];
         var methodName = args[2];
@@ -63,7 +75,8 @@ internal static class IsolatedTestProcess
         string assemblyPath,
         string typeName,
         string methodName,
-        int? processorCount
+        int? processorCount,
+        TimeSpan timeout
     )
     {
         // Execute the single xUnit method directly inside a fresh dotnet child process.
@@ -90,11 +103,53 @@ internal static class IsolatedTestProcess
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
-        Assert.True(process.ExitCode == 0, $"{await output}\n{await error}");
+        try
+        {
+            await process.WaitForExitAsync().WaitAsync(timeout);
+        }
+        catch (TimeoutException)
+        {
+            TryKillProcessTree(process);
+            var capturedOutput = await ReadCapturedAsync(output);
+            var capturedError = await ReadCapturedAsync(error);
+            Assert.Fail(
+                $"Isolated test '{testName}' timed out after {timeout.TotalSeconds:0.###}s.\nStdout:\n{capturedOutput}\nStderr:\n{capturedError}"
+            );
+        }
+
+        Assert.True(
+            process.ExitCode == 0,
+            $"Isolated test '{testName}' exited with code {process.ExitCode}.\n{await output}\n{await error}"
+        );
     }
 
-    private static string ResolveDotnetHostPath()
+    private static void TryKillProcessTree(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit(milliseconds: 5000);
+            }
+        }
+        catch (InvalidOperationException) { }
+        catch (Win32Exception) { }
+    }
+
+    private static async Task<string> ReadCapturedAsync(Task<string> readTask)
+    {
+        try
+        {
+            return await readTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (TimeoutException)
+        {
+            return "<output capture timed out>";
+        }
+    }
+
+    internal static string ResolveDotnetHostPath()
     {
         var processPath = Environment.ProcessPath;
         if (!string.IsNullOrEmpty(processPath))
@@ -249,5 +304,11 @@ internal static class IsolatedTestProcess
 
 internal static class IsolatedTestProcessProgram
 {
-    private static int Main(string[] args) => IsolatedTestProcess.RunEntryPoint(args);
+    private static void Main(string[] args)
+    {
+        var exitCode = IsolatedTestProcess.RunEntryPoint(args);
+        Console.Out.Flush();
+        Console.Error.Flush();
+        Environment.Exit(exitCode);
+    }
 }

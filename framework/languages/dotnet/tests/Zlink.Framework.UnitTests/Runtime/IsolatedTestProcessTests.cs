@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 
 namespace Zlink.Framework.UnitTests;
@@ -6,6 +7,7 @@ public sealed class IsolatedTestProcessTests
 {
     private const string PidFileEnvVar = "ZLINK_TEST_ISOLATED_PID_FILE";
     private const string FailProbeEnvVar = "ZLINK_TEST_ISOLATED_FAIL_PROBE";
+    private const string HangProbeEnvVar = "ZLINK_TEST_ISOLATED_HANG_PROBE";
 
     [Fact]
     public async Task Runs_in_distinct_child_process()
@@ -106,5 +108,87 @@ public sealed class IsolatedTestProcessTests
     {
         if (Environment.GetEnvironmentVariable(FailProbeEnvVar) == "1")
             Assert.Fail("intentional isolated child failure");
+    }
+
+    [Fact]
+    public async Task Hanging_child_is_killed_after_timeout_with_output_and_test_name()
+    {
+        Environment.SetEnvironmentVariable(HangProbeEnvVar, "1");
+        try
+        {
+            var exception = await Assert.ThrowsAsync<Xunit.Sdk.FailException>(() =>
+                IsolatedTestProcess.RunIsolatedAsync(
+                    typeof(IsolatedTestProcessTests),
+                    nameof(Conditional_hang_probe),
+                    timeout: TimeSpan.FromSeconds(2)
+                )
+            );
+            Assert.Contains(nameof(Conditional_hang_probe), exception.Message);
+            Assert.Contains("hanging-child-marker", exception.Message);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(HangProbeEnvVar, null);
+        }
+    }
+
+    [Fact]
+    public async Task Conditional_hang_probe()
+    {
+        if (Environment.GetEnvironmentVariable(HangProbeEnvVar) == "1")
+        {
+            Console.WriteLine("hanging-child-marker");
+            Console.Out.Flush();
+            await Task.Delay(Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    [Fact]
+    public async Task Exits_cleanly_despite_lingering_foreground_thread()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(IsolatedTestProcessTests),
+                nameof(Exits_cleanly_despite_lingering_foreground_thread),
+                timeout: TimeSpan.FromSeconds(15)
+            )
+        )
+            return;
+
+        using var started = new ManualResetEventSlim(false);
+        var thread = new Thread(() =>
+        {
+            started.Set();
+            Thread.Sleep(Timeout.Infinite);
+        })
+        {
+            IsBackground = false,
+            Name = "isolated-test-foreground-linger",
+        };
+        thread.Start();
+        Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task Invalid_entry_point_arguments_fail_with_reason()
+    {
+        var start = new ProcessStartInfo(IsolatedTestProcess.ResolveDotnetHostPath())
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        start.ArgumentList.Add(typeof(IsolatedTestProcessTests).Assembly.Location);
+        start.ArgumentList.Add("--unexpected-flag");
+
+        using var process = Process.Start(start)!;
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+
+        Assert.NotEqual(0, process.ExitCode);
+        Assert.Contains("Invalid isolated test runner arguments", await stderr);
+        _ = await stdout;
     }
 }
