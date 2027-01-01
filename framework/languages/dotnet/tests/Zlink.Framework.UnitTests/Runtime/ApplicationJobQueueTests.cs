@@ -121,15 +121,16 @@ public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOut
         await QueuedAsync(1);
         var beforeGrant = HoldAsync();
         await QueuedAsync(2);
+        beforeRequest.TrySetResult();
+        var held = await beforeGrant.WaitAsync(bound);
+        // Wait for the request's cancellation-registration turn to queue behind beforeGrant;
+        // the waiter is now registered so taken.Dispose() must enter the lane.
+        await QueuedAsync(1);
         var grant = Run(() =>
         {
             taken.Dispose();
             return true;
         });
-        await QueuedAsync(3);
-        beforeRequest.TrySetResult();
-        var held = await beforeGrant.WaitAsync(bound);
-        // The grant, and the next turn of the request.
         await QueuedAsync(2);
         var cancel = Run(() =>
         {
@@ -1230,6 +1231,208 @@ public sealed class ApplicationJobQueueTests
         {
             resume.Set();
         }
+    }
+
+    [Fact]
+    public async Task Release_bypasses_lane_when_no_waiters_and_pressure_is_running()
+    {
+        using var queue = CreateQueue(limit: 16);
+        foreach (
+            var origin in new[]
+            {
+                ZLinkApplicationJobOrigin.Remote,
+                ZLinkApplicationJobOrigin.Local,
+                ZLinkApplicationJobOrigin.RemoteWithoutPause,
+            }
+        )
+        {
+            using var lease = await queue.AcquireAsync(CancellationToken.None, origin);
+            lease.Dispose();
+        }
+
+        Assert.Equal(0L, queue.ReleaseSlowPathCount);
+        var status = queue.GetStatus();
+        Assert.Equal(0UL, status.PermitsInUse);
+        Assert.Equal(0UL, status.QueuedApplicationJobs);
+        Assert.Equal(0UL, status.ReservedSupplyPermits);
+        Assert.Equal(0UL, queue.JobMemoryBytes);
+    }
+
+    [Fact]
+    public async Task Release_enters_lane_while_paused_without_waiters_and_returns_to_fast_path_after_resume()
+    {
+        using var queue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 10, 1, 10, 80, 60)
+        );
+        var leases = new List<ZLinkApplicationJobQueueLease>(8);
+        for (var i = 0; i < 8; i++)
+            leases.Add(
+                await queue.AcquireAsync(
+                    CancellationToken.None,
+                    ZLinkApplicationJobOrigin.RemoteWithoutPause
+                )
+            );
+
+        Assert.Equal(ZLinkApplicationJobQueuePressureState.Paused, queue.GetStatus().PressureState);
+        Assert.Equal(0UL, queue.GetStatus().CapacityWaiters);
+
+        // Releasing down to ResumePermitCount (6) must enter the lane even with 0 waiters.
+        leases[0].Dispose(); // 7 (still Paused)
+        Assert.Equal(ZLinkApplicationJobQueuePressureState.Paused, queue.GetStatus().PressureState);
+        leases[1].Dispose(); // 6 (transitions Paused -> Running)
+        Assert.Equal(
+            ZLinkApplicationJobQueuePressureState.Running,
+            queue.GetStatus().PressureState
+        );
+        Assert.Equal(1UL, queue.GetPressureMetrics().RunningTransitionCount);
+        var slowAfterResume = queue.ReleaseSlowPathCount;
+        Assert.Equal(2L, slowAfterResume);
+
+        // Once back in Running with no waiters, remaining releases bypass the lane.
+        for (var i = 2; i < leases.Count; i++)
+            leases[i].Dispose();
+        Assert.Equal(slowAfterResume, queue.ReleaseSlowPathCount);
+        Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
+        Assert.Equal(0UL, queue.JobMemoryBytes);
+    }
+
+    [Fact]
+    public void MarkQueued_and_concurrent_release_order_variants_keep_counts_exact_and_non_negative()
+    {
+        // Variant A: Release claims Reserved -> Released before MarkQueued transitions state.
+        using (var queue = CreateQueue(limit: 4))
+        {
+            var reservation = new ZLinkApplicationJobQueueReservation(
+                queue,
+                ZLinkApplicationJobOrigin.RemoteWithoutPause,
+                queue.TryReserveBatch(1, ZLinkApplicationJobOrigin.RemoteWithoutPause)
+            );
+            var lease = reservation.Claim(128)!;
+            queue.OnBeforeMarkQueuedTransitionForTesting = () => lease.Dispose();
+            lease.MarkQueued();
+            queue.OnBeforeMarkQueuedTransitionForTesting = null;
+
+            var status = queue.GetStatus();
+            Assert.Equal(0UL, status.ReservedSupplyPermits);
+            Assert.Equal(0UL, status.QueuedApplicationJobs);
+            Assert.Equal(0UL, status.PermitsInUse);
+            Assert.Equal(0UL, queue.JobMemoryBytes);
+        }
+
+        // Variant B: MarkQueued transitions Reserved -> Queued, then Release runs before ReturnReservedOnLane.
+        using (var queue = CreateQueue(limit: 4))
+        {
+            var reservation = new ZLinkApplicationJobQueueReservation(
+                queue,
+                ZLinkApplicationJobOrigin.RemoteWithoutPause,
+                queue.TryReserveBatch(1, ZLinkApplicationJobOrigin.RemoteWithoutPause)
+            );
+            var lease = reservation.Claim(128)!;
+            queue.OnAfterMarkQueuedTransitionForTesting = () => lease.Dispose();
+            lease.MarkQueued();
+            queue.OnAfterMarkQueuedTransitionForTesting = null;
+
+            var status = queue.GetStatus();
+            Assert.Equal(0UL, status.ReservedSupplyPermits);
+            Assert.Equal(0UL, status.QueuedApplicationJobs);
+            Assert.Equal(0UL, status.PermitsInUse);
+            Assert.Equal(0UL, queue.JobMemoryBytes);
+        }
+    }
+
+    [Fact]
+    public async Task Double_release_and_dispose_race_keep_counts_exact()
+    {
+        // Double release (sequential + parallel) must subtract at most once.
+        using (var queue = CreateQueue(limit: 8))
+        {
+            var first = await queue.AcquireAsync(
+                CancellationToken.None,
+                ZLinkApplicationJobOrigin.RemoteWithoutPause
+            );
+            var second = await queue.AcquireAsync(
+                CancellationToken.None,
+                ZLinkApplicationJobOrigin.RemoteWithoutPause
+            );
+            Parallel.For(0, 8, _ => first.Dispose());
+            first.Dispose();
+
+            var mid = queue.GetStatus();
+            Assert.Equal(1UL, mid.QueuedApplicationJobs);
+            Assert.Equal(1UL, mid.PermitsInUse);
+            Assert.Equal(ZLinkApplicationJobQueueLease.FixedMemoryBytes, queue.JobMemoryBytes);
+
+            second.Dispose();
+            Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
+            Assert.Equal(0UL, queue.JobMemoryBytes);
+        }
+
+        // Concurrent Release + queue.Dispose() must never throw or leave non-zero permits.
+        for (var round = 0; round < 32; round++)
+        {
+            var queue = CreateQueue(limit: 16);
+            var leases = new ZLinkApplicationJobQueueLease[8];
+            for (var i = 0; i < leases.Length; i++)
+                leases[i] = await queue.AcquireAsync(
+                    CancellationToken.None,
+                    ZLinkApplicationJobOrigin.RemoteWithoutPause
+                );
+
+            using var start = new ManualResetEventSlim();
+            var disposeTask = Task.Run(() =>
+            {
+                start.Wait();
+                queue.Dispose();
+            });
+            var releaseTask = Task.Run(() =>
+            {
+                start.Wait();
+                Parallel.ForEach(leases, static l => l.Dispose());
+            });
+            start.Set();
+            await Task.WhenAll(disposeTask, releaseTask);
+
+            var status = queue.GetStatus();
+            Assert.Equal(0UL, status.PermitsInUse);
+            Assert.Equal(0UL, status.CapacityWaiters);
+            Assert.Equal(0UL, queue.JobMemoryBytes);
+        }
+    }
+
+    [Fact]
+    public async Task Concurrent_fast_release_and_waiter_registration_never_lose_wakeup()
+    {
+        using var queue = CreateQueue(limit: 1);
+        for (var iter = 0; iter < 100; iter++)
+        {
+            var held = await queue.AcquireAsync(
+                CancellationToken.None,
+                ZLinkApplicationJobOrigin.RemoteWithoutPause
+            );
+            using var go = new ManualResetEventSlim();
+            var acquireTask = Task.Run(async () =>
+            {
+                go.Wait();
+                return await queue.AcquireAsync(
+                    CancellationToken.None,
+                    ZLinkApplicationJobOrigin.RemoteWithoutPause
+                );
+            });
+            var releaseTask = Task.Run(() =>
+            {
+                go.Wait();
+                held.Dispose();
+            });
+            go.Set();
+
+            var next = await acquireTask.WaitAsync(TimeSpan.FromSeconds(5));
+            await releaseTask.WaitAsync(TimeSpan.FromSeconds(5));
+            next.Dispose();
+        }
+
+        Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
+        Assert.Equal(0UL, queue.GetStatus().CapacityWaiters);
+        Assert.Equal(0UL, queue.JobMemoryBytes);
     }
 
     [Fact]
