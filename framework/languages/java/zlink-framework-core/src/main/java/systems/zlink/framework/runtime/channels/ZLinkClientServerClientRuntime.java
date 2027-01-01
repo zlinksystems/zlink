@@ -52,7 +52,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -143,7 +143,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
     private volatile Thread receiveOwner;
     private final Object backoffMonitor = new Object();
     private final AtomicBoolean dealerClosed = new AtomicBoolean(false);
-    private final CopyOnWriteArrayList<Runnable> drainWaiters = new CopyOnWriteArrayList<>();
+    private final Set<Runnable> drainWaiters = ConcurrentHashMap.newKeySet();
     private volatile boolean clientServerDraining;
 
     ZLinkClientServerClientRuntime(
@@ -760,6 +760,10 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
     void beginClientServerDrain() {
         clientServerDraining = true;
         checkDrainWaiters();
+    }
+
+    int drainWaiterCount() {
+        return drainWaiters.size();
     }
 
     private void watchDrainWaiter(Runnable waiter) {

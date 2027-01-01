@@ -1242,7 +1242,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 normalizationCompleted();
             }
 
-            ValueTask ScheduleNormalizationAndCompletionAsync()
+            async ValueTask ScheduleNormalizationAndCompletionAsync()
             {
                 if (
                     !TryRunDetached(
@@ -1267,10 +1267,26 @@ internal sealed partial class ZLinkFrameworkRuntime
                             catch (Exception error)
                             {
                                 terminal?.TrySetCanceled();
+                                actorState.Handoff.TryCompleteTransferredActorReplay(
+                                    request.HandoffId,
+                                    DrainAdmission.IsShuttingDown
+                                    || ShutdownToken.IsCancellationRequested
+                                        ? ZLinkFrameworkErrorKind.ShuttingDown
+                                        : ZLinkFrameworkErrorKind.Unavailable
+                                );
                                 ReportCleanupFailure(error);
-                                await _actorHandoffAdmissions
-                                    .CancelCompletionAsync(completion, spotId)
-                                    .ConfigureAwait(false);
+                                try
+                                {
+                                    await _actorHandoffAdmissions
+                                        .CancelCompletionAsync(completion, spotId)
+                                        .ConfigureAwait(false);
+                                }
+                                finally
+                                {
+                                    await _actorHandoffAdmissions
+                                        .AbortAsync(request.HandoffId, CancellationToken.None)
+                                        .ConfigureAwait(false);
+                                }
                                 throw;
                             }
                         }
@@ -1278,11 +1294,19 @@ internal sealed partial class ZLinkFrameworkRuntime
                 )
                 {
                     terminal?.TrySetCanceled();
+                    actorState.Handoff.TryCompleteTransferredActorReplay(
+                        request.HandoffId,
+                        DrainAdmission.IsShuttingDown || ShutdownToken.IsCancellationRequested
+                            ? ZLinkFrameworkErrorKind.ShuttingDown
+                            : ZLinkFrameworkErrorKind.Unavailable
+                    );
+                    await _actorHandoffAdmissions
+                        .AbortAsync(request.HandoffId, CancellationToken.None)
+                        .ConfigureAwait(false);
                     throw new InvalidOperationException(
                         "Actor relocation normalization could not be scheduled."
                     );
                 }
-                return ValueTask.CompletedTask;
             }
         }
         catch (Exception completionFailure)

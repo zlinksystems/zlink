@@ -4890,6 +4890,22 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 .thenCompose(ignored -> spotLocations.claimEntrySpotsAsync());
     }
 
+    private void checkActorDeadline(ZLinkBackendActorReceived header) {
+        var location = userSpotLocationRuntime;
+        if (location == null) return;
+        var deadline = header.wireDeadline();
+        if (deadline == null) {
+            checkHeldRequest(
+                    header.receivedAt(), header.localRequestDeadline(), location.lastReopenedAt());
+            return;
+        }
+        checkHeldActorRequest(
+                deadline.receivedMs(),
+                deadline.receivedNanos(),
+                deadline.unixMs(),
+                location.lastReopenedNanos());
+    }
+
     void checkHeldRequest(Instant receivedAt, Instant deadline) {
         var location = userSpotLocationRuntime;
         if (location != null) checkHeldRequest(receivedAt, deadline, location.lastReopenedAt());
@@ -4898,9 +4914,22 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     static void checkHeldRequest(Instant receivedAt, Instant deadline, Instant reopenedAt) {
         // A deadline valid on arrival proves that a later reopening covered this request.
         if (deadline != null && deadline.isAfter(receivedAt) && !deadline.isAfter(reopenedAt))
-            throw ZLinkFrameworkErrorOrigin.framework(
-                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                    "request expired while execution was paused");
+            rejectExpiredRequest();
+    }
+
+    static void checkHeldActorRequest(
+            long receivedMs, long receivedNanos, Long deadlineUnixMs, Long reopenedNanos) {
+        if (deadlineUnixMs == null || reopenedNanos == null) return;
+        if (deadlineUnixMs <= receivedMs) return;
+        long elapsed = reopenedNanos - receivedNanos;
+        if (elapsed >= 0 && deadlineUnixMs - receivedMs <= elapsed / 1_000_000L)
+            rejectExpiredRequest();
+    }
+
+    private static void rejectExpiredRequest() {
+        throw ZLinkFrameworkErrorOrigin.framework(
+                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                "request expired while execution was paused");
     }
 
     public CompletionStage<Optional<LocalActorReply>> dispatchLocalSessionActor(
@@ -5455,10 +5484,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             actor,
                                             headerPart,
                                             () -> {
-                                                if (actorIsRequest)
-                                                    checkHeldRequest(
-                                                            headerPart.receivedAt(),
-                                                            headerPart.localRequestDeadline());
+                                                if (actorIsRequest) checkActorDeadline(headerPart);
                                                 traceActorFlow(
                                                         ZLinkMessageFlowOutcome.ADMITTED,
                                                         actorKind,

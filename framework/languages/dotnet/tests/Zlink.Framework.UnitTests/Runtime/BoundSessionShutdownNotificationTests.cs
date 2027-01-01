@@ -445,7 +445,65 @@ public sealed class BoundSessionShutdownNotificationTests
         finally
         {
             probe.ReleaseHold.TrySetResult();
-            await gateway.StopAsync();
+            try
+            {
+                await gatewayClock.RunWithRealTimeAdvanceAsync(() => gateway.StopAsync());
+            }
+            finally
+            {
+                await owner.StopAsync();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Stopped_clock_gateway_cleanup_advances_clock_and_preserves_test_failure()
+    {
+        var probe = new Probe();
+        var locations = new ZLinkInMemoryProviderLocationStore();
+        var gatewayClock = new ControllableTimeProvider();
+        using var owner = BuildOwnerHost(probe, locations);
+        await owner.StartAsync();
+        using var gateway = await StartGatewayAsync(
+            owner,
+            locations,
+            blockSessionDisconnect: true,
+            timeProvider: gatewayClock
+        );
+        try
+        {
+            var failure = await Assert
+                .ThrowsAsync<InvalidOperationException>(async () =>
+                {
+                    try
+                    {
+                        var actorId = "actor-" + Guid.NewGuid().ToString("N");
+                        await using var client = await ConnectAndBindAsync(gateway, actorId);
+                        var gatewayFramework =
+                            gateway.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+                        var gatewayOptions = gateway.Services.GetRequiredService<GatewayOptions>();
+
+                        var shutdownTimeout = TimeSpan.FromMilliseconds(200);
+                        var deadlineArmed = gatewayClock.WaitForNextTimerAsync(shutdownTimeout);
+                        _ = gatewayFramework.ShutdownAsync(shutdownTimeout).AsTask();
+                        await deadlineArmed.WaitAsync(ObserveTimeout);
+                        await gatewayOptions.DisconnectEntered.Task.WaitAsync(ObserveTimeout);
+                        throw new InvalidOperationException("simulated test body failure");
+                    }
+                    finally
+                    {
+                        probe.ReleaseHold.TrySetResult();
+                        await gatewayClock.RunWithRealTimeAdvanceAsync(() => gateway.StopAsync());
+                    }
+                })
+                .WaitAsync(ObserveTimeout * 3);
+
+            Assert.Equal("simulated test body failure", failure.Message);
+        }
+        finally
+        {
+            probe.ReleaseHold.TrySetResult();
+            await gatewayClock.RunWithRealTimeAdvanceAsync(() => gateway.StopAsync());
             await owner.StopAsync();
         }
     }

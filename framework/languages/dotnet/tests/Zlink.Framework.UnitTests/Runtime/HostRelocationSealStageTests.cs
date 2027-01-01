@@ -637,7 +637,7 @@ public sealed partial class HostRelocationSealStageTests
         finally
         {
             trace.ReleaseSealStageWork.TrySetResult();
-            await session.StopAsync();
+            await sessionTime.RunWithRealTimeAdvanceAsync(() => session.StopAsync());
         }
     }
 
@@ -1892,7 +1892,10 @@ public sealed partial class HostRelocationSealStageTests
         finally
         {
             trace.ReleaseSealStageWork.TrySetResult();
-            await session.StopAsync();
+            if (sealTimeout is null)
+                await sessionTime.RunWithRealTimeAdvanceAsync(() => session.StopAsync());
+            else
+                await session.StopAsync();
         }
     }
 

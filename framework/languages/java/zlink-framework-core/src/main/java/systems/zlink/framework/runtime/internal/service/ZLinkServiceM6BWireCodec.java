@@ -16,6 +16,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 
@@ -1146,6 +1147,21 @@ public final class ZLinkServiceM6BWireCodec {
         }
     }
 
+    /** Relays keep the wire value. Only a receiving host samples its own clocks. */
+    public record ActorDeadline(long unixMs, long receivedMs, long receivedNanos) {
+        public ActorDeadline {
+            if (unixMs <= 0) throw new IllegalArgumentException("Invalid Actor request deadline");
+        }
+
+        public static ActorDeadline after(Duration timeout) {
+            return new ActorDeadline(System.currentTimeMillis() + timeout.toMillis(), 0, 0);
+        }
+
+        public static ActorDeadline received(long unixMs) {
+            return new ActorDeadline(unixMs, System.currentTimeMillis(), System.nanoTime());
+        }
+    }
+
     public record ActorMessage(
             boolean request,
             Long correlation,
@@ -1154,7 +1170,34 @@ public final class ZLinkServiceM6BWireCodec {
             int messageFollowHopCount,
             ActorIdentity sourceActor,
             ActorRouteFence target,
-            BoundSessionTail boundSession) {
+            BoundSessionTail boundSession,
+            ActorDeadline deadline) {
+        public ActorMessage {
+            if (deadline != null && !request)
+                throw new IllegalArgumentException("Invalid Actor request deadline");
+        }
+
+        public ActorMessage(
+                boolean request,
+                Long correlation,
+                long operationHigh,
+                long operationLow,
+                int messageFollowHopCount,
+                ActorIdentity sourceActor,
+                ActorRouteFence target,
+                BoundSessionTail boundSession) {
+            this(
+                    request,
+                    correlation,
+                    operationHigh,
+                    operationLow,
+                    messageFollowHopCount,
+                    sourceActor,
+                    target,
+                    boundSession,
+                    null);
+        }
+
         public ActorMessage(
                 boolean request,
                 Long correlation,
@@ -1204,7 +1247,8 @@ public final class ZLinkServiceM6BWireCodec {
                             target.targetNodeGeneration(),
                             generation,
                             target.ownerLeaseGeneration()),
-                    boundSession);
+                    boundSession,
+                    deadline);
         }
     }
 

@@ -17,12 +17,18 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess;
 import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.Hosts;
 import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.Kind;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 
+import zlink.framework.service.v1.ServiceWireV1;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkHostCloseOrderTest {
     @Test
@@ -277,6 +283,80 @@ final class ZLinkHostCloseOrderTest {
                             .handle((completion, failure) -> completion)
                             .get(5, TimeUnit.SECONDS);
             assertFalse(outcome instanceof ZLinkActorJoinCompletion.Accepted);
+        }
+    }
+
+    @Test
+    void shutdownForceStopsWithDeadlineExceededWhenPreReadyAbortFails() throws Exception {
+        var prepareEntered = new CompletableFuture<Void>();
+        var prepareResult = new CompletableFuture<ServiceWireV1.ServiceRecord>();
+        try (var hosts =
+                new Hosts(
+                        null,
+                        node ->
+                                (ZLinkInternalMeshNode)
+                                        Proxy.newProxyInstance(
+                                                ZLinkInternalMeshNode.class.getClassLoader(),
+                                                new Class<?>[] {ZLinkInternalMeshNode.class},
+                                                (proxy, method, args) -> {
+                                                    if (method.getName()
+                                                            .equals(
+                                                                    "requestCanonicalRelocationPrepare")) {
+                                                        prepareEntered.complete(null);
+                                                        return prepareResult;
+                                                    }
+                                                    if (method.getName()
+                                                            .equals(
+                                                                    "sendCanonicalRelocationControl")) {
+                                                        return CompletableFuture.failedFuture(
+                                                                new IllegalStateException(
+                                                                        "target abort transport closed"));
+                                                    }
+                                                    try {
+                                                        return method.invoke(node, args);
+                                                    } catch (InvocationTargetException failure) {
+                                                        throw failure.getCause();
+                                                    }
+                                                }))) {
+            var id = hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "source", "");
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(hosts.source);
+            var lane = ZLinkSpotRuntimeTestAccess.spotQueue(spots, id);
+            var move = hosts.relocate(Duration.ofSeconds(30)).toCompletableFuture();
+            try {
+                await(prepareEntered);
+                var runs = new AtomicInteger();
+                var released = new AtomicInteger();
+                lane.enqueueMessage(
+                        "held",
+                        ignored -> true,
+                        () -> new byte[] {1},
+                        () -> {
+                            runs.incrementAndGet();
+                            return CompletableFuture.completedFuture(null);
+                        },
+                        released::incrementAndGet,
+                        null);
+                var quiescence = lane.awaitQuiescence().toCompletableFuture();
+                assertFalse(quiescence.isDone());
+
+                var stopped = hosts.source.shutdown(Duration.ofMillis(250)).toCompletableFuture();
+                awaitCondition(() -> hosts.source.hostStop.forcing());
+                prepareResult.completeExceptionally(
+                        new IllegalStateException("prepare transport failed"));
+
+                move.get(5, TimeUnit.SECONDS);
+                var termination = stopped.get(5, TimeUnit.SECONDS);
+                assertEquals(ZLinkFrameworkRuntimeState.STOPPED, hosts.source.status().state());
+                assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, termination.outcome());
+                assertEquals(
+                        ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED, termination.reason());
+                assertFalse(lane.steady());
+                quiescence.get(5, TimeUnit.SECONDS);
+                assertEquals(1, released.get());
+                assertEquals(0, runs.get());
+            } finally {
+                prepareResult.completeExceptionally(new IllegalStateException("test cleanup"));
+            }
         }
     }
 }

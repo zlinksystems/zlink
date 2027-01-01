@@ -12,7 +12,8 @@ internal enum ZLinkAuthorityStopFailureReason
 
 internal sealed class ZLinkAuthorityUnsettledAtStopException(
     ZLinkAuthorityStopFailureReason reason = ZLinkAuthorityStopFailureReason.AuthorityUnsettled,
-    Exception? innerException = null
+    Exception? innerException = null,
+    ZLinkFrameworkErrorKind preserveFailureKind = ZLinkFrameworkErrorKind.DeadlineExceeded
 )
     : Exception(
         $"Actor relocation Store operation failed at the stop deadline ({reason}).",
@@ -20,6 +21,12 @@ internal sealed class ZLinkAuthorityUnsettledAtStopException(
     )
 {
     internal ZLinkAuthorityStopFailureReason Reason { get; } = reason;
+
+    internal ZLinkFrameworkErrorKind PreserveFailureKind { get; } = preserveFailureKind;
+
+    internal ZLinkAuthorityUnsettledAtStopException WithPreserveFailureKind(
+        ZLinkFrameworkErrorKind kind
+    ) => new(Reason, InnerException, kind);
 
     internal static ZLinkAuthorityUnsettledAtStopException ClassifyStopFailure(
         bool sourcePreserved,

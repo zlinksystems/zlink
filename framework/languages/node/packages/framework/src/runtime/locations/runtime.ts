@@ -507,6 +507,10 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     return decision;
   }
 
+  get lastReopenedMonotonicMs(): number {
+    return this.executionRight.lastReopenedMonotonicMs;
+  }
+
   get lastReopenedAtMs(): number {
     return this.executionRight.lastReopenedAtMs;
   }
