@@ -439,6 +439,41 @@ actor_gateway_runtime_t::bound_session_route_async (actor_ref_t actor_ref) const
     });
 }
 
+std::optional<runtime::protocol::request_source_fence_t>
+actor_gateway_runtime_t::match_bound_session_send_source (
+  const std::string &actor_id,
+  std::uint64_t actor_object_generation,
+  const std::vector<std::uint8_t> &source_node_routing_id,
+  std::uint64_t source_node_generation,
+  const std::vector<std::uint8_t> &source_session_routing_id,
+  std::uint64_t source_binding_generation) const
+{
+    if (actor_id.empty () || actor_object_generation == 0 || source_node_routing_id.empty ()
+        || source_node_generation == 0 || source_session_routing_id.empty ()
+        || source_binding_generation == 0)
+        return std::nullopt;
+    std::optional<actor_bound_session_route_t> snapshot;
+    _state->sync ([&] {
+        const auto found = _state->actors_by_id.find (actor_id);
+        if (found != _state->actors_by_id.end () && found->second.bound
+            && !found->second.disconnected
+            && found->second.ref.object_generation () == actor_object_generation
+            && found->second.bound_session_route) {
+            snapshot = *found->second.bound_session_route;
+        }
+    });
+    if (!snapshot || snapshot->object_generation != actor_object_generation
+        || snapshot->node_rid.to_bytes () != source_node_routing_id
+        || snapshot->node_generation != source_node_generation || !snapshot->session_rid
+        || snapshot->session_rid->to_bytes () != source_session_routing_id
+        || snapshot->binding_generation != source_binding_generation
+        || snapshot->session_owner_id.empty () || snapshot->session_owner_lease_generation == 0)
+        return std::nullopt;
+    return runtime::protocol::request_source_fence_t{
+      snapshot->session_owner_id, snapshot->session_owner_lease_generation,
+      snapshot->node_rid.to_bytes (), snapshot->node_generation};
+}
+
 std::optional<actor_bound_session_route_t>
 actor_gateway_runtime_t::resolve_bound_session_push_route (
   const actor_ref_t &actor_ref, const actor_bound_session_route_t &staged_route) const

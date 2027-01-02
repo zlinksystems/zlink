@@ -63,6 +63,7 @@
         <Compile Include="Runtime/EntrySpotGateTests.cs"/>
         <Compile Include="Runtime/ActorRemoteDestroyAcceptanceTests.cs"/>
         <Compile Include="Runtime/BoundSessionDisconnectTests.cs"/>
+        <Compile Include="Runtime/BoundSessionSendSourceAcceptanceTests.cs"/>
         <Compile Include="Runtime/LocationStoreOnlyRelocationTests.cs"/>
         <Compile Include="Runtime/LocationStoreFormatMarkerTests.cs"/>
         <Compile Include="Runtime/OrderedBoundSessionPushTests.cs"/>
@@ -157,6 +158,7 @@
         <Compile Include="Runtime/SpotPublishRelocationTests.cs"/>
         <Compile Include="Runtime/SpotMemberRelayRelocationTests.cs"/>
         <Compile Include="Runtime/SpotRelocationSettlementTests.cs"/>
+        <Compile Include="Runtime/SpotRelocationSettlementTests.ImmediatePreserve.cs"/>
         <Compile Include="Runtime/SpotTargetRelocationReleaseTests.cs"/>
         <Compile Include="Runtime/UserSpotStagingIngressTests.cs"/>
         <Compile Include="Runtime/SpotActorDispatchErrorReasonTests.cs"/>
@@ -343,6 +345,7 @@
         <Compile Include="Runtime/LocationLifecycleTests.CommittedAdoption.cs"/>
         <Compile Include="Runtime/LayeringConvergenceTests.cs"/>
         <Compile Include="Runtime/LocationResolverTests.cs"/>
+        <Compile Include="Runtime/SpotRouteSingleFlightTests.cs"/>
         <Compile Include="Runtime/ActorRouteCacheConfirmationTests.cs"/>
         <Compile Include="Runtime/LocationRuntimeQueryTests.cs"/>
         <Compile Include="Runtime/InstanceSpotActivationTests.cs"/>
@@ -556,6 +559,7 @@
         <Compile Include="Runtime/FrameworkHostDisposeTests.cs"/>
         <Compile Include="Runtime/SourceLeaveTurnSerializationTests.cs"/>
         <Compile Include="Runtime/SpotSubscriptionRelocationReadyTests.cs"/>
+        <Compile Include="Runtime/SpotRequestDeadlineCaptureTests.cs"/>
         <Compile Include="../Common/FrameworkGlobalUsings.cs" Link="GlobalUsings.cs"/>
         <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
         <Compile Include="../Common/TestRepeat.cs" Link="Common/TestRepeat.cs"/>

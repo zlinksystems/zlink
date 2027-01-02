@@ -178,7 +178,9 @@ export function submitBindingRawRequest(
 ): import('@zlink-systems/zlink').RequestSubmission {
   try {
     let current: ZLinkBindingRequestSubmitOperation | undefined;
-    if (Array.isArray(payload)) {
+    if (Buffer.isBuffer(payload)) {
+      current = operation.message(payload);
+    } else if (Array.isArray(payload)) {
       for (let i = 0; i < payload.length; i += 1) {
         const nativePart = toNativeMessageLike(payload[i]);
         current =

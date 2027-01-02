@@ -46,9 +46,9 @@
  codec registry. The common contract for codec sharing scope follows
  [Framework API §9](../../00-foundation/06-framework-api.en.md#12-codec).
 - **The [location store](../../00-foundation/02-glossary.en.md#location-store)
- implementation is also an extension.** Core only knows the store
- contract — the etcd implementation is provided by a separate package
- (§10).
+ implementation that uses an external store is an extension.** Core has the
+ store contract and the in-memory implementation — the etcd implementation is
+ provided by a separate package (§10).
 - **The connector doesn't reference the server framework package.** The
  reverse direction is the same.
 - **`stream-wire` is environment-neutral.** It only uses `Uint8Array`
@@ -379,12 +379,12 @@ The contract is owned by
 | Socket source | The name has the format `<channel>.<capability>`, and **that channel role must be registered** |
 | Location source | **The polling interval must be specified.** Location runtime must be registered |
 | Mesh source | Must point to a **registered MeshName** |
-| Location store | Register **one physical storage instance**, **exactly once**, at the registration root. Registering it together with the memory store is a configuration error |
+| Location store | Register **one Location Store**, **exactly once**, at the registration root. The in-memory store counts as one, and registering more than one is a configuration error |
 
 **Arbitrary source auto-discovery isn't supported.**
 
-The etcd store is provided by
-`@zlink-systems/framework-locations-etcd` (§1).
+`@zlink-systems/framework` provides the in-memory store, and
+`@zlink-systems/framework-locations-etcd` provides the etcd store (§1).
 
 ## 11. Startup Validation
 

@@ -758,6 +758,21 @@ void configure_app_actor_gateway (
                 .enqueue_bound_session_reply (actor_id, session_owner_rid, session_rid,
                                               binding_generation, binding_token,
                                               std::move (send_reply), std::move (on_complete));
+          },
+          [weak = actor_gateway_runtime.weak_state ()] (
+            const std::string &actor_id, std::uint64_t actor_object_generation,
+            const std::vector<std::uint8_t> &source_node_routing_id,
+            std::uint64_t source_node_generation,
+            const std::vector<std::uint8_t> &source_session_routing_id,
+            std::uint64_t source_binding_generation)
+            -> std::optional<runtime::protocol::request_source_fence_t> {
+              auto state = weak.lock ();
+              if (!state)
+                  return std::nullopt;
+              return detail::actor_gateway_runtime_t (std::move (state))
+                .match_bound_session_send_source (
+                  actor_id, actor_object_generation, source_node_routing_id, source_node_generation,
+                  source_session_routing_id, source_binding_generation);
           }});
         mesh->configure_late_session_route_update (
           [dispatch = options.dispatch_options ()] (

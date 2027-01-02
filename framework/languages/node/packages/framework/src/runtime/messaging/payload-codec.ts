@@ -182,12 +182,16 @@ export function decodeFrameworkPayloadMessage<T>(
   contentType: string = JSON_CONTENT_TYPE,
   packetName?: string,
   contractPart: 'payload' | 'reply' = 'payload',
-  replySource?: 'channel' | 'actor'
+  replySource?: 'channel' | 'actor',
+  payloadOffset = 0
 ): T {
   const channelReply = replySource === 'channel';
   if (channelReply && contentType === ZlinkStreamContentType.Raw) {
     const body = message as Buffer | undefined;
-    return ((body?.length ?? 0) === 0 ? undefined : body) as T;
+    if (body === undefined || body.length <= payloadOffset) {
+      return undefined as T;
+    }
+    return (payloadOffset === 0 ? body : body.subarray(payloadOffset)) as T;
   }
   const codec = receiveCodecFor(
     contentType,
@@ -206,7 +210,7 @@ export function decodeFrameworkPayloadMessage<T>(
     (message === undefined && !protobufReply) ||
     (message !== undefined &&
       !protobufPayload &&
-      (Buffer.isBuffer(message) ? message.length === 0 : message.isEmpty()))
+      (Buffer.isBuffer(message) ? message.length <= payloadOffset : message.isEmpty()))
   ) {
     return undefined as T;
   }
@@ -217,14 +221,24 @@ export function decodeFrameworkPayloadMessage<T>(
     const payload =
       message instanceof ZLinkEncodedPayload
         ? message
-        : encodedPayloadFromOwned(Buffer.isBuffer(message) ? message : message.data());
+        : encodedPayloadFromOwned(
+            Buffer.isBuffer(message)
+              ? payloadOffset === 0
+                ? message
+                : message.subarray(payloadOffset)
+              : message.data()
+          );
     return codec.deserialize(payload, (decodeType ?? Object) as Type<T>);
   }
 
   const schema = schemaForDecode(decodeType, packetName, contractPart);
   try {
     validateJsonDecodeType(type);
-    const text = Buffer.isBuffer(message) ? message.toString() : message.getString('utf8');
+    const text = Buffer.isBuffer(message)
+      ? payloadOffset === 0
+        ? message.toString()
+        : message.toString('utf8', payloadOffset)
+      : message.getString('utf8');
     return materializeZLinkMessageValue(
       parseFrameworkJsonV1(
         text,

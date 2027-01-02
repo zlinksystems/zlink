@@ -11093,13 +11093,20 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         ZLinkDrainAdmissionGate.ActorAdmissionLease? replyAdmissionLease
     )
     {
-        var remaining = (localDeadline - _deadlineClock.Elapsed).TotalMilliseconds;
+        var remaining = localDeadline - _deadlineClock.Elapsed;
 
         // An admitted User Spot creation owns a drain admission lease. Let it
         // finish under its request deadline so shutdown can wait for its reply.
         var stop = _stop?.Token ?? CancellationToken.None;
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, remaining)));
+        using var timeout =
+            remaining <= TimeSpan.Zero
+                ? null
+                : new CancellationTokenSource(remaining, _deadlineTimeProvider);
+        using var deadline = timeout is null
+            ? CancellationTokenSource.CreateLinkedTokenSource(stop)
+            : CancellationTokenSource.CreateLinkedTokenSource(stop, timeout.Token);
+        if (timeout is null)
+            deadline.Cancel();
         try
         {
             var terminal =
@@ -11630,13 +11637,20 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         ZLinkDrainAdmissionGate.ActorAdmissionLease? replyAdmissionLease
     )
     {
-        var remaining = (localDeadline - _deadlineClock.Elapsed).TotalMilliseconds;
+        var remaining = localDeadline - _deadlineClock.Elapsed;
 
         // An admitted Actor creation owns a drain admission lease. Let it finish
         // under its request deadline so shutdown can wait for its terminal reply.
         var stop = _stop?.Token ?? CancellationToken.None;
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, remaining)));
+        using var timeout =
+            remaining <= TimeSpan.Zero
+                ? null
+                : new CancellationTokenSource(remaining, _deadlineTimeProvider);
+        using var deadline = timeout is null
+            ? CancellationTokenSource.CreateLinkedTokenSource(stop)
+            : CancellationTokenSource.CreateLinkedTokenSource(stop, timeout.Token);
+        if (timeout is null)
+            deadline.Cancel();
         try
         {
             var terminal = await target

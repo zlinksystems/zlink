@@ -12,6 +12,7 @@
 #include "runtime/stateful/stream_session_registry.hpp"
 
 #include <runtime/locations/location_repository.hpp>
+#include <zlink.hpp>
 #include <zlink/framework/contracts/dispatch/task.hpp>
 
 #include <array>
@@ -155,6 +156,8 @@ struct source_relocation_settlement_t
       follow_generations;
     // Set when the source read found the authority record Missing (01 §10).
     bool authority_missing = false;
+    // First failure cause recorded before relay-ready acceptance (§9); empty after relay-ready.
+    std::optional<framework_error_kind_t> preserve_failure_kind;
 };
 
 /* The primary participant whose authority row carries the unit's fence: the
@@ -349,10 +352,12 @@ struct relocation_prepare_result_t
 {
     relocation_reason_t reason;
     std::optional<protocol::pb::FrameworkErrorCode> failure_code;
+    std::optional<framework_error_kind_t> unknown_failure_kind;
 
     relocation_prepare_result_t (
       relocation_reason_t reason,
-      std::optional<protocol::pb::FrameworkErrorCode> failure_code = std::nullopt) noexcept;
+      std::optional<protocol::pb::FrameworkErrorCode> failure_code = std::nullopt,
+      std::optional<framework_error_kind_t> unknown_failure_kind = std::nullopt) noexcept;
 };
 
 struct eligible_relocation_unit_t
@@ -392,6 +397,10 @@ struct eligible_relocation_unit_t
         /* Sends one relocationState chunk on the same ordered mesh
          * connection as the Restore request and the relay lane. */
         std::function<task_t<bool> (const protocol::relocation_state_t &)> send_state_chunk;
+        /* Optional typed variant returning the binding submit result so pre-ready
+         * chunk failures classify connection loss distinctly from other failures. */
+        std::function<task_t<zlink::submit_result_t> (const protocol::relocation_state_t &)>
+          send_state_chunk_result;
         std::function<task_t<bool> (const std::vector<protocol::relocation_data_t> &,
                                     const relocation_ingress_batch_t &)>
           send_relocation_data;
@@ -502,8 +511,11 @@ enum class relocation_reason_t
 
 inline relocation_prepare_result_t::relocation_prepare_result_t (
   relocation_reason_t reason_value,
-  std::optional<protocol::pb::FrameworkErrorCode> failure_code_value) noexcept :
-    reason (reason_value), failure_code (failure_code_value)
+  std::optional<protocol::pb::FrameworkErrorCode> failure_code_value,
+  std::optional<framework_error_kind_t> unknown_failure_kind_value) noexcept :
+    reason (reason_value),
+    failure_code (failure_code_value),
+    unknown_failure_kind (unknown_failure_kind_value)
 {
 }
 

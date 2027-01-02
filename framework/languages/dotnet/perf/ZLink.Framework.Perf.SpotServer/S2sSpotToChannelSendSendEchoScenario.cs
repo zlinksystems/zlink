@@ -146,7 +146,7 @@ public sealed class S2sSpotToChannelSendSendEchoScenario(
             returnSpotId = spotId,
         };
         var drive = new PerfDriveRequest(echo);
-        var driverStarted = PerfClock.Now;
+        var driverStarted = measurement.Now;
         metrics.Count("driver.issued");
         PerfDriveReply? driven = null;
         try
@@ -161,7 +161,7 @@ public sealed class S2sSpotToChannelSendSendEchoScenario(
             metrics.Count("driver.failed");
             measurement.RecordDiagnostic(error);
         }
-        var driverEnded = PerfClock.Now;
+        var driverEnded = measurement.Now;
         if (driven is { started: false })
         {
             metrics.Count("driver.notStarted");
@@ -250,7 +250,7 @@ public sealed class S2sSendDriveHandler(
             var probe = measurement.Phase == "setup"; // the setup probe is no measured operation
             long started;
             if (probe)
-                started = PerfClock.Now;
+                started = measurement.Now;
             else if (!measurement.BeginOperation(out started, "send"))
                 return new PerfDriveReply(false, null);
             request = request with { sentTicks = DecimalText.Of(started) };
