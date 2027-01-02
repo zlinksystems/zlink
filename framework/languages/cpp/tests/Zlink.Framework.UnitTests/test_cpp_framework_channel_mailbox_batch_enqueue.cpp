@@ -695,7 +695,9 @@ TEST (ChannelMailboxBatchEnqueueTest, MidBatchExceptionStillProcessesEarlierMess
         auto parts = encode_request (serializers, channel_name, value, corr, "batch.req");
         auto record =
           rt::protocol::encode_record_parts (rt::protocol::record_kind_t::channel, parts.items ());
-        return client.request ().message (record).timeout (kSafetyTimeout).async ().reply;
+        auto submission = client.request ().message (record).timeout (kSafetyTimeout).async ();
+        EXPECT_EQ (submission.result, ZLINK_SUBMIT_OK);
+        return std::move (submission.reply);
     };
 
     // Turn 1 (warmup): drains connect monitor events, reserves _receive_batch, and warms up
@@ -732,10 +734,12 @@ TEST (ChannelMailboxBatchEnqueueTest, MidBatchExceptionStillProcessesEarlierMess
     constexpr int kCount = 4;
     std::vector<pending_reply_t> pending;
     pending.reserve (kCount);
+    // request().async() calls submit_raw_request_state() synchronously on the calling thread and
+    // flushes directly into the inproc peer pipe (ZLINK_SUBMIT_OK above), so all 4 requests are
+    // already queued on the server socket without sleeping.
     for (int value = 1; value <= kCount; ++value) {
         pending.push_back (send_request (value, "mid-" + std::to_string (value)));
     }
-    std::this_thread::sleep_for (10ms);
 
     // Turn 3: fail on the 3rd message prepare_application() allocation (after messages 1 and 2
     // are already in _receive_batch). The catch block must enqueue messages 1 and 2 first rather
