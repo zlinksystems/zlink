@@ -5292,7 +5292,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_provider_spi_in_memory.cpp)
   target_use_zlink_gtest_main(test_cpp_provider_spi_in_memory)
   set_property(TARGET test_cpp_provider_spi_in_memory PROPERTY
-    ZLINK_TEST_CASE_FILES provider_spi_contract.hpp)
+    ZLINK_TEST_CASE_FILES provider_spi_contract.hpp test_cpp_provider_spi_in_memory.cpp)
   target_link_libraries(test_cpp_provider_spi_in_memory PRIVATE zlink::framework)
   target_include_directories(test_cpp_provider_spi_in_memory PRIVATE framework/src)
   zlink_framework_cpp_add_boost_headers(test_cpp_provider_spi_in_memory)
