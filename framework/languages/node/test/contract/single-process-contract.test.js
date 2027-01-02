@@ -8,7 +8,7 @@ const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
 const connector = require('../../packages/stream-connector/dist');
 const deferred = require('./helpers/deferred.cjs');
-const { waitForClientServerTargets } = require('./helpers/client-server-readiness');
+const { waitForClientServerStatus } = require('./helpers/client-server-readiness');
 
 const timeout = 10_000;
 
@@ -57,7 +57,7 @@ test('one host connects a player, joins a room, calls the API, leaves and stops'
           context,
           async onDispatch(dispatch, payload) {
             if (dispatch.packetName !== 'ConnectRequest') return dispatch.actor.relay(payload);
-            const { playerId } = payload;
+            const { playerId } = payload.decode();
             const created = await app.get(nest.ZLINK_ACTOR_MANAGER)
               .getOrCreate(playerId, 'player').inMesh('game').submit();
             await context.actors.bind(created.actor);
@@ -158,7 +158,7 @@ test('one host connects a player, joins a room, calls the API, leaves and stops'
     app = await NestFactory.createApplicationContext(Host, { logger: false, abortOnError: false });
     t.after(() => app.close());
     const runtime = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
-    await waitForClientServerTargets(app.get(nest.ZLINK_CLIENT_SERVER_RUNTIME), 'api', 1);
+    await waitForClientServerStatus(app.get(nest.ZLINK_CLIENT_SERVER_RUNTIME), 'api', (status) => status.readyTargetCount === 1, timeout);
     const client = connector.zlinkStreamConnectorFactory.create({
       endpoint: runtime.getListenerStatus('stream', 'players').endpoint,
       dispatchMode: connector.ZlinkStreamDispatchMode.Immediate
