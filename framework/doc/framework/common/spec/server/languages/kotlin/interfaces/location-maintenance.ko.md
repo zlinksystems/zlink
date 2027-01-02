@@ -71,6 +71,11 @@ Object list query는 kind를 필수로 받고 stable type과 MeshName을 선택 
 실패는 Java `ZLinkFrameworkErrorKind.UNAVAILABLE`이며 page 일부를 반환하지 않는다. Raw Spot·Actor authority row, Store key,
 provider version과 scan cursor를 application 조회 결과에 추가하지 않는다.
 
+## 메모리 Location Store
+
+Kotlin application은 Java `ZLinkInMemoryLocationStore`를 그대로 사용한다. 공개 표면은
+[Java Location 공개 인터페이스](../../java/interfaces/location-maintenance.ko.md#메모리-location-store)가 소유한다.
+
 ## etcd extension
 
 Kotlin application은 Java `ZLinkEtcdLocationStore`와 그 options class를 그대로 사용한다. Kotlin 전용 registration helper는

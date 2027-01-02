@@ -267,10 +267,19 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private readonly IZLinkRuntimeFailureReporter _errorSink;
     private readonly ILogger? _logger;
     private readonly ZLinkDispatchErrorReporter? _dispatchErrors;
+
+    private sealed class OutboundDrainSignalBox(CancellationToken token)
+    {
+        public CancellationToken Token { get; } = token;
+    }
+
     private readonly object _outboundDrainGate = new();
     private readonly HashSet<SubmissionCancellation> _backpressuredSubmissions = [];
     private CancellationToken _outboundDrainingSignal;
     private CancellationTokenRegistration _outboundDrainingRegistration;
+    private CancellationTokenRegistration _stopTokenRegistration;
+    private OutboundDrainSignalBox? _publishedDrainSignal;
+    private CancellationTokenSource _activeSendDrainEpoch = new();
     private bool _hasOutboundDrainingSignal;
     private bool _outboundDrainDisposed;
     private bool _observingOutboundDrain;
@@ -308,6 +317,13 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         _dispatchErrors = dispatchErrors;
         _requestDeadlines = new(_lane, _time, _errorSink);
         _receiveStop = CancellationTokenSource.CreateLinkedTokenSource(stopToken);
+        if (stopToken.CanBeCanceled)
+        {
+            _stopTokenRegistration = stopToken.UnsafeRegister(
+                static state => ((ZLinkClientServerClientRuntime)state!).OnStopRequested(),
+                this
+            );
+        }
 
         IDealerSocket? dealer = null;
         ISocketMonitor? monitor = null;
@@ -357,6 +373,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             monitor?.Dispose();
             dealer?.Dispose();
             _receiveStop.Dispose();
+            DisposeOutboundDrainTracking();
             throw;
         }
     }
@@ -554,6 +571,9 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             );
         }
 
+        if (!cancellationToken.CanBeCanceled || cancellationToken.Equals(_stopToken))
+            return SendRecordWithSharedEpochAsync(record, cancellationToken, outboundDrainingToken);
+
         var submissionCancellation = SubmissionCancellation.ForSubmission(cancellationToken);
         string? sentPacketName = null;
         SendSubmission submission;
@@ -576,7 +596,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             );
         }
         catch (OperationCanceledException)
-            when (cancellationToken.IsCancellationRequested || _stopToken.IsCancellationRequested)
+            when (cancellationToken.IsCancellationRequested
+                || _stopToken.IsCancellationRequested
+                || submissionCancellation.Token.IsCancellationRequested
+            )
         {
             submissionCancellation.Dispose();
             return ValueTask.FromResult(
@@ -610,6 +633,108 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             outboundDrainingToken,
             submissionCancellation
         );
+    }
+
+    private ValueTask<ZLinkOneWaySubmitResult> SendRecordWithSharedEpochAsync(
+        Message record,
+        CancellationToken cancellationToken,
+        CancellationToken outboundDrainingToken
+    )
+    {
+        var epochToken = Volatile.Read(ref _activeSendDrainEpoch).Token;
+        string? sentPacketName = null;
+        SendSubmission submission;
+        try
+        {
+            if (_flow?.Enabled(ZLinkMessageFlowOutcome.Sent) == true)
+                sentPacketName = TryReadRecordHeader(record)?.MessageName;
+            submission = _dealer.Send().Message(record).Async(epochToken);
+        }
+        catch (ZlinkSubmitException error)
+        {
+            return ValueTask.FromResult(MapSendSubmitFailure(error));
+        }
+        catch (ObjectDisposedException)
+        {
+            return ValueTask.FromResult(
+                new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown)
+            );
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested
+                || _stopToken.IsCancellationRequested
+                || epochToken.IsCancellationRequested
+            )
+        {
+            return ValueTask.FromResult(
+                new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown)
+            );
+        }
+        finally
+        {
+            ExitSubmit();
+            record.Dispose();
+        }
+
+        if (submission.Result == SubmitResult.Ok)
+        {
+            TraceSentSend(sentPacketName);
+            return ValueTask.FromResult(
+                new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted)
+            );
+        }
+
+        return AwaitBackpressuredSharedSendAsync(
+            submission.Admitted,
+            sentPacketName,
+            cancellationToken,
+            outboundDrainingToken,
+            epochToken
+        );
+    }
+
+    internal async ValueTask<ZLinkOneWaySubmitResult> AwaitBackpressuredSharedSendAsync(
+        Task admitted,
+        string? sentPacketName,
+        CancellationToken cancellationToken,
+        CancellationToken outboundDrainingToken,
+        CancellationToken epochToken
+    )
+    {
+        try
+        {
+            if (!admitted.IsCompleted)
+            {
+                var published = Volatile.Read(ref _publishedDrainSignal);
+                if (
+                    published is null
+                    || !published.Token.Equals(outboundDrainingToken)
+                    || outboundDrainingToken.IsCancellationRequested
+                )
+                {
+                    EnsureOutboundDrainSignalTracked(outboundDrainingToken);
+                }
+            }
+            await admitted.ConfigureAwait(false);
+            TraceSentSend(sentPacketName);
+            return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
+        }
+        catch (ZlinkSubmitException error)
+        {
+            return MapSendSubmitFailure(error);
+        }
+        catch (ObjectDisposedException)
+        {
+            return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown);
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested
+                || _stopToken.IsCancellationRequested
+                || epochToken.IsCancellationRequested
+            )
+        {
+            return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown);
+        }
     }
 
     internal async ValueTask<ZLinkOneWaySubmitResult> AwaitBackpressuredSendAsync(
@@ -674,6 +799,37 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private bool HasReadyWeightedServer() =>
         SnapshotConnections().Any(static server => server.Ready && server.Weight > 0);
 
+    internal CancellationToken ActiveSendDrainEpochTokenForTest =>
+        Volatile.Read(ref _activeSendDrainEpoch).Token;
+
+    internal void CancelActiveSendDrainEpochForTest() =>
+        Volatile.Read(ref _activeSendDrainEpoch).Cancel();
+
+    private void EnsureOutboundDrainSignalTracked(CancellationToken outboundDrainingToken)
+    {
+        CancellationTokenRegistration previousRegistration = default;
+        var register = false;
+        long registrationGeneration = 0;
+        var check = false;
+        lock (_outboundDrainGate)
+        {
+            UpdateOutboundDrainSignalUnderLock(
+                outboundDrainingToken,
+                ref previousRegistration,
+                ref register,
+                ref registrationGeneration,
+                ref check
+            );
+        }
+        CompleteOutboundDrainRegistration(
+            outboundDrainingToken,
+            previousRegistration,
+            register,
+            registrationGeneration,
+            check
+        );
+    }
+
     private void TrackBackpressuredSubmission(
         SubmissionCancellation submissionCancellation,
         Task admitted,
@@ -687,47 +843,89 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         var check = false;
         lock (_outboundDrainGate)
         {
-            var incomingIsStale =
-                _hasOutboundDrainingSignal
-                && outboundDrainingToken.IsCancellationRequested
-                && _outboundDrainingSignal.CanBeCanceled
-                && !_outboundDrainingSignal.IsCancellationRequested;
-            if (!_hasOutboundDrainingSignal)
-            {
-                _outboundDrainingSignal = outboundDrainingToken;
-                _hasOutboundDrainingSignal = true;
-                if (outboundDrainingToken.CanBeCanceled && !_outboundDrainDisposed)
-                {
-                    registrationGeneration = ++_outboundDrainSignalGeneration;
-                    register = !outboundDrainingToken.IsCancellationRequested;
-                }
-            }
-            else if (
-                !incomingIsStale
-                && outboundDrainingToken.CanBeCanceled
-                && !_outboundDrainingSignal.Equals(outboundDrainingToken)
-            )
-            {
-                previousRegistration = _outboundDrainingRegistration;
-                _outboundDrainingRegistration = default;
-                _outboundDrainingSignal = outboundDrainingToken;
-                registrationGeneration = ++_outboundDrainSignalGeneration;
-                _outboundDrainRevision++;
-                if (!outboundDrainingToken.IsCancellationRequested)
-                    StopOutboundDrainObservationUnderLock();
-                if (!_outboundDrainDisposed)
-                    register = !outboundDrainingToken.IsCancellationRequested;
-            }
-
+            UpdateOutboundDrainSignalUnderLock(
+                outboundDrainingToken,
+                ref previousRegistration,
+                ref register,
+                ref registrationGeneration,
+                ref check
+            );
             _backpressuredSubmissions.Add(submissionCancellation);
             if (_checkingOutboundDrain)
                 _outboundDrainRevision++;
-            if (_outboundDrainingSignal.IsCancellationRequested)
+        }
+        CompleteOutboundDrainRegistration(
+            outboundDrainingToken,
+            previousRegistration,
+            register,
+            registrationGeneration,
+            check
+        );
+    }
+
+    private void UpdateOutboundDrainSignalUnderLock(
+        CancellationToken outboundDrainingToken,
+        ref CancellationTokenRegistration previousRegistration,
+        ref bool register,
+        ref long registrationGeneration,
+        ref bool check
+    )
+    {
+        var incomingIsStale =
+            _hasOutboundDrainingSignal
+            && outboundDrainingToken.IsCancellationRequested
+            && _outboundDrainingSignal.CanBeCanceled
+            && !_outboundDrainingSignal.IsCancellationRequested;
+        if (!_hasOutboundDrainingSignal)
+        {
+            _outboundDrainingSignal = outboundDrainingToken;
+            _hasOutboundDrainingSignal = true;
+            Volatile.Write(
+                ref _publishedDrainSignal,
+                new OutboundDrainSignalBox(outboundDrainingToken)
+            );
+            if (outboundDrainingToken.CanBeCanceled && !_outboundDrainDisposed)
             {
-                StartOutboundDrainObservationUnderLock();
-                check = true;
+                registrationGeneration = ++_outboundDrainSignalGeneration;
+                register = !outboundDrainingToken.IsCancellationRequested;
             }
         }
+        else if (
+            !incomingIsStale
+            && outboundDrainingToken.CanBeCanceled
+            && !_outboundDrainingSignal.Equals(outboundDrainingToken)
+        )
+        {
+            previousRegistration = _outboundDrainingRegistration;
+            _outboundDrainingRegistration = default;
+            _outboundDrainingSignal = outboundDrainingToken;
+            Volatile.Write(
+                ref _publishedDrainSignal,
+                new OutboundDrainSignalBox(outboundDrainingToken)
+            );
+            registrationGeneration = ++_outboundDrainSignalGeneration;
+            _outboundDrainRevision++;
+            if (!outboundDrainingToken.IsCancellationRequested)
+                StopOutboundDrainObservationUnderLock();
+            if (!_outboundDrainDisposed)
+                register = !outboundDrainingToken.IsCancellationRequested;
+        }
+
+        if (_outboundDrainingSignal.IsCancellationRequested && !_outboundDrainDisposed)
+        {
+            StartOutboundDrainObservationUnderLock();
+            check = true;
+        }
+    }
+
+    private void CompleteOutboundDrainRegistration(
+        CancellationToken outboundDrainingToken,
+        CancellationTokenRegistration previousRegistration,
+        bool register,
+        long registrationGeneration,
+        bool check
+    )
+    {
         previousRegistration.Dispose();
         if (register)
         {
@@ -757,11 +955,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     {
         lock (_outboundDrainGate)
         {
-            if (!_backpressuredSubmissions.Remove(submissionCancellation))
-                return false;
-            if (_backpressuredSubmissions.Count == 0)
-                StopOutboundDrainObservationUnderLock();
-            return true;
+            return _backpressuredSubmissions.Remove(submissionCancellation);
         }
     }
 
@@ -770,7 +964,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         lock (_outboundDrainGate)
         {
             if (
-                _backpressuredSubmissions.Count == 0
+                _outboundDrainDisposed
                 || !_hasOutboundDrainingSignal
                 || !_outboundDrainingSignal.IsCancellationRequested
             )
@@ -778,6 +972,16 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             StartOutboundDrainObservationUnderLock();
         }
         CheckOutboundDrainWaiters();
+    }
+
+    private void OnStopRequested()
+    {
+        CancellationTokenSource epochToCancel;
+        lock (_outboundDrainGate)
+        {
+            epochToCancel = _activeSendDrainEpoch;
+        }
+        epochToCancel.Cancel();
     }
 
     private void StartOutboundDrainObservationUnderLock()
@@ -798,17 +1002,24 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
     private void DisposeOutboundDrainTracking()
     {
-        CancellationTokenRegistration registration;
+        CancellationTokenRegistration drainRegistration;
+        CancellationTokenRegistration stopRegistration;
+        CancellationTokenSource epochToCancel;
         lock (_outboundDrainGate)
         {
             _outboundDrainDisposed = true;
             _outboundDrainSignalGeneration++;
             _outboundDrainRevision++;
-            registration = _outboundDrainingRegistration;
+            drainRegistration = _outboundDrainingRegistration;
             _outboundDrainingRegistration = default;
+            stopRegistration = _stopTokenRegistration;
+            _stopTokenRegistration = default;
+            epochToCancel = _activeSendDrainEpoch;
             StopOutboundDrainObservationUnderLock();
         }
-        registration.Dispose();
+        drainRegistration.Dispose();
+        stopRegistration.Dispose();
+        epochToCancel.Cancel();
     }
 
     private void OnClientServerStateChanged() => CheckOutboundDrainWaiters();
@@ -818,7 +1029,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         lock (_outboundDrainGate)
         {
             if (
-                _backpressuredSubmissions.Count == 0
+                _outboundDrainDisposed
                 || !_hasOutboundDrainingSignal
                 || !_outboundDrainingSignal.IsCancellationRequested
             )
@@ -840,7 +1051,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 lock (_outboundDrainGate)
                 {
                     if (
-                        _backpressuredSubmissions.Count == 0
+                        _outboundDrainDisposed
                         || !_hasOutboundDrainingSignal
                         || !_outboundDrainingSignal.IsCancellationRequested
                     )
@@ -853,29 +1064,45 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 }
                 var hasReadyWeightedServer = HasReadyWeightedServer();
 
-                SubmissionCancellation[] drained;
+                SubmissionCancellation[]? drained = null;
+                CancellationTokenSource? epochToCancel = null;
                 lock (_outboundDrainGate)
                 {
                     if (_outboundDrainRevision != seen)
                         continue;
-                    if (_backpressuredSubmissions.Count == 0 || hasReadyWeightedServer)
+                    if (
+                        _outboundDrainDisposed
+                        || !_hasOutboundDrainingSignal
+                        || !_outboundDrainingSignal.IsCancellationRequested
+                        || hasReadyWeightedServer
+                    )
                     {
                         _checkingOutboundDrain = false;
                         finished = true;
                         return;
                     }
-                    drained = [.. _backpressuredSubmissions];
-                    _backpressuredSubmissions.Clear();
-                    foreach (var submission in drained)
-                        submission.BeginDrainCancellation();
-                    StopOutboundDrainObservationUnderLock();
+                    if (_backpressuredSubmissions.Count > 0)
+                    {
+                        drained = [.. _backpressuredSubmissions];
+                        _backpressuredSubmissions.Clear();
+                        foreach (var submission in drained)
+                            submission.BeginDrainCancellation();
+                    }
+                    // Install a fresh epoch first, then cancel the previous epoch outside the lock.
+                    epochToCancel = _activeSendDrainEpoch;
+                    if (!_stopToken.IsCancellationRequested)
+                        Volatile.Write(ref _activeSendDrainEpoch, new CancellationTokenSource());
                 }
-                foreach (var submission in drained)
-                    submission.CancelForDrain();
+                if (drained is not null)
+                {
+                    foreach (var submission in drained)
+                        submission.CancelForDrain();
+                }
+                epochToCancel?.Cancel();
 
                 lock (_outboundDrainGate)
                 {
-                    if (_backpressuredSubmissions.Count == 0)
+                    if (_backpressuredSubmissions.Count == 0 && _outboundDrainRevision == seen)
                     {
                         _checkingOutboundDrain = false;
                         finished = true;

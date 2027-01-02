@@ -293,9 +293,20 @@ final class ZLinkClientServerSingleDealerTest {
                         ZLinkFrameworkRuntimeTestAccess.channels(client)
                                 .clientServerClientRuntime("dedup");
                 awaitCondition(
-                        () -> clientRuntime.connectedEndpointCount() == 2,
-                        Duration.ofSeconds(5),
-                        "expected automatic discovery alongside manual endpoint, deduplicated to 2");
+                        () -> {
+                            ZLinkClientServerStatus status =
+                                    client.clientServerRuntime().snapshot("dedup");
+                            return clientRuntime.connectedEndpointCount() == 2
+                                    && status.targets().size() == 2
+                                    && status.targets().stream()
+                                            .allMatch(
+                                                    target ->
+                                                            target.state() == ZLinkPeerState.READY
+                                                                    && target.weight() > 0);
+                        },
+                        Duration.ofSeconds(30),
+                        "expected automatic discovery alongside manual endpoint, deduplicated to 2"
+                                + " READY connections");
 
                 // Confirm requests reach BOTH server A (manual+auto dedup) and server B (auto
                 // only).

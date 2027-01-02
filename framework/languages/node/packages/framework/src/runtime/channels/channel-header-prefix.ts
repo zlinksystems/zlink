@@ -65,13 +65,17 @@ export class ChannelHeaderPrefixes {
     });
   }
 
-  /** Inbound: the known prefix `header` starts with, if any. */
-  matching(header: Uint8Array): ChannelHeaderPrefix | undefined {
+  /** Inbound: the known prefix `header[offset..end)` starts with, if any. */
+  matching(header: Uint8Array, offset = 0, end = header.length): ChannelHeaderPrefix | undefined {
     const entries = this.entries;
+    const headerLength = end - offset;
     for (let index = 0; index < entries.length; index += 1) {
       const entry = entries[index]!;
       const length = entry.bytes.length;
-      if (length <= header.length && entry.bytes.compare(header, 0, length, 0, length) === 0) {
+      if (
+        length <= headerLength &&
+        entry.bytes.compare(header, offset, offset + length, 0, length) === 0
+      ) {
         return entry;
       }
     }
@@ -88,7 +92,9 @@ export class ChannelHeaderPrefixes {
     kind: unknown,
     channelName: unknown,
     messageName: unknown,
-    contentType: unknown
+    contentType: unknown,
+    offset = 0,
+    end = header.length
   ): void {
     if (
       typeof kind !== 'number' ||
@@ -100,7 +106,7 @@ export class ChannelHeaderPrefixes {
     }
     const bytes = this.encodePrefix(kind, channelName, messageName, contentType);
     const length = bytes.length;
-    if (length <= header.length && bytes.compare(header, 0, length, 0, length) === 0) {
+    if (length <= end - offset && bytes.compare(header, offset, offset + length, 0, length) === 0) {
       this.remember({ kind, channelName, messageName, contentType, bytes });
     }
   }

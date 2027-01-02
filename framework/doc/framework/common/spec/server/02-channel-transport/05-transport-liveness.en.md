@@ -400,6 +400,8 @@ admitted generation. The connection intent of a peer that has no descriptor is r
 generation is cleared; [MeshNode §7.1](../03-spot-actor/03-mesh-node.en.md#71-peer-connection) defines the
 cases that remove an intent at once without waiting for delivery. When the framework holds back a
 receive and doesn't read from Core, that doesn't count as having no record to return.
+[Location runtime §4.1](../05-location-relocation/01-location-runtime.en.md#41-validating-a-target-descriptors-owner-lease)
+defines how the source of these records is checked after a peer that shut down normally released its owner lease.
 
 Even if the physical disconnect of an expired peer fails, the runtime completes that peer's
 local admission and pending-operation cleanup and notifications, then processes the remaining

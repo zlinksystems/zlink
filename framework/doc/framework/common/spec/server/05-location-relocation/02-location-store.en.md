@@ -39,8 +39,10 @@ continuity must be preserved across failover and Store node replacement. Configu
 do not establish this guarantee. Operators must ensure that recovery or promotion loses no
 successful writes and fences writes from the previous primary. Restoring the same namespace
 from a backup that lacks writes made after the last successful mutation is also a rollback. A store that
-combines asynchronous replication with automatic promotion doesn't meet this requirement. The only official provider is
-[07. Location Store (etcd)](07-location-store-etcd.en.md), replicated by consensus (Raft). On detected rollback, the
+combines asynchronous replication with automatic promotion doesn't meet this requirement. The official provider that
+several processes share is [07. Location Store (etcd)](07-location-store-etcd.en.md), replicated by consensus (Raft).
+The official provider for a single process is the [in-memory provider](#71-the-official-in-memory-provider). What it
+stores disappears with the process, so it never returns to an earlier state. On detected rollback, the
 Framework discards all local objects and rejoins empty
 ([Location runtime §5.1](01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin)).
 A node detects rollback only when an observation of an issuing counter's current value,
@@ -117,7 +119,7 @@ The registration example is kept only in
 |---|---|
 | Key | Opaque UTF-8 `1..1024` bytes the framework issues. Compared byte-for-byte, case-sensitive — no normalization or case folding is applied. |
 | Value | Bytes, at most 1 MiB. Unchanged after commit until that version is replaced or deleted. With no expiry, kept until explicit delete. |
-| Version | Opaque UTF-8 `1..4096` bytes the provider issues. The framework doesn't interpret the value's size or internal makeup. A value issued once for a key is never issued again for that key, even after the key is deleted and created again, because release and cleanup rely on this value alone when they delete a record. When the Store is emptied or created again, it must also be configured so that values issued before do not appear again. [etcd §2](07-location-store-etcd.en.md) defines how to do this for the official provider. |
+| Version | Opaque UTF-8 `1..4096` bytes the provider issues. The framework doesn't interpret the value's size or internal makeup. A value issued once for a key is never issued again for that key, even after the key is deleted and created again, because release and cleanup rely on this value alone when they delete a record. When the Store is emptied or created again, it must also be configured so that values issued before do not appear again. [etcd §2](07-location-store-etcd.en.md) and [§7.1](#71-the-official-in-memory-provider) define how the official providers do this. |
 | `StoreNow` | The provider wall clock that read, commit, and scan pages use as reference. TTL and expiry correctness only use this time. |
 | Retention | The provider applies retention in whole milliseconds, rounding any sub-millisecond remainder up. A returned expiry is the expiration time calculated from the retention applied to the stored value. |
 
@@ -276,6 +278,31 @@ every provider call that Shutdown handed to a lifetime keeper, finishes. If a ha
 call remains, the last lifetime keeper takes over that disposal. When several instances share a physical
 connection, the provider implementation is responsible for preventing duplicate cleanup.
 
+### 7.1 The Official In-Memory Provider
+
+This is the official provider for a server that runs every role, such as connections, rooms, and APIs, in one
+process. The base Framework package provides it. It has no settings and needs no external program. It satisfies the
+contract of §2~§6 exactly as any other provider does, so the framework behaves the same.
+
+| Item | Contract |
+|---|---|
+| Scope | Records exist only inside the instance. They aren't shared with another instance or another process. |
+| Lifetime | What it stores disappears with the process. The new Store of a restarted process holds only the two first-generation keys below. |
+| Version | When the instance is built, it generates 16 bytes of cryptographic randomness and prefixes them to every version. The total length stays within the limit of [§3](#3-key-value-version-and-clock). A version issued before a restart therefore never appears again after it. |
+| Store time | The system clock time when the instance was built, plus the time that has passed since then on the monotonic clock. Changing the system clock while running doesn't change the remaining lease time. |
+| First generation | When the instance is built, it writes `zlink:v12:generation-floor` and `zlink:v11:owner-counter` ([§8](#8-generation-counters)) with the Store time at that moment (Unix epoch milliseconds), without expiration. If that time is less than 1, it writes 1. This keeps an ActorRef or SpotRef received before a restart from referring to a new object created with the same ID. |
+| Expired records | A record that is never read again is also removed from memory after it expires. A scan snapshot that wasn't read to the end can still be continued for at least one minute after its first page is returned, and is removed after that. The cursor of a removed snapshot returns `Expired`. Exactly when the removal happens after that minute or after the expiration time isn't part of the contract. An expired record is `Missing` even before it is removed. |
+
+The first generation is higher than an earlier value only if the system clock time (in milliseconds) when the new
+instance is built is greater than that value. There's no such guarantee if the system clock moved back, if the new
+instance is built within the same millisecond, or if the earlier instance kept issuing values faster than one per
+millisecond.
+
+**Don't use this provider when several processes must find each other.** Two processes that each register this
+provider don't see each other's descriptors or objects, and each creates its own object for the same ID. The
+framework can't detect this layout. There is also no other process to move to, so objects can't be moved to another
+server for maintenance.
+
 ## 8. Generation Counters
 
 The following logical keys form one cross-language contract. The Framework creates them and reads and writes them through the
@@ -400,6 +427,15 @@ operations. Each item maps to one test.
 - When several hosts start at the same time on a Store that has no Store ID, only one value remains and all of
   them use it.
 - In a Store without `zlink:v12:generation-floor`, the `ObjectGeneration` of the first object is `1`. With it, it is that value.
+- When the same key is `Put` in two instances of the in-memory provider in turn, the two versions differ, and a record
+  written in one is `Missing` in the other.
+- When the system clock is moved forward or back while the in-memory provider is in use, `StoreNow` grows only by the
+  time that passed, and a record that hasn't expired stays `Found`.
+- When a new instance of the in-memory provider is built at a system clock time (in milliseconds) greater than the
+  `ObjectGeneration` an earlier instance issued, the first object created with the same ID gets a higher
+  `ObjectGeneration` than that value.
+- A `Scan` of a new instance of the in-memory provider returns only the two first-generation keys. If the system clock
+  is before the Unix epoch, both values are `1`.
 
 ---
 
