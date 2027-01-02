@@ -27,7 +27,7 @@ public sealed class FrameworkHostDisposeTests
         bool asynchronous
     )
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         IHost? host = null;
         IServiceProvider? provider = null;
         if (useHost)
@@ -112,7 +112,7 @@ public sealed class FrameworkHostDisposeTests
     public async Task Dispose_before_start_and_after_stop_is_safe()
     {
         var services = new ServiceCollection();
-        Configure(services, new ZLinkInMemoryProviderLocationStore());
+        Configure(services, new ZLinkInMemoryLocationStore());
         await using (var provider = services.BuildServiceProvider())
         {
             _ = provider
@@ -122,7 +122,7 @@ public sealed class FrameworkHostDisposeTests
         }
 
         var stoppedServices = new ServiceCollection();
-        Configure(stoppedServices, new ZLinkInMemoryProviderLocationStore());
+        Configure(stoppedServices, new ZLinkInMemoryLocationStore());
         var stoppedProvider = stoppedServices.BuildServiceProvider();
         var stoppedHosted = stoppedProvider
             .GetServices<IHostedService>()
@@ -143,7 +143,7 @@ public sealed class FrameworkHostDisposeTests
     public async Task Dispose_after_startup_failure_is_safe()
     {
         var services = new ServiceCollection();
-        Configure(services, new ZLinkInMemoryProviderLocationStore());
+        Configure(services, new ZLinkInMemoryLocationStore());
         var provider = services.BuildServiceProvider();
         var hosted = provider
             .GetServices<IHostedService>()
@@ -166,7 +166,7 @@ public sealed class FrameworkHostDisposeTests
         using var blocker = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
         blocker.Start();
         var port = ((IPEndPoint)blocker.LocalEndpoint).Port;
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddZLinkFramework(options =>
         {
@@ -218,7 +218,7 @@ public sealed class FrameworkHostDisposeTests
     [Fact]
     public async Task Stop_and_dispose_share_one_shutdown_operation()
     {
-        var store = new BlockingOwnerLeaseReleaseStore(new ZLinkInMemoryProviderLocationStore());
+        var store = new BlockingOwnerLeaseReleaseStore(new ZLinkInMemoryLocationStore());
         var services = new ServiceCollection();
         Configure(services, store);
         var provider = services.BuildServiceProvider();
@@ -257,7 +257,7 @@ public sealed class FrameworkHostDisposeTests
     public async Task Registered_shared_disposable_aliases_are_preregistered()
     {
         var services = new ServiceCollection();
-        Configure(services, new ZLinkInMemoryProviderLocationStore());
+        Configure(services, new ZLinkInMemoryLocationStore());
         var provider = services.BuildServiceProvider();
         await using (provider)
         {
@@ -323,7 +323,7 @@ public sealed class FrameworkHostDisposeTests
     public async Task Late_alias_resolution_is_disposed_after_host_shutdown()
     {
         var services = new ServiceCollection();
-        Configure(services, new ZLinkInMemoryProviderLocationStore());
+        Configure(services, new ZLinkInMemoryLocationStore());
         services.AddSingleton<ShutdownOrderProbe>();
         var aliasDescriptor = ServiceDescriptor.Singleton<IShutdownOrderProbe>(static provider =>
             provider.GetRequiredService<ShutdownOrderProbe>()
@@ -364,7 +364,7 @@ public sealed class FrameworkHostDisposeTests
         var builder = new HostBuilder()
             .ConfigureServices(services =>
             {
-                Configure(services, new ZLinkInMemoryProviderLocationStore());
+                Configure(services, new ZLinkInMemoryLocationStore());
                 services.AddScoped<IZLinkClientServerRuntime>(_ =>
                 {
                     Interlocked.Increment(ref factoryCalls);
@@ -390,7 +390,7 @@ public sealed class FrameworkHostDisposeTests
         var factoryCalls = 0;
         var builder = new HostBuilder().ConfigureServices(services =>
         {
-            Configure(services, new ZLinkInMemoryProviderLocationStore());
+            Configure(services, new ZLinkInMemoryLocationStore());
             services.AddSingleton<IZLinkClientServerRuntime>(_ =>
             {
                 Interlocked.Increment(ref factoryCalls);
@@ -411,7 +411,7 @@ public sealed class FrameworkHostDisposeTests
     public async Task Registered_singletons_support_synchronous_disposal()
     {
         var services = new ServiceCollection();
-        Configure(services, new ZLinkInMemoryProviderLocationStore());
+        Configure(services, new ZLinkInMemoryLocationStore());
         var provider = services.BuildServiceProvider();
         await using (provider)
         {
@@ -436,7 +436,7 @@ public sealed class FrameworkHostDisposeTests
     public async Task Hosted_service_start_and_stop_order_is_preserved()
     {
         var builder = Host.CreateApplicationBuilder();
-        Configure(builder.Services, new ZLinkInMemoryProviderLocationStore());
+        Configure(builder.Services, new ZLinkInMemoryLocationStore());
         var host = builder.Build();
         var hostedServices = host.Services.GetServices<IHostedService>().ToArray();
 

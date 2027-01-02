@@ -40,7 +40,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationResult;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
@@ -507,7 +507,7 @@ final class ZLinkTransferredActorPublicationAuthorityTest {
      * and is read back for publication.
      */
     private static final class CommitGateStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryLocationStore inner = new ZLinkInMemoryLocationStore();
+        private final ZLinkInMemoryLocationRepository inner = new ZLinkInMemoryLocationRepository();
         private volatile boolean armed;
         private volatile boolean committed;
         private final AtomicBoolean held = new AtomicBoolean();

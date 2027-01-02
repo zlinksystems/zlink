@@ -52,7 +52,7 @@ import systems.zlink.framework.runtime.internal.configuration.ZLinkLegacyTopolog
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.spots.SpotHandle;
 import systems.zlink.framework.spots.SpotHandleResolver;
@@ -1443,7 +1443,7 @@ final class ChannelMessagingTest {
 
         RoutingId initiatorRid = RoutingId.from("route-a-initiator");
         RoutingId nonInitiatorRid = RoutingId.from("route-z-non-initiator");
-        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         ROUTE_REQUEST_CHANNEL.set(null);
 
         DefaultZLinkFrameworkOptions initiatorOptions = new DefaultZLinkFrameworkOptions();
@@ -1643,7 +1643,7 @@ final class ChannelMessagingTest {
         CountDownLatch restartedLatch = new CountDownLatch(1);
 
         DefaultZLinkFrameworkOptions firstOptions = new DefaultZLinkFrameworkOptions();
-        firstOptions.addLocationStore(new ZLinkInMemoryLocationStore());
+        firstOptions.addLocationStore(new ZLinkInMemoryLocationRepository());
         var firstNode = firstOptions.addRouteMesh("route");
         firstNode
                 .listen("tcp://127.0.0.1:0")
@@ -1682,7 +1682,7 @@ final class ChannelMessagingTest {
         }
 
         DefaultZLinkFrameworkOptions restartedOptions = new DefaultZLinkFrameworkOptions();
-        restartedOptions.addLocationStore(new ZLinkInMemoryLocationStore());
+        restartedOptions.addLocationStore(new ZLinkInMemoryLocationRepository());
         restartedOptions
                 .addRouteMesh("route")
                 .listen("tcp://127.0.0.1:0")

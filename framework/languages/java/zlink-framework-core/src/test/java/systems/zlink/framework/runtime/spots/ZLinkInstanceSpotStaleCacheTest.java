@@ -185,7 +185,7 @@ final class ZLinkInstanceSpotStaleCacheTest {
         if (allocationLevel != null) options.configureDispatch().messageFlow(allocationLevel);
         if (requestFailure != null)
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh(MESH).listen("inproc://cache-" + UUID.randomUUID()).objects().server();
         var submissions = new AtomicInteger();
         var accepted = new AtomicInteger();

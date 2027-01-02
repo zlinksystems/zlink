@@ -95,7 +95,7 @@ public sealed partial class ActorManagerProductionTests
         const string endpoint = "tcp://127.0.0.1:0";
         const string actorId = "destroy-unadmitted-owner";
         var requestTimeout = TimeSpan.FromSeconds(2);
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
         await using var owner = BuildServer(store, endpoint, "z-destroy-owner");
         await using var caller = BuildClient(
@@ -161,7 +161,7 @@ public sealed partial class ActorManagerProductionTests
         const string actorId = "destroy-ended-owner";
         const string endpoint = "tcp://127.0.0.1:0";
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var ownerStore = new DestroyLocationStore(key, holdAuthorityRead: false, store);
         var repository = new ZLinkProviderLocationRepository(store);
         await using var owner = BuildServer(ownerStore, endpoint);

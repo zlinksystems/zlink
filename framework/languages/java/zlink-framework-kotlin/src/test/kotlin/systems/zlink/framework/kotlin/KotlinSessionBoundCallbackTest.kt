@@ -26,7 +26,7 @@ import systems.zlink.framework.monitoring.ZLinkListenerKind
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository
 import systems.zlink.framework.spots.ZLinkEntrySpotContext
 import systems.zlink.framework.streams.ZLinkSessionContext
 
@@ -69,7 +69,7 @@ class KotlinSessionBoundCallbackTest {
     fun suspendingCallbackRunsOnceAfterCommitAndBindDoesNotWaitForIt() {
         sessions.clear()
         val options = DefaultZLinkFrameworkOptions()
-        options.addLocationStore(ZLinkInMemoryLocationStore())
+        options.addLocationStore(ZLinkInMemoryLocationRepository())
         options
             .addRouteMesh("game")
             .listen("tcp://127.0.0.1:0")

@@ -30,7 +30,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.streams.ZLinkSession;
@@ -83,7 +83,7 @@ final class ZLinkSessionSealReconnectIntegrationTest {
         Entry.disconnects.set(0);
         Entry.disconnected = new CompletableFuture<>();
         GatewaySession.connected.clear();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var routeUpdateSettled = new CompletableFuture<Void>();
         try (var actorOwner = startActorHost(locations);
                 var sessionOwner = startSessionOwner(locations, actorOwner, routeUpdateSettled)) {
@@ -189,7 +189,7 @@ final class ZLinkSessionSealReconnectIntegrationTest {
     }
 
     private static ZLinkFrameworkRuntime startActorHost(
-            ZLinkInMemoryLocationStore locations, String... peerEndpoints) {
+            ZLinkInMemoryLocationRepository locations, String... peerEndpoints) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -209,7 +209,7 @@ final class ZLinkSessionSealReconnectIntegrationTest {
     }
 
     private static ZLinkFrameworkRuntime startSessionOwner(
-            ZLinkInMemoryLocationStore locations,
+            ZLinkInMemoryLocationRepository locations,
             ZLinkFrameworkRuntime actorOwner,
             CompletableFuture<Void> routeUpdateSettled) {
         var options = new DefaultZLinkFrameworkOptions();
@@ -271,7 +271,7 @@ final class ZLinkSessionSealReconnectIntegrationTest {
         await(from.secureSessionOwnerRoute(to.routingId(), to.lifecycleGeneration()));
     }
 
-    private static ZLinkAuthoritySnapshot actorAuthority(ZLinkInMemoryLocationStore locations)
+    private static ZLinkAuthoritySnapshot actorAuthority(ZLinkInMemoryLocationRepository locations)
             throws Exception {
         return assertInstanceOf(
                 ZLinkAuthoritySnapshot.class,

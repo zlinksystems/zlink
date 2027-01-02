@@ -8,7 +8,7 @@ public sealed class OwnerLeaseTrackerTests
     public async Task Lease_Liveness_Uses_Confirmed_Store_Time_Never_Local_Clock()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var owner = await store.ClaimLiveOwnerAsync("owner-a", TimeSpan.FromSeconds(15));
         var confirmedStoreTime = time.GetUtcNow();
 
@@ -35,7 +35,7 @@ public sealed class OwnerLeaseTrackerTests
     public async Task Snapshot_Staleness_Is_Bounded_By_The_Polling_Interval()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var owner = await store.ClaimLiveOwnerAsync("owner-a", TimeSpan.FromMinutes(5));
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.FromSeconds(1) };
         var tracker = new ZLinkOwnerLeaseTracker(store, options, time);
@@ -56,7 +56,7 @@ public sealed class OwnerLeaseTrackerTests
     public async Task ForgetStore_Drops_Remembered_Token_Expiries()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var owner = await store.ClaimLiveOwnerAsync("owner-a", TimeSpan.FromSeconds(15));
         var tracker = new ZLinkOwnerLeaseTracker(store, new ZLinkLocationOptions(), time);
 

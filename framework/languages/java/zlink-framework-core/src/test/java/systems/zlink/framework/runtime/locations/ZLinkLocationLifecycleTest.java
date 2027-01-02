@@ -44,7 +44,7 @@ import java.util.concurrent.ConcurrentHashMap;
 final class ZLinkLocationLifecycleTest {
     @Test
     void localActorOwnershipTracksClaimReferenceAndRelease() {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var runtime =
                         new ZLinkLocationRuntime(
                                 store, "owner-a", Duration.ofSeconds(30), Duration.ofSeconds(5));
@@ -69,7 +69,7 @@ final class ZLinkLocationLifecycleTest {
 
     @Test
     void closeClearsTrackedSpotAndActorMaterializations() {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var runtime =
                 new ZLinkLocationRuntime(
                         store, "owner-a", Duration.ofSeconds(30), Duration.ofSeconds(5));

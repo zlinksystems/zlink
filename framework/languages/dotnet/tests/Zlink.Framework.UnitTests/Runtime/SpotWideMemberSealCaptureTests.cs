@@ -29,7 +29,7 @@ public sealed class SpotWideMemberSealCaptureTests
         trace.ReleaseSourceLeave.TrySetResult();
         trace.ReleaseSealStageWork.TrySetResult();
         var backlog = new HandoffBacklogLoggerProvider();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,

@@ -316,7 +316,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             holdTargetReady: fault == PrepareRollbackFault.NativeTimeout
         );
         transport.ReleaseCutoverSend.SetResult();
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var sourceTime =
             fault == PrepareRollbackFault.LeaseExpiredBeforeFifo ? new ManualTimeProvider() : null;
         sourceTime?.AdvanceWallClockOnly(DateTimeOffset.UtcNow - sourceTime.GetUtcNow());

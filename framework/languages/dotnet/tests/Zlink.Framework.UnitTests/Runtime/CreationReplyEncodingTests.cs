@@ -136,7 +136,7 @@ public sealed class CreationReplyEncodingTests
             options.DisableImplicitHandlerAutoRegistration();
             if (serializer is not null)
                 options.Codecs.Use(serializer);
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            options.AddLocationStore(new ZLinkInMemoryLocationStore());
             options
                 .AddRouteMesh(Mesh)
                 .Listen("tcp://127.0.0.1:0")

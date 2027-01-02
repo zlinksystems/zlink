@@ -27,6 +27,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
@@ -965,7 +966,7 @@ final class ZLinkAcceptedCreationWaitTest {
     }
 
     private static final class CreationStore implements ZLinkLocationStore {
-        private final ZLinkLocationStore inner = new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
         private volatile boolean available = true;
         private volatile Hold hold;
         private String conflictKey;

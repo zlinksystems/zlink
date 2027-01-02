@@ -124,7 +124,7 @@ public sealed class RestoreAdmissionTests
 
     private sealed class PrepareObservingStore(string actorId) : IZLinkLocationStore
     {
-        private readonly ZLinkInMemoryProviderLocationStore _store = new();
+        private readonly ZLinkInMemoryLocationStore _store = new();
         private readonly ZLinkStoreKey _authorityKey =
             ZLinkProviderLocationRepository.AuthorityMetaKey(
                 ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)

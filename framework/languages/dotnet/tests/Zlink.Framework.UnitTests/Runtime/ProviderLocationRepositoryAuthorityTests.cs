@@ -25,9 +25,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task Canonical_authority_accepts_full_width_node_generation()
     {
         const string actorId = "full-width-node-generation";
-        var repository = new ZLinkProviderLocationRepository(
-            new ZLinkInMemoryProviderLocationStore()
-        );
+        var repository = new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore());
         var owner = await ClaimAsync(repository, "full-width-owner");
         var descriptor = Descriptor("full-width-node", owner) with
         {
@@ -59,8 +57,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task PreparedAggregateCommitAllowsTargetLivenessToEnd(bool provider)
     {
         IZLinkLocationRepository repository = provider
-            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore())
-            : new ZLinkInMemoryLocationStore();
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore())
+            : new ZLinkInMemoryLocationRepository();
         var sourceOwner = await ClaimAsync(repository, "liveness-source");
         var targetOwner = await ClaimAsync(repository, "liveness-target");
         var source = Descriptor("source", sourceOwner);
@@ -115,8 +113,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task PreparedAggregateCommitAllowsDescriptorLifecycleChange(bool provider)
     {
         IZLinkLocationRepository repository = provider
-            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore())
-            : new ZLinkInMemoryLocationStore();
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore())
+            : new ZLinkInMemoryLocationRepository();
         var sourceOwner = await ClaimAsync(repository, "generation-source");
         var targetOwner = await ClaimAsync(repository, "generation-target");
         var source = Descriptor("source", sourceOwner);
@@ -175,8 +173,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task NewOwnerAuthorityCommitAllowsDescriptorLifecycleChange(bool provider)
     {
         IZLinkLocationRepository repository = provider
-            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore())
-            : new ZLinkInMemoryLocationStore();
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore())
+            : new ZLinkInMemoryLocationRepository();
         var sourceOwner = await ClaimAsync(repository, "direct-generation-source");
         var targetOwner = await ClaimAsync(repository, "direct-generation-target");
         var source = Descriptor("source", sourceOwner);
@@ -234,8 +232,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task NewOwnerCommitConflictsWhenTargetActorCapacityIsFull(bool provider)
     {
         IZLinkLocationRepository repository = provider
-            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore())
-            : new ZLinkInMemoryLocationStore();
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore())
+            : new ZLinkInMemoryLocationRepository();
         var sourceOwner = await ClaimAsync(repository, "capacity-source");
         var targetOwner = await ClaimAsync(repository, "capacity-target");
         var source = Descriptor("source", sourceOwner, actorLimit: 1);
@@ -298,8 +296,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task NewOwnerSameDescriptorCommitPreservesActorCapacity(bool provider)
     {
         IZLinkLocationRepository repository = provider
-            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore())
-            : new ZLinkInMemoryLocationStore();
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore())
+            : new ZLinkInMemoryLocationRepository();
         var owner = await ClaimAsync(repository, "same-descriptor-owner");
         var descriptor = Descriptor("same", owner, actorLimit: 2);
         _ = await repository.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim);
@@ -347,8 +345,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         var time = new ControllableTimeProvider();
         IZLinkLocationRepository repository = provider
-            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore(time))
-            : new ZLinkInMemoryLocationStore(time);
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore(time))
+            : new ZLinkInMemoryLocationRepository(time);
         var owner = Assert
             .IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
                 await repository.ClaimOwnerLeaseAsync("recovery-owner", TimeSpan.FromSeconds(15))
@@ -469,7 +467,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task OwnerSweepAndAuthorityScanContinuePastAnUnreadableRow()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "scan-owner");
         var descriptor = Descriptor("scan-node", owner);
@@ -511,9 +509,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task OwnerSweepReleasesEndedLifecycleReservation()
     {
-        var repository = new ZLinkProviderLocationRepository(
-            new ZLinkInMemoryProviderLocationStore()
-        );
+        var repository = new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore());
         var owner = await ClaimAsync(repository, "sweep-owner");
         var descriptor = Descriptor("sweep-node", owner);
         await repository.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim);
@@ -558,8 +554,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         var time = new ManualTimeProvider();
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore(time)
-            : new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore(time));
+            ? new ZLinkInMemoryLocationRepository(time)
+            : new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore(time));
         var owner = await ClaimAsync(repository, "cleanup-owner");
         var other = await ClaimAsync(repository, "other-owner");
         foreach (var token in new[] { owner, other })
@@ -674,7 +670,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task EndedActorReleaseIgnoresChangedFactoryTargetPolicy()
     {
         var time = new ManualTimeProvider();
-        var inner = new ZLinkInMemoryProviderLocationStore(time);
+        var inner = new ZLinkInMemoryLocationStore(time);
         var provider = new InspectAuthorityBatchLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider, time);
         var oldOwner = await ClaimAsync(repository, "target-fence-old");
@@ -750,11 +746,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     )
     {
         var time = new ManualTimeProvider();
-        var provider = new InspectAuthorityBatchLocationStore(
-            new ZLinkInMemoryProviderLocationStore(time)
-        );
+        var provider = new InspectAuthorityBatchLocationStore(new ZLinkInMemoryLocationStore(time));
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore(time)
+            ? new ZLinkInMemoryLocationRepository(time)
             : new ZLinkProviderLocationRepository(provider, time);
         var owner = await ClaimAsync(repository, "creation-release-owner");
         var descriptor = SpotReclaimDescriptor("source", owner, ZLinkPlacementObjectKind.UserSpot);
@@ -847,7 +841,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task Descriptor_list_projects_actual_capacity_across_repositories_and_lifecycle()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var writer = new ZLinkProviderLocationRepository(provider);
         var reader = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(writer, "descriptor-projection");
@@ -935,9 +929,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task Capacity_Uses_Last_Confirmed_Record_And_Poll_Refreshes_External_Reservations()
     {
-        var provider = new InspectAuthorityBatchLocationStore(
-            new ZLinkInMemoryProviderLocationStore()
-        );
+        var provider = new InspectAuthorityBatchLocationStore(new ZLinkInMemoryLocationStore());
         var repository = new ZLinkProviderLocationRepository(provider);
         var other = await StartedRepositoryAsync(provider);
         var owner = await ClaimAsync(repository, "capacity-local");
@@ -1055,9 +1047,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
         listener.Start();
         var time = new ManualTimeProvider();
-        var provider = new InspectAuthorityBatchLocationStore(
-            new ZLinkInMemoryProviderLocationStore(time)
-        );
+        var provider = new InspectAuthorityBatchLocationStore(new ZLinkInMemoryLocationStore(time));
         var store = new ZLinkProviderLocationRepository(provider);
         var oldOwner = await ClaimAsync(store, "takeover-old");
         var oldDescriptor = SpotReclaimDescriptor(
@@ -1170,11 +1160,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         var kind = (ZLinkPlacementObjectKind)objectKind;
         var time = new ManualTimeProvider();
-        var provider = new InspectAuthorityBatchLocationStore(
-            new ZLinkInMemoryProviderLocationStore(time)
-        );
+        var provider = new InspectAuthorityBatchLocationStore(new ZLinkInMemoryLocationStore(time));
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore(time)
+            ? new ZLinkInMemoryLocationRepository(time)
             : new ZLinkProviderLocationRepository(provider, time);
         var oldOwner = await ClaimAsync(repository, "ended-spot-old");
         var oldDescriptor = SpotReclaimDescriptor("source", oldOwner, kind);
@@ -1504,11 +1492,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData("notReadyRace", false)]
     public async Task UserSpotMembershipCommitOwnerLeaseFence(string scenario, bool inMemory)
     {
-        var provider = new InspectAuthorityBatchLocationStore(
-            new ZLinkInMemoryProviderLocationStore()
-        );
+        var provider = new InspectAuthorityBatchLocationStore(new ZLinkInMemoryLocationStore());
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore()
+            ? new ZLinkInMemoryLocationRepository()
             : new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "spot-owner");
         var descriptor = Descriptor("source", owner);
@@ -1779,11 +1765,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task EndedSpotMemberRelease(string scenario, bool inMemory)
     {
         var time = new ManualTimeProvider();
-        var provider = new InspectAuthorityBatchLocationStore(
-            new ZLinkInMemoryProviderLocationStore(time)
-        );
+        var provider = new InspectAuthorityBatchLocationStore(new ZLinkInMemoryLocationStore(time));
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore(time)
+            ? new ZLinkInMemoryLocationRepository(time)
             : new ZLinkProviderLocationRepository(provider, time);
         const ZLinkPlacementObjectKind kind = ZLinkPlacementObjectKind.UserSpot;
         var spotOwner = await ClaimAsync(repository, "member-spot-owner");
@@ -2174,9 +2158,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task EndedClosingActorReleasesOnFirstEligibleAttempt(bool inMemory)
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore(time)
+            ? new ZLinkInMemoryLocationRepository(time)
             : new ZLinkProviderLocationRepository(provider, time);
         const string actorId = "closing-actor";
         var owner = await ClaimAsync(repository, "closing-actor-owner", TimeSpan.FromSeconds(10));
@@ -2262,9 +2246,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task EndedReadyActorReleaseWaitsForTheReleaseWait(bool inMemory)
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore(time)
+            ? new ZLinkInMemoryLocationRepository(time)
             : new ZLinkProviderLocationRepository(provider, time);
         var oldOwner = await ClaimAsync(repository, "ready-actor-old-owner");
         var oldDescriptor = Descriptor("ready-actor-old", oldOwner);
@@ -2333,9 +2317,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task NonSteadyActorDoesNotCreateReleaseWaitObservation(bool inMemory)
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore(time)
+            ? new ZLinkInMemoryLocationRepository(time)
             : new ZLinkProviderLocationRepository(provider, time);
         var oldOwner = await ClaimAsync(repository, "nonsteady-actor-old-owner");
         var oldDescriptor = Descriptor("nonsteady-actor-old", oldOwner);
@@ -2391,7 +2375,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task EndedReadyActorReleaseRestartsItsObservation()
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         IZLinkLocationRepository repository = new ZLinkProviderLocationRepository(provider, time);
         var oldOwner = await ClaimAsync(repository, "restarted-actor-old-owner");
         var oldDescriptor = Descriptor("restarted-actor-old", oldOwner);
@@ -2452,7 +2436,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task CreatingAuthorityWithMissingRecordDoesNotWait()
     {
         var time = new ManualTimeProvider();
-        var repository = new ZLinkInMemoryLocationStore(time);
+        var repository = new ZLinkInMemoryLocationRepository(time);
         var owner = await ClaimAsync(repository, "missing-authority-owner");
         var descriptor = Descriptor("missing-authority", owner);
         await PublishAsync(repository, descriptor, ZLinkLocationWriteIntent.NewClaim);
@@ -2466,9 +2450,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task UserSpotReleaseMeasuresWaitFromTheFirstInvalidOwnerRead()
     {
         var time = new ManualTimeProvider();
-        var provider = new InspectAuthorityBatchLocationStore(
-            new ZLinkInMemoryProviderLocationStore(time)
-        );
+        var provider = new InspectAuthorityBatchLocationStore(new ZLinkInMemoryLocationStore(time));
         var repository = new ZLinkProviderLocationRepository(provider, time);
         var oldOwner = await ClaimAsync(repository, "scan-wait-spot-owner");
         var oldDescriptor = SpotReclaimDescriptor(
@@ -2553,9 +2535,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     )
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore(time)
+            ? new ZLinkInMemoryLocationRepository(time)
             : new ZLinkProviderLocationRepository(provider, time);
         var spotOwner = await ClaimAsync(repository, "delayed-member-spot-owner");
         var spotDescriptor = SpotReclaimDescriptor(
@@ -2740,7 +2722,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         repository switch
         {
             ZLinkProviderLocationRepository provider => provider.OwnerLeaseReleaseWaitTestAccess,
-            ZLinkInMemoryLocationStore inMemory => inMemory.OwnerLeaseReleaseWaitTestAccess,
+            ZLinkInMemoryLocationRepository inMemory => inMemory.OwnerLeaseReleaseWaitTestAccess,
             _ => throw new ArgumentOutOfRangeException(nameof(repository)),
         };
 
@@ -2925,11 +2907,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task EndedActiveActorRecreation(string scenario, bool inMemory)
     {
         var time = new ManualTimeProvider();
-        var provider = new InspectAuthorityBatchLocationStore(
-            new ZLinkInMemoryProviderLocationStore(time)
-        );
+        var provider = new InspectAuthorityBatchLocationStore(new ZLinkInMemoryLocationStore(time));
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore(time)
+            ? new ZLinkInMemoryLocationRepository(time)
             : new ZLinkProviderLocationRepository(provider, time);
         var oldOwner = await ClaimAsync(repository, "reclaim-old");
         var oldDescriptor = Descriptor("source", oldOwner, 1);
@@ -3083,9 +3063,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task RepeatedMeshNodeNewClaimAfterLostResponseIsConfirmed()
     {
-        var repository = new ZLinkProviderLocationRepository(
-            new ZLinkInMemoryProviderLocationStore()
-        );
+        var repository = new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore());
         var owner = await ClaimAsync(repository, "claim-retry-owner");
         var other = await ClaimAsync(repository, "claim-retry-other");
         var descriptor = Descriptor("target", owner) with
@@ -3135,8 +3113,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         var time = new ManualTimeProvider();
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore(time)
-            : new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore(time));
+            ? new ZLinkInMemoryLocationRepository(time)
+            : new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore(time));
         var owner = await ClaimAsync(repository, "new-claim-retry-owner");
         var other = await ClaimAsync(repository, "new-claim-retry-other");
         var descriptor = Descriptor("new-claim-retry-target", owner);
@@ -3194,8 +3172,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         var time = new ManualTimeProvider();
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore(time)
-            : new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore(time));
+            ? new ZLinkInMemoryLocationRepository(time)
+            : new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore(time));
         var owner = await ClaimAsync(repository, "renew-retry-owner");
         var other = await ClaimAsync(repository, "renew-retry-other");
         var descriptor = Descriptor("renew-retry-target", owner);
@@ -3240,7 +3218,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task ReplacedDescriptorLifecycleReleasesReservedCapacity()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "restarted-owner");
         var descriptor = Descriptor("target", owner, actorLimit: 1);
@@ -3267,9 +3245,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task LateCommitWinsAgainstReservationReleaseBatch()
     {
-        var provider = new InspectAuthorityBatchLocationStore(
-            new ZLinkInMemoryProviderLocationStore()
-        );
+        var provider = new InspectAuthorityBatchLocationStore(new ZLinkInMemoryLocationStore());
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "late-commit-owner");
         var descriptor = Descriptor("target", owner);
@@ -3304,7 +3280,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task EndedReservationReleaseFencesAuthorityAndCapacity(string scenario)
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "release-owner");
         var descriptor = Descriptor("target", owner);
@@ -3393,9 +3369,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task CommitWinsBeforeEndedReservationRelease()
     {
-        var repository = new ZLinkProviderLocationRepository(
-            new ZLinkInMemoryProviderLocationStore()
-        );
+        var repository = new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore());
         var owner = await ClaimAsync(repository, "commit-owner");
         var descriptor = Descriptor("target", owner);
         _ = await repository.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim);
@@ -3434,7 +3408,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         bool userSpot
     )
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new InspectAuthorityBatchLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "creation-owner");
@@ -3558,7 +3532,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         bool changeLifecycle
     )
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new InspectAuthorityBatchLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "creation-owner");
@@ -3633,7 +3607,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData(10)]
     public async Task DeleteRetriesAnAuthorityBatchConflict(int conflicts)
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new DeleteCapacityContentionStore(inner) { RemainingConflicts = conflicts };
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "delete-capacity-conflict");
@@ -3668,10 +3642,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task ReincarnateIssuesBothGenerationsAndPreservesOwnerCapacity(bool opaqueProvider)
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = ZLinkInMemoryLocationStore.CreateEmptyForTesting(time);
         IZLinkLocationRepository repository = opaqueProvider
             ? new ZLinkProviderLocationRepository(provider)
-            : new ZLinkInMemoryLocationStore(time);
+            : new ZLinkInMemoryLocationRepository(time);
         var owner = await ClaimAsync(repository, "reincarnate-owner");
         var descriptor = Descriptor("source", owner, actorLimit: 1);
         _ = await repository.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim);
@@ -3765,10 +3739,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     )
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = ZLinkInMemoryLocationStore.CreateEmptyForTesting(time);
         IZLinkLocationRepository repository = opaqueProvider
             ? new ZLinkProviderLocationRepository(provider)
-            : new ZLinkInMemoryLocationStore(time);
+            : new ZLinkInMemoryLocationRepository(time);
         var owner = await ClaimAsync(repository, "reincarnate-reject-owner");
         var descriptor = Descriptor("source", owner);
         _ = await repository.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim);
@@ -3838,7 +3812,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         bool ownerCounterExhausted
     )
     {
-        var provider = new ZLinkInMemoryProviderLocationStore(new ManualTimeProvider());
+        var provider = ZLinkInMemoryLocationStore.CreateEmptyForTesting(new ManualTimeProvider());
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "reincarnate-exhaust-owner");
         var descriptor = Descriptor("source", owner);
@@ -3887,7 +3861,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task ReincarnateCounterConditionsRejectPartialBatchChanges()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore(new ManualTimeProvider());
+        var inner = ZLinkInMemoryLocationStore.CreateEmptyForTesting(new ManualTimeProvider());
         var provider = new InspectAuthorityBatchLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "reincarnate-batch-owner");
@@ -3967,10 +3941,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task ReincarnateRejectsPreparedAggregateFence(bool opaqueProvider)
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         IZLinkLocationRepository repository = opaqueProvider
             ? new ZLinkProviderLocationRepository(provider)
-            : new ZLinkInMemoryLocationStore(time);
+            : new ZLinkInMemoryLocationRepository(time);
         var owner = await ClaimAsync(repository, "reincarnate-fence-owner");
         var targetOwner = await ClaimAsync(repository, "reincarnate-fence-target");
         var descriptor = Descriptor("source", owner);
@@ -4051,7 +4025,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task OwnerLeaseRenewalPreservesSpiBytesAndChangesProviderVersion()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "renew-bytes-owner");
         var key = ZLinkProviderLocationRepository.OwnerKey(owner.OwnerId);
@@ -4070,7 +4044,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task InMemoryValueConditionChecksBytesAndExpiryAtCommit()
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         var lease = new ZLinkStoreKey("value:lease");
         var mutation = new ZLinkStoreKey("value:mutation");
         var expected = new byte[] { 0, 1, 255 };
@@ -4132,7 +4106,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task InMemoryProviderRoundsFractionalMillisecondRetentionUp()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore(new ManualTimeProvider());
+        var provider = new ZLinkInMemoryLocationStore(new ManualTimeProvider());
         var key = new ZLinkStoreKey("retention:fractional");
         var applied = Assert.IsType<ZLinkStoreWriteResult.Applied>(
             await provider.WriteAsync(
@@ -4164,7 +4138,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task CapacityCountersUseCanonicalKeysAndBareDecimals()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "owner-canonical-capacity");
         var descriptor = new ZLinkMeshNodeDescriptor(
@@ -4271,7 +4245,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task OwnerClaimResponseLossReconcilesTheAppliedLease()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new ApplyThenThrowLocationStore(inner) { ThrowAfterNextWrite = true };
         var repository = new ZLinkProviderLocationRepository(provider);
 
@@ -4293,7 +4267,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData(" 1")]
     public async Task OwnerClaimRejectsNonCanonicalGenerationCounter(string encodedGeneration)
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         await SeedCounterAsync(provider, OwnerCounterKey, encodedGeneration);
 
@@ -4312,7 +4286,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         //  Spec 21 §420-425: every opaque record reader MUST fail on an
         //  unrecognized recordVersion instead of guessing how to read it.
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var key = ZLinkAuthorityKeyCodec.EncodeActor("record-version-actor");
         var metaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(key);
@@ -4347,7 +4321,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task OwnerLeaseReadFailsClosedOnAnUnrecognizedRecordVersion()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
             await repository.ClaimOwnerLeaseAsync("record-version-owner", TimeSpan.FromMinutes(2))
@@ -4383,7 +4357,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task DescriptorPagingUsesTheBoundedProviderSnapshotCursor()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new ExpireFirstSnapshotLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "snapshot-owner");
@@ -4430,7 +4404,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task InternalCompleteListDiscardsAnExpiredProviderSnapshot()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new ExpireFirstSnapshotLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "complete-list-owner");
@@ -4455,7 +4429,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData("fanout")]
     public async Task DescriptorResponseLossReconcilesTheExactAppliedRow(string descriptorKind)
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new ApplyThenThrowLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "descriptor-owner");
@@ -4533,9 +4507,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task MeshNewClaimDoesNotWaitOnceThePreviousDescriptorIsRemoved(bool inMemory)
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore(time)
+            ? new ZLinkInMemoryLocationRepository(time)
             : new ZLinkProviderLocationRepository(provider, time);
         var previousOwner = await ClaimAsync(repository, "removed-descriptor-previous-owner");
         var descriptor = Descriptor("removed-descriptor", previousOwner);
@@ -4614,9 +4588,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task SuccessfulAuthorityDeletesRetainTheirTokenObservation(bool inMemory)
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore(time)
+            ? new ZLinkInMemoryLocationRepository(time)
             : new ZLinkProviderLocationRepository(provider, time);
         var owner = await ClaimAsync(repository, "release-wait-delete-owner");
         var descriptor = Descriptor("release-wait-delete", owner);
@@ -4676,9 +4650,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task MeshNewClaimWaitsAfterDescriptorOwnerLeaseExpires(bool inMemory)
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore(time)
+            ? new ZLinkInMemoryLocationRepository(time)
             : new ZLinkProviderLocationRepository(provider, time);
         var expiredOwner = await ClaimAsync(
             repository,
@@ -4738,7 +4712,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task MeshNewClaimRestartReobservesTheOwnerLeaseWait()
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(provider, time);
         var expiredOwner = await ClaimAsync(
             repository,
@@ -4809,7 +4783,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         const string meshName = "play";
         var fixedRid = RoutingId.From("fixed-rid-restart");
         var time = new ManualTimeProvider();
-        var backingStore = new ZLinkInMemoryProviderLocationStore(time);
+        var backingStore = new ZLinkInMemoryLocationStore(time);
         var seedingRepository = new ZLinkProviderLocationRepository(backingStore, time);
         var previousOwner = await ClaimAsync(
             seedingRepository,
@@ -4959,7 +4933,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     ? heartbeat.CreateTimer(callback, state, due, period)
                     : TimeProvider.System.CreateTimer(callback, state, due, period),
         };
-        var backingStore = new ZLinkInMemoryProviderLocationStore(time);
+        var backingStore = new ZLinkInMemoryLocationStore(time);
         var seedRepository = new ZLinkProviderLocationRepository(backingStore, time);
         var previousOwner = await ClaimAsync(
             seedRepository,
@@ -5096,7 +5070,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         const string meshName = "play";
         var fixedRid = RoutingId.From("fixed-rid-race");
         var time = FixedRidClaimClock();
-        var backingStore = new ZLinkInMemoryProviderLocationStore(time);
+        var backingStore = new ZLinkInMemoryLocationStore(time);
         var seedRepository = new ZLinkProviderLocationRepository(backingStore, time);
         var previousOwner = await ClaimAsync(
             seedRepository,
@@ -5221,7 +5195,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         const string meshName = "play";
         var fixedRid = RoutingId.From("fixed-rid-race-conflict");
         var time = FixedRidClaimClock();
-        var backingStore = new ZLinkInMemoryProviderLocationStore(time);
+        var backingStore = new ZLinkInMemoryLocationStore(time);
         var seedRepository = new ZLinkProviderLocationRepository(backingStore, time);
         var previousOwner = await ClaimAsync(
             seedRepository,
@@ -5327,7 +5301,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task MeshNewClaimUsesLatestPredecessorLeaseVersionAfterCasConflict()
     {
         var time = new ManualTimeProvider();
-        var backingStore = new ZLinkInMemoryProviderLocationStore(time);
+        var backingStore = new ZLinkInMemoryLocationStore(time);
         var seedRepository = new ZLinkProviderLocationRepository(backingStore, time);
         var previousOwner = await ClaimAsync(
             seedRepository,
@@ -5423,7 +5397,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     ? heartbeat.CreateTimer(callback, state, due, period)
                     : TimeProvider.System.CreateTimer(callback, state, due, period),
         };
-        var backingStore = new ZLinkInMemoryProviderLocationStore(time);
+        var backingStore = new ZLinkInMemoryLocationStore(time);
         var seedRepository = new ZLinkProviderLocationRepository(backingStore, time);
         var previousOwner = await ClaimAsync(
             seedRepository,
@@ -5511,7 +5485,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task MissingAuthorityReadRetainsObservationAfterOtherRepositoryDeletesIt()
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         var repositoryA = new ZLinkProviderLocationRepository(provider, time);
         var repositoryB = new ZLinkProviderLocationRepository(provider, time);
         var owner = await ClaimAsync(repositoryB, "shared-authority-delete-owner");
@@ -5562,7 +5536,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         var time = new ManualTimeProvider();
         var key = ZLinkAuthorityKeyCodec.EncodeActor("delayed-missing-authority");
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         var delayedStore = new DelayedAuthorityReadLocationStore(
             provider,
             ZLinkProviderLocationRepository.AuthorityMetaKey(key)
@@ -5587,7 +5561,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task InMemoryMissingAuthorityReadRetainsObservedToken()
     {
         var time = new ManualTimeProvider();
-        var repository = new ZLinkInMemoryLocationStore(time);
+        var repository = new ZLinkInMemoryLocationRepository(time);
         var key = ZLinkAuthorityKeyCodec.EncodeActor("missing-authority-observation");
         repository.OwnerLeaseReleaseWaitTestAccess.Observe(
             new ZLinkLocationOwnerToken("missing-authority-owner", 1),
@@ -5604,9 +5578,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task MeshNewClaimRejectsDescriptorWhoseOwnerLeaseIsLive(bool inMemory)
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore(time)
+            ? new ZLinkInMemoryLocationRepository(time)
             : new ZLinkProviderLocationRepository(provider, time);
         var liveOwner = await ClaimAsync(repository, "live-descriptor-owner");
         Assert.Equal(
@@ -5634,7 +5608,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task DescriptorRenewCommitsThroughSameOwnerLeaseHeartbeat()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new DescriptorCasConflictLocationStore(
             inner,
             DescriptorConflictMutation.Heartbeat
@@ -5678,7 +5652,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task DescriptorRenewConflictRejectsChangedOwnerOrPredecessor(string mutationName)
     {
         var mutation = Enum.Parse<DescriptorConflictMutation>(mutationName);
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new DescriptorCasConflictLocationStore(inner, mutation);
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, $"descriptor-stale-{mutation}");
@@ -5711,7 +5685,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task DescriptorRenewCommitsThroughRepeatedOwnerLeaseHeartbeat()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new DescriptorCasConflictLocationStore(
             inner,
             DescriptorConflictMutation.Heartbeat,
@@ -5747,7 +5721,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_CreatesAndReadsAuthorityAcrossRepositories()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var source = await StartedRepositoryAsync(provider);
         var target = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(target, "target-owner");
@@ -5777,7 +5751,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task ReservedCreationCompletesAfterPlacementWeightBecomesZero()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "target-owner");
         var descriptor = Descriptor("target", owner, actorLimit: 1);
@@ -5837,7 +5811,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var objectKind = userSpot
             ? ZLinkPlacementObjectKind.UserSpot
             : ZLinkPlacementObjectKind.Actor;
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "target-owner");
         var descriptor = Descriptor("target", owner);
@@ -5881,7 +5855,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             ? ZLinkPlacementObjectKind.UserSpot
             : ZLinkPlacementObjectKind.Actor;
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(provider, time);
         var sourceOwner = await ClaimAsync(repository, "source-owner");
         var targetOwner = await ClaimAsync(repository, "target-owner");
@@ -5970,7 +5944,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var objectKind = userSpot
             ? ZLinkPlacementObjectKind.UserSpot
             : ZLinkPlacementObjectKind.Actor;
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var source = new ZLinkProviderLocationRepository(inner);
         var sourceOwner = await ClaimAsync(source, "expired-record-source");
         var targetOwner = await ClaimAsync(source, "expired-record-target");
@@ -6019,7 +5993,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task ConcurrentExpiredOwnerReservationsPreserveActiveAuthority()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var firstRepository = new ZLinkProviderLocationRepository(provider);
         var secondRepository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(firstRepository, "source-owner");
@@ -6086,7 +6060,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_RelocationOwnerAndAllocationCommitAreAtomic()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var source = new ZLinkProviderLocationRepository(provider);
         var target = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(source, "source-owner");
@@ -6200,7 +6174,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_RelocationOwnerCommitRetriesUnchangedAuthorityAfterAllocationConflict()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new AuthorityAllocationConflictOnceLocationStore(inner);
         var source = new ZLinkProviderLocationRepository(provider);
         var target = new ZLinkProviderLocationRepository(provider);
@@ -6256,7 +6230,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData(true)]
     public async Task Stale_Authority_Delete_Submits_The_Expected_Version_Fence(bool stopAfterRead)
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new ApplyThenThrowLocationStore(inner);
         var source = new ZLinkProviderLocationRepository(provider);
         var target = new ZLinkProviderLocationRepository(provider);
@@ -6361,7 +6335,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             .Single(item => item.GetProperty("name").GetString() == name);
         var aggregate = vector.GetProperty("aggregate");
         var fields = aggregate.GetProperty("decoded");
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "golden-owner");
         var descriptor = Descriptor("target", owner);
@@ -6576,7 +6550,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_ReconcilesAppliedAggregateAfterReplyLoss()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new ApplyThenThrowLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "source-owner");
@@ -6654,7 +6628,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_CommittedAggregateIsVisibleBeforePhysicalNormalization()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var inspection = new InspectAuthorityBatchLocationStore(inner);
         var provider = new ApplyThenThrowLocationStore(inspection);
         var repository = new ZLinkProviderLocationRepository(provider);
@@ -6881,7 +6855,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_ConcurrentDistinctReservationsHideCounterContention()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = ZLinkInMemoryLocationStore.CreateEmptyForTesting();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "target-owner");
         var descriptor = Descriptor("target", owner);
@@ -6911,7 +6885,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task ReserveUsesGoldenNextToIssueCountersAsBareDecimal()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "counter-golden-owner");
         var descriptor = Descriptor("target", owner);
@@ -6933,7 +6907,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task ReserveBootstrapsAbsentGenerationCountersAtOne()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = ZLinkInMemoryLocationStore.CreateEmptyForTesting();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "counter-bootstrap-owner");
         var descriptor = Descriptor("target", owner);
@@ -6958,7 +6932,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task ReserveReturnsGenerationExhaustedWithoutMutatingCounter()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "counter-exhausted-owner");
         var descriptor = Descriptor("target", owner);
@@ -6984,7 +6958,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task AggregateNewOwnerIssuesEachParticipantCounterIndependently(bool exhausted)
     {
         var provider = new InspectAuthorityBatchLocationStore(
-            new ZLinkInMemoryProviderLocationStore()
+            ZLinkInMemoryLocationStore.CreateEmptyForTesting()
         );
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "counter-block-source");
@@ -7059,7 +7033,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_ConcurrentDistinctCreationCompletionsRetryCapacityContention()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "target-owner");
         var descriptor = Descriptor("target", owner);
@@ -7123,7 +7097,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task CreationTerminalUsesCanonicalSingleKeyAndRawValue()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "terminal-key-owner");
         var descriptor = Descriptor("terminal-key-node", owner);
@@ -7169,7 +7143,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task CreationTerminalReadsProtobufBytesFromCanonicalKey()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var operation = new ZLinkCreationOperationId(RoutingId.FromHex("00ff10"), 7, 1, 0xabcdef);
         const string nodeKeyHex =
@@ -7278,9 +7252,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_ConcurrentActorDeletesReleaseSharedCapacity()
     {
-        var provider = new ConcurrencyTrackingLocationStore(
-            new ZLinkInMemoryProviderLocationStore()
-        );
+        var provider = new ConcurrencyTrackingLocationStore(new ZLinkInMemoryLocationStore());
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "delete-owner");
         var descriptor = Descriptor("delete-node", owner);
@@ -7323,7 +7295,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_ConcurrentDistinctCommitsRetryCapacityContention()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "target-owner");
         var descriptor = Descriptor("target", owner);
@@ -7371,7 +7343,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         int providerLatencyMilliseconds
     )
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new AggregateCommitConflictLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "source-owner");
@@ -7443,7 +7415,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_PreparesMaximumAggregateWithinKeyBound()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = ZLinkInMemoryLocationStore.CreateEmptyForTesting();
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "source-owner");
         var targetOwner = await ClaimAsync(repository, "target-owner");
@@ -7540,7 +7512,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_MaximumParticipantPayloadsDoNotExpandAggregateRecord()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "source-owner");
         var sourceDescriptor = Descriptor("source", sourceOwner);
@@ -7620,7 +7592,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_PartialNormalizationRetriesEveryParticipant()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new ApplyThenThrowLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "source-owner");
@@ -7719,7 +7691,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_AggregatePreparationUsesBoundedConcurrency()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new ConcurrencyTrackingLocationStore(inner) { DelaysCalls = false };
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "source-owner");
@@ -7772,7 +7744,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_StagingFailureIsOwnedAndRetryable()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new ApplyThenThrowLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "source-owner");
@@ -7854,7 +7826,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_CancellationAfterFenceInstallAbortsAndReleasesAllFences()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new CancelAfterFirstAggregateFenceStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "cancel-source");
@@ -7919,7 +7891,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_CancellationAfterAggregateClaimCleansUnfencedChildren()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new CancelAfterAggregateClaimStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "claim-cancel-source");
@@ -7992,9 +7964,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         bool drainBeforePrepare
     )
     {
-        var repository = new ZLinkProviderLocationRepository(
-            new ZLinkInMemoryProviderLocationStore()
-        );
+        var repository = new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore());
         var owner = await ClaimAsync(repository, "normalizing-owner");
         var descriptor = Descriptor("normalizing-target", owner);
         _ = await repository.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim);
@@ -8073,7 +8043,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task SharedOpaqueProvider_StaleParticipantDoesNotClaimStagingOrCapacity()
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "source-owner");
         var targetOwner = await ClaimAsync(repository, "target-owner");
@@ -8139,7 +8109,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task SharedOpaqueProvider_TenThousandParticipantsUsePagedRowsAndSmallRoot()
     {
         const int participantCount = 10_000;
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = ZLinkInMemoryLocationStore.CreateEmptyForTesting();
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "source-owner", TimeSpan.FromMinutes(15));
         var targetOwner = await ClaimAsync(repository, "target-owner", TimeSpan.FromMinutes(15));
@@ -8279,7 +8249,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         const int participantCount = 10_000;
         const int projectedCount = 100;
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = ZLinkInMemoryLocationStore.CreateEmptyForTesting();
         var provider = new ApplyThenThrowLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(
@@ -9865,7 +9835,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     private static async ValueTask<(
-        ZLinkInMemoryProviderLocationStore Provider,
+        ZLinkInMemoryLocationStore Provider,
         ZLinkProviderLocationRepository Repository,
         ZLinkAggregatePrepareResult.Prepared Prepared,
         ZLinkAggregatePrepareRequest Request
@@ -9879,12 +9849,12 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     private static async ValueTask<(
-        ZLinkInMemoryProviderLocationStore Provider,
+        ZLinkInMemoryLocationStore Provider,
         ZLinkProviderLocationRepository Repository,
         ZLinkAggregatePrepareRequest Request
     )> SeedInventoryFixtureAsync(int participantCount)
     {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = ZLinkInMemoryLocationStore.CreateEmptyForTesting();
         var repository = new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(
             repository,

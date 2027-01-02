@@ -44,7 +44,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotManager;
@@ -771,7 +771,7 @@ final class ZLinkSpringHandlerFactoryTest {
                     ZLinkFrameworkConfigurer.class,
                     () ->
                             options -> {
-                                options.addLocationStore(new ZLinkInMemoryLocationStore());
+                                options.addLocationStore(new ZLinkInMemoryLocationRepository());
                                 var mesh = options.addRouteMesh("context.mesh");
                                 mesh.listen("inproc://context-spot");
                                 mesh.channelName("context.mesh").server();

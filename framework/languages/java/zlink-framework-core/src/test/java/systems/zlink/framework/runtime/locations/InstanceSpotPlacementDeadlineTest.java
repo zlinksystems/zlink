@@ -134,7 +134,7 @@ final class InstanceSpotPlacementDeadlineTest {
 
         Fixture() throws Exception {
             var options = new DefaultZLinkFrameworkOptions();
-            options.addLocationStore(new ZLinkInMemoryLocationStore());
+            options.addLocationStore(new ZLinkInMemoryLocationRepository());
             options.addRouteMesh(MESH)
                     .listen("inproc://placement-deadline-" + UUID.randomUUID())
                     .setDefaultRequestTimeout(TIMEOUT)

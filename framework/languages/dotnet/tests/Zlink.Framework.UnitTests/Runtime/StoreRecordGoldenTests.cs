@@ -209,7 +209,7 @@ public sealed class StoreRecordGoldenTests
 
         var q = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_001_000);
         var time = new ControllableTimeProvider(q);
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(store, time)
         {
             CloseIsolatedExecutionsAsync = (_, _) =>

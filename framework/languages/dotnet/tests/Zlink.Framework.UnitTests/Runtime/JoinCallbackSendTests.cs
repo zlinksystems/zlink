@@ -49,7 +49,7 @@ public sealed class JoinCallbackSendTests
         trace.ReleaseTargetLifecycle.SetResult();
         trace.OnTargetJoined = _ =>
             throw new InvalidOperationException("target lifecycle sentinel");
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
@@ -126,7 +126,7 @@ public sealed class JoinCallbackSendTests
         // Both nodes also compare the Join deadline with the real UTC time.
         var clock = new ControllableTimeProvider(DateTimeOffset.UtcNow);
         var joinTimeout = TimeSpan.FromSeconds(15);
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
@@ -206,7 +206,7 @@ public sealed class JoinCallbackSendTests
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
@@ -321,7 +321,7 @@ public sealed class JoinCallbackSendTests
         var missingObserved = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var sourceStore = new RecordingLocationStore(store, trace)
         {
             BeforeReadAsync = (key, token) =>
@@ -554,10 +554,7 @@ public sealed class JoinCallbackSendTests
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
-        var locationStore = new RecordingLocationStore(
-            new ZLinkInMemoryProviderLocationStore(),
-            trace
-        );
+        var locationStore = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
@@ -671,7 +668,7 @@ public sealed class JoinCallbackSendTests
         await using var host = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
-            new ZLinkInMemoryProviderLocationStore(),
+            new ZLinkInMemoryLocationStore(),
             registerTargetSpot: false
         );
         host.Runtime.Registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Off);
@@ -762,10 +759,7 @@ public sealed class JoinCallbackSendTests
             trace.ReleaseJoinHandler.SetResult();
             trace.ReleaseSourceLeave.SetResult();
             trace.ReleaseTargetLifecycle.SetResult();
-            var locationStore = new RecordingLocationStore(
-                new ZLinkInMemoryProviderLocationStore(),
-                trace
-            );
+            var locationStore = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
             await using var source = await RelocationBehaviorHost.StartAsync(
                 "source",
                 trace,

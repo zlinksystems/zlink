@@ -24,7 +24,7 @@ import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -58,7 +58,7 @@ final class ZLinkUserSpotExistingCapacityTest {
     @Test
     void existingReadySpotDoesNotRequireNewPlacementCapacity() throws Exception {
         FACTORY_CALLS.set(0);
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var options = options(store);
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
             var manager = runtime.spotManager();
@@ -99,7 +99,7 @@ final class ZLinkUserSpotExistingCapacityTest {
     @Test
     void readyAuthorityReplaysCreationWithoutLocalActivation() throws Exception {
         FACTORY_CALLS.set(0);
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options(store))) {
             ZLinkFrameworkRuntimeTestAccess.awaitServing(runtime, Duration.ofSeconds(5));
             var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
@@ -564,7 +564,7 @@ final class ZLinkUserSpotExistingCapacityTest {
     }
 
     private static final class MissingReadBarrier implements ZLinkLocationStore {
-        private final ZLinkInMemoryLocationStore inner = new ZLinkInMemoryLocationStore();
+        private final ZLinkInMemoryLocationRepository inner = new ZLinkInMemoryLocationRepository();
         final AtomicBoolean armed = new AtomicBoolean();
         private final AtomicInteger missingReads = new AtomicInteger();
         private final int holdMissingNumber;
@@ -624,14 +624,14 @@ final class ZLinkUserSpotExistingCapacityTest {
     }
 
     private static final class ReleaseConflictStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryLocationStore inner;
+        private final ZLinkInMemoryLocationRepository inner;
         final AtomicBoolean armed = new AtomicBoolean();
         final AtomicInteger conflicts = new AtomicInteger();
         final AtomicReference<String> beforeVersion = new AtomicReference<>();
         final AtomicReference<String> afterVersion = new AtomicReference<>();
 
         ReleaseConflictStore(Clock clock) {
-            inner = new ZLinkInMemoryLocationStore(clock);
+            inner = new ZLinkInMemoryLocationRepository(clock);
         }
 
         public CompletionStage<ZLinkStoreReadResult> read(

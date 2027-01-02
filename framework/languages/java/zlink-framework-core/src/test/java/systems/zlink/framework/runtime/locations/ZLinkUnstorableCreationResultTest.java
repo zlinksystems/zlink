@@ -182,7 +182,7 @@ final class ZLinkUnstorableCreationResultTest {
     }
 
     private static final class RecordingStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryLocationStore inner = new ZLinkInMemoryLocationStore();
+        private final ZLinkInMemoryLocationRepository inner = new ZLinkInMemoryLocationRepository();
         private final List<byte[]> terminals = new CopyOnWriteArrayList<>();
 
         @Override

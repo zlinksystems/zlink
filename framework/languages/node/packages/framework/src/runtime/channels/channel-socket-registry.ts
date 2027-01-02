@@ -1101,12 +1101,7 @@ export class ZLinkChannelSocketRegistry {
               : 'disconnected';
         }
 
-        const weight =
-          peer?.hasObservedWeight === true
-            ? peer.weight
-            : ready
-              ? ZLINK_DEFAULT_PUBLIC_WEIGHT
-              : (autoDesc?.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT);
+        const weight = peer?.hasObservedWeight === true ? peer.weight : ZLINK_DEFAULT_PUBLIC_WEIGHT;
 
         const candidate: ClientServerTargetProjection = {
           serverRoutingId: rid,

@@ -26,7 +26,7 @@ public sealed class OrderedBoundSessionSendTests
     [Fact]
     public async Task Remote_bound_sends_keep_session_order_across_node_claims()
     {
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         var probe = new OrderedSendProbe();
         var traceDirectory = Environment.GetEnvironmentVariable("ZLINK_TEST_FLOW_DIRECTORY");
         using var flow = traceDirectory is null
@@ -313,7 +313,7 @@ public sealed class OrderedBoundSessionSendTests
         > verify
     )
     {
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         using var owner = BuildOwner(locations, new OrderedSendProbe());
         await owner.StartAsync();
         using var gateway = await BoundSessionDisconnectTests.StartGatewayAsync(owner, locations);
@@ -388,10 +388,7 @@ public sealed class OrderedBoundSessionSendTests
             tail
         );
 
-    private static IHost BuildOwner(
-        ZLinkInMemoryProviderLocationStore locations,
-        OrderedSendProbe probe
-    )
+    private static IHost BuildOwner(ZLinkInMemoryLocationStore locations, OrderedSendProbe probe)
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton(probe);
