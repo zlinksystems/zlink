@@ -102,7 +102,7 @@ final class ZLinkUnansweredReadyTest {
             renew(host);
             assertEquals(new Echo("third"), await(askInstance(host, "third")));
             assertTrue(ready.sameIncarnation(snapshot(store, key)));
-            assertEquals(List.of("second", "third"), HANDLED);
+            assertEquals(List.of("first", "second", "third"), HANDLED);
             assertEquals(1, CREATED.get());
         }
     }
