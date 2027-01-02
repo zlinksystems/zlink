@@ -53,7 +53,11 @@ peer_connection_t peer (std::uint8_t node, std::uint8_t connection = 1)
 struct host_t
 {
     explicit host_t (bool creates_objects = true) :
-        right ({5s, 3s, 60s, creates_objects}, [this] { ++changes; }, [this] { return now; })
+        right (
+          {5s, 3s, 60s, creates_objects},
+          [this] { ++changes; },
+          [this] { return now; },
+          [this] { return std::chrono::steady_clock::time_point (now.time_since_epoch ()); })
     {
     }
 
@@ -410,6 +414,33 @@ TEST (ZLinkFrameworkExecutionRight, NewsHeardBeforeTheStoreWasIdentifiedCountsAf
     EXPECT_EQ (host.right.confirmed_store_time (), host.store (10s));
     host.attempts_until (5s, 60s);
     EXPECT_ALLOWED (host);
+}
+
+TEST (ZLinkFrameworkExecutionRight, OnlyTheLatestReopeningMovesTheRequestCutoff)
+{
+    host_t host;
+    host.open ();
+    host.ready_companion (peer (1));
+    host.attempts_until (5s, 100s);
+    host.right.peer_closed (peer (1));
+    EXPECT_PAUSED (host);
+    EXPECT_EQ (host.origin.time_since_epoch (),
+               host.right.decision ().last_opened_at.time_since_epoch ());
+    host.at (101s);
+    host.ready_companion (peer (2));
+    EXPECT_ALLOWED (host);
+    EXPECT_EQ (host.now.time_since_epoch (),
+               host.right.decision ().last_opened_at.time_since_epoch ());
+    host.at (105s);
+    host.news (peer (2), 5s);
+    EXPECT_EQ (host.origin.time_since_epoch () + 101s,
+               host.right.decision ().last_opened_at.time_since_epoch ());
+    host.right.peer_closed (peer (2));
+    EXPECT_PAUSED (host);
+    host.ready_companion (peer (3));
+    EXPECT_ALLOWED (host);
+    EXPECT_EQ (host.now.time_since_epoch (),
+               host.right.decision ().last_opened_at.time_since_epoch ());
 }
 
 // Rule 3.

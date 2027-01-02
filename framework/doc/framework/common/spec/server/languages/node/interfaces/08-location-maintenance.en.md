@@ -177,7 +177,8 @@ limit once it reaches 4 MiB encoded.
 
 The application registers the Store once with
 `addLocationStore(...)`. A `use*` method of the same meaning, or a
-registration helper for one provider, isn't provided. Once registration succeeds, the framework takes
+registration helper for one provider, isn't provided, and the registration options object has no value that
+selects the kind of Store. Once registration succeeds, the framework takes
 over the Store instance's lifetime. The framework ends the dependent
 runtime and in-progress operations first, and then calls the Store's
 `dispose()`, if present, exactly once. The provider manages when the
@@ -188,6 +189,22 @@ I/O or commit. If it's aborted or a transport error occurs after the
 call has started, whether the commit was applied may be uncertain. The
 framework reconciles the result with the Location Store's direct read
 and version.
+
+### 2.1 In-Memory Location Store
+
+```ts
+export class ZLinkInMemoryLocationStore implements ZLinkLocationStore {
+ constructor();
+}
+```
+
+An application that runs every role in one process registers it. The `@zlink-systems/framework` package root
+exports it. It has no options, and its behavior is defined by
+[the official in-memory provider](../../../05-location-relocation/02-location-store.en.md#71-the-official-in-memory-provider).
+
+```ts
+options.addLocationStore(new ZLinkInMemoryLocationStore());
+```
 
 ## 3. etcd Extension
 

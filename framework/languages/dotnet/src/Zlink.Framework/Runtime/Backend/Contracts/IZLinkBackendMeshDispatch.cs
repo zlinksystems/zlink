@@ -151,6 +151,8 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
 
     public ZLinkServiceWireCodec.RequestSourceFence? RequestSource { get; }
 
+    internal TimeSpan? RequestDeadline { get; set; }
+
     public ulong DeadlineUnixMs { get; }
     internal bool InstanceIntent { get; }
 

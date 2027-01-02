@@ -714,11 +714,15 @@ MessagePack codec은 서버와 Stream Connector에서 content-type `application/
 ## 13. Location Store 등록
 
 자동 discovery에 참여하는 classic fanout publisher, endpoint 없는 fanout subscriber와 Object Client·Server
-role을 사용하는 host는 location store를 명시적으로 등록한다. 공식 production store는 별도 package로
-제공하는 [etcd provider](../05-location-relocation/07-location-store-etcd.ko.md) 하나다. Application은 store instance를
-만들고 root의 일반 location store 등록 API에 전달한다. 접속 주소와 namespace는 store instance를 만들 때 설정한다.
-Process-local in-memory store는
-한 process 안의 contract test에서만 사용할 수 있다.
+role을 사용하는 host는 location store를 명시적으로 등록한다. Application은 store instance를
+만들고 root의 일반 location store 등록 API에 전달한다. 공식 store는 둘이며 서버 구성에 따라 고른다.
+
+| 서버 구성 | 공식 store | 제공하는 곳 |
+|---|---|---|
+| 여러 process가 서로를 찾는다 | [etcd provider](../05-location-relocation/07-location-store-etcd.ko.md). 접속 주소와 namespace는 instance를 만들 때 설정한다. | 별도 package |
+| 모든 역할이 한 process에서 돈다 | [메모리 provider](../05-location-relocation/02-location-store.ko.md#71-공식-메모리-provider). 설정할 것이 없고 바깥 프로그램도 필요 없다. | 기본 Framework package |
+
+Store를 등록하지 않으면 메모리 provider로 대신하지 않고 아래 조건에 따라 startup에서 실패한다.
 
 Object role이 `None`이고 manual peer만 사용하는 host는 store 없이 MeshNode를 구성할 수 있다.
 Actor·Spot relocation과 Instance Spot cold activation에 필요한 Store는 Location Store 하나다. 이동할 state와 최초

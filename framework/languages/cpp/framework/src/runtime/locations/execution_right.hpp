@@ -93,6 +93,7 @@ class execution_right_t
         std::uint64_t term;
         // The earliest time at which the clock alone can change the decision; max() if it cannot.
         clock_t::time_point valid_until;
+        std::chrono::steady_clock::time_point last_opened_at{};
 
         bool operator== (const decision_t &) const = default;
     };
@@ -120,14 +121,17 @@ class execution_right_t
     // not throw.
     explicit execution_right_t (options_t options,
                                 std::function<void ()> changed = {},
-                                std::function<clock_t::time_point ()> now = &clock_t::now);
+                                std::function<clock_t::time_point ()> now = &clock_t::now,
+                                std::function<std::chrono::steady_clock::time_point ()>
+                                  request_now = &std::chrono::steady_clock::now);
 
     execution_right_t (const execution_right_t &) = delete;
     execution_right_t &operator= (const execution_right_t &) = delete;
 
     // Asked before each new turn of an object created in the given term. Normally it only loads
     // atomics and reads the clock. Once valid_until is reached it judges the rules again first.
-    admission_t check (std::uint64_t created_in);
+    admission_t check (std::uint64_t created_in,
+                       std::chrono::steady_clock::time_point *last_opened_at = nullptr);
 
     // The clock that every time point here refers to.
     clock_t::time_point now () const { return _now (); }
@@ -252,6 +256,7 @@ class execution_right_t
     options_t _options;
     const std::function<void ()> _changed;
     std::function<clock_t::time_point ()> _now;
+    std::function<std::chrono::steady_clock::time_point ()> _request_now;
 
     mutable std::mutex _mutex;
     std::uint64_t _term = 1;
@@ -271,9 +276,10 @@ class execution_right_t
     std::optional<stall_t> _stall;
     decision_t _decision{state_t::closed, _term, clock_t::time_point::max ()};
 
-    // The published decision. The version is odd while the three values are being written, and a
+    // The published decision. The version is odd while the decision fields are being written, and a
     // reader that saw it change does not use what it read (see published ()).
     std::atomic<std::uint64_t> _version{0};
+    std::atomic<std::chrono::steady_clock::rep> _published_last_opened_at{0};
     std::atomic<state_t> _published_state{_decision.state};
     std::atomic<std::uint64_t> _published_term{_decision.term};
     std::atomic<clock_t::rep> _published_valid_until{

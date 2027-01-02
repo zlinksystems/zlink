@@ -27,8 +27,9 @@ relocation phase의 의미를 알아야 하는 것은 아니다. Framework가 �
 설정 이름만으로 이 보장을 충족한다고 간주하지 않는다. 운영자는 복구·승격 뒤 성공한 쓰기를
 잃지 않고 이전 primary의 쓰기가 차단되는 구성을 사용해야 한다. 마지막 성공 변경 이후의 쓰기를
 담지 않은 백업으로 같은 namespace를 복원하는 것도 후퇴다. 비동기 복제와 자동 승격을 함께 쓰는
-저장소는 이 요구를 만족하지 않는다. 공식 provider는 합의(Raft)로 복제하는
-[07. Location Store (etcd)](07-location-store-etcd.ko.md) 하나다. 후퇴를 감지하면 Framework는
+저장소는 이 요구를 만족하지 않는다. 여러 process가 함께 쓰는 공식 provider는 합의(Raft)로 복제하는
+[07. Location Store (etcd)](07-location-store-etcd.ko.md)다. 한 process에서만 쓰는 공식 provider는
+[메모리 provider](#71-공식-메모리-provider)이며, 저장한 내용이 process와 함께 사라지므로 이전 상태로 되돌아가지 않는다. 후퇴를 감지하면 Framework는
 local 객체를 모두 정리하고 빈 상태로 재참여한다([Location runtime §5.1](01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)).
 Node는 같은 발급 counter 자체의 현재값을 관측하고, 그 이전 관측 뒤에 수행했음이 확인되는
 현재값 관측이 더 작을 때만 후퇴로 판정한다. 기존 object record의 과거 generation read나
@@ -104,7 +105,7 @@ public interface IZLinkLocationStore
 |---|---|
 | Key | Framework가 발급하는 opaque UTF-8 `1..1024` bytes다. 대소문자를 구분해 그대로 비교하며 normalization과 case folding을 적용하지 않는다. |
 | Value | 최대 1 MiB인 bytes다. Commit 뒤에는 해당 version이 교체되거나 삭제될 때까지 변경되지 않는다. Expiry가 없으면 explicit delete까지 유지한다. |
-| Version | Provider가 발급하는 opaque UTF-8 `1..4096` bytes다. Framework는 값의 크기나 내부 구성을 해석하지 않는다. 같은 key에 한 번 발급한 값은 그 key를 지웠다 다시 만들어도 다시 발급하지 않는다. 해제와 정리가 이 값만 믿고 record를 지우기 때문이다. Store를 비우거나 다시 만들 때도 이전에 발급한 값이 다시 나오지 않게 구성한다. 공식 provider의 방법은 [etcd §2](07-location-store-etcd.ko.md)가 정한다. |
+| Version | Provider가 발급하는 opaque UTF-8 `1..4096` bytes다. Framework는 값의 크기나 내부 구성을 해석하지 않는다. 같은 key에 한 번 발급한 값은 그 key를 지웠다 다시 만들어도 다시 발급하지 않는다. 해제와 정리가 이 값만 믿고 record를 지우기 때문이다. Store를 비우거나 다시 만들 때도 이전에 발급한 값이 다시 나오지 않게 구성한다. 공식 provider의 방법은 [etcd §2](07-location-store-etcd.ko.md)와 [§7.1](#71-공식-메모리-provider)이 정한다. |
 | `StoreNow` | Read, commit과 scan page가 기준으로 삼는 provider wall clock이다. TTL과 expiry correctness는 이 시각만 사용한다. |
 | Retention | Provider는 retention을 밀리초 단위로 적용하며, 밀리초 미만의 나머지가 있으면 올림한다. 반환하는 expiry는 저장된 값에 적용된 retention을 기준으로 계산한 만료 시각이다. |
 
@@ -235,6 +236,28 @@ operation, Shutdown이 수명 보관자에게 인계한 provider 호출이 모�
 정리한다. 인계한 호출이 남아 있으면 그 정리는 마지막 수명 보관자가 이어받는다. 여러 instance가 물리 connection을 공유할 때
 중복 정리를 막는 책임은 provider 구현에 있다.
 
+### 7.1 공식 메모리 provider
+
+접속, 방, API 같은 모든 역할을 한 process에서 돌리는 서버를 위한 공식 provider다. 기본 Framework package가
+제공하며 설정과 바깥 프로그램이 없다. §2~§6의 계약을 다른 provider와 똑같이 지키므로 Framework의 동작은 달라지지 않는다.
+
+| 항목 | 계약 |
+|---|---|
+| 범위 | Record는 그 instance 안에만 있다. 다른 instance나 다른 process와 공유하지 않는다. |
+| 수명 | 저장한 내용은 process와 함께 사라진다. 다시 시작한 process의 새 Store에는 아래의 두 시작값 key만 있다. |
+| Version | Instance를 만들 때 암호학적 난수 16 bytes를 만들어 모든 version 앞에 붙인다. 전체 길이는 [§3](#3-key-value-version과-clock)의 상한을 지킨다. 그래서 다시 시작한 뒤에도 이전에 발급한 version이 나오지 않는다. |
+| Store 시각 | Instance를 만들 때의 system clock 시각에, 그 뒤 monotonic clock으로 흐른 시간을 더한 값이다. 실행 중에 system clock이 바뀌어도 남은 lease 시간은 바뀌지 않는다. |
+| Generation의 시작값 | Instance를 만들 때 `zlink:v12:generation-floor`와 `zlink:v11:owner-counter`([§8](#8-generation-counter))를 그때의 Store 시각(Unix epoch 밀리초)으로, 만료 없이 쓴다. 그 시각이 1보다 작으면 1을 쓴다. 다시 시작하기 전에 받은 ActorRef·SpotRef가 같은 ID로 새로 만든 object를 가리키지 않게 하기 위해서다. |
+| 만료된 record | 다시 읽지 않는 record도 만료 뒤에 메모리에서 지운다. 끝까지 읽지 않은 scan snapshot은 첫 page를 반환한 뒤 적어도 1분 동안 이어 읽을 수 있고, 그 뒤에 지운다. 지운 snapshot의 cursor에는 `Expired`를 반환한다. 1분이나 만료 시각이 지난 뒤 정확히 언제 지우는지는 계약이 아니다. 지우기 전에도 만료된 record는 `Missing`이다. |
+
+Generation의 시작값은 새 instance를 만들 때의 system clock 시각(밀리초)이 앞서 발급한 값보다 클 때만 그 값보다 크다.
+System clock이 뒤로 갔거나, 같은 밀리초 안에 다시 만들었거나, 앞선 instance가 밀리초마다 하나보다 빠르게 계속 발급했으면
+이 보장이 없다.
+
+**여러 process가 서로를 찾아야 하면 이 provider를 쓰지 않는다.** 이 provider를 등록한 process 둘은 서로의 descriptor와
+object를 보지 못하고, 같은 ID의 object를 각자 만든다. Framework는 이 구성을 알아채지 못한다. 옮겨 갈 다른 process가
+없으므로 점검할 때 object를 다른 서버로 옮기는 것도 할 수 없다.
+
 ## 8. Generation counter
 
 다음 logical key는 언어 공통의 하나의 계약이다. Framework가 만들어 SPI로 읽고 쓰며, provider version이나 저장소의 내부
@@ -336,6 +359,13 @@ every server, empty the store, and start again.` 0.36이 쓰던 record에는 이
 - Provider의 public declaration에 authority·reservation·aggregate DTO와 key layout type이 없다.
 - Store ID가 없는 Store에서 host 여럿이 동시에 시작하면 하나의 값만 남고 모두 그 값을 쓴다.
 - `zlink:v12:generation-floor`가 없는 Store에서 처음 만든 object의 `ObjectGeneration`은 `1`이고, 있으면 그 값이다.
+- 메모리 provider의 instance 둘에 같은 key를 차례로 `Put`하면 두 version이 다르고, 한쪽에 쓴 record는 다른 쪽에서
+  `Missing`이다.
+- 메모리 provider를 쓰는 동안 system clock을 앞이나 뒤로 바꿔도 `StoreNow`는 흐른 시간만큼만 늘고, 만료되지 않은
+  record는 계속 `Found`다.
+- 앞선 instance가 발급한 `ObjectGeneration`보다 큰 system clock 시각(밀리초)에 메모리 provider의 새 instance를 만들면,
+  같은 ID로 처음 만든 object의 `ObjectGeneration`은 앞선 값보다 크다.
+- 메모리 provider의 새 instance를 `Scan`하면 두 시작값 key만 나온다. System clock이 Unix epoch 이전이면 두 값은 `1`이다.
 
 ---
 

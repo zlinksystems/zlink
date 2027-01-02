@@ -141,6 +141,9 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
     }
 
     // Decision ①: execution right.
+    internal bool ExpiredAtReopening(TimeSpan deadline, TimeProvider clock) =>
+        _executionRight.ExpiredAtReopening(deadline, clock);
+
     internal bool IsExecutionOpen => _executionRight.Current.IsOpen;
 
     internal bool IsOwnerAdmissionOpen => _executionRight.Current.IsOpen;

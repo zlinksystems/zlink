@@ -281,8 +281,9 @@ Session 오류 callback은 monitor에서 관찰 가능한 transport 오류를 se
 올려주는 축으로만 제한한다. Session이 있는 연결이 Core monitor의 `DISCONNECTED` event로 끝나면 Framework는 네 언어 모두
 session 오류 callback을 `TransportError` 종류로 한 번 실행한 뒤 기존 연결 종료 처리를 한다. 이 오류는 Core가
 그 event의 `value`로 알린 `zlink_disconnect_reason_t` 값을 선택 필드(언어별 이름은 각 exact interface의
-`disconnectReason`·`DisconnectReason`·`disconnect_reason()`)에 그대로 담는다. 이 필드는 `DISCONNECTED`로 생긴
-오류에만 있고, `UNKNOWN`(0)도 값이 있는 것으로 본다([Core monitoring §3.2](../../../../../../../core/doc/spec/core/06-monitoring.ko.md#32-value와-flags)). Framework는 이 값을 해석하거나 다른 종료 사유로 바꾸지 않는다.
+`disconnectReason`·`DisconnectReason`·`disconnect_reason()`)에 담는다. 공개 종료 사유 목록에 있는 값은 그대로 담고, 목록에 없는 값은 네 언어 모두 `UNKNOWN`(0)으로 담는다. 이 필드는 `DISCONNECTED`로 생긴
+오류에만 있고, `UNKNOWN`(0)도 값이 있는 것으로 본다([Core monitoring §3.2](../../../../../../../core/doc/spec/core/06-monitoring.ko.md#32-value와-flags)). Framework는 목록에 있는 값을 해석하거나 다른 종료 사유로 바꾸지 않는다.
+목록에 없는 값이어도 오류 callback과 연결 종료 처리는 똑같이 실행한다.
 
 서버 STREAM session의 liveness는 [Stream Connector §6](../../stream-connector/32-stream-connector.ko.md#6-연결-생명주기)의 heartbeat 규칙을 따른다. Heartbeat interval과 timeout의 기본값은 그 절의 기본값이며 Stream node 설정으로 바꿀 수 있다. 서버에서 무수신 timeout의 결과는 reconnect가 아니라 `heartbeat_timeout`으로 session을 닫는 것이다.
 
@@ -438,7 +439,8 @@ STREAM packet과 cross-node Session record가 공유하는 host permit 규칙은
   permit이 모두 반환된다. 기한을 판정할 때 이미 도착해 있던 `CONNECTION_READY`는 session을 한 번 만든다.
 - 다른 연결의 monitor event가 끊임없이 도착해도, CONNECTION_READY가 없는 연결의 기다림은 위 시간 안에 끝나고 permit이 반환된다.
 - Core `DISCONNECTED` event로 끝난 session의 오류 callback에서 그 event의 `zlink_disconnect_reason_t`
-  값을 읽을 수 있고, 값은 Core가 알린 값과 같다.
+  값을 읽을 수 있다. 공개 종료 사유 목록에 있는 값은 Core가 알린 값과 같고, 목록에 없는 값은 네 언어 모두 `UNKNOWN`(0)이다. 목록에 없는 값일
+  때도 오류 callback과 disconnect callback이 한 번씩 실행되고 session이 정리된다.
 
 **Actor로 이어지는 경로**
 
