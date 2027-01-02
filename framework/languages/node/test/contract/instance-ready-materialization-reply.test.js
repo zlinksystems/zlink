@@ -10,6 +10,18 @@ const nestjs = require('../../packages/nestjs/dist');
 
 const MESH = 'ready-materialization';
 
+// Node 20 is a required runtime (scripts/verify_node_abi_matrix.js:16) and it has no
+// Promise.withResolvers; that arrived in Node 22.
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 async function startHost(t) {
   const made = [];
   const room = { failure: undefined };
@@ -29,10 +41,7 @@ async function startHost(t) {
   Injectable({ scope: Scope.TRANSIENT })(Room);
   Injectable()(PingHandler);
   nestjs.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'Ping' })(PingHandler);
-  const builder = nestjs
-    .zlinkFramework()
-    .options({ locations: { useInMemoryStores: true } })
-    ;
+  const builder = nestjs.zlinkFramework().options({ locations: { useInMemoryStores: true } });
   builder
     .addRouteMesh(MESH)
     .listen('tcp://127.0.0.1:0')
@@ -94,8 +103,8 @@ test(
   async (t) => {
     const { runtime, ping } = await startHost(t);
     const store = runtime.locationOwner.currentStores.locationStore;
-    const entered = Promise.withResolvers();
-    const reply = Promise.withResolvers();
+    const entered = deferred();
+    const reply = deferred();
     const commit = store.commit.bind(store);
     t.mock.method(store, 'commit', async (request, signal) => {
       entered.resolve(signal);
