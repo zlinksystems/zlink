@@ -862,6 +862,211 @@ TEST (BoundSessionReplyOrderTest, CodecBoundSessionReplyAndRepliedRoundTrip)
     EXPECT_EQ (reply_header.correlation, 99u);
 }
 
+namespace stateful = zlink::framework::runtime::stateful;
+namespace proto = zlink::framework::runtime::protocol;
+
+struct BoundCloseOrderTest : testing::Test
+{
+    zlink::framework::completion_owner_t completion_owner;
+    const zlink::routing_id_t owner_rid = zlink::routing_id_t::from ("order-reg-owner");
+    const zlink::routing_id_t actor_rid = zlink::routing_id_t::from ("order-reg-actor");
+    const zlink::routing_id_t client_rid = zlink::routing_id_t::from ("order-reg-client");
+    stateful::stream_session_registry_t registry{
+      [] (const std::string &) -> std::optional<stateful::object_ref_t> { return std::nullopt; }};
+    const stateful::object_ref_t actor{
+      stateful::object_kind_t::actor, "order-actor", 7, 13, mesh_name, actor_rid.to_string ()};
+    std::atomic_int closes{0};
+    const stateful::stream_connection_t connection =
+      registry.open (client_rid.to_hex (), {}, owner_rid, 11, [&] () -> fw::task_t<void> {
+          closes.fetch_add (1, std::memory_order_release);
+          co_return;
+      });
+    stateful::stream_binding_t binding;
+
+    void SetUp () override
+    {
+        const auto [error, current] = registry.bind_remote (connection, actor, 11, 19);
+        ASSERT_EQ (error, stateful::stateful_error_t::none);
+        binding = current;
+    }
+
+    auto admit (std::function<bool ()> pending = [] { return true; })
+    {
+        const proto::retired_bound_session_route_fence_t fence{
+          owner_rid.to_bytes (),     11, "session-owner", 23, client_rid.to_bytes (),
+          binding.binding_generation};
+        const proto::bound_session_close_t close{0, actor.key, actor.object_generation, fence};
+        return registry.admit_close_current (close, fence, std::move (pending)).result ();
+    }
+};
+
+TEST_F (BoundCloseOrderTest, QueuedCloseStopsNewIngressBehindReliablePush)
+{
+    auto [push_ready, push_ticket] = registry.reserve_outbound_slot (
+      actor.key, actor.object_generation, binding.binding_generation);
+    ASSERT_TRUE (push_ready.await_ready ());
+    ASSERT_TRUE (push_ticket);
+    auto handle = admit ();
+    ASSERT_TRUE (handle);
+    auto pending = std::move (*handle.value ());
+    EXPECT_FALSE (pending.await_ready ());
+    EXPECT_EQ (closes.load (), 0);
+
+    // An accepted request would need a reply turn behind the close that waits for it.
+    const auto [error, late] = registry.admit_inbound (binding);
+    EXPECT_EQ (error, stateful::stateful_error_t::conflict);
+    EXPECT_FALSE (late);
+    if (late)
+        (void) registry.complete_inbound (*late);
+
+    push_ticket.reset ();
+    const auto result = pending.result_for (2s);
+    EXPECT_TRUE (result && *result);
+    EXPECT_EQ (closes.load (), 1);
+}
+
+TEST_F (BoundCloseOrderTest, BarrierCannotRetainNewRelayAfterCloseAdmission)
+{
+    auto [ready, push] = registry.reserve_outbound_slot (actor.key, actor.object_generation,
+                                                         binding.binding_generation);
+    ASSERT_TRUE (ready.await_ready ());
+    auto handle = admit ();
+    ASSERT_TRUE (handle);
+    const auto [error, barrier] = registry.try_seal_actor (actor);
+    ASSERT_EQ (error, stateful::stateful_error_t::none);
+    bool retained = false;
+    const auto [status, dispatch] = registry.admit_inbound (
+      connection.connection_id, binding.binding_generation, actor.key, 1, 0ms, [&] {
+          retained = true;
+          return stateful::stream_relay_delivery_t{};
+      });
+    EXPECT_EQ (status, stateful::stateful_error_t::conflict);
+    EXPECT_FALSE (dispatch);
+    EXPECT_FALSE (retained);
+    (void) registry.abort_barrier (barrier);
+    push.reset ();
+    const auto result = handle.value ()->result_for (2s);
+    EXPECT_TRUE (result && *result);
+}
+
+TEST_F (BoundCloseOrderTest, CloseDrainsOnlyPreviouslyAcceptedRequestsBeforeTakingItsTurn)
+{
+    const auto [error, first] = registry.admit_inbound (binding);
+    ASSERT_EQ (error, stateful::stateful_error_t::none);
+    ASSERT_TRUE (first);
+    auto handle = admit ();
+    ASSERT_TRUE (handle);
+    auto pending = std::move (*handle.value ());
+    for (int i = 0; i < 8; ++i) {
+        const auto [status, late] = registry.admit_inbound (binding);
+        EXPECT_EQ (status, stateful::stateful_error_t::conflict);
+        if (late)
+            (void) registry.complete_inbound (*late);
+    }
+    auto [ready, reply] = registry.reserve_outbound_slot (actor.key, actor.object_generation,
+                                                          binding.binding_generation);
+    EXPECT_TRUE (ready.await_ready ());
+    EXPECT_EQ (closes.load (), 0);
+    reply.reset ();
+    EXPECT_EQ (registry.complete_inbound (*first), stateful::stateful_error_t::none);
+    const auto result = pending.result_for (2s);
+    EXPECT_TRUE (result && *result);
+    EXPECT_EQ (closes.load (), 1);
+}
+
+TEST_F (BoundCloseOrderTest, ExpiredCloseReopensOnlyItsOwnBinding)
+{
+    auto [ready, push] = registry.reserve_outbound_slot (actor.key, actor.object_generation,
+                                                         binding.binding_generation);
+    ASSERT_TRUE (ready.await_ready ());
+    std::atomic_bool live{true};
+    auto handle = admit ([&] { return live.load (); });
+    ASSERT_TRUE (handle);
+    auto pending = std::move (*handle.value ());
+
+    live.store (false);
+    push.reset ();
+    const auto result = pending.result_for (2s);
+    ASSERT_TRUE (result);
+    EXPECT_FALSE (*result);
+    EXPECT_EQ (closes.load (), 0);
+    const auto [error, resumed] = registry.admit_inbound (binding);
+    ASSERT_EQ (error, stateful::stateful_error_t::none);
+    ASSERT_TRUE (resumed);
+    (void) registry.complete_inbound (*resumed);
+}
+
+TEST_F (BoundCloseOrderTest, SecondCloseKeepsItsTurnWhenFirstExpires)
+{
+    auto [ready, push] = registry.reserve_outbound_slot (actor.key, actor.object_generation,
+                                                         binding.binding_generation);
+    ASSERT_TRUE (ready.await_ready ());
+    std::atomic_bool live{true};
+    auto first = admit ([&] { return live.load (); });
+    ASSERT_TRUE (first);
+    auto [next, later_push] = registry.reserve_outbound_slot (actor.key, actor.object_generation,
+                                                              binding.binding_generation);
+    auto second = admit ();
+    ASSERT_TRUE (second);
+    live.store (false);
+    push.reset ();
+    const auto failed = first.value ()->result_for (2s);
+    ASSERT_TRUE (failed && !*failed);
+    EXPECT_TRUE (next.await_ready ());
+    EXPECT_EQ (registry.admit_inbound (binding).first, stateful::stateful_error_t::conflict);
+    EXPECT_EQ (closes.load (), 0);
+    later_push.reset ();
+    const auto result = second.value ()->result_for (2s);
+    EXPECT_TRUE (result && *result);
+    EXPECT_EQ (closes.load (), 1);
+}
+
+TEST_F (BoundCloseOrderTest, ExpiryWhileDrainingLeavesOtherAcceptedRequestsLive)
+{
+    const auto [first_error, first] = registry.admit_inbound (binding);
+    const auto [second_error, second] = registry.admit_inbound (binding);
+    ASSERT_EQ (first_error, stateful::stateful_error_t::none);
+    ASSERT_EQ (second_error, stateful::stateful_error_t::none);
+    ASSERT_TRUE (first && second);
+    std::atomic_bool live{true};
+    auto handle = admit ([&] { return live.load (); });
+    ASSERT_TRUE (handle);
+    live.store (false);
+    ASSERT_EQ (registry.complete_inbound (*first), stateful::stateful_error_t::none);
+    const auto result = handle.value ()->result_for (2s);
+    ASSERT_TRUE (result);
+    EXPECT_FALSE (*result);
+    EXPECT_EQ (closes.load (), 0);
+    const auto [error, resumed] = registry.admit_inbound (binding);
+    ASSERT_EQ (error, stateful::stateful_error_t::none);
+    ASSERT_TRUE (resumed);
+    EXPECT_EQ (registry.complete_inbound (*second), stateful::stateful_error_t::none);
+    EXPECT_EQ (registry.complete_inbound (*resumed), stateful::stateful_error_t::none);
+}
+
+TEST_F (BoundCloseOrderTest, ReplacedBindingKeepsItsOwnCloseGate)
+{
+    auto [ready, push] = registry.reserve_outbound_slot (actor.key, actor.object_generation,
+                                                         binding.binding_generation);
+    ASSERT_TRUE (ready.await_ready ());
+    auto old = admit ();
+    ASSERT_TRUE (old);
+    const auto [error, replacement] =
+      registry.bind_remote (connection, actor, 11, 19, {}, binding.binding_generation + 1);
+    ASSERT_EQ (error, stateful::stateful_error_t::none);
+    binding = replacement;
+    auto current = admit ();
+    ASSERT_TRUE (current);
+    push.reset ();
+    const auto expired = old.value ()->result_for (2s);
+    ASSERT_TRUE (expired);
+    EXPECT_FALSE (*expired);
+    EXPECT_EQ (registry.admit_inbound (binding).first, stateful::stateful_error_t::conflict);
+    const auto result = current.value ()->result_for (2s);
+    EXPECT_TRUE (result && *result);
+    EXPECT_EQ (closes.load (), 1);
+}
+
 TEST (BoundSessionReplyOrderTest, StreamSessionRegistryOrdersReplyPushAndClose)
 {
     zlink::framework::completion_owner_t completion_owner;

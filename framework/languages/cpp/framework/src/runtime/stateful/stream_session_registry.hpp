@@ -292,8 +292,21 @@ class stream_session_registry_t
                                                 const stream_binding_t &,
                                                 stream_push_diagnostics_t *);
     struct pending_close_result_t;
+    struct outbound_reservation_t
+    {
+        bool immediate = true;
+        std::shared_ptr<task_completion_source_t<void>> ready;
+        std::shared_ptr<void> ticket;
+    };
+    enum class close_phase_t
+    {
+        reserve,
+        preassigned,
+        ready
+    };
     struct close_step_t
     {
+        outbound_reservation_t turn;
         std::shared_ptr<task_t<void>> active;
         std::shared_ptr<task_t<void>> close;
         std::shared_ptr<task_completion_source_t<std::shared_ptr<pending_close_result_t>>> pending;
@@ -323,6 +336,7 @@ class stream_session_registry_t
     {
         stream_binding_t binding;
         std::uint64_t next_inbound_sequence = 1;
+        std::size_t pending_closes = 0;
         std::shared_ptr<stream_ingress_drain_t> ingress_drain =
           std::make_shared<stream_ingress_drain_t> ();
         std::optional<std::uint64_t> barrier_token;
@@ -370,12 +384,16 @@ class stream_session_registry_t
     session_binding_aggregate_t *current_aggregate_unlocked (const std::string &actor_id);
     close_step_t close_step_unlocked (const protocol::bound_session_close_t &request,
                                       const protocol::retired_bound_session_route_fence_t &owner,
-                                      bool wait_for_active_ingress);
+                                      bool wait_for_active_ingress,
+                                      const std::shared_ptr<stream_ingress_drain_t> &claimed,
+                                      close_phase_t phase);
     task_t<close_step_t> request_close_step (protocol::bound_session_close_t request,
                                              protocol::retired_bound_session_route_fence_t owner,
                                              std::string session_rid,
                                              std::function<bool ()> request_pending,
-                                             bool wait_for_active_ingress);
+                                             bool wait_for_active_ingress,
+                                             std::shared_ptr<stream_ingress_drain_t> claimed = {},
+                                             close_phase_t phase = close_phase_t::reserve);
     task_t<void> finish_close_current (protocol::bound_session_close_t request,
                                        protocol::retired_bound_session_route_fence_t owner,
                                        std::string session_rid,
@@ -403,12 +421,6 @@ class stream_session_registry_t
     outbound_state (const std::string &actor_id,
                     std::uint64_t object_generation,
                     std::uint64_t binding_generation);
-    struct outbound_reservation_t
-    {
-        bool immediate = true;
-        std::shared_ptr<task_completion_source_t<void>> ready;
-        std::shared_ptr<void> ticket;
-    };
     static outbound_reservation_t
     reserve_outbound_state (std::shared_ptr<stream_outbound_order_state_t> state,
                             std::function<void ()> on_ready,
