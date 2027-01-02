@@ -66,6 +66,7 @@ test('host Relocate guard ignores pre-commit, aborted, and other-owner relocatio
 test('host Relocate blocks before starting units and proceeds after publication is cleared', async () => {
   const createdHost = () => {
     const host = Object.create(ZLinkFrameworkRuntimeHost.prototype);
+    host.locationOwner = { currentRuntime: undefined };
     host.executionState = { abortController: new AbortController() };
     return host;
   };
