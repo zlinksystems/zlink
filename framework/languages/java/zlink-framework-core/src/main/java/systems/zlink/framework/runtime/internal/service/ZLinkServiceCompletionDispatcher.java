@@ -15,6 +15,13 @@ import java.util.logging.Logger;
 
 /** Owns independent process-pool turns for Framework completion delivery. */
 public final class ZLinkServiceCompletionDispatcher {
+    /**
+     * Marker for Framework-owned stages that publish their own completions on a completion
+     * dispatcher turn, so outside-lane callers do not need an extra {@link
+     * #deliver(CompletionStage)} wrapper.
+     */
+    public interface SelfDispatchedCompletion {}
+
     private static final Logger LOGGER =
             Logger.getLogger(ZLinkServiceCompletionDispatcher.class.getName());
     // Matches Core ZLINK_IO_THREADS_DFLT (4), same as C++ available_processor_count.hpp.
