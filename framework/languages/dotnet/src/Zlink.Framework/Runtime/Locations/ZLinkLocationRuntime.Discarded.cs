@@ -49,11 +49,20 @@ internal sealed partial class ZLinkLocationRuntime
     private int _pendingDiscardTurns;
     private readonly HashSet<OwnerLeaseLostSubscription> _ownerLeaseLostListeners = [];
 
-    internal IDisposable OnOwnerLeaseLost(ZLinkAuthorityKey key, Action<IDisposable> callback)
+    internal IDisposable? TryRegisterLeaseLoss(
+        long term,
+        ZLinkAuthorityKey key,
+        Action<IDisposable> callback
+    )
     {
         var subscription = new OwnerLeaseLostSubscription(this, key, callback);
         lock (_localDiscardLock)
+        {
+            // Snapshot does not run the term-change callback while we hold this lock.
+            if (_executionRight.Snapshot().Judgment.Term != term)
+                return null;
             _ownerLeaseLostListeners.Add(subscription);
+        }
         return subscription;
     }
 

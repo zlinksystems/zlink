@@ -148,8 +148,11 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable, IDisposable
     internal IDisposable BeginLocalDiscard(ZLinkAuthorityKey key) =>
         _runtime.BeginLocalDiscard(key);
 
-    internal IDisposable OnOwnerLeaseLost(ZLinkAuthorityKey key, Action<IDisposable> callback) =>
-        _runtime.OnOwnerLeaseLost(key, callback);
+    internal IDisposable? TryRegisterLeaseLoss(
+        long term,
+        ZLinkAuthorityKey key,
+        Action<IDisposable> callback
+    ) => _runtime.TryRegisterLeaseLoss(term, key, callback);
 
     internal ValueTask AwaitLocalDiscardAsync(
         ZLinkAuthorityKey key,

@@ -13,6 +13,7 @@ using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.ActorRecreateAfterLeaseLoss;
 
@@ -194,6 +195,61 @@ public sealed class ActorRecreateAfterLeaseLossTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Term_change_between_pending_and_registration_discards_old_preparation(
+        bool instance
+    )
+    {
+        await using var host = await RecreateHost.StartAsync(createActor: false);
+        var catalog = host.Catalog;
+        var added = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        catalog.BeforeLeaseRegistrationForTest = () =>
+        {
+            added.TrySetResult();
+            return resume.Task;
+        };
+        async Task Prepare(ulong generation)
+        {
+            var prepared = instance
+                ? await catalog.PrepareInstanceReservedAsync(
+                    "lease-instance",
+                    RecreateHost.SpotId,
+                    generation,
+                    1,
+                    CancellationToken.None
+                )
+                : await catalog.PrepareReservedAsync(
+                    typeof(RecreateSpot),
+                    RecreateHost.SpotId,
+                    generation,
+                    1,
+                    ZLinkMessage.Empty,
+                    CancellationToken.None
+                );
+            await catalog.DiscardReservedAsync(prepared);
+        }
+        var old = Prepare(1);
+        try
+        {
+            await added.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await host.LoseLeaseAndReclaimAsync(drainLocalExecutions: false);
+        }
+        finally
+        {
+            catalog.BeforeLeaseRegistrationForTest = null;
+            resume.TrySetResult();
+        }
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            old.WaitAsync(TimeSpan.FromSeconds(10))
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
+        await Prepare(2).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(0, host.LocalDiscardSlotCount);
+    }
+
     [Fact]
     public async Task Consecutive_terms_discard_only_their_own_registrations_even_on_failure()
     {
@@ -207,12 +263,14 @@ public sealed class ActorRecreateAfterLeaseLossTests
         var first = 0;
         var second = 0;
         IDisposable? next = null;
-        using var original = host.Locations.OnOwnerLeaseLost(
+        using var original = host.Locations.TryRegisterLeaseLoss(
+            host.Locations.CaptureOwnerExecutionTerm(),
             key,
             slot =>
             {
                 Interlocked.Increment(ref first);
-                next = host.Locations.OnOwnerLeaseLost(
+                next = host.Locations.TryRegisterLeaseLoss(
+                    host.Locations.CurrentTerm,
                     key,
                     secondSlot =>
                     {
@@ -696,6 +754,9 @@ internal sealed class RecreateHost : IAsyncDisposable
         Spots = app.Services.GetRequiredService<IZLinkSpotManager>();
     }
 
+    internal ZLinkSpotNodeCatalog Catalog =>
+        _app.Services.GetRequiredService<ZLinkFrameworkRuntime>().GetSpotNodeRuntime(Mesh).Catalog;
+
     internal RecreateProbe Factory { get; }
 
     internal IZLinkActorManager Actors { get; }
@@ -751,6 +812,10 @@ internal sealed class RecreateHost : IAsyncDisposable
             options.OwnerIsolationTimeout = TimeSpan.FromSeconds(48);
             var objects = o.AddRouteMesh(Mesh).Listen("tcp://127.0.0.1:0").Objects().Server();
             objects.AddEntrySpot<RecreateEntry>();
+            objects.AddInstanceSpotFactory<RecreateInstance>(
+                "lease-instance",
+                f => f.DisableRelocation()
+            );
             objects.AddActorFactory<RecreateActor, RecreateActorFactory>(
                 "actor",
                 factory => factory.DisableRelocation()
@@ -1030,6 +1095,16 @@ public sealed class RecreateProbe
 
     /// <summary>Optional signal completed when an Actor joins RecreateSpot.</summary>
     internal TaskCompletionSource? JoinedSpot;
+}
+
+public sealed class RecreateInstance(IZLinkInstanceSpotContext context) : IZLinkInstanceSpot
+{
+    public IZLinkInstanceSpotContext Context { get; } = context;
+
+    public ValueTask OnInitializeAsync(CancellationToken ct) => ValueTask.CompletedTask;
+
+    public ValueTask OnClosingAsync(ZLinkSpotClosingContext context, CancellationToken ct) =>
+        ValueTask.CompletedTask;
 }
 
 public sealed class RecreateSpot(IZLinkSpotContext context, RecreateProbe probe)
