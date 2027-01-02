@@ -29,3 +29,9 @@ for (const mode of ['normal', 'shared', 'failure', 'deadline']) {
     assert.equal(report.timers, 0);
   });
 }
+
+test('deadline closing rejects immediately when cleanup was already cancelled', () => {
+  const { waitForCleanupAbort } = require('./fixtures/wait-for-cleanup-abort');
+  const signal = AbortSignal.abort(new Error('deadline exceeded'));
+  assert.throws(() => waitForCleanupAbort(signal), error => error === signal.reason);
+});

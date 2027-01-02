@@ -1,3 +1,4 @@
+const { waitForCleanupAbort } = require('./wait-for-cleanup-abort');
 const assert = require('node:assert/strict');
 const { createHook } = require('node:async_hooks');
 const { Injectable, Module, Scope } = require('@nestjs/common');
@@ -29,9 +30,7 @@ class TimedSpot {
     closed.push([this.constructor.name, context.reason]);
     if (this instanceof UserSpot && mode === 'failure') throw new Error('closing regression');
     if (this instanceof UserSpot && mode === 'deadline') {
-      await new Promise((resolve, reject) => {
-        cleanupSignal.addEventListener('abort', () => reject(cleanupSignal.reason), { once: true });
-      });
+      await waitForCleanupAbort(cleanupSignal);
     }
   }
 }
