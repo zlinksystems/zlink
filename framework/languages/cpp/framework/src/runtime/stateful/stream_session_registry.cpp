@@ -44,6 +44,9 @@ void retire_ingress_unlocked (stream_ingress_drain_t &drain, retired_ingress_t &
     for (auto &[_, completion] : drain.active)
         retired.active.emplace_back (std::move (completion));
     drain.active.clear ();
+    for (auto &push : drain.deferred_pushes)
+        push (nullptr, retired.outbound_callbacks);
+    drain.deferred_pushes.clear ();
     if (drain.outbound_order) {
         std::lock_guard lock (drain.outbound_order->mutex);
         drain.outbound_order->retired = true;
@@ -151,6 +154,8 @@ stream_session_registry_t::close_step_t stream_session_registry_t::close_step_un
     } else if (phase == close_phase_t::ready) {
         step.close = std::make_shared<task_t<void>> (found->second.physical_close ());
     }
+    if (!step.active && phase != close_phase_t::ready)
+        ++step.drain->close_turns;
     if (!claimed)
         ++aggregate->second.pending_closes;
     step.drain->accepts_ingress = false;
@@ -420,8 +425,10 @@ task_t<void> stream_session_registry_t::finish_close_current (
         step = *pending->step;
     }
     const auto drain = step.drain;
+    bool owns_turn = !step.active;
     const auto settle = [&] (bool closed) {
-        _lane.run_sync ([this, &request, &session_rid, &drain, closed] {
+        pending_submission_t::completion_list_t completions;
+        _lane.run_sync ([this, &request, &session_rid, &drain, closed, owns_turn, &completions] {
             const auto found = _connections.find (session_rid);
             if (found == _connections.end () || found->second.closing)
                 return;
@@ -437,8 +444,18 @@ task_t<void> stream_session_registry_t::finish_close_current (
                     aggregate->second.pending_closes = 0;
                 else if (--aggregate->second.pending_closes == 0)
                     drain->accepts_ingress = true;
+                if (owns_turn && drain->close_turns != 0)
+                    --drain->close_turns;
+                if (closed || drain->close_turns == 0) {
+                    drain->close_turns = 0;
+                    auto pushes = std::move (drain->deferred_pushes);
+                    for (auto &push : pushes)
+                        push (&aggregate->second.binding, completions);
+                }
             }
         });
+        for (auto &complete : completions)
+            complete ();
     };
     try {
         if (step.active) {
@@ -450,6 +467,7 @@ task_t<void> stream_session_registry_t::finish_close_current (
                 step = co_await request_close_step (request, owner, session_rid, request_pending,
                                                     wait_for_active_ingress, drain);
             } while (step.active);
+            owns_turn = true;
         }
 
         if (step.turn.ticket) {
@@ -783,7 +801,14 @@ stream_session_registry_t::bind_verified (const stream_connection_t &connection,
                                          std::move (displaced));
               }
           }
-          state.bindings.at (actor_id).ingress_drain->accepts_ingress = true;
+          // In-flight requests survive relocation, but the old Close and its pushes
+          // belong to the retired binding. Only discard them after publication succeeds.
+          auto &drain = *state.bindings.at (actor_id).ingress_drain;
+          drain.close_turns = 0;
+          for (auto &push : drain.deferred_pushes)
+              push (nullptr, resume);
+          drain.deferred_pushes.clear ();
+          drain.accepts_ingress = true;
           const auto pending =
             _pending_bindings.find (std::make_pair (actor_id, binding.binding_generation));
           if (pending != _pending_bindings.end ()) {
@@ -1296,7 +1321,8 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
                                             const void *context,
                                             outbound_submit_t submit,
                                             stream_push_diagnostics_t push_diagnostics,
-                                            bool report_transport_drop)
+                                            bool report_transport_drop,
+                                            bool wait_for_close)
 {
     std::shared_ptr<task_completion_source_t<pending_push_result_t>> pending_completion;
     bool queued = false;
@@ -1310,50 +1336,72 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
     try {
         auto submitted = _lane.run_sync ([&] () -> std::optional<task_t<void>> {
             const auto *aggregate = current_aggregate_unlocked (actor_id);
-            if (!aggregate || aggregate->binding.actor.kind != object_kind_t::actor
-                || aggregate->binding.binding_generation != binding_generation
-                || aggregate->binding.actor.object_generation != object_generation) {
+            const bool current = aggregate && aggregate->binding.actor.kind == object_kind_t::actor
+                                 && aggregate->binding.binding_generation == binding_generation
+                                 && aggregate->binding.actor.object_generation == object_generation;
+            if (!current || (wait_for_close && aggregate->ingress_drain->close_turns != 0)) {
                 const auto pending =
                   _pending_bindings.find (std::make_pair (actor_id, binding_generation));
-                if (pending != _pending_bindings.end ()
-                    && pending->second.object_generation == object_generation) {
-                    pending_completion =
-                      std::make_shared<task_completion_source_t<pending_push_result_t>> ();
-                    auto *diagnostics = &push_diagnostics;
+                if (!current
+                    && (pending == _pending_bindings.end ()
+                        || pending->second.object_generation != object_generation))
+                    return std::nullopt;
+                pending_completion =
+                  std::make_shared<task_completion_source_t<pending_push_result_t>> ();
+                auto *diagnostics = &push_diagnostics;
+                pending_submission_t::operation_t deliver =
+                  [this, actor_id, context, submit, diagnostics, trace_transport_drop,
+                   pending_completion] (const stream_binding_t *binding,
+                                        pending_submission_t::completion_list_t &completions) {
+                      auto result = std::make_shared<pending_push_result_t> ();
+                      if (binding == nullptr) {
+                          result->stale = true;
+                      } else {
+                          if (trace_transport_drop) {
+                              const auto found =
+                                _connections.find (binding->connection.connection_id);
+                              if (found != _connections.end ()
+                                  && found->second.connection == binding->connection)
+                                  result->matched_session = found->second.diagnostic_id;
+                          }
+                          try {
+                              result->submitted = std::make_shared<task_t<void>> (
+                                submit (context, *binding, diagnostics));
+                          }
+                          catch (...) {
+                              result->failure = std::current_exception ();
+                          }
+                      }
+                      completions.emplace_back ([pending_completion, result] () mutable {
+                          pending_completion->complete (
+                            result_t<pending_push_result_t>::success (std::move (*result)));
+                      });
+                  };
+                if (current) {
+                    aggregate->ingress_drain->deferred_pushes.emplace_back (std::move (deliver));
+                } else {
                     pending->second.operations.emplace_back (
                       pending_submission_t::operation_record_t{
-                        [this, actor_id, context, submit, diagnostics, trace_transport_drop,
-                         pending_completion] (
+                        [this, actor_id, wait_for_close, deliver = std::move (deliver)] (
                           const stream_binding_t *binding,
-                          pending_submission_t::completion_list_t &completions) {
-                            auto result = std::make_shared<pending_push_result_t> ();
-                            if (binding == nullptr) {
-                                result->stale = true;
-                            } else {
-                                if (trace_transport_drop) {
-                                    const auto found =
-                                      _connections.find (binding->connection.connection_id);
-                                    if (found != _connections.end ()
-                                        && found->second.connection == binding->connection)
-                                        result->matched_session = found->second.diagnostic_id;
-                                }
-                                try {
-                                    result->submitted = std::make_shared<task_t<void>> (
-                                      submit (context, *binding, diagnostics));
-                                }
-                                catch (...) {
-                                    result->failure = std::current_exception ();
+                          pending_submission_t::completion_list_t &completions) mutable {
+                            if (binding && wait_for_close) {
+                                const auto *bound = current_aggregate_unlocked (actor_id);
+                                if (bound
+                                    && bound->binding.binding_generation
+                                         == binding->binding_generation
+                                    && bound->ingress_drain->close_turns != 0) {
+                                    bound->ingress_drain->deferred_pushes.emplace_back (
+                                      std::move (deliver));
+                                    return;
                                 }
                             }
-                            completions.emplace_back ([pending_completion, result] () mutable {
-                                pending_completion->complete (
-                                  result_t<pending_push_result_t>::success (std::move (*result)));
-                            });
+                            deliver (binding, completions);
                         },
                         std::nullopt});
-                    queued = true;
                     notify_changed ();
                 }
+                queued = true;
                 return std::nullopt;
             }
             if (trace_transport_drop)

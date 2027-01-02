@@ -900,6 +900,72 @@ struct BoundCloseOrderTest : testing::Test
     }
 };
 
+TEST_F (BoundCloseOrderTest, PushWaitsBehindCloseWithReservedTurn)
+{
+    std::atomic_int pushes{0};
+    const auto push = [&] (const stateful::stream_binding_t &,
+                           stateful::stream_push_diagnostics_t *) -> fw::task_t<void> {
+        EXPECT_EQ (closes.load (), pushes.fetch_add (1));
+        co_return;
+    };
+    const fw::dispatch_options_t dispatch{};
+    const auto send = [&] {
+        return registry.submit_outbound (actor.key, actor.object_generation,
+                                         binding.binding_generation, dispatch, push);
+    };
+    auto before = send ().result ();
+    ASSERT_TRUE (before && before.value ());
+    auto [ready, ticket] = registry.reserve_outbound_slot (actor.key, actor.object_generation,
+                                                           binding.binding_generation);
+    ASSERT_TRUE (ready.await_ready ());
+    ASSERT_TRUE (ticket);
+    auto handle = admit ();
+    ASSERT_TRUE (handle);
+    auto pending = std::move (*handle.value ());
+    EXPECT_FALSE (pending.await_ready ());
+    auto after = send ();
+    EXPECT_FALSE (after.await_ready ());
+    EXPECT_EQ (pushes.load (), 1);
+    ticket.reset ();
+    auto closed = pending.result_for (2s);
+    EXPECT_TRUE (closed && *closed);
+    auto sent = after.result_for (2s);
+    ASSERT_TRUE (sent && *sent && sent->value ());
+    EXPECT_EQ (pushes.load (), 2);
+}
+
+TEST_F (BoundCloseOrderTest, HandlerCanAwaitPushBeforeCompletingIngressAfterClose)
+{
+    const auto [error, request] = registry.admit_inbound (binding);
+    ASSERT_EQ (error, stateful::stateful_error_t::none);
+    ASSERT_TRUE (request);
+    auto handle = admit ();
+    ASSERT_TRUE (handle);
+    auto close = std::move (*handle.value ());
+    const fw::dispatch_options_t dispatch{};
+    const auto push = [] (const stateful::stream_binding_t &,
+                          stateful::stream_push_diagnostics_t *) -> fw::task_t<void> { co_return; };
+    auto handler = [&] () -> fw::task_t<void> {
+        const auto sent = co_await registry.submit_outbound (
+          actor.key, actor.object_generation, binding.binding_generation, dispatch, push);
+        EXPECT_TRUE (sent);
+        EXPECT_EQ (closes.load (), 0);
+        auto [ready, reply_ticket] = registry.reserve_outbound_slot (
+          actor.key, actor.object_generation, binding.binding_generation);
+        EXPECT_TRUE (ready.await_ready ());
+        EXPECT_EQ (registry.complete_inbound (*request), stateful::stateful_error_t::none);
+        EXPECT_EQ (closes.load (), 0);
+        reply_ticket.reset ();
+    };
+    auto reply = handler ();
+    const auto done = reply.result_for (2s);
+    if (!done)
+        (void) registry.complete_inbound (*request);
+    EXPECT_TRUE (done && *done);
+    const auto closed = close.result_for (2s);
+    EXPECT_TRUE (closed && *closed);
+}
+
 TEST_F (BoundCloseOrderTest, QueuedCloseStopsNewIngressBehindReliablePush)
 {
     auto [push_ready, push_ticket] = registry.reserve_outbound_slot (
@@ -984,11 +1050,32 @@ TEST_F (BoundCloseOrderTest, ExpiredCloseReopensOnlyItsOwnBinding)
     ASSERT_TRUE (handle);
     auto pending = std::move (*handle.value ());
 
+    const fw::dispatch_options_t dispatch{};
+    std::vector<int> order;
+    const auto send = [&] (int id) {
+        return [&, id] (const stateful::stream_binding_t &,
+                        stateful::stream_push_diagnostics_t *) -> fw::task_t<void> {
+            order.push_back (id);
+            co_return;
+        };
+    };
+    const auto one = send (1);
+    const auto two = send (2);
+    auto first = registry.submit_outbound (actor.key, actor.object_generation,
+                                           binding.binding_generation, dispatch, one);
+    auto second = registry.submit_outbound (actor.key, actor.object_generation,
+                                            binding.binding_generation, dispatch, two);
+    EXPECT_TRUE (order.empty ());
     live.store (false);
     push.reset ();
     const auto result = pending.result_for (2s);
     ASSERT_TRUE (result);
     EXPECT_FALSE (*result);
+    auto sent_one = first.result_for (2s);
+    auto sent_two = second.result_for (2s);
+    ASSERT_TRUE (sent_one && *sent_one && sent_one->value ());
+    ASSERT_TRUE (sent_two && *sent_two && sent_two->value ());
+    EXPECT_EQ (order, (std::vector<int>{1, 2}));
     EXPECT_EQ (closes.load (), 0);
     const auto [error, resumed] = registry.admit_inbound (binding);
     ASSERT_EQ (error, stateful::stateful_error_t::none);
@@ -1051,9 +1138,21 @@ TEST_F (BoundCloseOrderTest, ReplacedBindingKeepsItsOwnCloseGate)
     ASSERT_TRUE (ready.await_ready ());
     auto old = admit ();
     ASSERT_TRUE (old);
+    const fw::dispatch_options_t dispatch{};
+    const auto send = [] (const stateful::stream_binding_t &,
+                          stateful::stream_push_diagnostics_t *) -> fw::task_t<void> {
+        ADD_FAILURE () << "A retired push must not reach the replacement binding";
+        co_return;
+    };
+    auto held = registry.submit_outbound (actor.key, actor.object_generation,
+                                          binding.binding_generation, dispatch, send);
+    EXPECT_FALSE (held.await_ready ());
     const auto [error, replacement] =
       registry.bind_remote (connection, actor, 11, 19, {}, binding.binding_generation + 1);
     ASSERT_EQ (error, stateful::stateful_error_t::none);
+    auto stale = held.result_for (2s);
+    ASSERT_TRUE (stale && *stale);
+    EXPECT_FALSE (stale->value ());
     binding = replacement;
     auto current = admit ();
     ASSERT_TRUE (current);
