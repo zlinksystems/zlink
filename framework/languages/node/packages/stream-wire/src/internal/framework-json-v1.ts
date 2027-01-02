@@ -776,7 +776,8 @@ function visitJsonWireValue(
     case 'record': {
       const input = value as Record<string, unknown>;
       const currentPath = formatWirePath(path, segment);
-      if (inPlace) {
+      // Preserve copy-assignment semantics when an own __proto__ key is present.
+      if (inPlace && !hasOwn.call(input, '__proto__')) {
         for (const name in input) {
           if (!hasOwn.call(input, name)) continue;
           const item = input[name];
@@ -817,7 +818,8 @@ function visitJsonWireValue(
           throw requiredPropertyError(currentPath, name);
         }
       }
-      if (inPlace) {
+      // Preserve copy-assignment semantics when an own __proto__ key is present.
+      if (inPlace && !hasOwn.call(input, '__proto__')) {
         let result: Record<string, unknown> | undefined;
         for (const name in input) {
           if (!hasOwn.call(input, name)) continue;

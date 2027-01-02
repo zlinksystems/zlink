@@ -830,3 +830,142 @@ test('compact-length and schema fast paths match scanner results and errors on v
     }
   }
 });
+
+test('schema-validated __proto__ without rejectPropertyName preserves prototype and own keys', () => {
+  const numRecord = Object.freeze({ type: 'record', values: Object.freeze({ type: 'int32' }) });
+  const objLeaf = Object.freeze({
+    type: 'object',
+    properties: Object.freeze({ x: Object.freeze({ type: 'int32' }) }),
+    required: Object.freeze([])
+  });
+  const objRecord = Object.freeze({ type: 'record', values: objLeaf });
+  const objWithDeclaredProtoNum = Object.freeze({
+    type: 'object',
+    properties: Object.freeze({
+      ['__proto__']: Object.freeze({ type: 'int32' }),
+      a: Object.freeze({ type: 'int32' })
+    }),
+    required: Object.freeze([])
+  });
+  const objWithDeclaredProtoObj = Object.freeze({
+    type: 'object',
+    properties: Object.freeze({
+      ['__proto__']: objLeaf,
+      a: Object.freeze({ type: 'int32' })
+    }),
+    required: Object.freeze([])
+  });
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(objWithDeclaredProtoNum.properties, '__proto__'),
+    true
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(objWithDeclaredProtoObj.properties, '__proto__'),
+    true
+  );
+  const objStrippingUnknown = Object.freeze({
+    type: 'object',
+    properties: Object.freeze({ a: Object.freeze({ type: 'int32' }) }),
+    required: Object.freeze([])
+  });
+  const nestedSchema = Object.freeze({
+    type: 'object',
+    properties: Object.freeze({
+      recNum: numRecord,
+      recObj: objRecord,
+      objDeclared: objWithDeclaredProtoObj,
+      objStripped: objStrippingUnknown,
+      arr: Object.freeze({ type: 'array', items: objWithDeclaredProtoObj })
+    }),
+    required: Object.freeze([])
+  });
+
+  function snapshotObject(value) {
+    if (value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(snapshotObject);
+    const proto = Object.getPrototypeOf(value);
+    const ownNames = Object.getOwnPropertyNames(value);
+    const entries = {};
+    for (const name of ownNames) {
+      entries[name] = snapshotObject(value[name]);
+    }
+    return {
+      isObjectProto: proto === Object.prototype,
+      protoSnapshot: proto === Object.prototype ? null : snapshotObject(proto),
+      ownNames,
+      keys: Object.keys(value),
+      hasOwnProto: Object.prototype.hasOwnProperty.call(value, '__proto__'),
+      entries,
+      json: JSON.stringify(value)
+    };
+  }
+
+  const cases = [
+    // record with number and object values, alone and with sibling keys in both orders
+    ['{"__proto__":1}', numRecord],
+    ['{"__proto__":1,"a":2}', numRecord],
+    ['{"a":2,"__proto__":1}', numRecord],
+    ['{"__proto__":{"x":7}}', objRecord],
+    ['{"__proto__":{"x":7},"a":{"x":8}}', objRecord],
+    ['{"a":{"x":8},"__proto__":{"x":7}}', objRecord],
+    // object with declared __proto__ property (number & object, with/without stripped extras, both orders)
+    ['{"__proto__":1}', objWithDeclaredProtoNum],
+    ['{"__proto__":1,"a":2}', objWithDeclaredProtoNum],
+    ['{"a":2,"__proto__":1}', objWithDeclaredProtoNum],
+    ['{"__proto__":1,"drop":9,"a":2}', objWithDeclaredProtoNum],
+    ['{"drop":9,"__proto__":1,"a":2}', objWithDeclaredProtoNum],
+    ['{"__proto__":{"x":5}}', objWithDeclaredProtoObj],
+    ['{"__proto__":{"x":5},"a":2}', objWithDeclaredProtoObj],
+    ['{"a":2,"__proto__":{"x":5}}', objWithDeclaredProtoObj],
+    ['{"__proto__":{"x":5},"drop":9,"a":2}', objWithDeclaredProtoObj],
+    ['{"drop":9,"__proto__":{"x":5},"a":2}', objWithDeclaredProtoObj],
+    // object where __proto__ is an unknown (stripped) property
+    ['{"__proto__":1,"a":2}', objStrippingUnknown],
+    ['{"a":2,"__proto__":1}', objStrippingUnknown],
+    ['{"__proto__":{"x":5},"a":2}', objStrippingUnknown],
+    ['{"a":2,"__proto__":{"x":5},"extra":3}', objStrippingUnknown],
+    // nested record, object, and array containers
+    [
+      '{"recNum":{"__proto__":1,"k":2},"recObj":{"__proto__":{"x":3},"k":{"x":4}},"objDeclared":{"__proto__":{"x":5},"a":6},"objStripped":{"__proto__":{"x":7},"a":8},"arr":[{"__proto__":{"x":9},"a":10}]}',
+      nestedSchema
+    ]
+  ];
+
+  const identityReviver = (_key, value) => value;
+  for (const [, codec] of codecs) {
+    for (const [text, schema] of cases) {
+      const actual = codec.parseFrameworkJsonV1(text, {}, schema);
+      // Boxed String + identity reviver forces JsonPropertyScanner + non-inPlace copy path.
+      const expected = codec.parseFrameworkJsonV1(new String(text), {}, schema, identityReviver);
+      assert.deepEqual(
+        snapshotObject(actual),
+        snapshotObject(expected),
+        `Prototype/own-key mismatch for: ${text}`
+      );
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(actual, '__proto__'),
+        false,
+        `Own __proto__ must not remain on result for: ${text}`
+      );
+    }
+    // Sanity-check that object-valued __proto__ actually sets the prototype on both record and object schemas.
+    assert.deepEqual(
+      Object.getPrototypeOf(
+        codec.parseFrameworkJsonV1('{"__proto__":{"x":7},"a":{"x":8}}', {}, objRecord)
+      ),
+      { x: 7 }
+    );
+    assert.deepEqual(
+      Object.getPrototypeOf(
+        codec.parseFrameworkJsonV1('{"__proto__":{"x":5},"a":2}', {}, objWithDeclaredProtoObj)
+      ),
+      { x: 5 }
+    );
+    assert.equal(
+      Object.getPrototypeOf(
+        codec.parseFrameworkJsonV1('{"__proto__":{"x":5},"a":2}', {}, objStrippingUnknown)
+      ),
+      Object.prototype
+    );
+  }
+});
