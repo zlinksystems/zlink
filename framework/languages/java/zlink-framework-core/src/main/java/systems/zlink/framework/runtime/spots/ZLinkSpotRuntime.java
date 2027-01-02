@@ -2579,15 +2579,16 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         // An initializing Instance is registered only after its first request has been enqueued.
         return CompletableFuture.allOf(instanceAdmissions.toArray(CompletableFuture[]::new))
                 .thenCompose(
-                        ignored ->
-                                CompletableFuture.allOf(
-                                        instanceSpotActivations.values().stream()
-                                                .map(
-                                                        spot ->
-                                                                spot.context
-                                                                        .awaitQuiescence()
-                                                                        .toCompletableFuture())
-                                                .toArray(CompletableFuture[]::new)));
+                        ignored -> {
+                            var waits = new ArrayList<CompletableFuture<Void>>();
+                            for (var spot : instanceSpotActivations.values()) {
+                                waits.add(spot.context.awaitQuiescence().toCompletableFuture());
+                            }
+                            for (var node : nodes) {
+                                waits.add(node.instanceActivationTerminals().toCompletableFuture());
+                            }
+                            return CompletableFuture.allOf(waits.toArray(CompletableFuture[]::new));
+                        });
     }
 
     public CompletionStage<Void> awaitDrainBarrier() {
@@ -3311,6 +3312,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                     if (operationOwner.remainingTimeout(operation.id()).isZero())
                                         return operation.thenApply(ignored -> null);
                                     operationOwner.releaseRelocationReplyAfterRefusal(operation);
+                                    operation.retractSent();
                                     var omitted = next;
                                     var previous = refusal;
                                     CompletionStage<Void> refresh =

@@ -193,6 +193,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                     String, ZLinkServiceTopologyRegistry.ChannelSelectionFailure>
             selectionFailureObserver = this::recordChannelSelectionFailure;
     final ZLinkJavaRawServicePort port;
+    volatile Supplier<CompletionStage<Void>> localInstanceReplyDelayForTest;
     private final LongSupplier currentTimeMillis;
     final LongSupplier nanoTime;
     private final Supplier<Runnable> pumpManagement;
@@ -4410,9 +4411,22 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         true);
                 reply =
                         progress.localReply(
-                                parts ->
-                                        ZLinkCompletionBridge.completeOrDiscard(
-                                                completion, parts, Message::closeAll));
+                                parts -> {
+                                    var delay = localInstanceReplyDelayForTest;
+                                    if (delay != null) {
+                                        delay.get()
+                                                .whenComplete(
+                                                        (ignored, failure) ->
+                                                                ZLinkCompletionBridge
+                                                                        .completeOrDiscard(
+                                                                                completion,
+                                                                                parts,
+                                                                                Message::closeAll));
+                                        return;
+                                    }
+                                    ZLinkCompletionBridge.completeOrDiscard(
+                                            completion, parts, Message::closeAll);
+                                });
             } else {
                 identity =
                         route instanceof ZLinkServiceM6BWireCodec.InstanceColdActivation
@@ -4434,7 +4448,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             CompletionStage<CompletionStage<List<Message>>> acceptedSubmission =
                     CompletableFuture.completedFuture(
                             request ? completion : CompletableFuture.completedFuture(List.of()));
+            Runnable onAdmitted =
+                    operation == null ? null : () -> operation.beginSent(port.sentRequests);
             if (forwardCommittedInstanceFollow(header, ownedMetadata, messages, activationFlow)) {
+                if (onAdmitted != null) onAdmitted.run();
                 return acceptedSubmission;
             }
             boolean accepted;
@@ -4461,7 +4478,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                     activationFlow);
                                             if (request)
                                                 completion.completeExceptionally(unwrap(failure));
-                                        });
+                                        },
+                                        onAdmitted);
             } catch (RuntimeException failure) {
                 return CompletableFuture.failedFuture(failure);
             }
