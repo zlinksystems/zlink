@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/provider_spi_contract.hpp"
+#include "../support/state_lane_test_access.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 
@@ -8,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <future>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -68,6 +70,38 @@ INSTANTIATE_TEST_SUITE_P (InMemory,
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST (LocationUnknownCommitContract);
 // #28 relocation.*: this adapter covers the Location Store SPI only.
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST (RelocationSpiContract);
+
+TEST (InMemoryLocationStoreSpec, QueuedOperationsOutliveThePublicStore)
+{
+    auto store = std::make_shared<in_memory_location_store_t> ();
+    auto release = runtime::state_lane_test_access_t::hold_lane (
+      detail::in_memory_location_store_access_t::lane (*store));
+    const store_key_t key{"queued/one"};
+    auto write = store->write ({{}, {store_put_t{key, to_bytes ("held"), std::nullopt}}});
+    auto read = store->read (key);
+    auto scan = store->scan ({"queued/", std::nullopt, 1u});
+
+    // If destruction waits for the held lane, release it even on failure.
+    auto dropped =
+      std::async (std::launch::async, [owner = std::move (store)] () mutable { owner.reset (); });
+    const auto status = dropped.wait_for (std::chrono::seconds{5});
+    release.set_value ();
+    ASSERT_EQ (status, std::future_status::ready);
+    dropped.get ();
+
+    const auto written = write.result ().value ();
+    const auto found = read.result ().value ();
+    const auto scanned = scan.result ().value ();
+    ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (written));
+    ASSERT_TRUE (std::holds_alternative<store_found_t> (found));
+    ASSERT_TRUE (std::holds_alternative<store_scan_page_t> (scanned));
+    const auto &page = std::get<store_scan_page_t> (scanned);
+    ASSERT_EQ (page.items.size (), 1u);
+    EXPECT_EQ (page.items.front ().key.value, key.value);
+    EXPECT_EQ (page.items.front ().value.bytes, to_bytes ("held"));
+    EXPECT_EQ (std::get<store_found_t> (found).value.version.value,
+               std::get<store_write_applied_t> (written).put_versions.at (0).version.value);
+}
 
 TEST (InMemoryLocationStoreSpec, RegistersThroughPublicFrameworkOptions)
 {
@@ -297,17 +331,28 @@ TEST (InMemoryLocationStoreSpec, FailedWriteWithOverflowingRetentionDoesNotParti
     const store_key_t first_key{"spec.atomic/first"};
     const store_key_t second_key{"spec.atomic/second"};
 
+    const store_key_t existing{"spec.atomic/lease"};
+    const auto seed =
+      store.write ({{}, {store_put_t{existing, to_bytes ("live"), std::chrono::hours{1}}}})
+        .result ()
+        .value ();
+    const auto version = std::get<store_write_applied_t> (seed).put_versions.at (0).version;
     EXPECT_THROW (
       (void) store
         .write (
           {{},
-           {store_put_t{first_key, to_bytes ("first"), std::nullopt},
+           {store_delete_t{existing}, store_put_t{first_key, to_bytes ("first"), std::nullopt},
             store_put_t{second_key, to_bytes ("second"),
                         std::chrono::milliseconds{std::numeric_limits<std::int64_t>::max ()}}}})
         .result ()
         .value (),
       std::overflow_error);
 
+    const auto unchanged = std::get<store_found_t> (store.read (existing).result ().value ()).value;
+    EXPECT_EQ (unchanged.version.value, version.value);
+    EXPECT_EQ (unchanged.bytes, to_bytes ("live"));
+    EXPECT_TRUE (unchanged.expires_at.has_value ());
+    EXPECT_EQ (detail::in_memory_location_store_access_t::expiry_index_count (store), 1u);
     EXPECT_TRUE (
       std::holds_alternative<store_missing_t> (store.read (first_key).result ().value ()));
     EXPECT_TRUE (

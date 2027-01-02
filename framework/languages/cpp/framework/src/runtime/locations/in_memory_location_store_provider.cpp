@@ -144,7 +144,6 @@ struct in_memory_location_store_t::impl_t
     {
         std::string id;
         std::string prefix;
-
         std::vector<snapshot_item_t> items;
         std::chrono::system_clock::time_point store_now{};
         std::chrono::system_clock::time_point expires_at{};
@@ -165,8 +164,10 @@ struct in_memory_location_store_t::impl_t
             const auto initial_value = std::max<std::int64_t> (1, origin_ms);
             const auto initial_bytes = to_utf8_bytes (std::to_string (initial_value));
             for (const auto key : {generation_floor_key, owner_counter_key})
-                put_entry (std::string (key), initial_bytes, store_version_t{next_version ()},
-                           std::nullopt, _origin_wall);
+                _values.emplace (key,
+                                 std::make_shared<const store_value_t> (
+                                   initial_bytes, store_version_t{version_at (++_next_version)},
+                                   std::nullopt, _origin_wall));
         }
     }
 
@@ -179,7 +180,10 @@ struct in_memory_location_store_t::impl_t
                + std::chrono::duration_cast<std::chrono::system_clock::duration> (elapsed);
     }
 
-    std::string next_version () { return _version_prefix + ":" + std::to_string (++_next_version); }
+    std::string version_at (std::uint64_t sequence) const
+    {
+        return _version_prefix + ":" + std::to_string (sequence);
+    }
 
     void remove_expired (std::chrono::system_clock::time_point current)
     {
@@ -198,22 +202,6 @@ struct in_memory_location_store_t::impl_t
         }
     }
 
-    void put_entry (const std::string &key,
-                    std::vector<std::byte> bytes,
-                    store_version_t version,
-                    std::optional<std::chrono::system_clock::time_point> expires_at,
-                    std::chrono::system_clock::time_point current)
-    {
-        if (const auto existing = _values.find (key);
-            existing != _values.end () && existing->second->expires_at) {
-            _expiry_index.erase ({*existing->second->expires_at, key});
-        }
-        if (expires_at)
-            _expiry_index.emplace (*expires_at, key);
-        _values[key] = std::make_shared<const store_value_t> (
-          std::move (bytes), std::move (version), expires_at, current);
-    }
-
     void delete_entry (const std::string &key)
     {
         const auto existing = _values.find (key);
@@ -223,6 +211,7 @@ struct in_memory_location_store_t::impl_t
             _expiry_index.erase ({*existing->second->expires_at, key});
         _values.erase (existing);
     }
+
     static store_scan_page_t make_page (const std::vector<snapshot_item_t> &items,
                                         std::size_t offset,
                                         std::size_t end,
@@ -269,12 +258,12 @@ struct in_memory_location_store_t::impl_t
 };
 
 in_memory_location_store_t::in_memory_location_store_t () :
-    _impl (std::make_unique<impl_t> (
+    _impl (std::make_shared<impl_t> (
       std::chrono::system_clock::now, std::chrono::steady_clock::now, true))
 {
 }
 
-in_memory_location_store_t::in_memory_location_store_t (std::unique_ptr<impl_t> impl) :
+in_memory_location_store_t::in_memory_location_store_t (std::shared_ptr<impl_t> impl) :
     _impl (std::move (impl))
 {
 }
@@ -284,7 +273,7 @@ in_memory_location_store_t::~in_memory_location_store_t () = default;
 task_t<store_read_result_t> in_memory_location_store_t::read (store_key_t key)
 {
     validate_key (key.value);
-    return _impl->_lane.run_task ([impl = _impl.get (), key = std::move (key)] {
+    return _impl->_lane.run_task ([impl = _impl, key = std::move (key)] {
         const auto current = impl->now ();
         impl->remove_expired (current);
         impl->remove_expired_snapshots (current);
@@ -300,7 +289,7 @@ task_t<store_read_result_t> in_memory_location_store_t::read (store_key_t key)
 task_t<store_write_result_t> in_memory_location_store_t::write (store_write_request_t request)
 {
     runtime::validate_location_write (request, validate_key);
-    return _impl->_lane.run_task ([impl = _impl.get (), request = std::move (request)] () mutable {
+    return _impl->_lane.run_task ([impl = _impl, request = std::move (request)] () mutable {
         const auto current = impl->now ();
         impl->remove_expired (current);
         impl->remove_expired_snapshots (current);
@@ -354,28 +343,47 @@ task_t<store_write_result_t> in_memory_location_store_t::write (store_write_requ
             }
         }
 
-        std::vector<std::optional<std::chrono::system_clock::time_point>> prepared_expiries (
-          request.mutations.size ());
-        for (std::size_t i = 0; i < request.mutations.size (); ++i) {
-            if (const auto *put = std::get_if<store_put_t> (&request.mutations[i]);
-                put && put->retention) {
-                prepared_expiries[i] = checked_add_retention (current, *put->retention);
-            }
-        }
-
+        // Validation guarantees one mutation per key. Save iterators while the live maps
+        // are unchanged, including the old expiry keys whose construction can allocate.
+        decltype (impl->_values) replacements;
+        decltype (impl->_expiry_index) expiries;
+        std::vector<decltype (impl->_values.begin ())> old_values;
+        std::vector<decltype (impl->_expiry_index.begin ())> old_expiries;
+        auto sequence = impl->_next_version;
         store_write_applied_t applied;
         applied.store_now = current;
-        for (std::size_t i = 0; i < request.mutations.size (); ++i) {
-            auto &mutation = request.mutations[i];
-            if (auto *put = std::get_if<store_put_t> (&mutation)) {
-                const store_version_t version{impl->next_version ()};
-                impl->put_entry (put->key.value, std::move (put->bytes), version,
-                                 prepared_expiries[i], current);
-                applied.put_versions.push_back ({std::move (put->key), version});
-            } else {
-                impl->delete_entry (std::get<store_delete_t> (mutation).key.value);
+        applied.put_versions.reserve (request.mutations.size ());
+        for (auto &mutation : request.mutations) {
+            auto *put = std::get_if<store_put_t> (&mutation);
+            const auto &key = put ? put->key.value : std::get<store_delete_t> (mutation).key.value;
+            if (const auto existing = impl->_values.find (key); existing != impl->_values.end ()) {
+                old_values.push_back (existing);
+                if (const auto expiry = existing->second->expires_at)
+                    old_expiries.push_back (impl->_expiry_index.find ({*expiry, key}));
             }
+            if (!put)
+                continue;
+
+            std::optional<std::chrono::system_clock::time_point> expires_at;
+            if (put->retention) {
+                expires_at = checked_add_retention (current, *put->retention);
+                expiries.emplace (*expires_at, key);
+            }
+            store_version_t version{impl->version_at (++sequence)};
+            replacements.emplace (key, std::make_shared<const store_value_t> (
+                                         std::move (put->bytes), version, expires_at, current));
+            applied.put_versions.push_back ({std::move (put->key), std::move (version)});
         }
+
+        // The lane serializes the commit. Erase by iterator and transfer prepared nodes
+        // between containers with the same allocator, without copying keys or values.
+        for (auto it : old_expiries)
+            impl->_expiry_index.erase (it);
+        for (auto it : old_values)
+            impl->_values.erase (it);
+        impl->_values.merge (replacements);
+        impl->_expiry_index.merge (expiries);
+        impl->_next_version = sequence;
         return store_write_result_t{std::move (applied)};
     });
 }
@@ -388,7 +396,7 @@ task_t<store_scan_result_t> in_memory_location_store_t::scan (store_scan_request
     if (request.cursor)
         runtime::location_store_limits::validate_scan_cursor (request.cursor->value);
 
-    return _impl->_lane.run_task ([impl = _impl.get (), request = std::move (request)] {
+    return _impl->_lane.run_task ([impl = _impl, request = std::move (request)] {
         const auto current = impl->now ();
         impl->remove_expired (current);
         impl->remove_expired_snapshots (current);
@@ -443,7 +451,7 @@ std::unique_ptr<in_memory_location_store_t> in_memory_location_store_access_t::c
   std::function<std::chrono::steady_clock::time_point ()> monotonic_clock,
   bool seed_initial_counters)
 {
-    auto impl = std::make_unique<in_memory_location_store_t::impl_t> (
+    auto impl = std::make_shared<in_memory_location_store_t::impl_t> (
       std::move (wall_clock), std::move (monotonic_clock), seed_initial_counters);
     return std::unique_ptr<in_memory_location_store_t> (
       new in_memory_location_store_t (std::move (impl)));

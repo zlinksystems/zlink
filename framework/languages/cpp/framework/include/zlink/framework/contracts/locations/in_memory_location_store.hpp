@@ -32,8 +32,8 @@ class in_memory_location_store_t final : public location_store_t
 
   private:
     struct impl_t;
-    explicit in_memory_location_store_t (std::unique_ptr<impl_t> impl);
-    std::unique_ptr<impl_t> _impl;
+    explicit in_memory_location_store_t (std::shared_ptr<impl_t> impl);
+    std::shared_ptr<impl_t> _impl;
 };
 
 } // namespace zlink::framework
