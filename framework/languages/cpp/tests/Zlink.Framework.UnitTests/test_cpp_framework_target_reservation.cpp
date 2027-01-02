@@ -273,7 +273,8 @@ TEST (TargetReservationTest, ContinuedCleanupWaitsForCreationAndOutstandingWrite
     for (bool late_reply : {false, true}) {
         auto tracker = unconfirmed_reservation_tracker_t::create ();
         const auto owner = make_owner ();
-        auto handle = tracker->track (actor_key (), actor_authority_key ("actor-1"), "res-own", owner);
+        auto handle =
+          tracker->track (actor_key (), actor_authority_key ("actor-1"), "res-own", owner);
         auto write = handle.write_submitted ();
         ASSERT_TRUE (write);
         if (!late_reply)
@@ -287,9 +288,9 @@ TEST (TargetReservationTest, ContinuedCleanupWaitsForCreationAndOutstandingWrite
             co_return ++calls == 2;
         };
         auto renew = [&] {
-            tracker->settle_on_renewal_checked (cleanup, [owner] {
-                return std::optional{owner};
-            }).result ().value ();
+            tracker->settle_on_renewal_checked (cleanup, [owner] { return std::optional{owner}; })
+              .result ()
+              .value ();
         };
         renew ();
         EXPECT_EQ (calls, 0);
@@ -407,25 +408,25 @@ TEST (TargetReservationTest, AmbiguousReserveMissingRetriesWithBoundedBackoff)
       -> task_t<std::optional<creation_terminal_record_t>> { co_return std::nullopt; };
 
     auto tracker = unconfirmed_reservation_tracker_t::create ();
-    const auto outcome = reserve_target_creation ({ops,
-                                                   tracker,
-                                                   make_reserve_request (),
-                                                   make_operation (),
-                                                   base + 10s,
-                                                   {}})
-                           .result ()
-                           .value ();
+    const auto outcome =
+      reserve_target_creation (
+        {ops, tracker, make_reserve_request (), make_operation (), base + 10s, {}})
+        .result ()
+        .value ();
     ASSERT_TRUE (std::holds_alternative<object_reserved_t> (outcome.result));
     int cleanups = 0;
     auto renew = [&] {
-        tracker->settle_on_renewal_checked (
-          [&cleanups] (const discarded_reservation_t &item) -> task_t<bool> {
-              EXPECT_TRUE (item.stored);
-              EXPECT_EQ (item.reservation_id, "res-retry");
-              ++cleanups;
-              co_return true;
-          },
-          [] { return std::optional{make_owner ()}; }).result ().value ();
+        tracker
+          ->settle_on_renewal_checked (
+            [&cleanups] (const discarded_reservation_t &item) -> task_t<bool> {
+                EXPECT_TRUE (item.stored);
+                EXPECT_EQ (item.reservation_id, "res-retry");
+                ++cleanups;
+                co_return true;
+            },
+            [] { return std::optional{make_owner ()}; })
+          .result ()
+          .value ();
     };
     auto fail_creation = [&] {
         unconfirmed_reservation_tracker_t::creation_scope_t creation_scope{outcome.tracked};
@@ -1075,8 +1076,7 @@ TEST_F (TargetReservationCleanup, CallerStopDuringSettlementWaitsForCreationExit
     request.capacity_bundle = {
       0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
     request.operation = make_operation ();
-    const auto reserved =
-      std::get<object_reserved_t> (repo.reserve (request).result ().value ());
+    const auto reserved = std::get<object_reserved_t> (repo.reserve (request).result ().value ());
     const auto key = spot_authority_key ("room-1");
     const auto tracker = unconfirmed_reservation_tracker_t::create ();
     auto tracked = tracker->track (request.key, key, reserved.fence.reservation_id, owner);
@@ -1085,33 +1085,40 @@ TEST_F (TargetReservationCleanup, CallerStopDuringSettlementWaitsForCreationExit
     write->unanswered ();
     ASSERT_TRUE (tracked.try_continue ());
     auto renew = [&] {
-        tracker->settle_on_renewal_checked (
-          [&] (const discarded_reservation_t &item) -> task_t<bool> {
-              std::vector<discarded_reservation_t> items{item};
-              const auto left = co_await repo.cleanup_reservations (std::move (items), owner);
-              co_return left.empty ();
-          },
-          [owner] { return std::optional{owner}; }).result ().value ();
+        tracker
+          ->settle_on_renewal_checked (
+            [&] (const discarded_reservation_t &item) -> task_t<bool> {
+                std::vector<discarded_reservation_t> items{item};
+                const auto left = co_await repo.cleanup_reservations (std::move (items), owner);
+                co_return left.empty ();
+            },
+            [owner] { return std::optional{owner}; })
+          .result ()
+          .value ();
     };
     std::stop_source caller;
     {
         unconfirmed_reservation_tracker_t::creation_scope_t scope{tracked};
         target_reservation_ops_t ops;
         ops.owns_live = [] { return true; };
-        const auto creating = std::get<authority_snapshot_t> (
-          repo.read_authority (key).result ().value ());
-        const auto settled = settle_target_creation (
-          {ops, key, creating, reserved.fence.reservation_id, make_operation (),
-           [&] (const authority_snapshot_t &) -> task_t<bool> {
-               caller.request_stop ();
-               renew ();
-               co_return true;
-           }}).result ().value ();
+        const auto creating =
+          std::get<authority_snapshot_t> (repo.read_authority (key).result ().value ());
+        const auto settled =
+          settle_target_creation ({ops, key, creating, reserved.fence.reservation_id,
+                                   make_operation (),
+                                   [&] (const authority_snapshot_t &) -> task_t<bool> {
+                                       caller.request_stop ();
+                                       renew ();
+                                       co_return true;
+                                   }})
+            .result ()
+            .value ();
         const auto lookup = read_stored_creation_terminal_once (
-          {[&] (const creation_operation_identity_t &operation) {
-               return repo.read_creation_terminal (operation);
-           },
-           make_operation (), std::chrono::steady_clock::now () + 5s, 3000ms, caller.get_token ()})
+                              {[&] (const creation_operation_identity_t &operation) {
+                                   return repo.read_creation_terminal (operation);
+                               },
+                               make_operation (), std::chrono::steady_clock::now () + 5s, 3000ms,
+                               caller.get_token ()})
                               .result ()
                               .value ();
         EXPECT_EQ (lookup.status, stored_terminal_status_t::cancelled);
@@ -1122,8 +1129,8 @@ TEST_F (TargetReservationCleanup, CallerStopDuringSettlementWaitsForCreationExit
     }
     renew ();
     EXPECT_EQ (0u, tracker->size ());
-    EXPECT_TRUE (std::holds_alternative<authority_missing_t> (
-      repo.read_authority (key).result ().value ()));
+    EXPECT_TRUE (
+      std::holds_alternative<authority_missing_t> (repo.read_authority (key).result ().value ()));
 }
 
 TEST_F (TargetReservationCleanup, LocationSectionSeven)
