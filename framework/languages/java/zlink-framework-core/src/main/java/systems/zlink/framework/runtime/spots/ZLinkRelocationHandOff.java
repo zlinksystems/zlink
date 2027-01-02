@@ -224,14 +224,16 @@ final class ZLinkRelocationHandOff {
                 .thenApply(
                         ready -> {
                             if (ready != ZLinkRelocationTransitionClient.Preparation.READY) {
-                                // A missing reply authorizes neither relay nor CUTOVER (§9).
+                                // A missing reply authorizes neither relay nor CUTOVER (§9);
+                                // start Preserve immediately without waiting for restoreDeadline.
                                 CompletionStage<AuthoritySettlement> settled =
                                         client.settleAuthority(
                                                 targetRid,
                                                 request.fence(),
                                                 restoreDeadline,
                                                 onStopDeadline,
-                                                receipt);
+                                                receipt,
+                                                true);
                                 if (ready
                                         == ZLinkRelocationTransitionClient.Preparation
                                                 .UNKNOWN_UNAVAILABLE) {
