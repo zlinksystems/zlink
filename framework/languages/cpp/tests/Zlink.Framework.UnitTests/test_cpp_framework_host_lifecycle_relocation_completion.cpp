@@ -1075,8 +1075,8 @@ bool verify_relocation_publish_failure_keeps_admission_closed_until_serving_roll
 
         std::atomic_bool armed{false};
         std::atomic_bool relocating_failed{false};
-        std::atomic_bool rollback_entered{false};
-        std::atomic_bool rollback_release{false};
+        std::atomic_bool mesh_scan_blocked{false};
+        std::atomic_bool release_mesh_scans{false};
 
         zlink::framework::task_t<zlink::framework::store_read_result_t>
         read (zlink::framework::store_key_t key) override
@@ -1114,9 +1114,11 @@ bool verify_relocation_publish_failure_keeps_admission_closed_until_serving_roll
         {
             if (armed.load (std::memory_order_acquire)
                 && relocating_failed.load (std::memory_order_acquire)
-                && request.prefix.find ("mesh-node") != std::string::npos
-                && !rollback_entered.exchange (true, std::memory_order_acq_rel)) {
-                while (!rollback_release.load (std::memory_order_acquire))
+                && request.prefix.find ("mesh-node") != std::string::npos) {
+                // A discovery poll can arrive first. Hold every scan so the Serving
+                // confirmation cannot pass the poll while admission is checked.
+                mesh_scan_blocked.store (true, std::memory_order_release);
+                while (!release_mesh_scans.load (std::memory_order_acquire))
                     std::this_thread::sleep_for (std::chrono::milliseconds (5));
             }
             return _inner->scan (std::move (request));
@@ -1179,15 +1181,15 @@ bool verify_relocation_publish_failure_keeps_admission_closed_until_serving_roll
       source.relocate ({.mode = zlink::framework::relocation_mode_t::planned_maintenance,
                         .deadline = std::chrono::seconds (5)});
 
-    const bool entered_rollback =
-      wait_until ([&] { return source_store->rollback_entered.load (std::memory_order_acquire); },
+    const bool scan_blocked =
+      wait_until ([&] { return source_store->mesh_scan_blocked.load (std::memory_order_acquire); },
                   ready_timeout);
 
     // While Serving rollback has not yet been confirmed, new placements MUST be rejected.
     bool rejected_during_rollback = false;
     int during_error_kind = -1;
     std::string during_error_message;
-    if (entered_rollback) {
+    if (scan_blocked) {
         const auto attempt = source_spot_manager
                                .get_or_create (zlink::framework::spot_id_t ("during-rollback-spot"),
                                                "host-relocation-spot")
@@ -1203,7 +1205,9 @@ bool verify_relocation_publish_failure_keeps_admission_closed_until_serving_roll
         }
     }
 
-    source_store->rollback_release.store (true, std::memory_order_release);
+    source_store->release_mesh_scans.store (true, std::memory_order_release);
+    const bool rollback_completed =
+      wait_until ([&] { return relocation.await_ready (); }, ready_timeout);
     const auto moved = relocation.result ().value ();
     source_store->armed.store (false, std::memory_order_release);
 
@@ -1224,17 +1228,18 @@ bool verify_relocation_publish_failure_keeps_admission_closed_until_serving_roll
     source_thread.join ();
 
     const bool passed =
-      peers_ready && entered_rollback && rejected_during_rollback && accepted_after_rollback
-      && moved.outcome == zlink::framework::relocation_outcome_t::blocked
+      peers_ready && scan_blocked && rejected_during_rollback && rollback_completed
+      && accepted_after_rollback && moved.outcome == zlink::framework::relocation_outcome_t::blocked
       && moved.reason == zlink::framework::relocation_reason_t::store_unavailable
       && target_stopped.outcome == zlink::framework::termination_outcome_t::stopped
       && source_stopped.outcome == zlink::framework::termination_outcome_t::stopped
       && target_exit_code == 0 && source_exit_code == 0;
     if (!passed) {
         std::cerr << "relocation-publish-failure-admission peers=" << peers_ready
-                  << " entered=" << entered_rollback
+                  << " scan-blocked=" << scan_blocked
                   << " rejected-during=" << rejected_during_rollback
                   << " during-err=" << during_error_kind << " (" << during_error_message << ")"
+                  << " rollback-completed=" << rollback_completed
                   << " accepted-after=" << accepted_after_rollback
                   << " outcome=" << static_cast<int> (moved.outcome)
                   << " reason=" << static_cast<int> (moved.reason)
