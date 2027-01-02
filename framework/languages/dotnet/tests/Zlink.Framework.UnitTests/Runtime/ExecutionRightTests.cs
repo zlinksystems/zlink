@@ -939,6 +939,18 @@ public sealed class ExecutionRightTests
     }
 
     [Fact]
+    public void StoreIdentifiedReturnsFalseWhenTheStoreChangesDuringAnAttempt()
+    {
+        var first = new ZLinkStoreMembership(Store);
+        Assert.True(_right.StoreIdentified(Store, first));
+
+        var attempt = _right.StartAttempt();
+        var second = new ZLinkStoreMembership(OtherStore);
+        Assert.False(_right.StoreIdentified(OtherStore, second, attempt));
+        Assert.Equal(OtherStore, _right.CurrentStoreId);
+    }
+
+    [Fact]
     public void NewsHeardBeforeTheStoreWasIdentifiedCountsAfterwards()
     {
         _right.PeerReady(Peer);

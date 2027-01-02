@@ -355,14 +355,16 @@ internal sealed class ZLinkExecutionRight
                     ForgetStore();
                 _storeId = identified;
                 _storeMembership = membership;
-                accepted = true;
+                accepted =
+                    attempt is not { } checkedAttempt || !IsFromReplacedStore(checkedAttempt);
             }
             else
             {
                 if (_storeId is { } known && known != identified)
                     ForgetStore();
                 _storeId = identified;
-                accepted = true;
+                accepted =
+                    attempt is not { } checkedAttempt || !IsFromReplacedStore(checkedAttempt);
             }
             foreach (var news in _readyPeers.Values)
                 ConfirmStoreTime(news);

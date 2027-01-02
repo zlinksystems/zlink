@@ -6,9 +6,10 @@ internal sealed partial class ZLinkProviderLocationRepository
 {
     internal static readonly ZLinkStoreKey StoreIdKey = Key("store-id");
 
-    // Values that are valid only for the Store they were read from share one reference.
     private readonly object _joinGate = new();
     private long _forgetGeneration;
+
+    // Values that are valid only for the Store they were read from share one reference.
     private volatile JoinedStore? _joinedStore;
 
     /// <summary>Reads the Store ID and never creates it.</summary>

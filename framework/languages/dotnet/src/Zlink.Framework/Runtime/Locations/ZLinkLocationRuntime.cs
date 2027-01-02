@@ -344,28 +344,34 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
         );
         try
         {
-            var start = await _lane
+            var canStart = await _lane
                 .RunAsync(() =>
                 {
                     ThrowIfDisposingOrDisposed();
-                    if (_started)
-                        return false;
+                    return !_started;
+                })
+                .ConfigureAwait(false);
+            if (!canStart)
+                return;
 
+            _executionRight.StoreReplaced();
+            _store.ForgetStore();
+
+            await _lane
+                .RunAsync(() =>
+                {
+                    ThrowIfDisposingOrDisposed();
                     _nodeRid = nodeRid;
                     Volatile.Write(ref _nodeRidSet, 1);
                     _ownerStoreEpoch = _executionRight.CurrentStoreEpoch;
                     _ownerId = Guid.NewGuid().ToString("n");
                     _ownOwnerIds.TryAdd(_ownerId, 0);
-                    _store.ForgetStore();
                     _ownerToken = null;
                     _ownerCleanedForDrain = false;
                     _suppressLeaseClaim = false;
                     _timerStopped = false;
-                    return true;
                 })
                 .ConfigureAwait(false);
-            if (!start)
-                return;
 
             var leaseOperationStartedAt = _time.GetTimestamp();
             _ = await RenewOwnerLeaseOnceAsync(
@@ -1200,7 +1206,12 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
                                 )
                             )
                             {
-                                await ReleaseSuppressedClaimAsync(claimed.Token)
+                                await ZLinkRuntimeTaskRunner
+                                    .WithoutExecutionContextFlow(() =>
+                                        Task.Run(() =>
+                                            ReleaseSuppressedClaimAsync(claimed.Token).AsTask()
+                                        )
+                                    )
                                     .ConfigureAwait(false);
                             }
                             return;

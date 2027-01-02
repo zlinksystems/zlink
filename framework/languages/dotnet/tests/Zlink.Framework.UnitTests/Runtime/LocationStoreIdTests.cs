@@ -847,6 +847,37 @@ public sealed class LocationStoreIdTests
         );
     }
 
+    [Fact]
+    public async Task ARestartedRuntimeClaimsItsLeaseOnTheFirstAttemptInTheSameStore()
+    {
+        var clock = new ControllableTimeProvider();
+        var store = new ReplaceableStore(ZLinkInMemoryLocationStore.CreateEmptyForTesting(clock));
+        var repository = new ZLinkProviderLocationRepository(store, clock);
+        var options = new ZLinkLocationOptions();
+        await using var runtime = new ZLinkLocationRuntime(
+            options,
+            repository,
+            timeProvider: clock
+        );
+
+        var rid = RoutingId.From("restart-node");
+        await runtime.StartAsync(rid);
+        var firstStoreId = runtime.ExecutionRight.CurrentStoreId;
+        var firstOwnerId = runtime.OwnerId;
+        Assert.NotNull(firstStoreId);
+        Assert.Equal(firstOwnerId, runtime.OwnerToken.OwnerId);
+        Assert.True(runtime.IsOwnerAdmissionOpen);
+
+        await runtime.StopAsync();
+
+        await runtime.StartAsync(rid);
+        Assert.Equal(firstStoreId, runtime.ExecutionRight.CurrentStoreId);
+        var secondOwnerId = runtime.OwnerId;
+        Assert.NotEqual(firstOwnerId, secondOwnerId);
+        Assert.Equal(secondOwnerId, runtime.OwnerToken.OwnerId);
+        Assert.True(runtime.IsOwnerAdmissionOpen);
+    }
+
     private ReplaceableStore NewStore() =>
         new(ZLinkInMemoryLocationStore.CreateEmptyForTesting(_clock));
 
