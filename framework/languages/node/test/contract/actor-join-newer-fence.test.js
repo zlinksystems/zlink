@@ -1,4 +1,5 @@
 'use strict';
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -8,9 +9,6 @@ const { Module, Injectable } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const telemetry = require('./helpers/telemetry-log-capture');
 
 function deferred() {
@@ -31,7 +29,7 @@ for (const request of [false, true]) {
       const meshName = `join-${suffix}`;
       const sourceRid = `source-${suffix}`;
       const targetRid = `target-${suffix}`;
-      const locationStore = new ZLinkInMemoryProviderLocationStore();
+      const locationStore = createEmptyInMemoryLocationStoreForTesting();
       const moveEntered = deferred();
       const releaseMove = deferred();
       const commitEntered = deferred();

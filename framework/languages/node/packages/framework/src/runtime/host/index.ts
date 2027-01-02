@@ -4633,11 +4633,7 @@ export function hasUnsupportedManualTopology(registration: ZLinkFrameworkRegistr
     ) {
       return true;
     }
-    if (
-      channel.publisher !== undefined &&
-      !registration.locations.useInMemoryStores &&
-      registration.locations.storeInstance === undefined
-    ) {
+    if (channel.publisher !== undefined && registration.locations.storeInstance === undefined) {
       return true;
     }
   }
@@ -4690,9 +4686,7 @@ function sessionBindingIdentity(value: {
 }
 
 function hasConfiguredLocationStore(registration: ZLinkFrameworkRegistration): boolean {
-  return (
-    registration.locations.useInMemoryStores || registration.locations.storeInstance !== undefined
-  );
+  return registration.locations.storeInstance !== undefined;
 }
 
 export function hasExactPeerReadiness(

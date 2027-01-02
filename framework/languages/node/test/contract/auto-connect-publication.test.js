@@ -39,7 +39,7 @@ function fixture() {
   const requests = [], snapshots = [], events = [], scheduled = [], order = [], connectAttempts = [];
   const entered = deferred();
   const state = { hold: true, rows: [row], writeResults: [] };
-  const store = new internal.ZLinkInMemoryLocationStore();
+  const store = new internal.ZLinkInMemoryLocationRepository();
   const runtime = new internal.ZLinkLocationRuntime({
     ownerId: 'owner',
     options: { ownerLeaseRenewTimeoutMs: renewTimeoutMs },

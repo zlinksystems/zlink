@@ -4,11 +4,11 @@ const test = require('node:test');
 const { etcdFixture } = require('./helpers/etcd-fixture');
 const {
   ZLINK_PROVIDER_MAX_WRITE_KEYS,
-  ZLinkInMemoryProviderLocationStore
+  ZLinkInMemoryLocationStore
 } = require('../../packages/framework/dist/internal');
 
 const memory = async () => {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = new ZLinkInMemoryLocationStore();
   return [store, store];
 };
 

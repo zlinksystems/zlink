@@ -7,7 +7,7 @@ const {
 } = require('../../packages/framework/dist/runtime/locations/aggregate-inventory-store');
 const {
   storeKey
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const { ZLinkEtcdLocationStore } = require('../../packages/framework-locations-etcd/dist');
 const { prepareEtcdNamespace, testEtcdEndpoint } = require('./helpers/etcd-fixture');
 const { fixtureInventory, providerKey } = require('./helpers/aggregate-inventory-golden');

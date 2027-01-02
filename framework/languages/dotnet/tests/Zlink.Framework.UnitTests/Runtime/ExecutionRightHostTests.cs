@@ -166,7 +166,7 @@ public sealed class ExecutionRightHostTests
         };
         var repository = new ZLinkProviderLocationRepository(store, time);
         var changed = 0;
-        repository.BindStoreObserver((_, _) => { }, () => Interlocked.Increment(ref changed));
+        repository.BindStoreObserver((_, _) => { }, _ => Interlocked.Increment(ref changed));
 
         await backing.WriteAsync(
             new(
@@ -419,7 +419,7 @@ public sealed class ExecutionRightHostTests
         };
         var repository = new ZLinkProviderLocationRepository(store, time);
         var changed = 0;
-        repository.BindStoreObserver((_, _) => { }, () => Interlocked.Increment(ref changed));
+        repository.BindStoreObserver((_, _) => { }, _ => Interlocked.Increment(ref changed));
 
         var result = await repository.PrepareStoreAsync(CancellationToken.None);
         Assert.IsType<ZLinkStorePreparationResult.StoreChanged>(result);
@@ -872,7 +872,7 @@ public sealed class ExecutionRightHostTests
         };
         var repository = new ZLinkProviderLocationRepository(store, time);
         var reported = new List<(ZLinkStoreId StoreId, DateTimeOffset StoreNow)>();
-        repository.BindStoreObserver((id, now) => reported.Add((id, now)), () => { });
+        repository.BindStoreObserver((id, now) => reported.Add((id, now)), _ => { });
 
         // Join Store A and start a read through ProviderBoundary before Store replacement.
         Assert.IsType<ZLinkStorePreparationResult.Ready>(
@@ -2181,7 +2181,7 @@ public sealed class ExecutionRightHostTests
         : IZLinkLocationRepository
     {
         private Action<ZLinkStoreId, DateTimeOffset>? _storeAnswered;
-        private Action? _storeChanged;
+        private Action<ZLinkStoreMembership>? _storeChanged;
         private int _reachable = 1;
 
         internal ZLinkInMemoryLocationRepository Inner => inner;
@@ -2202,14 +2202,15 @@ public sealed class ExecutionRightHostTests
 
         public void BindStoreObserver(
             Action<ZLinkStoreId, DateTimeOffset> storeAnswered,
-            Action storeChanged
+            Action<ZLinkStoreMembership> storeChanged
         )
         {
             _storeAnswered = storeAnswered;
             _storeChanged = storeChanged;
         }
 
-        public void ForgetStore() => ((IZLinkLocationRepository)inner).ForgetStore();
+        public void ForgetStore(ZLinkStoreMembership? expectedMembership = null) =>
+            ((IZLinkLocationRepository)inner).ForgetStore(expectedMembership);
 
         public async ValueTask<ZLinkStorePreparationResult> PrepareStoreAsync(
             CancellationToken cancellationToken
@@ -2218,8 +2219,8 @@ public sealed class ExecutionRightHostTests
             EnsureReachable();
             var result = await inner.PrepareStoreAsync(cancellationToken);
             Volatile.Write(ref _reachable, 1);
-            if (result is ZLinkStorePreparationResult.StoreChanged)
-                _storeChanged?.Invoke();
+            if (result is ZLinkStorePreparationResult.StoreChanged { Membership: { } membership })
+                _storeChanged?.Invoke(membership);
             return result;
         }
 

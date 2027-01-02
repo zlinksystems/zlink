@@ -44,7 +44,9 @@ public sealed class StreamListenOrderTests
     [InlineData("ws")]
     public async Task Connections_made_when_the_addresses_open_get_their_sessions(string scheme)
     {
-        var nodes = new[] { new ListeningNode(FreePort()), new ListeningNode(FreePort()) };
+        using var firstPort = TestPortReservation.Acquire();
+        using var secondPort = TestPortReservation.Acquire();
+        var nodes = new[] { new ListeningNode(firstPort.Port), new ListeningNode(secondPort.Port) };
         var opened = 0;
         var builder = Host.CreateApplicationBuilder();
         AddMonitorObserver(
@@ -105,7 +107,8 @@ public sealed class StreamListenOrderTests
         using var holder = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
         holder.Start();
         var taken = ((IPEndPoint)holder.LocalEndpoint).Port;
-        var first = FreePort();
+        using var firstPort = TestPortReservation.Acquire();
+        var first = firstPort.Port;
         var monitors = new List<ObservedMonitor>();
         var builder = Host.CreateApplicationBuilder();
         AddMonitorObserver(builder, monitors, static () => { });
@@ -135,7 +138,8 @@ public sealed class StreamListenOrderTests
     [InlineData(true)]
     public async Task First_requests_of_clients_that_wait_for_the_address_are_answered(bool actor)
     {
-        var endpoint = $"ws://127.0.0.1:{FreePort()}";
+        using var reservedPort = TestPortReservation.Acquire();
+        var endpoint = reservedPort.WsLoopbackEndpoint;
         var builder = Host.CreateApplicationBuilder();
         if (actor)
             AddActorServer(builder, endpoint);
@@ -189,7 +193,8 @@ public sealed class StreamListenOrderTests
         bool userSpot
     )
     {
-        var endpoint = $"ws://127.0.0.1:{FreePort()}";
+        using var reservedPort = TestPortReservation.Acquire();
+        var endpoint = reservedPort.WsLoopbackEndpoint;
         var observer = new DispatchOrderObserver(expectedRequests: 8);
         var store = new HoldingServingDescriptorStore(new ZLinkInMemoryLocationStore(), observer);
         var builder = Host.CreateApplicationBuilder();
@@ -376,7 +381,8 @@ public sealed class StreamListenOrderTests
                 new ZLinkDotNetBackendAdapterFactory(services.GetService<ILoggerFactory>())
             )
         );
-        AddPlainServer(builder, TimeSpan.FromSeconds(5), $"tcp://127.0.0.1:{FreePort()}");
+        using var firstPort = TestPortReservation.Acquire();
+        AddPlainServer(builder, TimeSpan.FromSeconds(5), firstPort.TcpLoopbackEndpoint);
         using var app = builder.Build();
         pollerFactory.FailNextPollerCreate = true;
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -391,7 +397,8 @@ public sealed class StreamListenOrderTests
                 new ZLinkDotNetBackendAdapterFactory(services.GetService<ILoggerFactory>())
             )
         );
-        AddPlainServer(retryBuilder, TimeSpan.FromSeconds(5), $"tcp://127.0.0.1:{FreePort()}");
+        using var retryPort = TestPortReservation.Acquire();
+        AddPlainServer(retryBuilder, TimeSpan.FromSeconds(5), retryPort.TcpLoopbackEndpoint);
         using var retryApp = retryBuilder.Build();
         try
         {
@@ -432,7 +439,8 @@ public sealed class StreamListenOrderTests
     [Fact]
     public async Task Location_store_host_fails_start_when_stream_poller_creation_fails()
     {
-        var port = FreePort();
+        using var reservedPort = TestPortReservation.Acquire();
+        var port = reservedPort.Port;
         var pollerFactory = new TransientFailingPollerFactory();
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<IZLinkBackendAdapterFactory>(services =>
@@ -622,25 +630,6 @@ public sealed class StreamListenOrderTests
                 beforeOpen
             )
         );
-
-    // Clients retry a closed address here. Below the ephemeral range, none of their own ports can
-    // take it or connect to itself.
-    private static int FreePort()
-    {
-        while (true)
-        {
-            using var listener = new TcpListener(
-                IPAddress.Loopback,
-                Random.Shared.Next(20000, 32000)
-            );
-            try
-            {
-                listener.Start();
-                return ((IPEndPoint)listener.LocalEndpoint).Port;
-            }
-            catch (SocketException) { }
-        }
-    }
 
     private static bool Accepts(int port)
     {

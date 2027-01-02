@@ -677,6 +677,87 @@ public sealed partial class LocationRuntimeTests
         await runtime.DisposeAsync();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Owner_confirmation_keeps_execution_paused_until_the_exact_read_finishes(
+        bool claim
+    )
+    {
+        var time = new ControllableTimeProvider();
+        var options = new ZLinkLocationOptions();
+        var store = new OutageLeaseStore(new ZLinkInMemoryLocationRepository(time));
+        await using var runtime = new ZLinkLocationRuntime(options, store, time);
+        // Start with a prior attempt but no token for claim, or a published lease for renew.
+        store.ConflictClaim = claim;
+        if (claim)
+            await Assert.ThrowsAsync<ZLinkOwnerLeaseClaimRejectedException>(() =>
+                runtime.RenewOwnerLeaseOnceAsync().AsTask()
+            );
+        else
+            Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+
+        store.Stale = !claim;
+        store.HoldRead = true;
+        time.AdvanceMonotonicWithoutTimers(
+            options.OwnerLeaseRenewInterval + options.OwnerLeaseRenewTimeout + TimeSpan.FromTicks(1)
+        );
+        var renewal = runtime.RenewOwnerLeaseOnceAsync().AsTask();
+        try
+        {
+            await store.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(runtime.IsOwnerAdmissionOpen);
+            Assert.Equal(ZLinkObjectExecutionStatus.Paused, runtime.GetExecutionStatus(null));
+            Assert.NotNull(runtime.ExecutionRight.PendingConfirmation);
+        }
+        finally
+        {
+            store.ReleaseRead.TrySetResult();
+        }
+        if (claim)
+            await Assert.ThrowsAsync<ZLinkOwnerLeaseClaimRejectedException>(() => renewal);
+        else
+            Assert.False(await renewal);
+        Assert.Null(runtime.ExecutionRight.PendingConfirmation);
+    }
+
+    [Fact]
+    public async Task A_renewal_after_the_deadline_still_reports_store_time()
+    {
+        var time = new ControllableTimeProvider();
+        var options = new ZLinkLocationOptions();
+        var inner = new ZLinkInMemoryLocationRepository(time);
+        var store = new OutageLeaseStore(inner);
+        await using var runtime = new ZLinkLocationRuntime(options, store, time);
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        Assert.NotNull(runtime.ExecutionRight.CurrentStoreId);
+        store.HoldRenew = true;
+        time.Advance(
+            options.OwnerLeaseRenewInterval + options.OwnerLeaseRenewTimeout + TimeSpan.FromTicks(1)
+        );
+        var requestedAt = time.GetUtcNow();
+        var renewal = runtime.RenewOwnerLeaseOnceAsync().AsTask();
+        try
+        {
+            await store.RenewStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(runtime.ExecutionRight.PendingConfirmation);
+            time.Advance(options.OwnerLeaseRenewTimeout);
+            Assert.False(await renewal.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Null(runtime.ExecutionRight.PendingConfirmation);
+            Assert.False(runtime.ExecutionRight.HasStoreTimeReached(requestedAt));
+        }
+        finally
+        {
+            store.ReleaseRenew.TrySetResult();
+        }
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => runtime.ExecutionRight.HasStoreTimeReached(requestedAt),
+                TimeSpan.FromSeconds(5)
+            )
+        );
+    }
+
     [Fact]
     public async Task Owner_Lease_Renew_Tracks_Health_And_Recovers_After_Store_Failure()
     {

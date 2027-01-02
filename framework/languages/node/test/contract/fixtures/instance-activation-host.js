@@ -1,10 +1,8 @@
 'use strict';
+const { EmptyLocationStoreForTesting } = require('./in-memory-location-store');
 const assert = require('node:assert/strict');
 const framework = require('../../../packages/framework/dist');
 const internal = require('../../../packages/framework/dist/internal');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const {
   ZLinkLocationStoreRepository
 } = require('../../../packages/framework/dist/runtime/locations/location-store-repository');
@@ -47,7 +45,7 @@ async function fixture(
   let hideRead;
   let holdRead;
   const authorityWrites = [];
-  class Provider extends ZLinkInMemoryProviderLocationStore {
+  class Provider extends EmptyLocationStoreForTesting {
     async read(key, signal) {
       if (failRead?.(key) === true) throw new Error('read failed');
       await holdRead?.(key);
@@ -68,7 +66,7 @@ async function fixture(
   const rows = new Provider(date);
   const store = provider
     ? new ZLinkLocationStoreRepository(rows, date, undefined, clock, FENCING_MARGIN_MS)
-    : new internal.ZLinkInMemoryLocationStore(date, clock, FENCING_MARGIN_MS);
+    : new internal.ZLinkInMemoryLocationRepository(date, clock, FENCING_MARGIN_MS);
   const published = new Map();
   const runtimes = [];
   t.after(() => {

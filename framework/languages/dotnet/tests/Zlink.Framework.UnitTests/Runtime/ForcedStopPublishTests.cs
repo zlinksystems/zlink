@@ -116,9 +116,11 @@ public sealed class ForcedStopPublishTests(ITestOutputHelper output)
         context.Options.AutoHwmEnabled = false;
         using var slow = context.CreateSubSocket();
         slow.Options.ReceiveHighWaterMark = 1;
-        using var host = Build(0);
+        using var reservedPort = TestPortReservation.Acquire();
+        var port = reservedPort.Port;
+        using var host = Build(port);
         await host.StartAsync();
-        var port = GetListenerPort(host, ZLinkListenerKind.Fanout, "events");
+        Assert.Equal(port, GetListenerPort(host, ZLinkListenerKind.Fanout, "events"));
         var fanout = host.Services.GetRequiredService<IZLinkFanoutClient>();
         var payload = new Load(new string('x', 1_000_000));
         var setup = Stopwatch.StartNew();
@@ -214,10 +216,12 @@ public sealed class ForcedStopPublishTests(ITestOutputHelper output)
     [Fact]
     public async Task Forced_stop_closes_the_listener_of_a_late_receive_loop()
     {
-        using var host = BuildServer(0);
+        using var reservedPort = TestPortReservation.Acquire();
+        var port = reservedPort.Port;
+        using var host = BuildServer(port);
         await host.StartAsync();
         var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
-        var port = GetListenerPort(host, ZLinkListenerKind.ClientServer, "work");
+        Assert.Equal(port, GetListenerPort(host, ZLinkListenerKind.ClientServer, "work"));
         var state = await runtime.GetStartedStateForRoutingAsync(CancellationToken.None);
         var bundle = Assert.Single(state.ClientServerServerBundles).Value;
         var router = (IRouterSocket)bundle.Socket;
