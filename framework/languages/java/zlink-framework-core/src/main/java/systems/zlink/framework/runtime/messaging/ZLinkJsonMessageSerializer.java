@@ -4,12 +4,14 @@ import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.core.util.JsonRecyclerPools;
+import com.fasterxml.jackson.core.util.BufferRecycler;
+import com.fasterxml.jackson.core.util.RecyclerPool;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonSerializer;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.module.SimpleModule;
 
@@ -48,7 +50,16 @@ public final class ZLinkJsonMessageSerializer
     private static final ConcurrentLinkedQueue<PooledJsonBuffer> JSON_BUFFER_POOL =
             new ConcurrentLinkedQueue<>();
     private static final AtomicInteger POOLED_JSON_BUFFERS = new AtomicInteger();
+    private static final StripedRecyclerPool RECYCLER_POOL = new StripedRecyclerPool();
+    private static final StripedDecodeBufferPool DECODE_BUFFER_POOL = new StripedDecodeBufferPool();
     private final ObjectMapper mapper;
+    private final ClassValue<ObjectReader> readerCache =
+            new ClassValue<>() {
+                @Override
+                protected ObjectReader computeValue(Class<?> type) {
+                    return mapper.readerFor(type);
+                }
+            };
 
     public ZLinkJsonMessageSerializer() {
         this(ZLinkFrameworkJsonProfile.mapper(actorRefModule(), spotRefModule()));
@@ -56,8 +67,9 @@ public final class ZLinkJsonMessageSerializer
 
     ZLinkJsonMessageSerializer(ObjectMapper mapper) {
         this.mapper = mapper;
-        // Scratch storage must outlive the short-lived virtual threads used by handler workers.
-        mapper.getFactory().setRecyclerPool(JsonRecyclerPools.sharedConcurrentDequePool());
+        // Fixed-size striped pool avoids ThreadLocal resets on completion workers, leaks on
+        // short-lived virtual threads, and single-deque contention across worker threads.
+        mapper.getFactory().setRecyclerPool(RECYCLER_POOL);
     }
 
     @Override
@@ -165,25 +177,133 @@ public final class ZLinkJsonMessageSerializer
             return type.cast(owned);
         }
         try {
+            ObjectReader reader = readerCache.get(type);
             if (bytes.hasArray()) {
-                return mapper.readValue(
-                        bytes.array(),
-                        bytes.arrayOffset() + bytes.position(),
-                        bytes.remaining(),
-                        type);
+                return reader.readValue(
+                        bytes.array(), bytes.arrayOffset() + bytes.position(), bytes.remaining());
             }
             int length = bytes.remaining();
-            try (PooledJsonBuffer buffer = PooledJsonBuffer.acquire(length)) {
+            byte[] scratch = DECODE_BUFFER_POOL.acquire(length);
+            try {
                 if (length > 0) {
-                    bytes.get(bytes.position(), buffer.buf, 0, length);
+                    bytes.get(bytes.position(), scratch, 0, length);
                 }
-                return mapper.readValue(buffer.buf, 0, length, type);
+                return reader.readValue(scratch, 0, length);
+            } finally {
+                DECODE_BUFFER_POOL.release(scratch);
             }
         } catch (IOException ex) {
             var diagnostic = ZLinkJsonDiagnostic.from(type, ex);
             if (diagnostic != null) throw diagnostic;
             throw new IllegalArgumentException(
                     "failed to deserialize JSON message as " + type.getName(), ex);
+        }
+    }
+
+    private static final class StripedPool<T> {
+        private static final int STRIPES = 64;
+        private static final int MASK = STRIPES - 1;
+        private static final int CAPACITY_PER_STRIPE = 8;
+
+        private static final class Stripe {
+            @SuppressWarnings("unused")
+            long p0, p1, p2, p3, p4, p5, p6;
+
+            private final Object[] items = new Object[CAPACITY_PER_STRIPE];
+            private int size;
+
+            @SuppressWarnings("unused")
+            long q0, q1, q2, q3, q4, q5, q6;
+
+            synchronized Object pop() {
+                if (size == 0) {
+                    return null;
+                }
+                Object value = items[--size];
+                items[size] = null;
+                return value;
+            }
+
+            synchronized void push(Object value) {
+                if (size < CAPACITY_PER_STRIPE) {
+                    items[size++] = value;
+                }
+            }
+        }
+
+        private final Stripe[] stripes = new Stripe[STRIPES];
+
+        StripedPool() {
+            for (int index = 0; index < STRIPES; index++) {
+                stripes[index] = new Stripe();
+            }
+        }
+
+        static int stripeIndex(long threadId) {
+            long h = threadId;
+            h ^= (h >>> 33);
+            h *= 0xff51afd7ed558ccdL;
+            h ^= (h >>> 33);
+            return (int) h & MASK;
+        }
+
+        private Stripe currentStripe() {
+            return stripes[stripeIndex(Thread.currentThread().threadId())];
+        }
+
+        @SuppressWarnings("unchecked")
+        T poll() {
+            return (T) currentStripe().pop();
+        }
+
+        void offer(T value) {
+            if (value != null) {
+                currentStripe().push(value);
+            }
+        }
+    }
+
+    private static final class StripedRecyclerPool implements RecyclerPool<BufferRecycler> {
+        private final StripedPool<BufferRecycler> pool = new StripedPool<>();
+
+        @Override
+        public BufferRecycler acquirePooled() {
+            BufferRecycler recycled = pool.poll();
+            return recycled != null ? recycled : new BufferRecycler();
+        }
+
+        @Override
+        public void releasePooled(BufferRecycler pooled) {
+            pool.offer(pooled);
+        }
+    }
+
+    static int recyclerPoolStripeCount() {
+        return StripedPool.STRIPES;
+    }
+
+    static int recyclerPoolStripeIndex(long threadId) {
+        return StripedPool.stripeIndex(threadId);
+    }
+
+    private static final class StripedDecodeBufferPool {
+        private final StripedPool<byte[]> pool = new StripedPool<>();
+
+        byte[] acquire(int minLength) {
+            if (minLength > MAX_RETAINED_JSON_BUFFER_BYTES) {
+                return new byte[minLength];
+            }
+            byte[] buf = pool.poll();
+            if (buf != null && buf.length >= minLength) {
+                return buf;
+            }
+            return new byte[Math.max(INITIAL_JSON_BUFFER_BYTES, minLength)];
+        }
+
+        void release(byte[] buf) {
+            if (buf != null && buf.length <= MAX_RETAINED_JSON_BUFFER_BYTES) {
+                pool.offer(buf);
+            }
         }
     }
 
@@ -277,6 +397,7 @@ public final class ZLinkJsonMessageSerializer
         }
         mapper.canSerialize(type);
         mapper.canDeserialize(mapper.constructType(type));
+        readerCache.get(type);
     }
 
     private static String valueTypeName(Object value) {

@@ -25,7 +25,7 @@ import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
@@ -194,7 +194,7 @@ final class ZLinkShutdownPendingChannelCallTest {
 
     private static ZLinkFrameworkRuntime startHost(ZLinkFrameworkRuntime server) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh(MESH)
                 .listen("tcp://127.0.0.1:0")
                 .setRoutingId(RoutingId.from("pending-call-host"))

@@ -25,7 +25,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -149,7 +149,7 @@ final class ZLinkCreationReservationDeadlineTest {
     }
 
     private static final class ReservationStore implements ZLinkLocationStore {
-        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
+        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationRepository();
         private final AtomicInteger writeAttempts = new AtomicInteger();
         private final CompletableFuture<Void> entered = new CompletableFuture<>();
         private final CompletableFuture<Void> release = new CompletableFuture<>();

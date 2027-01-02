@@ -64,7 +64,8 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
         ZLinkSpotRelocationActorQueueReservation? queueReservation,
         CancellationToken cancellationToken,
         RoutingId? sourceSessionRid,
-        Action<ZLinkActorReply>? registerReply = null
+        Action<ZLinkActorReply>? registerReply = null,
+        TimeSpan? requestDeadline = null
     )
     {
         ZLinkMessageParts.ThrowIfClosedApplicationMessage(payload, nameof(payload));
@@ -84,7 +85,8 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
             sourceSessionRid,
             receivedAt,
             cancellationToken,
-            registerReply
+            registerReply,
+            requestDeadline
         );
         try
         {
@@ -168,13 +170,22 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
             .ConfigureAwait(false);
     }
 
-    private static async ValueTask DispatchForReplyAsync(
+    private async ValueTask DispatchForReplyAsync(
         ZLinkSpotActivation _,
         ActorReplyDispatchState state,
         CancellationToken cancellationToken
     )
     {
         using var currentPayload = state.TakePayload() ?? throw new OperationCanceledException();
+        if (state.RequestDeadline is { } due && runtime.ExpiredAtReopening(due))
+        {
+            state.Complete(
+                ZLinkActorReply.FromError(
+                    ZLinkRequestFailureMapper.CreateTimedOutRequestException("Actor request")
+                )
+            );
+            return;
+        }
         using var dispatch = state.RuntimeState.EnterForwardedDispatchExecution();
         var reply = await state
             .Dispatcher.DispatchForReplyAsync(
@@ -225,9 +236,11 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
         RoutingId? sourceSessionRid,
         DateTimeOffset receivedAt,
         CancellationToken callerToken,
-        Action<ZLinkActorReply>? registerReply
+        Action<ZLinkActorReply>? registerReply,
+        TimeSpan? requestDeadline
     ) : IZLinkObjectExecutionRecord, IZLinkCancellableRegistration
     {
+        internal TimeSpan? RequestDeadline { get; } = requestDeadline;
         public ZLinkObjectExecutionStatus ExecutionStatus => RuntimeState.ExecutionStatus;
         public ZLinkSpotActorPacketDispatcher Dispatcher { get; } = dispatcher;
 

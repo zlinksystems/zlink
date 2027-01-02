@@ -912,6 +912,11 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
           co_return co_await _node->transport ().send_relocation_control (
             s->target.node_rid.to_bytes (), chunk);
       },
+      .send_state_chunk_result = [this, s] (const runtime::protocol::relocation_state_t &chunk)
+        -> task_t<zlink::submit_result_t> {
+          co_return co_await _node->transport ().send_relocation_control_result (
+            s->target.node_rid.to_bytes (), chunk);
+      },
       .send_relocation_data =
         [this, s] (const std::vector<runtime::protocol::relocation_data_t> &records,
                    const runtime::stateful::relocation_ingress_batch_t &) -> task_t<bool> {
@@ -955,9 +960,9 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
               if (before_preserved_join_delivery)
                   co_await before_preserved_join_delivery ();
 #endif
-              const actor_join_failed_t completion{source->completion_operation_id_high,
-                                                   source->completion_operation_id_low,
-                                                   framework_error_kind_t::deadline_exceeded};
+              const actor_join_failed_t completion{
+                source->completion_operation_id_high, source->completion_operation_id_low,
+                settled.preserve_failure_kind.value_or (framework_error_kind_t::deadline_exceeded)};
               if (spot.actor_uses_spot_execution_gate (source->actor)) {
                   // Post ahead of the retained replay prefix without waiting on the sealed gate.
                   auto delivery = spot.deliver_actor_join_completion (

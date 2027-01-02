@@ -25,7 +25,7 @@ public sealed class InstanceSpotArrivalOrderTests
         bool duringRead
     )
     {
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         await using var target = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
         await using var caller = await StartCallerAsync(shared);
         using var limit = new CancellationTokenSource(Limit);
@@ -54,52 +54,75 @@ public sealed class InstanceSpotArrivalOrderTests
         var runtime = target.Runtime.Services.GetRequiredService<ZLinkLocationRuntime>();
         var owner = runtime.OwnerToken;
         var reads = 0;
-        void Pause()
-        {
-            // Install the live lease before acknowledging its descriptor publication.
-            var right = runtime.ExecutionRight;
-            var now = runtime.TimeProvider.GetUtcNow();
-            right.LeaseLost(owner);
-            right.LeaseClaimed(right.StartAttempt(), owner, now.AddMinutes(1), now);
-            Assert.False(runtime.IsOwnerAdmissionOpen);
-            Assert.True(runtime.ExecutionRight.HoldsOwnerLease(owner));
-        }
-        target.Store.BeforeRead = key =>
-        {
-            if (
-                key.Value.StartsWith("authority\0", StringComparison.Ordinal)
-                && key.Value.EndsWith("\0" + SpotId, StringComparison.Ordinal)
-                && Interlocked.Increment(ref reads) == 1
-                && duringRead
-            )
-                Pause();
-            return Task.CompletedTask;
-        };
-        if (!duringRead)
-            Pause();
-
-        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-            await caller.RequestInstanceAsync(SpotId, "initial", Limit)
+        // Hold recovery descriptor publication while paused so the background lease heartbeat
+        // woken by LeaseLost cannot republish descriptors and reopen admission mid-test.
+        var recoveryHold = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
         );
-        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
-        // A single authority lookup can resolve more than one provider row.
-        var afterRequest = reads;
-        Assert.Equal(duringRead, afterRequest > 0);
-        await caller.SendInstanceAsync(SpotId, "paused");
-        await dropped.Task.WaitAsync(limit.Token);
-        global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
-        Assert.Equal(1, drops);
-        Assert.Equal(afterRequest, reads);
-        Assert.Equal(0, factories);
-        Assert.Empty(target.State.InitializedGenerations);
-        Assert.Equal(0, target.Store.MissingPlacementCalls);
-        Assert.Equal(0, caller.Store.MissingPlacementCalls);
+        var originalSubmitRecovery = runtime.SubmitRecoveryDescriptorsAsync;
+        runtime.SubmitRecoveryDescriptorsAsync = _ =>
+            ValueTask.FromResult<IReadOnlyDictionary<ZLinkMeshNodeDescriptorKey, Task<bool>>>(
+                new Dictionary<ZLinkMeshNodeDescriptorKey, Task<bool>>
+                {
+                    [new ZLinkMeshNodeDescriptorKey("test", RoutingId.From("paused-recovery"))] =
+                        recoveryHold.Task,
+                }
+            );
+        try
+        {
+            void Pause()
+            {
+                // Install the live lease before acknowledging its descriptor publication.
+                var right = runtime.ExecutionRight;
+                var now = runtime.TimeProvider.GetUtcNow();
+                right.LeaseLost(owner);
+                right.LeaseClaimed(right.StartAttempt(), owner, now.AddMinutes(1), now);
+                Assert.False(runtime.IsOwnerAdmissionOpen);
+                Assert.True(runtime.ExecutionRight.HoldsOwnerLease(owner));
+            }
+            target.Store.BeforeRead = key =>
+            {
+                if (
+                    key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+                    && key.Value.EndsWith("\0" + SpotId, StringComparison.Ordinal)
+                    && Interlocked.Increment(ref reads) == 1
+                    && duringRead
+                )
+                    Pause();
+                return Task.CompletedTask;
+            };
+            if (!duringRead)
+                Pause();
+
+            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await caller.RequestInstanceAsync(SpotId, "initial", Limit)
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
+            // A single authority lookup can resolve more than one provider row.
+            var afterRequest = reads;
+            Assert.Equal(duringRead, afterRequest > 0);
+            Assert.False(runtime.IsOwnerAdmissionOpen);
+            await caller.SendInstanceAsync(SpotId, "paused");
+            await dropped.Task.WaitAsync(limit.Token);
+            global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+            Assert.Equal(1, drops);
+            Assert.Equal(afterRequest, reads);
+            Assert.Equal(0, factories);
+            Assert.Empty(target.State.InitializedGenerations);
+            Assert.Equal(0, target.Store.MissingPlacementCalls);
+            Assert.Equal(0, caller.Store.MissingPlacementCalls);
+        }
+        finally
+        {
+            recoveryHold.TrySetResult(false);
+            runtime.SubmitRecoveryDescriptorsAsync = originalSubmitRecovery;
+        }
     }
 
     [Fact]
     public async Task The_target_rechecks_capacity_after_the_first_request_was_routed()
     {
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         await using var target = await SpotCloseHost.StartAsync(
             new SpotCloseFaultStore(shared),
             spotLimit: 1
@@ -137,7 +160,7 @@ public sealed class InstanceSpotArrivalOrderTests
     [Fact]
     public async Task The_first_request_uses_a_serving_candidate_when_admission_closes()
     {
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         await using var left = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
         await using var right = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
         await using var caller = await StartCallerAsync(shared);
@@ -175,7 +198,7 @@ public sealed class InstanceSpotArrivalOrderTests
     [InlineData(true)]
     public async Task No_other_run_returns_the_last_confirmed_refusal(bool readFails)
     {
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         await using var target = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
         await using var caller = await StartCallerAsync(shared);
         using var limit = new CancellationTokenSource(Limit);
@@ -222,7 +245,7 @@ public sealed class InstanceSpotArrivalOrderTests
         bool duringInitialization
     )
     {
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         await using var owner = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
         await using var caller = await StartCallerAsync(shared);
         using var limit = new CancellationTokenSource(Limit);
@@ -274,7 +297,7 @@ public sealed class InstanceSpotArrivalOrderTests
     [InlineData(true)]
     public async Task Messages_sent_during_the_activation_run_in_order(bool sameNode)
     {
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         await using var host = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
         await using var remote = sameNode ? null : await StartCallerAsync(shared);
         using var limit = new CancellationTokenSource(Limit);
@@ -301,7 +324,7 @@ public sealed class InstanceSpotArrivalOrderTests
 
     private static async Task SecondMessageRunsBeforeTheReadyRouteAsync(bool joins, bool sameNode)
     {
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         await using var owner = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
         await using var remote = sameNode ? null : await StartCallerAsync(shared);
         var caller = remote ?? owner;
@@ -409,9 +432,8 @@ public sealed class InstanceSpotArrivalOrderTests
         }
     }
 
-    private static Task<SpotCloseHost> StartCallerAsync(
-        ZLinkInMemoryProviderLocationStore shared
-    ) => SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared), clientOnly: true);
+    private static Task<SpotCloseHost> StartCallerAsync(ZLinkInMemoryLocationStore shared) =>
+        SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared), clientOnly: true);
 
     private static TaskCompletionSource Signal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -16,8 +16,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     )
     {
         IZLinkLocationRepository repository = provider
-            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore())
-            : new ZLinkInMemoryLocationStore();
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore())
+            : new ZLinkInMemoryLocationRepository();
         const string actorId = "preserved-actor";
         var owner = await ClaimAsync(repository, "preserved-owner");
         var target = Descriptor("preserved-target", owner);

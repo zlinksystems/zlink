@@ -284,7 +284,7 @@ public sealed class StreamControlProgressTests(Xunit.Abstractions.ITestOutputHel
             var stream = options.AddStreamNode("control-progress").Bind("tcp://127.0.0.1:0");
             if (state.Actors)
             {
-                options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+                options.AddLocationStore(new ZLinkInMemoryLocationStore());
                 var objects = options
                     .AddRouteMesh("control-objects")
                     .Listen("tcp://127.0.0.1:0")

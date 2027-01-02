@@ -47,7 +47,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.SpotRef;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -711,7 +711,7 @@ final class SpotLeaveAfterTransferIntegrationTest {
 
     /** Fails the next write that touches the Actor from the other node, or holds these writes. */
     private static final class LeaveStore implements ZLinkLocationStore {
-        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
+        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationRepository();
         private final AtomicBoolean failNextRoutedWrite = new AtomicBoolean();
         private final AtomicBoolean holdNextRoutedRead = new AtomicBoolean();
         private final AtomicBoolean holdNextRoutedWrite = new AtomicBoolean();

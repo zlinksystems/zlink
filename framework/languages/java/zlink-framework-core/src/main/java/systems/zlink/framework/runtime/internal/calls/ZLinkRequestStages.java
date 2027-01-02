@@ -22,6 +22,10 @@ public final class ZLinkRequestStages {
 
     private ZLinkRequestStages() {}
 
+    public static CompletionStage<Void> completedAdmission() {
+        return COMPLETED_ADMISSION;
+    }
+
     public static <T> ZLinkRequestStage<T> observeImmediatelyAdmitted(CompletionStage<T> reply) {
         return new RequestStage<>(reply, COMPLETED_ADMISSION, COMPLETED_ADMISSION);
     }

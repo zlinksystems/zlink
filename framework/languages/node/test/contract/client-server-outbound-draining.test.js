@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const framework = require('../../packages/framework/dist/internal');
+const { ZLinkRuntimeMessageFlowOutcome } = require('../../packages/framework/dist/contracts/Dispatch/ZLinkDispatchOptions');
 const {
   ZLinkChannelOutboundOperations
 } = require('../../packages/framework/dist/runtime/channels/channel-outbound-operations');
@@ -11,6 +12,9 @@ const {
 const {
   ZLinkSubmitStatus
 } = require('../../packages/framework/dist/runtime/messaging/submission-result');
+const {
+  createZLinkRequest
+} = require('../../packages/framework/dist/runtime/messaging/request-result');
 const {
   ZLinkBufferMessage
 } = require('../../packages/framework/dist/runtime/backend/runtime-message');
@@ -114,12 +118,13 @@ function createOutbound(options = {}) {
   const outbound = new ZLinkChannelOutboundOperations(
     sockets,
     { serializers: new Map() },
-    { flowCreationEnabled: () => false, beginOutbound: () => undefined },
+    options.dispatchServices ?? { flowCreationEnabled: () => false, beginOutbound: () => undefined },
     requests,
     () => signal
   );
   return {
     admission,
+    requestSubmission,
     reply,
     acceptRetry,
     failRetry,
@@ -492,5 +497,626 @@ test('a request retry error rejects admitted and reply without an unhandled reje
   } finally {
     process.off('unhandledRejection', onUnhandled);
     h.close();
+  }
+});
+
+
+test('Backpressured request disposes drain waiter and observation when admission fails', async () => {
+  const h = createOutbound({ observeSignal: true, targets: servingServer() });
+  try {
+    const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('request'), 30_000);
+    assert.equal(h.outbound.pendingRequestCount('orders'), 1);
+    h.draining.abort();
+    assert.equal(h.observations, 1);
+    assert.equal(h.disposed, 0);
+    const failure = new Error('admission rejected');
+    h.failRetry(failure, true);
+    await assert.rejects(res.pending, (err) => err === failure);
+    assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    assert.equal(h.disposed, 1);
+    assert.equal(h.drainListenersAdded, 1);
+    assert.equal(h.drainListenersRemoved, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test('Backpressured request disposes drain waiter and observation when onAdmitted throws', async () => {
+  const h = createOutbound({ observeSignal: true, targets: servingServer() });
+  try {
+    const boom = new Error('onAdmitted failed');
+    const res = h.outbound.requestResult(
+      'orders',
+      'Ping',
+      Buffer.from('request'),
+      30_000,
+      undefined,
+      undefined,
+      () => {
+        throw boom;
+      }
+    );
+    assert.equal(h.outbound.pendingRequestCount('orders'), 1);
+    h.draining.abort();
+    assert.equal(h.observations, 1);
+    assert.equal(h.disposed, 0);
+    h.acceptRetry();
+    await assert.rejects(res.pending, (err) => err === boom);
+    assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    assert.equal(h.disposed, 1);
+    assert.equal(h.drainListenersAdded, 1);
+    assert.equal(h.drainListenersRemoved, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test('Backpressured request registered after draining already started cleans up drain state', async () => {
+  const draining = new AbortController();
+  draining.abort();
+  const h = createOutbound({ draining, targets: [] });
+  try {
+    const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('request'), 30_000);
+    await assert.rejects(res.pending, isShuttingDown);
+    assert.equal(h.withdrawals, 1);
+    assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    assert.equal(h.observations, 1);
+    assert.equal(h.disposed, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test('Backpressured request mapCaller order decrements pending once even when trace or caller transform throws', async () => {
+  const events = [];
+  const replyRaw = encodeChannelReplyParts(
+    {
+      kind: 1,
+      channelName: 'orders',
+      messageName: 'Ping',
+      contentType: JSON_CONTENT_TYPE,
+      correlationId: '00000000000000000000000000000001',
+      deadline: null,
+      topic: null,
+      metadata: {}
+    },
+    { ok: true },
+    undefined,
+    'record'
+  );
+
+  // Case 1: trace runs after pending decrement and before caller transform; caller transform throws
+  {
+    let traceCalls = 0;
+    let h;
+    h = createOutbound({
+      dispatchServices: {
+        flowCreationEnabled: () => false,
+        beginOutbound(outcome) {
+          if (outcome !== ZLinkRuntimeMessageFlowOutcome.ReplyReceived) return undefined;
+          return {
+            trace() {
+              traceCalls += 1;
+              events.push('trace:pending=' + h.outbound.pendingRequestCount('orders'));
+            }
+          };
+        }
+      }
+    });
+    try {
+      const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('request'), 30_000);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 1);
+      const transformError = new Error('caller transform failed');
+      res.operation.mapCaller(
+        () => {
+          events.push('transform:pending=' + h.outbound.pendingRequestCount('orders'));
+          throw transformError;
+        },
+        (err) => {
+          throw err;
+        }
+      );
+      h.acceptRetry();
+      h.reply.resolve(replyRaw.map((part) => ZLinkBufferMessage.from(part)));
+      await assert.rejects(res.pending, (err) => err === transformError);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+      assert.equal(traceCalls, 1);
+      assert.deepEqual(events, ['trace:pending=0', 'transform:pending=0']);
+    } finally {
+      h.close();
+    }
+  }
+
+  // Case 2: trace throws on success -> pending count still decrements exactly once
+  {
+    const traceBoom = new Error('trace failed');
+    let h;
+    h = createOutbound({
+      dispatchServices: {
+        flowCreationEnabled: () => false,
+        beginOutbound(outcome) {
+          if (outcome !== ZLinkRuntimeMessageFlowOutcome.ReplyReceived) return undefined;
+          return {
+            trace() {
+              assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+              throw traceBoom;
+            }
+          };
+        }
+      }
+    });
+    try {
+      const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('request'), 30_000);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 1);
+      h.acceptRetry();
+      h.reply.resolve(replyRaw.map((part) => ZLinkBufferMessage.from(part)));
+      await assert.rejects(res.pending, (err) => err === traceBoom);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    } finally {
+      h.close();
+    }
+  }
+
+  // Case 3: trace throws on failure -> pending count still decrements exactly once
+  {
+    const traceBoom = new Error('failure trace failed');
+    let h;
+    h = createOutbound({
+      dispatchServices: {
+        flowCreationEnabled: () => false,
+        beginOutbound(outcome) {
+          if (outcome !== ZLinkRuntimeMessageFlowOutcome.ReplyReceived) return undefined;
+          return {
+            trace() {
+              assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+              throw traceBoom;
+            }
+          };
+        }
+      }
+    });
+    try {
+      const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('request'), 30_000);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 1);
+      h.failRetry(new Error('retry boom'), true);
+      await assert.rejects(res.pending, (err) => err === traceBoom);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    } finally {
+      h.close();
+    }
+  }
+});
+
+
+function createSpySignal() {
+  const controller = new AbortController();
+  let added = 0;
+  let removed = 0;
+  const signal = {
+    get aborted() { return controller.signal.aborted; },
+    get reason() { return controller.signal.reason; },
+    addEventListener(type, listener, options) {
+      if (type === 'abort') added += 1;
+      controller.signal.addEventListener(type, listener, options);
+    },
+    removeEventListener(type, listener, options) {
+      if (type === 'abort') removed += 1;
+      controller.signal.removeEventListener(type, listener, options);
+    }
+  };
+  return {
+    controller,
+    signal,
+    abort(reason) { controller.abort(reason); },
+    get added() { return added; },
+    get removed() { return removed; }
+  };
+}
+
+function makeTrackedReplyParts(payload = { ok: true }) {
+  let closeCount = 0;
+  const raw = encodeChannelReplyParts(
+    {
+      kind: 1,
+      channelName: 'orders',
+      messageName: 'Ping',
+      contentType: JSON_CONTENT_TYPE,
+      correlationId: '00000000000000000000000000000001',
+      deadline: null,
+      topic: null,
+      metadata: {}
+    },
+    payload,
+    undefined,
+    'record'
+  );
+  const parts = raw.map((part) => {
+    const msg = ZLinkBufferMessage.from(part);
+    msg.close = () => { closeCount += 1; };
+    return msg;
+  });
+  return { parts, get closeCount() { return closeCount; } };
+}
+
+test('Backpressured request: deadline vs reply closes late reply once, and reply wins before deadline', async () => {
+  // Case A1: deadline expires before admission -> withdraws and removes signal listener
+  {
+    const h = createOutbound({ observeSignal: true, targets: servingServer() });
+    const spy = createSpySignal();
+    try {
+      const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('req'), 50, spy.signal);
+      assert.equal(spy.added, 1);
+      h.requests.registry.expire(performance.now() + 1000, performance.now() + 2000);
+      await assert.rejects(
+        res.pending,
+        (err) => err instanceof framework.ZLinkFrameworkException &&
+          err.kind === framework.ZLinkFrameworkErrorKind.DeadlineExceeded
+      );
+      assert.equal(h.withdrawals, 1);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+      assert.equal(spy.removed, 1);
+    } finally {
+      h.close();
+    }
+  }
+
+  // Case A2: deadline expires after admission -> late reply closed once
+  {
+    const h = createOutbound({ observeSignal: true, targets: servingServer() });
+    const spy = createSpySignal();
+    try {
+      const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('req'), 50, spy.signal);
+      h.acceptRetry();
+      h.requests.registry.expire(performance.now() + 1000, performance.now() + 2000);
+      await assert.rejects(
+        res.pending,
+        (err) => err instanceof framework.ZLinkFrameworkException &&
+          err.kind === framework.ZLinkFrameworkErrorKind.DeadlineExceeded
+      );
+      assert.equal(h.withdrawals, 0);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+      assert.equal(spy.removed, 1);
+      const tracked = makeTrackedReplyParts({ late: true });
+      h.reply.resolve(tracked.parts);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(tracked.closeCount, tracked.parts.length);
+    } finally {
+      h.close();
+    }
+  }
+
+  // Case B: reply arrives first -> subsequent expire is ignored and signal listener removed
+  {
+    const h = createOutbound({ observeSignal: true, targets: servingServer() });
+    const spy = createSpySignal();
+    try {
+      const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('req'), 50, spy.signal);
+      assert.equal(spy.added, 1);
+      h.acceptRetry();
+      const tracked = makeTrackedReplyParts({ fast: true });
+      h.reply.resolve(tracked.parts);
+      assert.deepEqual(await res.pending, { fast: true });
+      assert.equal(tracked.closeCount, tracked.parts.length);
+      assert.equal(spy.removed, 1);
+      h.requests.registry.expire(performance.now() + 1000, performance.now() + 2000);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    } finally {
+      h.close();
+    }
+  }
+});
+
+test('Backpressured request: pre-aborted signal attaches no listener; mid-flight abort cleans up and closes late reply once', async () => {
+  // Case A: pre-aborted signal attaches 0 listeners and rejects with signal.reason
+  {
+    const h = createOutbound();
+    const spy = createSpySignal();
+    const abortReason = new Error('already cancelled');
+    spy.abort(abortReason);
+    try {
+      const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('req'), 30_000, spy.signal);
+      await assert.rejects(res.pending, (err) => err === abortReason);
+      assert.equal(spy.added, 0);
+      assert.equal(spy.removed, 0);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    } finally {
+      h.close();
+    }
+  }
+
+  // Case B: abort while waiting withdraws, skips onAdmitted, rejects .admitted, closes late reply once
+  {
+    const h = createOutbound({ observeSignal: true, targets: servingServer() });
+    const spy = createSpySignal();
+    const abortReason = new Error('cancelled mid-flight');
+    let admittedCalls = 0;
+    try {
+      const req = createZLinkRequest(
+        (onAdmitted) => h.outbound.requestResult(
+          'orders', 'Ping', Buffer.from('req'), 30_000, spy.signal, undefined, () => {
+            admittedCalls += 1;
+            onAdmitted();
+          }
+        ),
+        undefined,
+        true
+      );
+      assert.equal(spy.added, 1);
+      spy.abort(abortReason);
+      await assert.rejects(req, (err) => err === abortReason);
+      await assert.rejects(req.admitted, (err) => err === abortReason);
+      assert.equal(h.withdrawals, 1);
+      assert.equal(admittedCalls, 0);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    } finally {
+      h.close();
+    }
+  }
+
+  // Case C: abort after admission -> late reply closed once
+  {
+    const h = createOutbound({ observeSignal: true, targets: servingServer() });
+    const spy = createSpySignal();
+    const abortReason = new Error('cancelled after admit');
+    try {
+      const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('req'), 30_000, spy.signal);
+      h.acceptRetry();
+      spy.abort(abortReason);
+      await assert.rejects(res.pending, (err) => err === abortReason);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+      const tracked = makeTrackedReplyParts({ late: true });
+      h.reply.resolve(tracked.parts);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(tracked.closeCount, tracked.parts.length);
+    } finally {
+      h.close();
+    }
+  }
+});
+
+test('Backpressured request: shutdown vs reply closes late reply once and removes signal listener', async () => {
+  const h = createOutbound({ observeSignal: true, targets: servingServer() });
+  const spy = createSpySignal();
+  try {
+    const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('req'), 30_000, spy.signal);
+    assert.equal(spy.added, 1);
+    h.acceptRetry();
+    h.close();
+    await assert.rejects(res.pending, isShuttingDown);
+    assert.equal(h.withdrawals, 0);
+    assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    assert.equal(spy.removed, 1);
+    const tracked = makeTrackedReplyParts({ late: true });
+    h.reply.resolve(tracked.parts);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(tracked.closeCount, tracked.parts.length);
+  } finally {
+    h.close();
+  }
+});
+
+test('Backpressured request: reply arriving before admitted confirms .admitted, invokes onAdmitted once, and keeps sentRequests balanced', async () => {
+  const h = createOutbound({ observeSignal: true, targets: servingServer() });
+  const events = [];
+  let admittedCalls = 0;
+  try {
+    const req = createZLinkRequest(
+      (onAdmitted) => h.outbound.requestResult(
+        'orders', 'Ping', Buffer.from('req'), 30_000, undefined, undefined, () => {
+          admittedCalls += 1;
+          events.push('onAdmitted');
+          onAdmitted();
+        }
+      ),
+      undefined,
+      true
+    );
+    const admittedPromise = req.admitted.then(() => { events.push('admitted.resolved'); });
+    const tracked = makeTrackedReplyParts({ early: true });
+    // Queue reply fulfillment before admission fulfillment in the same turn so
+    // handleReply runs while state is still WaitingAdmission, followed by handleAdmitted.
+    h.reply.resolve(tracked.parts);
+    h.acceptRetry();
+    assert.deepEqual(await req, { early: true });
+    await admittedPromise;
+    assert.equal(tracked.closeCount, tracked.parts.length);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(admittedCalls, 1);
+    assert.deepEqual(events, ['onAdmitted', 'admitted.resolved']);
+    await h.requests.registry.sentRequests.answered();
+    assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+  } finally {
+    h.close();
+  }
+});
+
+test('Backpressured request: DrainDeferred races with onAdmitted throw, admitted rejection, and deadline/abort', async () => {
+  // Case A: onAdmitted throws in DrainDeferred -> caller receives onAdmitted error (matches prior behavior)
+  {
+    const h = createOutbound();
+    const boom = new Error('onAdmitted boom in DrainDeferred');
+    try {
+      const res = h.outbound.requestResult(
+        'orders', 'Ping', Buffer.from('req'), 30_000, undefined, undefined, () => { throw boom; }
+      );
+      h.acceptRetry();
+      h.draining.abort();
+      await assert.rejects(res.pending, (err) => err === boom);
+      assert.equal(h.withdrawals, 0);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    } finally {
+      h.close();
+    }
+  }
+
+  // Case B: DrainDeferred + admitted rejection preserves retry error (not ShuttingDown)
+  {
+    const h = createOutbound();
+    const retryErr = new Error('retry failed before drain');
+    try {
+      const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('req'), 30_000);
+      h.failRetry(retryErr, true);
+      h.draining.abort();
+      await assert.rejects(res.pending, (err) => err === retryErr);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    } finally {
+      h.close();
+    }
+  }
+
+  // Case C: DrainDeferred + abort before admitted microtask -> abort wins, late reply closed once
+  {
+    const h = createOutbound();
+    const spy = createSpySignal();
+    const abortReason = new Error('abort beats DrainDeferred');
+    try {
+      const res = h.outbound.requestResult('orders', 'Ping', Buffer.from('req'), 30_000, spy.signal);
+      h.acceptRetry();
+      h.draining.abort();
+      spy.abort(abortReason);
+      await assert.rejects(res.pending, (err) => err === abortReason);
+      assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+      const tracked = makeTrackedReplyParts({ late: true });
+      h.reply.resolve(tracked.parts);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(tracked.closeCount, tracked.parts.length);
+    } finally {
+      h.close();
+    }
+  }
+});
+
+test('Backpressured request: lazy .admitted produces no unhandledRejection when unobserved, and stays resolved on post-admit reply failure', async () => {
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    // Case A: unobserved .admitted on failure -> no unhandledRejection
+    {
+      const h = createOutbound();
+      try {
+        const req = createZLinkRequest(
+          (onAdmitted) => h.outbound.requestResult('orders', 'Ping', Buffer.from('req'), 30_000, undefined, undefined, onAdmitted),
+          undefined,
+          true
+        );
+        h.draining.abort();
+        await assert.rejects(req, isShuttingDown);
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.deepEqual(unhandled, []);
+      } finally {
+        h.close();
+      }
+    }
+
+    // Case B: admitted succeeds, then reply fails -> .admitted stays resolved
+    {
+      const h = createOutbound({ targets: servingServer() });
+      try {
+        const req = createZLinkRequest(
+          (onAdmitted) => h.outbound.requestResult('orders', 'Ping', Buffer.from('req'), 30_000, undefined, undefined, onAdmitted),
+          undefined,
+          true
+        );
+        h.acceptRetry();
+        await req.admitted;
+        const replyErr = new Error('server disconnected');
+        h.reply.reject(replyErr);
+        await assert.rejects(req, (err) => err === replyErr);
+        await req.admitted;
+        await h.requests.registry.sentRequests.answered();
+        assert.deepEqual(unhandled, []);
+      } finally {
+        h.close();
+      }
+    }
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('Backpressured request: signal aborted during submission withdraws submission and rejects immediately', async () => {
+  const spy = createSpySignal();
+  const abortReason = new Error('aborted during submitRequest');
+  let submitted = 0;
+  let defaultSubmit;
+  const h = createOutbound({
+    submitRequest: () => {
+      submitted += 1;
+      spy.abort(abortReason);
+      return defaultSubmit();
+    }
+  });
+  // Capture the default backpressured submission from a fresh harness helper.
+  const inner = createOutbound();
+  defaultSubmit = () => inner.requestSubmission;
+  try {
+    const req = createZLinkRequest(
+      (onAdmitted) =>
+        h.outbound.requestResult(
+          'orders',
+          'Ping',
+          Buffer.from('req'),
+          30_000,
+          spy.signal,
+          undefined,
+          onAdmitted
+        ),
+      undefined,
+      true
+    );
+    assert.equal(submitted, 1);
+    assert.equal(inner.withdrawals, 1);
+    assert.equal(h.outbound.pendingRequestCount('orders'), 0);
+    assert.equal(spy.added, 0);
+    assert.equal(spy.removed, 0);
+    await assert.rejects(req, (err) => err === abortReason);
+    await assert.rejects(req.admitted, (err) => err === abortReason);
+    await h.requests.registry.sentRequests.answered();
+  } finally {
+    h.close();
+    inner.close();
+  }
+
+  // Case B: abort during payload encoding (property getter; framework-json-v1 rejects custom toJSON)
+  {
+    const encSpy = createSpySignal();
+    const encReason = new Error('aborted during payload encoding');
+    let encSubmitted = 0;
+    const h2 = createOutbound({
+      submitRequest: () => {
+        encSubmitted += 1;
+        return inner.requestSubmission;
+      }
+    });
+    const payload = {
+      get ping() {
+        if (!encSpy.signal.aborted) encSpy.abort(encReason);
+        return 1;
+      }
+    };
+    try {
+      const req = createZLinkRequest(
+        (onAdmitted) =>
+          h2.outbound.requestResult(
+            'orders',
+            'Ping',
+            payload,
+            30_000,
+            encSpy.signal,
+            undefined,
+            onAdmitted
+          ),
+        undefined,
+        true
+      );
+      assert.equal(encSubmitted, 0);
+      assert.equal(h2.outbound.pendingRequestCount('orders'), 0);
+      assert.equal(encSpy.added, 0);
+      await assert.rejects(req, (err) => err === encReason);
+      await assert.rejects(req.admitted, (err) => err === encReason);
+    } finally {
+      h2.close();
+    }
   }
 });

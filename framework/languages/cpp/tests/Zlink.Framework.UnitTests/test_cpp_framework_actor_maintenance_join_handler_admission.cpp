@@ -593,6 +593,224 @@ TEST (ActorMaintenanceJoinSettlementContracts, SourcePreservedResumeRunsWhenHook
     EXPECT_TRUE (found.value ().has_value ());
 }
 
+TEST (ActorMaintenanceJoinSettlementContracts,
+      PreReadyUnknownFailureRecordsFirstCauseAndPostReadyRemainsDeadlineExceeded)
+{
+    namespace st = fw::runtime::stateful;
+    struct preserve_authority_t final : public st::authority_relocation_port_t
+    {
+        fw::task_t<st::source_relocation_settlement_t>
+        settle_source_relocation (st::relocation_authority_fence_t,
+                                  std::vector<st::object_ref_t>,
+                                  bool,
+                                  fw::location_store_cancellation_t) override
+        {
+            co_return st::source_relocation_settlement_t{
+              st::relocation_authority_t::source_preserved, {}, false};
+        }
+        st::authority_publish_result_t publish (const st::object_ref_t &,
+                                                const st::object_ref_t &,
+                                                fw::location_owner_token_t,
+                                                fw::object_creation_target_t,
+                                                std::string,
+                                                std::uint32_t,
+                                                st::inventory_digest_t,
+                                                std::string,
+                                                fw::runtime::protocol::relocation_id_t,
+                                                fw::location_owner_token_t,
+                                                const fw::runtime::protocol::relocation_prepare_t *,
+                                                const std::optional<st::actor_relocation_spot_t> &,
+                                                std::vector<std::byte>,
+                                                std::span<const fw::store_put_t>) override
+        {
+            return {st::authority_publish_status_t::conflict, {}};
+        }
+        std::optional<st::authority_relocation_reference_t> read (st::object_kind_t,
+                                                                  const std::string &) override
+        {
+            return std::nullopt;
+        }
+    };
+
+    auto make_objects = [] (const std::string &key) {
+        auto objects = std::make_unique<st::stateful_object_runtime_t> ();
+        objects->replace_placement_candidates ({{"mesh", "source", {"member"}, 10, 10, 0, 10, 0}});
+        objects->configure_relocation_state (
+          [] (const st::object_ref_t &, const std::string &,
+              std::stop_token) -> fw::task_t<st::frozen_object_state_t> {
+              st::frozen_object_state_t captured;
+              captured.application_state = {0x42};
+              co_return captured;
+          },
+          [] (const st::frozen_object_state_t &, const st::object_ref_t &,
+              std::stop_token) -> fw::task_t<bool> { co_return true; });
+        auto created = objects->begin_create (st::create_request_t{
+          .kind = st::object_kind_t::actor,
+          .key = key,
+          .stable_type = "member",
+          .mesh_name = "mesh",
+        });
+        EXPECT_TRUE (created.factory_owner);
+        EXPECT_EQ (objects->commit_create (created.attempt), st::stateful_error_t::none);
+        return std::pair{std::move (objects), created.object};
+    };
+
+    auto run_case = [&] (std::function<fw::task_t<st::relocation_prepare_result_t> ()> prepare_fn,
+                         std::function<fw::task_t<zlink::submit_result_t> ()> chunk_fn,
+                         std::chrono::steady_clock::time_point restore_deadline) {
+        auto [objects, actor] = make_objects ("pre-ready-kind-actor");
+        auto authority = std::make_shared<preserve_authority_t> ();
+        st::maintenance_runtime_t maintenance (*objects, authority);
+
+        std::optional<fw::framework_error_kind_t> observed_kind;
+        bool observed_set = false;
+        st::eligible_relocation_unit_t::canonical_wire_context_t wire{
+          .relocation = {0x1218, 1},
+          .target_attempt_generation = 1,
+          .coordinator = {"source-owner", 1, {'s'}, 1, "1"},
+          .target_node_routing_id = {'t'},
+          .target_node_generation = 1,
+          .application_version = 1,
+          .prepare_target =
+            [prepare_fn = std::move (prepare_fn)] (const std::vector<st::frozen_object_state_t> &,
+                                                   const st::relocation_payload_manifest_t &)
+            -> fw::task_t<st::relocation_prepare_result_t> { co_return co_await prepare_fn (); },
+          .send_state_chunk = [] (const fw::runtime::protocol::relocation_state_t &)
+            -> fw::task_t<bool> { co_return true; },
+          .send_state_chunk_result =
+            [chunk_fn = std::move (chunk_fn)] (const fw::runtime::protocol::relocation_state_t &)
+            -> fw::task_t<zlink::submit_result_t> { co_return co_await chunk_fn (); },
+          .send_relocation_data = [] (const std::vector<fw::runtime::protocol::relocation_data_t> &,
+                                      const st::relocation_ingress_batch_t &) -> fw::task_t<bool> {
+              co_return true;
+          },
+          .send_cutover = [] (const fw::runtime::protocol::relocation_cutover_t &)
+            -> fw::task_t<bool> { co_return false; },
+          .restore_deadline = restore_deadline,
+          .observe_target_actor_leave =
+            [] () -> fw::task_t<std::optional<std::chrono::steady_clock::time_point>> {
+              co_return std::nullopt;
+          },
+          .abort_target_before_cutover = [] { return true; },
+          .before_source_preserved_resume =
+            [&] (const st::source_relocation_settlement_t &settled) -> fw::task_t<void> {
+              observed_set = true;
+              observed_kind = settled.preserve_failure_kind;
+              co_return;
+          }};
+        auto settled = maintenance
+                         .relocate (actor, "target", {"target-owner", 1}, 1024 * 1024,
+                                    st::inventory_digest_t{}, wire, {}, 0)
+                         .result ();
+        EXPECT_TRUE (settled);
+        EXPECT_TRUE (observed_set);
+        return observed_kind.value_or (fw::framework_error_kind_t::deadline_exceeded);
+    };
+
+    const auto past_deadline = std::chrono::steady_clock::now () - 1s;
+    // 1. Pre-ready PREPARE connection loss stays unavailable even if deadline passed during Preserve.
+    EXPECT_EQ (
+      run_case (
+        [] () -> fw::task_t<st::relocation_prepare_result_t> {
+            co_return st::relocation_prepare_result_t{st::relocation_reason_t::restore_failed,
+                                                      std::nullopt,
+                                                      fw::framework_error_kind_t::unavailable};
+        },
+        [] () -> fw::task_t<zlink::submit_result_t> { co_return zlink::submit_result_t::ok; },
+        past_deadline),
+      fw::framework_error_kind_t::unavailable);
+
+    // 2. Pre-ready PREPARE deadline expiry stays deadline_exceeded.
+    EXPECT_EQ (
+      run_case (
+        [] () -> fw::task_t<st::relocation_prepare_result_t> {
+            co_return st::relocation_prepare_result_t{
+              st::relocation_reason_t::restore_failed, std::nullopt,
+              fw::framework_error_kind_t::deadline_exceeded};
+        },
+        [] () -> fw::task_t<zlink::submit_result_t> { co_return zlink::submit_result_t::ok; },
+        past_deadline),
+      fw::framework_error_kind_t::deadline_exceeded);
+
+    // 3. Pre-ready chunk connection loss first wins over a later PREPARE deadline expiry.
+    {
+        auto [objects, actor] = make_objects ("pre-ready-chunk-first");
+        auto authority = std::make_shared<preserve_authority_t> ();
+        st::maintenance_runtime_t maintenance (*objects, authority);
+        auto prepare_gate =
+          std::make_shared<fw::task_completion_source_t<st::relocation_prepare_result_t>> ();
+        std::optional<fw::framework_error_kind_t> observed_kind;
+        st::eligible_relocation_unit_t::canonical_wire_context_t wire{
+          .relocation = {0x1219, 1},
+          .target_attempt_generation = 1,
+          .coordinator = {"source-owner", 1, {'s'}, 1, "1"},
+          .target_node_routing_id = {'t'},
+          .target_node_generation = 1,
+          .application_version = 1,
+          .prepare_target = [prepare_gate] (const std::vector<st::frozen_object_state_t> &,
+                                            const st::relocation_payload_manifest_t &)
+            -> fw::task_t<st::relocation_prepare_result_t> {
+              co_return co_await prepare_gate->task ();
+          },
+          .send_state_chunk = [] (const fw::runtime::protocol::relocation_state_t &)
+            -> fw::task_t<bool> { co_return true; },
+          .send_state_chunk_result = [] (const fw::runtime::protocol::relocation_state_t &)
+            -> fw::task_t<zlink::submit_result_t> {
+              co_return zlink::submit_result_t::not_connected;
+          },
+          .send_relocation_data = [] (const std::vector<fw::runtime::protocol::relocation_data_t> &,
+                                      const st::relocation_ingress_batch_t &) -> fw::task_t<bool> {
+              co_return true;
+          },
+          .send_cutover = [] (const fw::runtime::protocol::relocation_cutover_t &)
+            -> fw::task_t<bool> { co_return false; },
+          .restore_deadline = past_deadline,
+          .observe_target_actor_leave =
+            [] () -> fw::task_t<std::optional<std::chrono::steady_clock::time_point>> {
+              co_return std::nullopt;
+          },
+          .abort_target_before_cutover = [] { return true; },
+          .before_source_preserved_resume =
+            [&] (const st::source_relocation_settlement_t &settled) -> fw::task_t<void> {
+              observed_kind = settled.preserve_failure_kind;
+              co_return;
+          }};
+        auto pending = maintenance.relocate (actor, "target", {"target-owner", 1}, 1024 * 1024,
+                                             st::inventory_digest_t{}, wire, {}, 0);
+        // Chunk send already failed with not_connected before prepare_gate completes with deadline_exceeded.
+        prepare_gate->complete (fw::result_t<st::relocation_prepare_result_t>::success (
+          st::relocation_prepare_result_t{st::relocation_reason_t::restore_failed, std::nullopt,
+                                          fw::framework_error_kind_t::deadline_exceeded}));
+        auto settled = pending.result ();
+        ASSERT_TRUE (settled);
+        EXPECT_EQ (observed_kind.value_or (fw::framework_error_kind_t::deadline_exceeded),
+                   fw::framework_error_kind_t::unavailable);
+    }
+
+    // 4. Chunk backpressured/not_admitted is not connection loss and stays deadline_exceeded.
+    EXPECT_EQ (run_case (
+                 [] () -> fw::task_t<st::relocation_prepare_result_t> {
+                     co_return st::relocation_prepare_result_t{
+                       st::relocation_reason_t::restore_failed, std::nullopt,
+                       fw::framework_error_kind_t::deadline_exceeded};
+                 },
+                 [] () -> fw::task_t<zlink::submit_result_t> {
+                     co_return zlink::submit_result_t::not_admitted;
+                 },
+                 past_deadline),
+               fw::framework_error_kind_t::deadline_exceeded);
+
+    // 5. Post-relay-ready accepted Preserve remains deadline_exceeded.
+    EXPECT_EQ (
+      run_case (
+        [] () -> fw::task_t<st::relocation_prepare_result_t> {
+            co_return st::relocation_prepare_result_t{st::relocation_reason_t::none};
+        },
+        [] () -> fw::task_t<zlink::submit_result_t> { co_return zlink::submit_result_t::ok; },
+        past_deadline),
+      fw::framework_error_kind_t::deadline_exceeded);
+}
+
 TEST (ActorMaintenanceJoinSettlementContracts, ReservedActorJoinBarrierBlocksShutdownUntilReleased)
 {
     auto evidence = std::make_shared<observations_t> ();

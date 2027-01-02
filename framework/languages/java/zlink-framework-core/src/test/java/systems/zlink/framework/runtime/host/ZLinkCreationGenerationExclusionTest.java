@@ -41,7 +41,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescripto
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectConflict;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementTarget;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
@@ -168,7 +168,7 @@ final class ZLinkCreationGenerationExclusionTest {
 
     @Test
     void actorCreationAdmitsRestartedNodeWithSameRoutingIdAndNewGeneration() throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var source = new Host(SOURCE, 0, store, "source", null)) {
             awaitReady(source.runtime);
             var target1 = new Host(TARGET, 100, store, "target-1", source.endpoint());
@@ -246,7 +246,7 @@ final class ZLinkCreationGenerationExclusionTest {
 
     @Test
     void userSpotCreationAdmitsRestartedNodeWithSameRoutingIdAndNewGeneration() throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var source = new Host(SOURCE, 0, store, "spot-source", null)) {
             awaitReady(source.runtime);
             var target1 = new Host(TARGET, 100, store, "spot-target-1", source.endpoint());
@@ -455,7 +455,7 @@ final class ZLinkCreationGenerationExclusionTest {
         Host(
                 RoutingId rid,
                 int placementWeight,
-                ZLinkInMemoryLocationStore backing,
+                ZLinkInMemoryLocationRepository backing,
                 String name,
                 String peer)
                 throws Exception {

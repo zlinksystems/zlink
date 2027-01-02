@@ -179,6 +179,14 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     is Zlink.Framework.Runtime.Backend.DotNet.Wrappers.ZLinkBackendSpotNodeWrapper wrapper
                 )
                 {
+                    wrapper.Pump.SetBoundSessionLookup(
+                        actorId =>
+                            runtime.TryGetActorState(actorId, out var state)
+                            && state.TryGetBoundSession(out var binding)
+                                ? binding
+                                : null,
+                        wrapper.RoutingId
+                    );
                     wrapper.NativeNode.PeerOwnerValues = leases.PeerOwners;
                     wrapper.NativeNode.PeerOwnerPrefetchCallback = resolver.Prefetch;
                     leases.PeerOwners.BindRouteRetention(

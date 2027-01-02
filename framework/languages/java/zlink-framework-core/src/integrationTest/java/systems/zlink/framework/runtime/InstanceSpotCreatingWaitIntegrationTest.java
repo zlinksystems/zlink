@@ -18,7 +18,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkDescriptorWriteIn
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
@@ -49,7 +49,7 @@ final class InstanceSpotCreatingWaitIntegrationTest {
         CreationEntrySpotTwo.start = new CompletableFuture<>();
         CreationEntrySpotTwo.reply = new CompletableFuture<>();
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var firstOptions = gatedCreationNode(store, "creating-first-" + suffix, true);
         var secondOptions = gatedCreationNode(store, "creating-second-" + suffix, false);
 
@@ -95,7 +95,7 @@ final class InstanceSpotCreatingWaitIntegrationTest {
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
         String firstRid = "creating-send-first-" + suffix;
         String secondRid = "creating-send-second-" + suffix;
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var repository = new ZLinkProviderLocationRepository(store);
         var firstOptions = gatedCreationNode(store, firstRid, true);
         firstOptions.setDefaultRequestTimeout(Duration.ofSeconds(10));
@@ -170,7 +170,7 @@ final class InstanceSpotCreatingWaitIntegrationTest {
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
         String firstRid = "creating-close-first-" + suffix;
         String secondRid = "creating-close-second-" + suffix;
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var repository = new ZLinkProviderLocationRepository(store);
         var first =
                 RuntimeTestSupport.startFixedRidFramework(
@@ -218,7 +218,7 @@ final class InstanceSpotCreatingWaitIntegrationTest {
     }
 
     private static DefaultZLinkFrameworkOptions gatedCreationNode(
-            ZLinkInMemoryLocationStore store, String rid, boolean first) {
+            ZLinkInMemoryLocationRepository store, String rid, boolean first) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.configureLocations().setPollingInterval(Duration.ofMillis(20));
@@ -237,7 +237,7 @@ final class InstanceSpotCreatingWaitIntegrationTest {
     }
 
     private static DefaultZLinkFrameworkOptions gatedCreationSendNode(
-            ZLinkInMemoryLocationStore store, String rid) {
+            ZLinkInMemoryLocationRepository store, String rid) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.configureLocations().setPollingInterval(Duration.ofSeconds(2));

@@ -25,7 +25,7 @@ internal sealed record ZLinkOwnerLease(
 /// rows and owner leases share one physical store. Never use it for
 /// production topologies where processes must share location data.
 /// </summary>
-internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
+internal partial class ZLinkInMemoryLocationRepository : IZLinkLocationRepository
 {
     public Func<ZLinkAuthorityKey, string?, ValueTask>? AuthorityObservedAsync { get; set; }
     public Func<ZLinkAuthorityKey, ValueTask>? AuthorityInvalidatedAsync { get; set; }
@@ -47,7 +47,7 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
         (ZLinkRelocationReplyRow Row, DateTimeOffset ExpiresAt)
     > _relocationReplies = new(StringComparer.Ordinal);
 
-    public ZLinkInMemoryLocationStore(
+    public ZLinkInMemoryLocationRepository(
         TimeProvider? timeProvider = null,
         TimeSpan? ownerLeaseReleaseWait = null
     )

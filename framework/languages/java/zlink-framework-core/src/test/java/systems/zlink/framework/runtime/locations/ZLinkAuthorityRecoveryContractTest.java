@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.locations.*;
 
@@ -100,8 +101,9 @@ final class ZLinkAuthorityRecoveryContractTest {
 
     private static final class Fixture {
         final MutableClock clock = new MutableClock();
-        final ZLinkInMemoryProviderLocationStore raw =
-                new ZLinkInMemoryProviderLocationStore(clock);
+        final ZLinkInMemoryLocationStore raw =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
         final ProbeStore probe = new ProbeStore(raw);
         final ZLinkLocationRepository repository;
         ZLinkLocationOwnerToken owner;
@@ -112,7 +114,7 @@ final class ZLinkAuthorityRecoveryContractTest {
             repository =
                     provider
                             ? new ZLinkProviderLocationRepository(probe, () -> 0L, RELEASE_WAIT)
-                            : new ZLinkInMemoryLocationStore(clock, () -> 0L, RELEASE_WAIT);
+                            : new ZLinkInMemoryLocationRepository(clock, () -> 0L, RELEASE_WAIT);
             owner =
                     assertInstanceOf(
                                     ZLinkOwnerLeaseClaimed.class,
@@ -523,7 +525,9 @@ final class ZLinkAuthorityRecoveryContractTest {
             assertEquals(persisted.value().version(), retained.value().version());
             assertArrayEquals(persisted.value().bytes(), retained.value().bytes());
         } else {
-            var rows = (Map<?, ?>) ((ZLinkInMemoryLocationStore) invalid.repository).authority.rows;
+            var rows =
+                    (Map<?, ?>)
+                            ((ZLinkInMemoryLocationRepository) invalid.repository).authority.rows;
             var persisted = rows.get(invalidKey);
             assertNotNull(persisted);
             for (Runnable action :

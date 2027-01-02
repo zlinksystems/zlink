@@ -17,6 +17,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateConflict;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
@@ -48,7 +49,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecord
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
@@ -268,8 +268,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
 
     private static final class AuthorityFixture extends ZLinkLocationStoreTestAdapter
             implements ZLinkLocationStore {
-        private final ZLinkInMemoryProviderLocationStore inventory =
-                new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkInMemoryLocationStore inventory = new ZLinkInMemoryLocationStore();
         private final List<String> writes = new ArrayList<>();
         private final Map<String, ZLinkAuthoritySnapshot> rows = new HashMap<>();
         private ZLinkAggregatePrepareRequest prepared;

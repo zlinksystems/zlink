@@ -61,6 +61,14 @@ public interface ZLinkBackendRouterSocket
         return false;
     }
 
+    /**
+     * Whether the last {@link #waitForReadable} reported a pending monitor event. Defaults to
+     * {@code true} so test fakes that do not track monitor readiness still drain monitor events.
+     */
+    default boolean monitorReady() {
+        return true;
+    }
+
     /** Ends the current or the next {@link #waitForReadable} of the receive owner. */
     default void wakeReceiveOwner() {}
 

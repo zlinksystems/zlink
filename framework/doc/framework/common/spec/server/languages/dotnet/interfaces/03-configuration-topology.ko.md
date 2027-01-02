@@ -616,8 +616,24 @@ public interface IZLinkMetadataCall<TSelf>
 ## 7. Location store와 startup
 
 자동 discovery, 분산 Spot·Actor 주소 또는 Actor relocation을 사용하는 host는 location store를 명시적으로
-등록해야 한다. 공식 etcd location store package가 production 기본 구현이다. 등록이 없으면 host startup이
-실패한다. process-local in-memory 구현은 단일 process contract test에서만 등록할 수 있다.
+등록해야 한다. 등록이 없으면 host startup이 실패한다. 여러 process가 서로를 찾으면 공식 etcd location store
+package를, 모든 역할을 한 process에서 돌리면 `Zlink.Framework` package의 메모리 Store를 등록한다.
+
+```csharp
+namespace Zlink.Framework.Contracts.Locations;
+
+public sealed class ZLinkInMemoryLocationStore :
+    Zlink.Framework.LocationProvider.IZLinkLocationStore
+{
+    public ZLinkInMemoryLocationStore();
+}
+```
+
+```csharp
+options.AddLocationStore(new ZLinkInMemoryLocationStore());
+```
+
+메모리 Store에는 option이 없다. 동작은 [공식 메모리 provider](../../../05-location-relocation/02-location-store.ko.md#71-공식-메모리-provider)가 정한다.
 정확한 store capability는 [Location Store provider](08-authority-relocation.ko.md)가, etcd 생성자와 option은
 [공식 etcd Location Store](08-location-provider-etcd.ko.md)가 소유한다.
 

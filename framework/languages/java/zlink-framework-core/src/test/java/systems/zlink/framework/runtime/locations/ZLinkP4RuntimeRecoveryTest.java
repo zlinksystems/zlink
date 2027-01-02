@@ -13,6 +13,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -55,8 +56,9 @@ final class ZLinkP4RuntimeRecoveryTest {
     static final class Fixture {
         final MutableClock clock = new MutableClock();
         final AtomicLong nanos = new AtomicLong();
-        final ZLinkInMemoryProviderLocationStore raw =
-                new ZLinkInMemoryProviderLocationStore(clock);
+        final ZLinkInMemoryLocationStore raw =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
         private final Map<String, ZLinkAuthorityReadResult> replacedReads =
                 new ConcurrentHashMap<>();
         final ZLinkLocationRepository repository;
@@ -75,7 +77,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                             provider
                                     ? new ZLinkProviderLocationRepository(
                                             raw, nanos::get, RELEASE_WAIT)
-                                    : new ZLinkInMemoryLocationStore(
+                                    : new ZLinkInMemoryLocationRepository(
                                             clock, nanos::get, RELEASE_WAIT));
             owner =
                     assertInstanceOf(

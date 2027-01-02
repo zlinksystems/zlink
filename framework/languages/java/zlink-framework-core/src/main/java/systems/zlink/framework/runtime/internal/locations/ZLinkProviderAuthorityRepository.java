@@ -3684,6 +3684,19 @@ final class ZLinkProviderAuthorityRepository {
         return removeAllByOwner(owner, () -> false);
     }
 
+    private static final int OWNER_CLEANUP_MAX_BATCH_SIZE = 512;
+    private static final ZLinkStoreCondition OWNER_CLEANUP_WORST_CASE_FENCE =
+            new ZLinkStoreVersionCondition(
+                    new ZLinkStoreKey(
+                            "z" + "0".repeat(ZLinkLocationStoreLimits.MAXIMUM_KEY_BYTES - 1)),
+                    new ZLinkStoreVersion(
+                            "0".repeat(ZLinkLocationStoreLimits.MAXIMUM_VERSION_BYTES)));
+
+    private record OwnerCleanupActiveItem(
+            ZLinkStoreKey rowKey, ZLinkStoreVersion version, ZLinkPlacementAllocation allocation) {}
+
+    private record OwnerCleanupBatchResult(long removed, boolean ownerInvalid) {}
+
     CompletionStage<Long> removeAllByOwner(
             ZLinkLocationOwnerToken owner,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
@@ -3717,16 +3730,30 @@ final class ZLinkProviderAuthorityRepository {
                                         owner, null, removed, restartCount + 1, cancellation);
                             }
                             ZLinkStoreScanPage page = ((ZLinkStoreScanPageResult) result).value();
-                            CompletionStage<Long> cleanup = completed(removed);
+                            CompletionStage<OwnerCleanupBatchResult> cleanup =
+                                    completed(new OwnerCleanupBatchResult(removed, false));
+                            List<OwnerCleanupActiveItem> pendingActive = new ArrayList<>();
                             for (ZLinkStoreScanItem item : page.items()) {
                                 if (decodeScannedAuthorityKey(item.key()) == null) continue;
                                 AuthorityRecord record = decodeScannedAuthority(item);
                                 if (record == null) {
                                     cleanup =
+                                            flushPendingOwnerCleanup(
+                                                    cleanup, owner, pendingActive, cancellation);
+                                    cleanup =
                                             cleanup.thenCompose(
-                                                    count ->
-                                                            confirmScanFailure(item, cancellation)
-                                                                    .thenApply(ignored -> count));
+                                                    state -> {
+                                                        if (state.ownerInvalid())
+                                                            return completed(state);
+                                                        if (cancellation.isCancellationRequested())
+                                                            return failed(
+                                                                    new java.util.concurrent
+                                                                            .TimeoutException(
+                                                                            "host shutdown deadline expired"));
+                                                        return confirmScanFailure(
+                                                                        item, cancellation)
+                                                                .thenApply(ignored -> state);
+                                                    });
                                     continue;
                                 }
                                 if (record.aggregate() != null
@@ -3735,32 +3762,26 @@ final class ZLinkProviderAuthorityRepository {
                                                 != owner.leaseGeneration()) {
                                     continue;
                                 }
-                                String key = decodeAuthorityKey(item.key());
                                 if (record.allocation().state()
                                         == ZLinkPlacementAllocationState.ACTIVE) {
-                                    cleanup =
-                                            cleanup.thenCompose(
-                                                    count ->
-                                                            compareExchange(
-                                                                            key,
-                                                                            new ZLinkAuthorityExpectFound(
-                                                                                    item.value()
-                                                                                            .version()
-                                                                                            .value()),
-                                                                            new ZLinkAuthorityDelete(),
-                                                                            cancellation
-                                                                                    ::isCancellationRequested)
-                                                                    .thenApply(
-                                                                            write ->
-                                                                                    write
-                                                                                                    instanceof
-                                                                                                    ZLinkAuthorityDeleted
-                                                                                            ? Math
-                                                                                                    .addExact(
-                                                                                                            count,
-                                                                                                            1L)
-                                                                                            : count));
+                                    pendingActive.add(
+                                            new OwnerCleanupActiveItem(
+                                                    item.key(),
+                                                    item.value().version(),
+                                                    record.allocation()));
+                                    if (pendingActive.size() >= OWNER_CLEANUP_MAX_BATCH_SIZE) {
+                                        cleanup =
+                                                flushPendingOwnerCleanup(
+                                                        cleanup,
+                                                        owner,
+                                                        pendingActive,
+                                                        cancellation);
+                                    }
                                 } else if (record.pendingCreation().isPresent()) {
+                                    cleanup =
+                                            flushPendingOwnerCleanup(
+                                                    cleanup, owner, pendingActive, cancellation);
+                                    String key = decodeAuthorityKey(item.key());
                                     var reservation =
                                             new ZLinkObjectReservation(
                                                     key,
@@ -3774,51 +3795,242 @@ final class ZLinkProviderAuthorityRepository {
                                                     owner);
                                     cleanup =
                                             cleanup.thenCompose(
-                                                    count ->
-                                                            abort(
-                                                                            reservation,
-                                                                            cancellation
-                                                                                    ::isCancellationRequested)
-                                                                    .thenCompose(
-                                                                            write ->
-                                                                                    write
-                                                                                                    == ZLinkObjectAbortResult
-                                                                                                            .ABORTED
-                                                                                            ? completed(
-                                                                                                    true)
-                                                                                            : write
-                                                                                                            == ZLinkObjectAbortResult
-                                                                                                                    .STALE
-                                                                                                    ? releaseEndedReservation(
-                                                                                                            key,
-                                                                                                            item.value()
-                                                                                                                    .version()
-                                                                                                                    .value(),
-                                                                                                            cancellation,
-                                                                                                            owner,
-                                                                                                            null,
-                                                                                                            null)
-                                                                                                    : completed(
-                                                                                                            false))
-                                                                    .thenApply(
-                                                                            released ->
-                                                                                    released
-                                                                                            ? Math
-                                                                                                    .addExact(
-                                                                                                            count,
-                                                                                                            1L)
-                                                                                            : count));
+                                                    state -> {
+                                                        if (state.ownerInvalid())
+                                                            return completed(state);
+                                                        if (cancellation.isCancellationRequested())
+                                                            return failed(
+                                                                    new java.util.concurrent
+                                                                            .TimeoutException(
+                                                                            "host shutdown deadline expired"));
+                                                        return abort(
+                                                                        reservation,
+                                                                        cancellation
+                                                                                ::isCancellationRequested)
+                                                                .thenCompose(
+                                                                        write ->
+                                                                                write
+                                                                                                == ZLinkObjectAbortResult
+                                                                                                        .ABORTED
+                                                                                        ? completed(
+                                                                                                true)
+                                                                                        : write
+                                                                                                        == ZLinkObjectAbortResult
+                                                                                                                .STALE
+                                                                                                ? releaseEndedReservation(
+                                                                                                        key,
+                                                                                                        item.value()
+                                                                                                                .version()
+                                                                                                                .value(),
+                                                                                                        cancellation,
+                                                                                                        owner,
+                                                                                                        null,
+                                                                                                        null)
+                                                                                                : completed(
+                                                                                                        false))
+                                                                .thenApply(
+                                                                        released ->
+                                                                                released
+                                                                                        ? new OwnerCleanupBatchResult(
+                                                                                                Math
+                                                                                                        .addExact(
+                                                                                                                state
+                                                                                                                        .removed(),
+                                                                                                                1L),
+                                                                                                false)
+                                                                                        : state);
+                                                    });
                                 }
                             }
+                            cleanup =
+                                    flushPendingOwnerCleanup(
+                                            cleanup, owner, pendingActive, cancellation);
                             return cleanup.thenCompose(
-                                    count ->
-                                            continueOwnerCleanupScan(
-                                                    owner,
-                                                    page.nextCursor(),
-                                                    count,
-                                                    restartCount,
-                                                    cancellation));
+                                    state ->
+                                            state.ownerInvalid()
+                                                    ? completed(state.removed())
+                                                    : continueOwnerCleanupScan(
+                                                            owner,
+                                                            page.nextCursor(),
+                                                            state.removed(),
+                                                            restartCount,
+                                                            cancellation));
                         });
+    }
+
+    private CompletionStage<OwnerCleanupBatchResult> flushPendingOwnerCleanup(
+            CompletionStage<OwnerCleanupBatchResult> prior,
+            ZLinkLocationOwnerToken owner,
+            List<OwnerCleanupActiveItem> pendingActive,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+        if (pendingActive.isEmpty()) return prior;
+        List<OwnerCleanupActiveItem> batch = List.copyOf(pendingActive);
+        pendingActive.clear();
+        return prior.thenCompose(
+                state ->
+                        state.ownerInvalid()
+                                ? completed(state)
+                                : flushActiveCleanupItems(
+                                        owner, batch, 0, state.removed(), cancellation));
+    }
+
+    private static ZLinkStoreWriteRequest buildOwnerCleanupBatchRequest(
+            ZLinkLocationOwnerToken owner, List<OwnerCleanupActiveItem> items) {
+        List<ZLinkStoreCondition> conditions = new ArrayList<>(items.size() + 1);
+        conditions.add(
+                ZLinkOwnerLeaseRecordCodec.valueCondition(
+                        owner.ownerId(), owner.leaseGeneration()));
+        List<ZLinkStoreMutation> mutations = new ArrayList<>(items.size() + 4);
+        var deltas = new ZLinkCapacityCounters();
+        for (OwnerCleanupActiveItem item : items) {
+            conditions.add(new ZLinkStoreVersionCondition(item.rowKey(), item.version()));
+            mutations.add(new ZLinkStoreDelete(item.rowKey()));
+            deltas.change(
+                    item.allocation().descriptor(), item.allocation().capacityBundle(), 0, -1);
+        }
+        deltas.appendTo(mutations);
+        return new ZLinkStoreWriteRequest(conditions, mutations);
+    }
+
+    private static boolean fitsOwnerCleanupBatchLimit(
+            ZLinkLocationOwnerToken owner, List<OwnerCleanupActiveItem> items) {
+        ZLinkStoreWriteRequest base = buildOwnerCleanupBatchRequest(owner, items);
+        List<ZLinkStoreCondition> fencedConditions = new ArrayList<>(base.conditions().size() + 1);
+        fencedConditions.addAll(base.conditions());
+        fencedConditions.add(OWNER_CLEANUP_WORST_CASE_FENCE);
+        return ZLinkLocationStoreLimits.batchLimit(
+                        new ZLinkStoreWriteRequest(fencedConditions, base.mutations()))
+                == ZLinkLocationStoreLimits.BatchLimit.WITHIN_LIMITS;
+    }
+
+    private CompletionStage<OwnerCleanupBatchResult> flushActiveCleanupItems(
+            ZLinkLocationOwnerToken owner,
+            List<OwnerCleanupActiveItem> items,
+            int offset,
+            long removed,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+        if (offset >= items.size()) {
+            return completed(new OwnerCleanupBatchResult(removed, false));
+        }
+        if (cancellation.isCancellationRequested()) {
+            return failed(
+                    new java.util.concurrent.TimeoutException("host shutdown deadline expired"));
+        }
+        int end = items.size();
+        if (end - offset > 1 && !fitsOwnerCleanupBatchLimit(owner, items.subList(offset, end))) {
+            int lo = 1;
+            int hi = end - offset - 1;
+            while (lo < hi) {
+                int mid = (lo + hi + 1) >>> 1;
+                if (fitsOwnerCleanupBatchLimit(owner, items.subList(offset, offset + mid))) {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            end = offset + lo;
+        }
+        int nextOffset = end;
+        return deleteActiveCleanupChunk(owner, items.subList(offset, end), cancellation)
+                .thenCompose(
+                        result -> {
+                            long total = Math.addExact(removed, result.removed());
+                            if (result.ownerInvalid()) {
+                                return completed(new OwnerCleanupBatchResult(total, true));
+                            }
+                            return flushActiveCleanupItems(
+                                    owner, items, nextOffset, total, cancellation);
+                        });
+    }
+
+    private CompletionStage<OwnerCleanupBatchResult> deleteActiveCleanupChunk(
+            ZLinkLocationOwnerToken owner,
+            List<OwnerCleanupActiveItem> chunk,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+        if (cancellation.isCancellationRequested()) {
+            return failed(
+                    new java.util.concurrent.TimeoutException("host shutdown deadline expired"));
+        }
+        ZLinkStoreWriteRequest request = buildOwnerCleanupBatchRequest(owner, chunk);
+        return isolation
+                .fence(request, cancellation)
+                .handle(
+                        (fenced, failure) -> {
+                            if (failure != null) {
+                                if (isDataLost(failure)) {
+                                    return chunk.size() == 1
+                                            ? completed(new OwnerCleanupBatchResult(0L, false))
+                                            : bisectActiveCleanupChunk(owner, chunk, cancellation);
+                                }
+                                return this.<OwnerCleanupBatchResult>failed(failure);
+                            }
+                            return writeGuarded(fenced, cancellation)
+                                    .thenCompose(
+                                            result -> {
+                                                if (result instanceof ZLinkStoreWriteApplied) {
+                                                    return completed(
+                                                            new OwnerCleanupBatchResult(
+                                                                    chunk.size(), false));
+                                                }
+                                                if (cancellation.isCancellationRequested()) {
+                                                    return failed(
+                                                            new java.util.concurrent
+                                                                    .TimeoutException(
+                                                                    "host shutdown deadline expired"));
+                                                }
+                                                return isOwnerLeaseLive(owner, cancellation)
+                                                        .thenCompose(
+                                                                live -> {
+                                                                    if (!live) {
+                                                                        return completed(
+                                                                                new OwnerCleanupBatchResult(
+                                                                                        0L, true));
+                                                                    }
+                                                                    if (chunk.size() == 1) {
+                                                                        return completed(
+                                                                                new OwnerCleanupBatchResult(
+                                                                                        0L, false));
+                                                                    }
+                                                                    return bisectActiveCleanupChunk(
+                                                                            owner,
+                                                                            chunk,
+                                                                            cancellation);
+                                                                });
+                                            });
+                        })
+                .thenCompose(stage -> stage);
+    }
+
+    private CompletionStage<OwnerCleanupBatchResult> bisectActiveCleanupChunk(
+            ZLinkLocationOwnerToken owner,
+            List<OwnerCleanupActiveItem> chunk,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+        int mid = chunk.size() >>> 1;
+        return deleteActiveCleanupChunk(owner, chunk.subList(0, mid), cancellation)
+                .thenCompose(
+                        left -> {
+                            if (left.ownerInvalid()) return completed(left);
+                            return deleteActiveCleanupChunk(
+                                            owner, chunk.subList(mid, chunk.size()), cancellation)
+                                    .thenApply(
+                                            right ->
+                                                    new OwnerCleanupBatchResult(
+                                                            Math.addExact(
+                                                                    left.removed(),
+                                                                    right.removed()),
+                                                            right.ownerInvalid()));
+                        });
+    }
+
+    private CompletionStage<Boolean> isOwnerLeaseLive(
+            ZLinkLocationOwnerToken owner,
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+        return provider.read(ownerKey(owner.ownerId()), cancellation)
+                .thenApply(
+                        read ->
+                                read instanceof ZLinkStoreReadFound found
+                                        && ownerGeneration(found.value().bytes())
+                                                == owner.leaseGeneration());
     }
 
     private CompletionStage<Long> continueOwnerCleanupScan(

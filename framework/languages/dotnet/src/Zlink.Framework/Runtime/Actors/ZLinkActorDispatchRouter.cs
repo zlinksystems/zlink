@@ -269,9 +269,18 @@ internal sealed class ZLinkActorDispatchRouter(
         bool relocationReplay,
         CancellationToken cancellationToken,
         RoutingId? sourceSessionRid,
-        Action<ZLinkActorReply>? registerReply = null
+        Action<ZLinkActorReply>? registerReply = null,
+        TimeSpan? requestDeadline = null
     )
     {
+        ValueTask<ZLinkActorReply> ExpiredReply()
+        {
+            var error = ZLinkRequestFailureMapper.CreateTimedOutRequestException("Actor request");
+            var reply = ZLinkActorReply.FromError(error);
+            registerReply?.Invoke(reply);
+            return ValueTask.FromResult(reply);
+        }
+
         using var flow = ZLinkFlowContext.Enter(
             header.FlowId,
             header.FlowOrigin is { } streamOrigin
@@ -284,17 +293,20 @@ internal sealed class ZLinkActorDispatchRouter(
         return await state
             .ExecuteDispatchAsync(
                 ct =>
-                    SubmitByCurrentLocationForReplyAsync(
-                        actor,
-                        state,
-                        header,
-                        payload,
-                        relocationReplay,
-                        replayAdmission,
-                        ct,
-                        sourceSessionRid,
-                        registerReply
-                    ),
+                    requestDeadline is { } due && runtime.ExpiredAtReopening(due)
+                        ? ExpiredReply()
+                        : SubmitByCurrentLocationForReplyAsync(
+                            actor,
+                            state,
+                            header,
+                            payload,
+                            relocationReplay,
+                            replayAdmission,
+                            ct,
+                            sourceSessionRid,
+                            registerReply,
+                            requestDeadline
+                        ),
                 countAsPendingRequest: true,
                 allowRelocationReplay: relocationReplay,
                 replayReservation: replayAdmission?.QueueReservation,
@@ -311,7 +323,8 @@ internal sealed class ZLinkActorDispatchRouter(
         bool relocationReplay,
         CancellationToken cancellationToken,
         RoutingId? sourceSessionRid,
-        Action<ZLinkActorReply>? registerReply = null
+        Action<ZLinkActorReply>? registerReply = null,
+        TimeSpan? requestDeadline = null
     ) =>
         SubmitForReplyCoreAsync(
             actor,
@@ -321,7 +334,8 @@ internal sealed class ZLinkActorDispatchRouter(
             relocationReplay,
             cancellationToken,
             sourceSessionRid,
-            registerReply
+            registerReply,
+            requestDeadline
         );
 
     private async ValueTask<bool> SubmitByCurrentLocationAsync(
@@ -412,7 +426,8 @@ internal sealed class ZLinkActorDispatchRouter(
         ZLinkSpotRelocationReplayAdmission? replayAdmission,
         CancellationToken cancellationToken,
         RoutingId? sourceSessionRid,
-        Action<ZLinkActorReply>? registerReply
+        Action<ZLinkActorReply>? registerReply,
+        TimeSpan? requestDeadline
     )
     {
         var placement = await state
@@ -446,7 +461,8 @@ internal sealed class ZLinkActorDispatchRouter(
                         replayAdmission,
                         cancellationToken,
                         sourceSessionRid,
-                        registerReply
+                        registerReply,
+                        requestDeadline
                     )
                     .ConfigureAwait(false);
             }
@@ -473,7 +489,8 @@ internal sealed class ZLinkActorDispatchRouter(
                     callerOwnsDispatchTurn: true,
                     relocationReplay: false,
                     cancellationToken,
-                    sourceSessionRid
+                    sourceSessionRid,
+                    requestDeadline
                 )
                 .ConfigureAwait(false);
             if (!entryResult.Handled)

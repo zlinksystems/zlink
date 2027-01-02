@@ -56,9 +56,75 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
 
         output.WriteLine($"channel header: encode={encodeBytes}, decode={decodeBytes} B/call");
         Assert.True(encodeBytes <= 872, $"Encode allocated {encodeBytes} B; limit=872 B.");
-        Assert.True(decodeBytes <= 1264, $"Decode allocated {decodeBytes} B; limit=1264 B.");
+        Assert.True(decodeBytes <= 880, $"Decode allocated {decodeBytes} B; limit=880 B.");
         Assert.Equal("request-correlation", decoded!.CorrelationId);
         Assert.Equal(source.Metadata, decoded.Metadata);
+    }
+
+    [Fact]
+    public void WarmChannelHeaderDecodeVariantsStayWithinAllocationBudgets()
+    {
+        var sendSource = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Command,
+            "orders",
+            "CreateOrder",
+            "application/json",
+            null,
+            null,
+            null,
+            null,
+            null
+        );
+        var requestSource = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Request,
+            "orders",
+            "GetOrder",
+            "application/json",
+            "corr-0123456789abcdef",
+            null,
+            null,
+            null,
+            null
+        );
+        using var sendWire = ZLinkEnvelopeCodec.EncodeHeader(sendSource);
+        using var requestWire = ZLinkEnvelopeCodec.EncodeHeader(requestSource);
+        ZLinkEnvelopeHeader? decoded = null;
+
+        var sendBytes =
+            PerCallAllocation.MinWindow(
+                () => decoded = ZLinkEnvelopeCodec.DecodeHeader(sendWire, validateFlow: false),
+                WindowCalls,
+                warmup: Iterations
+            ) / WindowCalls;
+        var requestBytes =
+            PerCallAllocation.MinWindow(
+                () => decoded = ZLinkEnvelopeCodec.DecodeHeader(requestWire, validateFlow: false),
+                WindowCalls,
+                warmup: Iterations
+            ) / WindowCalls;
+
+        const int benchIters = 200_000;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        for (var i = 0; i < benchIters; i++)
+            decoded = ZLinkEnvelopeCodec.DecodeHeader(sendWire, validateFlow: false);
+        sw.Stop();
+        var sendNs = sw.Elapsed.TotalNanoseconds / benchIters;
+
+        sw.Restart();
+        for (var i = 0; i < benchIters; i++)
+            decoded = ZLinkEnvelopeCodec.DecodeHeader(requestWire, validateFlow: false);
+        sw.Stop();
+        var requestNs = sw.Elapsed.TotalNanoseconds / benchIters;
+
+        output.WriteLine(
+            $"decode variants: send={sendBytes} B/call ({sendNs:F1} ns/op), request={requestBytes} B/call ({requestNs:F1} ns/op)"
+        );
+        Assert.NotNull(decoded);
+        Assert.True(sendBytes <= 184, $"Send decode allocated {sendBytes} B; limit=184 B.");
+        Assert.True(
+            requestBytes <= 248,
+            $"Request decode allocated {requestBytes} B; limit=248 B."
+        );
     }
 
     [Theory]

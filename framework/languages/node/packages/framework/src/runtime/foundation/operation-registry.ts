@@ -78,7 +78,9 @@ export interface OperationObserver<T, Context> {
 }
 
 class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObserver<T, Context> {
-  declare deadlinePosition?: number;
+  deadlinePrev: Entry<T, Context> | undefined = undefined;
+  deadlineNext: Entry<T, Context> | undefined = undefined;
+  deadlineSlot = -1;
   declare replyType?: Type<unknown>;
   declare nodeRequestStartedMs?: number;
   declare routeSelectedMs?: number;
@@ -107,12 +109,12 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
   ) {}
   complete(value: T): boolean {
     if (this.promise !== undefined) this.observer = undefined;
-    return this.registry.complete(this.id, value);
+    return this.registry.completeEntry(this, value);
   }
   reply(value: T): boolean {
     if (!this.isPending()) return false;
     if (this.promise === undefined || this.observer === undefined)
-      return this.registry.complete(this.id, value);
+      return this.registry.completeEntry(this, value);
     const observer = this.observer;
     this.observer = this;
     observer.operationCompleted(this.id, value, this.context);
@@ -178,10 +180,12 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
     return this.registry.fail(this.id, reason);
   }
   takeFailure(reason: unknown): boolean {
-    return this.registry.takeFailure(this.id, reason);
+    return this.registry.takeFailureEntry(this, reason);
   }
   isPending(): boolean {
-    return this.registry.isPending(this.id);
+    return (
+      (this.resolve !== undefined || this.observer !== undefined) && this.registry.hasEntry(this.id)
+    );
   }
   markSent(): void {
     if (!this.isPending()) return;
@@ -244,6 +248,9 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
 type Entry<T, Context> = RegistryOperation<T, Context>;
 
 const DEADLINE_ROTATION_MS = 256;
+const DEADLINE_SLOT_MASK = DEADLINE_ROTATION_MS - 1;
+const DEADLINE_BUDGET_CHECK_MASK = 1023;
+const MAX_SAFE_SWEEP_TICK = Number.MAX_SAFE_INTEGER - DEADLINE_ROTATION_MS;
 
 const systemClock: OperationClock = {
   now: () => performance.now()
@@ -256,9 +263,28 @@ export class OperationRegistry<T, Context = unknown> {
   private nextId = 1n;
   private nextRotationMs: number;
   private reservedVisitMs = Infinity;
-  // A min-heap of references into entries. The table alone grants the terminal.
-  // Keep the root slot allocated across an empty registry.
-  private readonly deadlines: Array<Entry<T, Context> | undefined> = [undefined];
+  private nextSweepTick: number;
+  // Resumable visit cursor for turnDeadlineMs budget enforcement (spec 01 §10.1).
+  private sweepActive = false;
+  private sweepPhase: 'expire' | 'nextVisit' = 'expire';
+  private sweepTick = 0;
+  private sweepEndTick = 0;
+  private sweepNowMs = 0;
+  private sweepNextRotationMs = 0;
+  private sweepEarliestUpcoming = Infinity;
+  private sweepCursor: Entry<T, Context> | undefined = undefined;
+  private sweepInspected = 0;
+  /** @internal Number of ring entries inspected during the most recent `expire()` call. */
+  lastExpireInspectedEntries = 0;
+  // Spec 01 §10.1 default index: 256 x 1 ms slot ring with intrusive doubly-linked lists.
+  // The entries table alone grants the terminal; slots hold visit references only.
+  private readonly slotHeads: Array<Entry<T, Context> | undefined> = new Array(
+    DEADLINE_ROTATION_MS
+  ).fill(undefined);
+  private readonly slotTails: Array<Entry<T, Context> | undefined> = new Array(
+    DEADLINE_ROTATION_MS
+  ).fill(undefined);
+  private readonly slotMask = new Int32Array(DEADLINE_ROTATION_MS >>> 5);
   private closed = false;
 
   constructor(
@@ -266,7 +292,9 @@ export class OperationRegistry<T, Context = unknown> {
     private readonly onPendingChanged?: () => void,
     private readonly terminalError: (reason: unknown) => unknown = (reason) => reason
   ) {
-    this.nextRotationMs = this.clock.now() + DEADLINE_ROTATION_MS;
+    const nowMs = this.clock.now();
+    this.nextRotationMs = nowMs + DEADLINE_ROTATION_MS;
+    this.nextSweepTick = Math.floor(nowMs) + 1;
   }
 
   register(
@@ -342,6 +370,16 @@ export class OperationRegistry<T, Context = unknown> {
   takeFailure(id: bigint, reason: unknown): boolean {
     const entry = this.take(id);
     if (entry === undefined) return false;
+    return this.finishTakeFailure(entry, reason);
+  }
+
+  /** @internal */
+  takeFailureEntry(entry: Entry<T, Context>, reason: unknown): boolean {
+    if (!this.takeEntry(entry)) return false;
+    return this.finishTakeFailure(entry, reason);
+  }
+
+  private finishTakeFailure(entry: Entry<T, Context>, reason: unknown): boolean {
     entry.failureDispatcher = undefined;
     entry.observer = undefined;
     entry.context = undefined;
@@ -349,15 +387,23 @@ export class OperationRegistry<T, Context = unknown> {
     return true;
   }
 
+  /** @internal */
+  hasEntry(id: bigint): boolean {
+    return this.entries.has(id);
+  }
+
   /** The time the next expiry pass has work, as a lower bound (spec 08 §4.2). */
   nextDeadlineMs(): number {
     if (this.entries.size === 0) return Number.POSITIVE_INFINITY;
-    // Keep the deadline offered to the scheduler even if that operation completes.
-    const deadline = this.deadlines[0]?.deadlineMs ?? Infinity;
-    if (deadline < this.nextRotationMs && deadline < this.reservedVisitMs) {
-      this.reservedVisitMs = deadline;
+    if (this.sweepActive) {
+      const cursorDeadline = this.sweepCursor?.deadlineMs;
+      const fallbackNow =
+        this.sweepNowMs > MAX_SAFE_SWEEP_TICK ? this.clock.now() : this.sweepNowMs;
+      const resumeAt =
+        cursorDeadline !== undefined && cursorDeadline < fallbackNow ? cursorDeadline : fallbackNow;
+      return this.reservedVisitMs < resumeAt ? this.reservedVisitMs : resumeAt;
     }
-    return Math.min(this.nextRotationMs, this.reservedVisitMs);
+    return this.reservedVisitMs < this.nextRotationMs ? this.reservedVisitMs : this.nextRotationMs;
   }
 
   private registerPending(entry: Entry<T, Context>): void {
@@ -370,10 +416,20 @@ export class OperationRegistry<T, Context = unknown> {
   complete(id: bigint, value: T): boolean {
     const entry = this.take(id);
     if (entry === undefined) return false;
+    return this.finishComplete(entry, value);
+  }
+
+  /** @internal */
+  completeEntry(entry: Entry<T, Context>, value: T): boolean {
+    if (!this.takeEntry(entry)) return false;
+    return this.finishComplete(entry, value);
+  }
+
+  private finishComplete(entry: Entry<T, Context>, value: T): boolean {
     entry.failureDispatcher = undefined;
     const observer = entry.observer;
     entry.observer = undefined;
-    if (observer !== undefined) observer.operationCompleted(id, value, entry.context);
+    if (observer !== undefined) observer.operationCompleted(entry.id, value, entry.context);
     else entry.resolveCaller(value);
     entry.context = undefined;
     return true;
@@ -386,13 +442,23 @@ export class OperationRegistry<T, Context = unknown> {
   fail(id: bigint, reason: unknown): boolean {
     const entry = this.take(id);
     if (entry === undefined) return false;
+    return this.finishFail(entry, reason);
+  }
+
+  /** @internal */
+  failEntry(entry: Entry<T, Context>, reason: unknown): boolean {
+    if (!this.takeEntry(entry)) return false;
+    return this.finishFail(entry, reason);
+  }
+
+  private finishFail(entry: Entry<T, Context>, reason: unknown): boolean {
     reason = this.terminalError(reason);
     const dispatch = entry.failureDispatcher;
     entry.failureDispatcher = undefined;
     dispatch?.(reason);
     const observer = entry.observer;
     entry.observer = undefined;
-    observer?.operationFailed(id, reason, entry.context);
+    observer?.operationFailed(entry.id, reason, entry.context);
     entry.context = undefined;
     entry.rejectCaller(reason);
     return true;
@@ -427,9 +493,7 @@ export class OperationRegistry<T, Context = unknown> {
   clear(reason: unknown): void {
     this.failAll(reason);
     this.entries.clear();
-    this.deadlines.length = 1;
-    this.deadlines[0] = undefined;
-    this.reservedVisitMs = Infinity;
+    this.resetDeadlines();
   }
 
   close(reason = 'Operation registry closed.'): void {
@@ -437,13 +501,11 @@ export class OperationRegistry<T, Context = unknown> {
     this.closed = true;
     for (const id of this.entries.keys()) this.cancel(id, reason);
     this.entries.clear();
-    this.deadlines.length = 1;
-    this.deadlines[0] = undefined;
-    this.reservedVisitMs = Infinity;
+    this.resetDeadlines();
   }
 
   failAll(reason: unknown): void {
-    for (const id of this.entries.keys()) this.fail(id, reason);
+    for (const entry of this.entries.values()) this.failEntry(entry, reason);
   }
 
   get size(): number {
@@ -451,85 +513,300 @@ export class OperationRegistry<T, Context = unknown> {
   }
 
   expire(nowMs: number, turnDeadlineMs: number): number {
-    if (this.entries.size === 0) return 0;
-    this.nextRotationMs = nowMs + DEADLINE_ROTATION_MS;
-    this.reservedVisitMs = Infinity;
     let expired = 0;
-    for (let next = this.deadlines[0]; next !== undefined; next = this.deadlines[0]) {
-      if (!(next.deadlineMs! <= nowMs && this.clock.now() < turnDeadlineMs)) break;
-      if (this.fail(next.id, new OperationTimeoutError(next.id))) expired++;
+    this.sweepInspected = 0;
+    if (this.entries.size === 0) {
+      this.sweepActive = false;
+      this.sweepCursor = undefined;
+      this.reservedVisitMs = Infinity;
+    } else if (Number.isNaN(nowMs) || nowMs < -MAX_SAFE_SWEEP_TICK) {
+      this.lastExpireInspectedEntries = 0;
+      return 0;
+    } else {
+      const nowTick = Math.floor(nowMs);
+      if (!this.sweepActive) {
+        this.beginSweep(nowMs, nowTick);
+      } else if (this.sweepPhase === 'expire') {
+        if (nowMs > this.sweepNowMs) {
+          this.sweepNowMs = nowMs;
+          this.sweepNextRotationMs =
+            nowMs > MAX_SAFE_SWEEP_TICK ? Infinity : nowMs + DEADLINE_ROTATION_MS;
+          if (nowTick > MAX_SAFE_SWEEP_TICK) {
+            this.sweepTick = 0;
+            this.sweepEndTick = DEADLINE_ROTATION_MS - 1;
+            this.sweepCursor = undefined;
+          } else if (nowTick > this.sweepEndTick) {
+            this.sweepEndTick = nowTick;
+            if (this.sweepEndTick - this.sweepTick >= DEADLINE_ROTATION_MS) {
+              this.sweepTick = this.sweepEndTick - DEADLINE_ROTATION_MS + 1;
+              this.sweepCursor = undefined;
+            }
+          }
+        }
+      } else if (
+        nowMs > this.sweepNowMs &&
+        (nowTick > MAX_SAFE_SWEEP_TICK || nowTick >= this.nextSweepTick)
+      ) {
+        this.beginSweep(nowMs, nowTick);
+      }
+
+      if (this.sweepPhase === 'expire') {
+        expired = this.runExpirePhase(turnDeadlineMs);
+      }
+      if (this.sweepActive && this.sweepPhase === 'nextVisit') {
+        this.runNextVisitPhase(turnDeadlineMs);
+      }
     }
+    this.lastExpireInspectedEntries = this.sweepInspected;
     return expired;
+  }
+
+  private runExpirePhase(turnDeadlineMs: number): number {
+    let expired = 0;
+    while (this.sweepTick <= this.sweepEndTick) {
+      if (this.sweepCursor === undefined) {
+        const nextTick = this.findNextOccupiedTick(this.sweepTick, this.sweepEndTick);
+        if (nextTick < 0) {
+          this.sweepTick = this.sweepEndTick + 1;
+          break;
+        }
+        this.sweepTick = nextTick;
+        this.sweepCursor = this.slotHeads[nextTick & DEADLINE_SLOT_MASK];
+      }
+      while (this.sweepCursor !== undefined) {
+        const entry = this.sweepCursor;
+        const deadline = entry.deadlineMs!;
+        if (deadline <= this.sweepNowMs) {
+          if (!(this.clock.now() < turnDeadlineMs)) return expired;
+          this.sweepCursor = entry.deadlineNext;
+          this.sweepInspected++;
+          if (this.fail(entry.id, new OperationTimeoutError(entry.id))) expired++;
+          if (!this.sweepActive || this.entries.size === 0) return expired;
+        } else {
+          if (this.sweepInspected > 0 && (this.sweepInspected & DEADLINE_BUDGET_CHECK_MASK) === 0) {
+            if (!(this.clock.now() < turnDeadlineMs)) return expired;
+          }
+          this.sweepCursor = entry.deadlineNext;
+          this.sweepInspected++;
+          if (deadline < this.sweepNextRotationMs && deadline < this.sweepEarliestUpcoming) {
+            this.sweepEarliestUpcoming = deadline;
+          }
+        }
+      }
+      this.sweepTick++;
+    }
+
+    let nextBaseTick = this.sweepEndTick;
+    if (this.sweepNowMs > MAX_SAFE_SWEEP_TICK) {
+      const clockNowMs = this.clock.now();
+      nextBaseTick = Math.floor(clockNowMs);
+      this.sweepNextRotationMs = clockNowMs + DEADLINE_ROTATION_MS;
+      if (this.sweepEarliestUpcoming >= this.sweepNextRotationMs) {
+        this.sweepEarliestUpcoming = Infinity;
+      }
+    }
+    this.nextSweepTick = Math.min(nextBaseTick + 1, Math.floor(this.sweepEarliestUpcoming));
+    this.nextRotationMs = this.sweepNextRotationMs;
+
+    if (this.entries.size === 0) {
+      this.sweepActive = false;
+      this.reservedVisitMs = Infinity;
+      return expired;
+    }
+
+    if (this.sweepEarliestUpcoming < nextBaseTick + 1) {
+      this.reservedVisitMs = this.sweepEarliestUpcoming;
+      this.sweepActive = false;
+      return expired;
+    }
+
+    this.sweepPhase = 'nextVisit';
+    this.sweepTick = nextBaseTick + 1;
+    this.sweepEndTick = nextBaseTick + DEADLINE_ROTATION_MS - 1;
+    this.sweepCursor = undefined;
+    return expired;
+  }
+
+  private runNextVisitPhase(turnDeadlineMs: number): void {
+    // Scan chronologically from nowTick + 1 and stop at the first slot with an in-rotation deadline.
+    while (this.sweepTick <= this.sweepEndTick) {
+      if (this.sweepCursor === undefined) {
+        if (this.sweepEarliestUpcoming < this.sweepTick) break;
+        const nextTick = this.findNextOccupiedTick(this.sweepTick, this.sweepEndTick);
+        if (nextTick < 0 || this.sweepEarliestUpcoming < nextTick) break;
+        this.sweepTick = nextTick;
+        this.sweepCursor = this.slotHeads[nextTick & DEADLINE_SLOT_MASK];
+      }
+      while (this.sweepCursor !== undefined) {
+        if (this.sweepInspected > 0 && (this.sweepInspected & DEADLINE_BUDGET_CHECK_MASK) === 0) {
+          if (!(this.clock.now() < turnDeadlineMs)) return;
+        }
+        const entry = this.sweepCursor;
+        this.sweepCursor = entry.deadlineNext;
+        this.sweepInspected++;
+        const deadline = entry.deadlineMs!;
+        if (deadline < this.sweepNextRotationMs && deadline < this.sweepEarliestUpcoming) {
+          this.sweepEarliestUpcoming = deadline;
+        }
+      }
+      this.sweepTick++;
+      if (this.sweepEarliestUpcoming < this.sweepTick) break;
+    }
+
+    this.reservedVisitMs = this.sweepEarliestUpcoming;
+    this.sweepActive = false;
+  }
+
+  private beginSweep(nowMs: number, nowTick: number): void {
+    let startTick: number;
+    let endTick: number;
+    if (nowTick > MAX_SAFE_SWEEP_TICK) {
+      startTick = 0;
+      endTick = DEADLINE_ROTATION_MS - 1;
+    } else {
+      startTick = this.nextSweepTick;
+      if (nowTick - startTick >= DEADLINE_ROTATION_MS) {
+        startTick = nowTick - DEADLINE_ROTATION_MS + 1;
+      }
+      endTick = nowTick;
+    }
+    this.reservedVisitMs = Infinity;
+    this.sweepActive = true;
+    this.sweepPhase = 'expire';
+    this.sweepTick = startTick;
+    this.sweepEndTick = endTick;
+    this.sweepNowMs = nowMs;
+    this.sweepNextRotationMs =
+      nowMs > MAX_SAFE_SWEEP_TICK ? Infinity : nowMs + DEADLINE_ROTATION_MS;
+    this.sweepEarliestUpcoming = Infinity;
+    this.sweepCursor = undefined;
+  }
+
+  private findNextOccupiedTick(fromTick: number, endTick: number): number {
+    let tick = fromTick;
+    while (tick <= endTick) {
+      const slot = tick & DEADLINE_SLOT_MASK;
+      const word = slot >>> 5;
+      const bit = slot & 31;
+      const masked = this.slotMask[word]! & (~0 << bit);
+      if (masked !== 0) {
+        const lsb = masked & -masked;
+        const foundBit = 31 - Math.clz32(lsb);
+        const candidate = tick + (foundBit - bit);
+        return candidate <= endTick ? candidate : -1;
+      }
+      tick += 32 - bit;
+    }
+    return -1;
   }
 
   private take(id: bigint): Entry<T, Context> | undefined {
     const entry = this.pendingEntry(id);
     if (entry === undefined) return undefined;
-    this.entries.delete(id);
+    return this.takeEntry(entry) ? entry : undefined;
+  }
+
+  private takeEntry(entry: Entry<T, Context>): boolean {
+    if (entry.resolve === undefined && entry.observer === undefined) return false;
+    if (!this.entries.delete(entry.id)) return false;
+    this.removeDeadline(entry);
     if (this.entries.size === 0) {
-      this.deadlines[0] = undefined;
       this.reservedVisitMs = Infinity;
-    } else {
-      this.removeDeadline(entry);
+      this.sweepActive = false;
+      this.sweepCursor = undefined;
     }
     entry.endAdmission();
     if (entry.sent) this.sentRequests.end();
     if (this.entries.size === 0) this.onPendingChanged?.();
-    return entry;
+    return true;
   }
 
   private scheduleDeadline(entry: Entry<T, Context>): boolean {
     const deadline = entry.deadlineMs;
-    if (deadline === undefined || Number.isNaN(deadline)) return false;
-    const heap = this.deadlines;
-    if (heap[0] === undefined) {
-      heap[0] = entry;
-      return deadline < Infinity;
+    if (deadline === undefined || Number.isNaN(deadline) || deadline === Number.POSITIVE_INFINITY) {
+      return false;
     }
-    this.siftDeadlineUp(entry, heap.length);
-    return entry.deadlinePosition === 0;
+    const entryTick = Math.floor(deadline);
+    const slot = entryTick & DEADLINE_SLOT_MASK;
+    entry.deadlineSlot = slot;
+    const head = this.slotHeads[slot];
+    if (head === undefined) {
+      this.slotHeads[slot] = entry;
+      this.slotTails[slot] = entry;
+      this.slotMask[slot >>> 5]! |= 1 << (slot & 31);
+    } else if (deadline < this.nextRotationMs) {
+      // Place in-rotation deadlines at the slot head so due entries run ahead of distant ones.
+      entry.deadlineNext = head;
+      head.deadlinePrev = entry;
+      this.slotHeads[slot] = entry;
+    } else {
+      const tail = this.slotTails[slot]!;
+      tail.deadlineNext = entry;
+      entry.deadlinePrev = tail;
+      this.slotTails[slot] = entry;
+    }
+    if (entryTick < this.nextSweepTick) {
+      this.nextSweepTick = entryTick;
+    }
+    if (
+      this.sweepActive &&
+      deadline < this.sweepNextRotationMs &&
+      deadline < this.sweepEarliestUpcoming
+    ) {
+      this.sweepEarliestUpcoming = deadline;
+    }
+    if (deadline < this.nextRotationMs && deadline < this.reservedVisitMs) {
+      this.reservedVisitMs = deadline;
+      return true;
+    }
+    return false;
   }
 
   private removeDeadline(entry: Entry<T, Context>): void {
-    let position = entry.deadlinePosition ?? 0;
-    const heap = this.deadlines;
-    if (heap[position] !== entry) return;
-    if (heap.length === 1) {
-      heap[0] = undefined;
-      return;
+    const slot = entry.deadlineSlot;
+    if (slot < 0) return;
+    entry.deadlineSlot = -1;
+    const prev = entry.deadlinePrev;
+    const next = entry.deadlineNext;
+    if (this.sweepCursor === entry) {
+      this.sweepCursor = next;
     }
-    const last = heap.pop()!;
-    if (entry === last) return;
-    if (last.deadlineMs! < entry.deadlineMs!) {
-      this.siftDeadlineUp(last, position);
-      return;
+    entry.deadlinePrev = undefined;
+    entry.deadlineNext = undefined;
+    if (prev !== undefined) prev.deadlineNext = next;
+    else this.slotHeads[slot] = next;
+    if (next !== undefined) next.deadlinePrev = prev;
+    else this.slotTails[slot] = prev;
+    if (prev === undefined && next === undefined) {
+      this.slotMask[slot >>> 5]! &= ~(1 << (slot & 31));
     }
-    for (let child = position * 2 + 1; child < heap.length; child = position * 2 + 1) {
-      if (child + 1 < heap.length && heap[child + 1]!.deadlineMs! < heap[child]!.deadlineMs!) {
-        child++;
-      }
-      const next = heap[child]!;
-      if (last.deadlineMs! <= next.deadlineMs!) break;
-      heap[position] = next;
-      next.deadlinePosition = position;
-      position = child;
-    }
-    heap[position] = last;
-    last.deadlinePosition = position;
   }
 
-  private siftDeadlineUp(entry: Entry<T, Context>, position: number): void {
-    const heap = this.deadlines;
-    while (position > 0) {
-      const parent = Math.floor((position - 1) / 2);
-      const previous = heap[parent]!;
-      if (previous.deadlineMs! <= entry.deadlineMs!) break;
-      heap[position] = previous;
-      previous.deadlinePosition = position;
-      position = parent;
+  private resetDeadlines(): void {
+    for (let word = 0; word < this.slotMask.length; word++) {
+      let bits = this.slotMask[word]!;
+      if (bits === 0) continue;
+      this.slotMask[word] = 0;
+      const base = word << 5;
+      while (bits !== 0) {
+        const lsb = bits & -bits;
+        const slot = base + 31 - Math.clz32(lsb);
+        bits ^= lsb;
+        let entry = this.slotHeads[slot];
+        this.slotHeads[slot] = undefined;
+        this.slotTails[slot] = undefined;
+        while (entry !== undefined) {
+          const next = entry.deadlineNext;
+          entry.deadlinePrev = undefined;
+          entry.deadlineNext = undefined;
+          entry.deadlineSlot = -1;
+          entry = next;
+        }
+      }
     }
-    heap[position] = entry;
-    entry.deadlinePosition = position;
+    this.reservedVisitMs = Infinity;
+    this.sweepActive = false;
+    this.sweepCursor = undefined;
   }
 
   private pendingEntry(id: bigint): Entry<T, Context> | undefined {

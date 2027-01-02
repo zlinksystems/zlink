@@ -824,7 +824,12 @@ test('Relocate reports an irreversible descriptor rollback failure without claim
   });
   assert.equal(result.outcome, framework.ZLinkFrameworkRelocationOutcome.Blocked);
   assert.equal(result.reason, framework.ZLinkFrameworkRelocationReason.RelocationFailed);
-  assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Error);
+  assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Stopped);
+  assert.equal(host.status.acceptingWork, false);
+  assert.deepEqual(host.status.terminationResult, {
+    outcome: framework.ZLinkFrameworkTerminationOutcome.ForceStopped,
+    reason: framework.ZLinkFrameworkTerminationReason.TeardownFailed
+  });
 });
 
 test('Relocate preserves an incompatible participant state as StateIncompatible', async () => {

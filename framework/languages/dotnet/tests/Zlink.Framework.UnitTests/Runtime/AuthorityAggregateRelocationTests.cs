@@ -73,7 +73,7 @@ public sealed class AuthorityAggregateRelocationTests
             .GetProperty("aggregate");
         var capturedRecord = expected.GetProperty("relocation");
         var relocationId = capturedRecord.GetProperty("relocationId").GetGuid();
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var store = new ZLinkProviderLocationRepository(provider);
         var owner = Assert
             .IsType<ZLinkOwnerLeaseClaimResult.Claimed>(

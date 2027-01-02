@@ -1722,6 +1722,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         completion,
                         new CompletableFuture<>(),
                         new AtomicBoolean(),
+                        new AtomicBoolean(),
                         System.nanoTime());
         if (!activeRelocation.compareAndSet(null, candidate)) {
             return relocate(options);
@@ -1879,12 +1880,17 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             openRelocationPlacement();
                         }
                     }
-                    if (!operation.published().get()
-                            && relocating
-                            && activeTermination.get() == null) {
+                    if (relocating
+                            && activeTermination.get() == null
+                            && !relocationCancelledByDirectClose()
+                            && !(cause instanceof RelocationAuthorityErrorException)) {
                         // Spec 30 §13: source admission stays closed until every attempted
                         // descriptor confirms Serving. This cleanup follows the operation's
                         // deadline terminal, so that terminal cannot bypass rollback.
+                        operation.rollingBack().set(true);
+                        boolean published = operation.published().get();
+                        Instant rollbackDeadline =
+                                published ? Instant.now().plus(Duration.ofSeconds(2)) : deadline;
                         CompletionStage<Void> restoration =
                                 CompletableFuture.<Void>completedFuture(null)
                                         .thenCompose(
@@ -1895,9 +1901,19 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                                                 : objectDescriptors.publish(
                                                                         ZLinkFrameworkRuntimeState
                                                                                 .SERVING));
-                        return withinRelocationDeadline(restoration, deadline)
+                        return withinRelocationDeadline(restoration, rollbackDeadline)
                                 .<CompletionStage<Void>>handle(
                                         (ignored, rollbackFailure) -> {
+                                            if (activeTermination.get() != null
+                                                    || relocationCancelledByDirectClose()) {
+                                                return CompletableFuture.failedFuture(
+                                                        new RelocationBlockedException(
+                                                                ZLinkFrameworkRelocationReason
+                                                                        .SHUTDOWN_REQUESTED,
+                                                                "Shutdown was requested during"
+                                                                        + " relocation descriptor"
+                                                                        + " rollback"));
+                                            }
                                             if (rollbackFailure != null) {
                                                 Logger.getLogger(
                                                                 ZLinkFrameworkRuntime.class
@@ -1909,11 +1925,16 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                                                 unwrapCompletionFailure(
                                                                         rollbackFailure));
                                                 Duration remaining =
-                                                        Duration.between(Instant.now(), deadline);
-                                                return beginTermination(
-                                                                remaining.isNegative()
+                                                        Duration.between(
+                                                                Instant.now(), rollbackDeadline);
+                                                Duration teardownBudget =
+                                                        published
+                                                                ? Duration.ofSeconds(2)
+                                                                : (remaining.isNegative()
                                                                         ? Duration.ZERO
-                                                                        : remaining,
+                                                                        : remaining);
+                                                return beginTermination(
+                                                                teardownBudget,
                                                                 ZLinkTerminationReason
                                                                         .TEARDOWN_FAILED)
                                                         .thenCompose(
@@ -2185,12 +2206,14 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             CompletableFuture<ZLinkFrameworkRelocationResult> completion,
             CompletableFuture<Void> cancellation,
             AtomicBoolean published,
+            AtomicBoolean rollingBack,
             long startedNanos) {
         RelocationOperation {
             Objects.requireNonNull(mode, "mode");
             Objects.requireNonNull(completion, "completion");
             Objects.requireNonNull(cancellation, "cancellation");
             Objects.requireNonNull(published, "published");
+            Objects.requireNonNull(rollingBack, "rollingBack");
         }
 
         boolean matches(ZLinkFrameworkRelocationMode requestedMode, long requestedTargetVersion) {
@@ -3076,10 +3099,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
     private void runDrain(
             CompletionStage<Void> meshBarrier, CompletionStage<Void> acceptedTargetRelocations) {
         RelocationOperation sourceRelocation = activeRelocation.get();
-        // Only a published Relocation can have accepted source units. Publication rollback
-        // can itself await Shutdown.
+        // Only a published Relocation that has not entered rollback can have active source
+        // units. Rollback can itself await Shutdown.
         CompletionStage<?> sourceSettlement =
-                sourceRelocation == null || !sourceRelocation.published().get()
+                sourceRelocation == null
+                                || !sourceRelocation.published().get()
+                                || sourceRelocation.rollingBack().get()
                         ? CompletableFuture.completedFuture(null)
                         : sourceRelocation.completion();
         CompletionStage<Void> markerPublished =

@@ -510,7 +510,7 @@ public sealed class AdmissionQueueNodeTests
 
     private static IHost CreateNodeHost(ScriptedSpotClient spot, TimeProvider? clock = null) =>
         CreateHost(
-            new ZLinkInMemoryProviderLocationStore(),
+            new ZLinkInMemoryLocationStore(),
             new HandlerProbe(),
             isServer: false,
             spotClient: spot,
@@ -554,7 +554,7 @@ public sealed class AdmissionQueueNodeTests
     public async Task UsedReturnsWhileNodeStateLaneIsBusy()
     {
         using var host = CreateHost(
-            new ZLinkInMemoryProviderLocationStore(),
+            new ZLinkInMemoryLocationStore(),
             new HandlerProbe(),
             isServer: false,
             spotClient: new ScriptedSpotClient(42, null)
@@ -627,7 +627,7 @@ public sealed class AdmissionQueueNodeTests
         // This clock keeps the report timer still. The scenario asks for each report itself.
         var time = new ControllableTimeProvider();
         using var host = CreateHost(
-            new ZLinkInMemoryProviderLocationStore(),
+            new ZLinkInMemoryLocationStore(),
             probe,
             isServer: false,
             globalLimit,

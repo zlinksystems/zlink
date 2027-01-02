@@ -104,7 +104,7 @@ public sealed class SpotRouteRecreateTests(Xunit.Abstractions.ITestOutputHelper 
     [Fact]
     public async Task DI_connects_authority_observation_for_another_repository_implementation()
     {
-        IZLinkLocationRepository repository = new ZLinkInMemoryLocationStore();
+        IZLinkLocationRepository repository = new ZLinkInMemoryLocationRepository();
         var services = new ServiceCollection();
         services.AddZLinkFramework(builder => builder.UseTestLocationStore());
         services.AddSingleton(repository);

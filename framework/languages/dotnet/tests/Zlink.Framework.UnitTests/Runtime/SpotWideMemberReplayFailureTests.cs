@@ -26,7 +26,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.ReleaseSourceLeave.TrySetResult();
         trace.ReleaseTargetLifecycle.TrySetResult();
         var probe = new CanonicalRelocationTransportProbe(trace, holdTargetReady: true);
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,

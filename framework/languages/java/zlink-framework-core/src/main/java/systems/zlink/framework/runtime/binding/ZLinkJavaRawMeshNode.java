@@ -24,6 +24,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
+import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
 import systems.zlink.framework.runtime.channels.ZLinkChannelContentTypeFrame;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
@@ -109,7 +110,10 @@ import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.spots.ZLinkActorJoinAdvertisedChunkLimit;
 import systems.zlink.framework.runtime.spots.ZLinkSpotFlowFrame;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
+import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
+import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
+import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
 import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
@@ -9690,7 +9694,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         final List<Message> receivedMessages = messages;
         ZLinkApplicationJobContext.QueuedOwnership applicationJob =
                 ZLinkApplicationJobContext.transferToQueuedJob();
-        var authority = readAcceptedAuthorities(inbound.source(), sourceLifecycle);
+        var authority =
+                readAcceptedActorAuthorities(
+                        inbound.source(), sourceLifecycle, header, receivedMessages);
         // Only a relay belongs to a Session binding and ends with it.
         var place =
                 actorIngressOrder.arrive(
@@ -9867,6 +9873,85 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             return Optional.of(fence);
         }
         return Optional.empty();
+    }
+
+    private CompletableFuture<Optional<AcceptedAuthorities>> readAcceptedActorAuthorities(
+            RoutingId sourceRid,
+            long sourceLifecycle,
+            ZLinkServiceM6BWireCodec.ActorMessage header,
+            List<Message> receivedMessages) {
+        try {
+            Optional<ZLinkInternalMeshNode.PeerAuthorityFence> boundSource =
+                    ((ZLinkJavaRawSpotNode) spotNode())
+                            .boundSessionSendBinding(header, sourceRid, sourceLifecycle);
+            if (boundSource.isPresent()) {
+                return resolveTargetOnlyAuthorities(boundSource.orElseThrow())
+                        .toCompletableFuture();
+            }
+            if (isDisconnectNotification(header, receivedMessages)) {
+                return resolveSelfAcceptedAuthorities().toCompletableFuture();
+            }
+            return resolveAcceptedAuthorities(sourceRid, sourceLifecycle).toCompletableFuture();
+        } catch (RuntimeException failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
+    }
+
+    private static boolean isDisconnectNotification(
+            ZLinkServiceM6BWireCodec.ActorMessage header, List<Message> receivedMessages) {
+        if (!header.request()
+                || header.boundSession() != null
+                || header.sourceActor() != null
+                || receivedMessages == null
+                || receivedMessages.size() != 2) {
+            return false;
+        }
+        try {
+            ZLinkStreamHeader streamHeader =
+                    ZLinkStreamHeaderCodec.decodeOrPlain(receivedMessages.get(0).toByteArray());
+            return (streamHeader.kind() == ZLinkStreamMessageKind.SEND
+                            || streamHeader.kind() == ZLinkStreamMessageKind.REQUEST)
+                    && ZLinkActorSpotRoutePackets.SESSION_DISCONNECTED_PACKET_NAME.equals(
+                            streamHeader.name());
+        } catch (RuntimeException malformed) {
+            return false;
+        }
+    }
+
+    private CompletionStage<Optional<AcceptedAuthorities>> resolveTargetOnlyAuthorities(
+            ZLinkInternalMeshNode.PeerAuthorityFence sourceFence) {
+        ZLinkInternalMeshNode.PeerAuthorityResolver resolver = peerAuthorityResolver;
+        ZLinkServiceNodeDescriptor descriptor = localDescriptor;
+        if (resolver == null || descriptor == null || routingId == null) {
+            return CompletableFuture.completedFuture(Optional.empty());
+        }
+        if (resolver.managesLocalOwner() || resolveSelfOwner(resolver, descriptor).isPresent()) {
+            return CompletableFuture.completedFuture(
+                    resolveSelfOwner(resolver, descriptor)
+                            .map(target -> new AcceptedAuthorities(sourceFence, target)));
+        }
+        return resolver.resolve(meshName, routingId, descriptor.lifecycleGeneration())
+                .thenApply(
+                        targetOwner ->
+                                targetOwner.map(
+                                        target -> new AcceptedAuthorities(sourceFence, target)));
+    }
+
+    private CompletionStage<Optional<AcceptedAuthorities>> resolveSelfAcceptedAuthorities() {
+        ZLinkInternalMeshNode.PeerAuthorityResolver resolver = peerAuthorityResolver;
+        ZLinkServiceNodeDescriptor descriptor = localDescriptor;
+        if (resolver == null || descriptor == null || routingId == null) {
+            return CompletableFuture.completedFuture(Optional.empty());
+        }
+        if (resolver.managesLocalOwner() || resolveSelfOwner(resolver, descriptor).isPresent()) {
+            return CompletableFuture.completedFuture(
+                    resolveSelfOwner(resolver, descriptor)
+                            .map(self -> new AcceptedAuthorities(self, self)));
+        }
+        return resolver.resolve(meshName, routingId, descriptor.lifecycleGeneration())
+                .thenApply(
+                        targetOwner ->
+                                targetOwner.map(self -> new AcceptedAuthorities(self, self)));
     }
 
     private CompletableFuture<Optional<AcceptedAuthorities>> readAcceptedAuthorities(

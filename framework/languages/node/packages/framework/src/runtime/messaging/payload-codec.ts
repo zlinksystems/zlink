@@ -26,7 +26,7 @@ import {
 import { borrowEncodedPayload } from '../../contracts/Common/encoded-payload-storage';
 import { ZLinkConfigurationException } from '../configuration';
 import { JSON_CONTENT_TYPE } from '../foundation/service-wire-constants';
-import { parseFrameworkJsonV1, stringifyFrameworkJsonV1 } from './framework-json-v1';
+import { encodeFrameworkJsonV1Utf8, parseFrameworkJsonV1 } from './framework-json-v1';
 import type { ZLinkJsonSchema } from '../../contracts/Handlers/JsonContract';
 import { readZLinkPacketJsonContract } from '../../contracts/Handlers/Attributes';
 import { readFrameworkPacketJsonContract, resolveFrameworkPacketJsonContract } from './packet-name';
@@ -135,9 +135,9 @@ function encodePayloadMessage(
     );
   }
 
-  let encoded: string;
+  let encoded: Buffer;
   try {
-    encoded = stringifyFrameworkJsonV1(
+    encoded = encodeFrameworkJsonV1Utf8(
       payload,
       (resolveFrameworkPacketJsonContract(payload, packetName) ??
         (packetName === undefined ? undefined : readZLinkPacketJsonContract(packetName)))?.[
@@ -158,7 +158,7 @@ function encodePayloadMessage(
       ? new RangeError(message, options)
       : new TypeError(message, options);
   }
-  return rememberContentType(RuntimeMessage.fromOwned(Buffer.from(encoded)), JSON_CONTENT_TYPE);
+  return rememberContentType(RuntimeMessage.fromOwned(encoded), JSON_CONTENT_TYPE);
 }
 
 export function encodeFrameworkPayload(
@@ -182,12 +182,16 @@ export function decodeFrameworkPayloadMessage<T>(
   contentType: string = JSON_CONTENT_TYPE,
   packetName?: string,
   contractPart: 'payload' | 'reply' = 'payload',
-  replySource?: 'channel' | 'actor'
+  replySource?: 'channel' | 'actor',
+  payloadOffset = 0
 ): T {
   const channelReply = replySource === 'channel';
   if (channelReply && contentType === ZlinkStreamContentType.Raw) {
     const body = message as Buffer | undefined;
-    return ((body?.length ?? 0) === 0 ? undefined : body) as T;
+    if (body === undefined || body.length <= payloadOffset) {
+      return undefined as T;
+    }
+    return (payloadOffset === 0 ? body : body.subarray(payloadOffset)) as T;
   }
   const codec = receiveCodecFor(
     contentType,
@@ -206,7 +210,7 @@ export function decodeFrameworkPayloadMessage<T>(
     (message === undefined && !protobufReply) ||
     (message !== undefined &&
       !protobufPayload &&
-      (Buffer.isBuffer(message) ? message.length === 0 : message.isEmpty()))
+      (Buffer.isBuffer(message) ? message.length <= payloadOffset : message.isEmpty()))
   ) {
     return undefined as T;
   }
@@ -217,14 +221,24 @@ export function decodeFrameworkPayloadMessage<T>(
     const payload =
       message instanceof ZLinkEncodedPayload
         ? message
-        : encodedPayloadFromOwned(Buffer.isBuffer(message) ? message : message.data());
+        : encodedPayloadFromOwned(
+            Buffer.isBuffer(message)
+              ? payloadOffset === 0
+                ? message
+                : message.subarray(payloadOffset)
+              : message.data()
+          );
     return codec.deserialize(payload, (decodeType ?? Object) as Type<T>);
   }
 
   const schema = schemaForDecode(decodeType, packetName, contractPart);
   try {
     validateJsonDecodeType(type);
-    const text = Buffer.isBuffer(message) ? message.toString() : message.getString('utf8');
+    const text = Buffer.isBuffer(message)
+      ? payloadOffset === 0
+        ? message.toString()
+        : message.toString('utf8', payloadOffset)
+      : message.getString('utf8');
     return materializeZLinkMessageValue(
       parseFrameworkJsonV1(
         text,

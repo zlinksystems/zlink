@@ -36,7 +36,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             failTargetReadyOnce: wait == ActorTargetStopWait.PrepareRollback
         );
         probe.ReleasePrepareCall.SetResult();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var actorId = $"force-stop-{Guid.NewGuid():N}";
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",

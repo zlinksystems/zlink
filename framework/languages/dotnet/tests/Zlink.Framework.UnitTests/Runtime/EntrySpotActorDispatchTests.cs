@@ -1028,7 +1028,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             bool relocationReplay,
             CancellationToken cancellationToken,
             bool callerOwnsDispatchTurn = false,
-            Action<ZLinkActorReply>? registerReply = null
+            Action<ZLinkActorReply>? registerReply = null,
+            TimeSpan? requestDeadline = null
         ) => throw new InvalidOperationException();
     }
 
@@ -1942,7 +1943,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     public async Task ActorDestroy_NativeNotFound_IsTerminalAndThenReleasesOwnership()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         var locationRuntime = new ZLinkLocationRuntime(options, store, time);
         Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
@@ -2021,7 +2022,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     public async Task ActorDestroy_NativeFailure_KeepsClosingAndTheNativeRef()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         var locationRuntime = new ZLinkLocationRuntime(options, store, time);
         Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
@@ -2127,7 +2128,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     public async Task OwnershipLoss_NativeFailure_KeepsQuarantinedStateUntilReconciliationCompletes()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         var locationRuntime = new ZLinkLocationRuntime(options, store, time);
         Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
@@ -2229,7 +2230,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     public async Task ActorDestroy_ReleaseFailure_KeepsClosingAndTheActorState()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var actorStore = new FailOnceRemoveActorStore(store);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         var locationRuntime = new ZLinkLocationRuntime(options, actorStore, time);
@@ -14755,7 +14756,9 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     {
         const string locationOwnerId = "entry-spot-dispatch-owner";
         var locationTime = locationTimeProvider ?? new ManualTimeProvider();
-        var locationProvider = new ZLinkInMemoryProviderLocationStore(locationTime);
+        var locationProvider = ZLinkInMemoryLocationStore.CreateEmptyForTesting(
+            new StoreWallClockTimeProvider(locationTime)
+        );
         var runtimeLocationProvider =
             locationStoreWrapper?.Invoke(locationProvider) ?? locationProvider;
         var locationOptions = new ZLinkLocationOptions
@@ -14764,7 +14767,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             OwnerLeaseFencingMargin = TimeSpan.FromMilliseconds(1),
         };
         IZLinkLocationRepository locationStore = inMemoryLocationStore
-            ? new ZLinkInMemoryLocationStore(locationTime)
+            ? new ZLinkInMemoryLocationRepository(locationTime)
             : new ZLinkProviderLocationRepository(
                 locationProvider,
                 locationTime,

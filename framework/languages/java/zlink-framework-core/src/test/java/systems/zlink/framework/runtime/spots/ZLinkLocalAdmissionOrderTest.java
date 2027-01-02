@@ -17,7 +17,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -59,7 +59,7 @@ final class ZLinkLocalAdmissionOrderTest {
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         options.registration().inboundDispatch().setMaxQueuedApplicationJobs(1);
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var objects =
                 options.addRouteMesh("order")
                         .listen("inproc://local-order-" + System.nanoTime())
@@ -155,7 +155,7 @@ final class ZLinkLocalAdmissionOrderTest {
     void messageWhoseLookupWaitsStaysAheadOfTheNextMessage(boolean fromAnotherHost)
             throws Exception {
         reset();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var owner = startOwner(locations);
                 var caller = fromAnotherHost ? startCaller(locations, owner) : null) {
             var client = (fromAnotherHost ? caller : owner).actorClient();
@@ -204,7 +204,8 @@ final class ZLinkLocalAdmissionOrderTest {
         handled(index).complete(null);
     }
 
-    static ZLinkFrameworkRuntime startOwner(ZLinkInMemoryLocationStore locations) throws Exception {
+    static ZLinkFrameworkRuntime startOwner(ZLinkInMemoryLocationRepository locations)
+            throws Exception {
         var options = hostOptions(locations);
         var objects = options.addRouteMesh("order").listen("tcp://127.0.0.1:0").objects().server();
         objects.addEntrySpot(Entry.class);
@@ -221,7 +222,8 @@ final class ZLinkLocalAdmissionOrderTest {
     }
 
     private static ZLinkFrameworkRuntime startCaller(
-            ZLinkInMemoryLocationStore locations, ZLinkFrameworkRuntime owner) throws Exception {
+            ZLinkInMemoryLocationRepository locations, ZLinkFrameworkRuntime owner)
+            throws Exception {
         var options = hostOptions(locations);
         var mesh = options.addRouteMesh("order").listen("tcp://127.0.0.1:0");
         mesh.peerConnections()
@@ -244,7 +246,8 @@ final class ZLinkLocalAdmissionOrderTest {
                 host.routeMeshRuntime().observe("order", 8), node -> node.readyPeerCount() > 0);
     }
 
-    private static DefaultZLinkFrameworkOptions hostOptions(ZLinkInMemoryLocationStore locations) {
+    private static DefaultZLinkFrameworkOptions hostOptions(
+            ZLinkInMemoryLocationRepository locations) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         return options;

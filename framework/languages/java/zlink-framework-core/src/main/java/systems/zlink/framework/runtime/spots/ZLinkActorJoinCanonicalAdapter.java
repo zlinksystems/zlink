@@ -233,7 +233,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                         failure ->
                                                 releaseFailedSettlement(attempt, unwrap(failure))),
                 prepared::releaseUnsettled,
-                settlement -> settleSource(attempt, settlement.outcome(), lane.sourceClock()),
+                settlement -> settleSource(attempt, settlement, lane.sourceClock()),
                 settled -> {
                     CompletionStage<Void> cleanup =
                             settled.exceptionallyCompose(
@@ -291,10 +291,11 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     /** Applies the settled authority of the Join unit (spec 28 §4.4). */
     private CompletionStage<Void> settleSource(
             SourceAttempt attempt,
-            ZLinkRelocationTransitionClient.Settlement settlement,
+            ZLinkRelocationTransitionClient.AuthoritySettlement settlement,
             InstantSource sourceClock) {
         var prepared = attempt.prepared();
-        return switch (settlement) {
+        var outcome = settlement.outcome();
+        return switch (outcome) {
             case TARGET_COMMITTED ->
                     leaveSourceMembership(attempt)
                             .thenCompose(
@@ -307,14 +308,15 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                                                 armAuthorityLossCleanup(
                                                                         attempt, sourceClock);
                                                             }));
-            //  The source Preserve fence won at the Join deadline: the Actor stays on
-            //  the source and the location change missed its deadline (spec 15).
+            //  The source Preserve fence won: the Actor stays on the source and ends with the
+            //  recorded first cause before relay-ready, or DEADLINE_EXCEEDED after relay-ready
+            //  (relocation flow §9, membership §11).
             case SOURCE_PRESERVED ->
                     restoreSource(
                             attempt,
                             prepared::resumePreserved,
-                            new ZLinkSourcePreservedException(),
-                            settlement);
+                            new ZLinkSourcePreservedException(settlement.preserveFailureKind()),
+                            outcome);
             case SOURCE_LEASE_EXPIRED -> {
                 var expired =
                         new ZLinkFrameworkException(

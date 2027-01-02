@@ -24,7 +24,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -51,7 +51,7 @@ final class ZLinkActorDisconnectIngressTest {
     @Test
     void rejectedRemoteBoundRequestClosesCopiedHeaderMessage() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var objects =
                 options.addRouteMesh("mesh")
                         .listen("inproc://rejected-remote-bound-request-" + UUID.randomUUID())
@@ -114,7 +114,7 @@ final class ZLinkActorDisconnectIngressTest {
     @Test
     void malformedHeaderDropsOnlyItsMessageAndDispatchesTheNextMessage() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var objects =
                 options.addRouteMesh("mesh")
                         .listen("inproc://invalid-actor-batch-" + UUID.randomUUID())
@@ -244,7 +244,7 @@ final class ZLinkActorDisconnectIngressTest {
     @ValueSource(booleans = {false, true})
     void ingressRemainsOwnedUntilDisconnectCallbackTerminal(boolean failCallback) throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var objects =
                 options.addRouteMesh("mesh")
                         .listen("inproc://disconnect-ingress-" + UUID.randomUUID())
@@ -324,7 +324,7 @@ final class ZLinkActorDisconnectIngressTest {
     @Test
     void canonicalDisconnectWithBodyIdentityRunsWithoutCurrentBinding() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var objects =
                 options.addRouteMesh("mesh")
                         .listen("inproc://disconnect-canonical-" + UUID.randomUUID())
@@ -447,7 +447,7 @@ final class ZLinkActorDisconnectIngressTest {
     void disconnectOfAnotherBindingIsDroppedAndTheCurrentBindingRunsOnce(
             boolean failCallback, boolean rebind) throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var objects =
                 options.addRouteMesh("mesh")
                         .listen("inproc://disconnect-binding-" + UUID.randomUUID())
@@ -678,7 +678,7 @@ final class ZLinkActorDisconnectIngressTest {
     void closingEntrySpotRepliesShuttingDownWithoutInvokingHandlerAndClosesMessages()
             throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var objects =
                 options.addRouteMesh("mesh")
                         .listen("inproc://closing-entry-spot-" + UUID.randomUUID())

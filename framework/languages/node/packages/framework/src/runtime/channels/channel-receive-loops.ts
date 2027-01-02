@@ -64,6 +64,7 @@ interface ZLinkChannelLoopReceived {
 interface ZLinkChannelRequestDispatchLoop {
   /** Replies that wait for room after their handler has ended. */
   readonly replies?: { whenEmpty(signal?: AbortSignal): Promise<void> };
+  readonly hasFilters?: boolean;
   /** Spec 27 §4: with tracing Off, inbound flow fields are neither validated nor carried forward. */
   flowEnabled?(): boolean;
   dispatch(
@@ -83,16 +84,19 @@ interface ZLinkChannelRequestDispatchLoop {
     decodedHeader?: ZLinkChannelEnvelopeHeader,
     receivedAt?: Date,
     arrivalRejectionKind?: ZLinkFrameworkErrorKind | null,
-    receivedAtMs?: number
+    receivedAtMs?: number,
+    permit?: ApplicationJobQueuePermit
   ): boolean | void | Promise<boolean | void>;
 }
 
 interface ZLinkChannelPublishDispatchLoop {
+  readonly hasFilters?: boolean;
   dispatch(
     topicMessage: { readonly topic: string; readonly parts: readonly Message[] },
     signal?: AbortSignal,
     decodedHeader?: ZLinkChannelEnvelopeHeader,
-    receivedAt?: Date
+    receivedAt?: Date,
+    permit?: ApplicationJobQueuePermit
   ): void | Promise<void>;
 }
 
@@ -102,6 +106,7 @@ interface ZLinkSubscriberInfrastructureResult {
 }
 
 interface ZLinkRoutePacketDispatchLoop {
+  readonly hasFilters?: boolean;
   /** Spec 27 §4: with tracing Off, inbound flow fields are neither validated nor carried forward. */
   flowEnabled?(): boolean;
   dispatchInfrastructure?(received: {
@@ -125,7 +130,8 @@ interface ZLinkRoutePacketDispatchLoop {
     decodedHeader?: ZLinkChannelEnvelopeHeader,
     infrastructureChecked?: boolean,
     receivedAt?: Date,
-    expired?: boolean
+    expired?: boolean,
+    permit?: ApplicationJobQueuePermit
   ): boolean | void | Promise<boolean | void>;
 }
 
@@ -259,6 +265,7 @@ class ChannelInboundDispatchItem implements ChannelDispatchItem {
     private readonly receivedAtMs: number,
     private readonly arrivalRejectionKind: ZLinkFrameworkErrorKind | null,
     readonly permit: ApplicationJobQueuePermit,
+    readonly usePermitScope: boolean,
     readonly reportError: ChannelDispatchErrorReporter | undefined
   ) {}
 
@@ -268,7 +275,8 @@ class ChannelInboundDispatchItem implements ChannelDispatchItem {
       this.signal,
       this.receivedAt,
       this.arrivalRejectionKind,
-      this.receivedAtMs
+      this.receivedAtMs,
+      this.permit
     );
   }
 
@@ -290,6 +298,7 @@ class SubscriberInboundDispatchItem implements ChannelDispatchItem {
     private readonly decodedHeader: ZLinkChannelEnvelopeHeader | undefined,
     private readonly receivedAt: Date,
     readonly permit: ApplicationJobQueuePermit,
+    readonly usePermitScope: boolean,
     readonly reportError: ChannelDispatchErrorReporter | undefined
   ) {}
 
@@ -298,7 +307,8 @@ class SubscriberInboundDispatchItem implements ChannelDispatchItem {
       this.topicMessage,
       this.signal,
       this.decodedHeader,
-      this.receivedAt
+      this.receivedAt,
+      this.permit
     );
   }
 
@@ -319,11 +329,12 @@ class RouteInboundDispatchItem implements ChannelDispatchItem {
     private readonly signal: AbortSignal | undefined,
     private readonly receivedAt: Date,
     readonly permit: ApplicationJobQueuePermit,
+    readonly usePermitScope: boolean,
     readonly reportError: ChannelDispatchErrorReporter | undefined
   ) {}
 
   run(): boolean | void | Promise<boolean | void> {
-    return this.loop.dispatchReceived(this.received, this.signal, this.receivedAt);
+    return this.loop.dispatchReceived(this.received, this.signal, this.receivedAt, this.permit);
   }
 
   finish(consumed: boolean): void {
@@ -472,6 +483,7 @@ export class ZLinkChannelReceiveLoop {
                     receivedAtMs,
                     arrivalRejectionKind,
                     applicationJobPermit,
+                    this.dispatcher.hasFilters !== false || received.spotId != null,
                     this.reportError
                   )
                 );
@@ -529,7 +541,8 @@ export class ZLinkChannelReceiveLoop {
     signal: AbortSignal | undefined,
     receivedAt: Date,
     arrivalRejectionKind?: ZLinkFrameworkErrorKind | null,
-    receivedAtMs?: number
+    receivedAtMs?: number,
+    permit?: ApplicationJobQueuePermit
   ): boolean | void | Promise<boolean | void> {
     return this.dispatcher.dispatch(
       received,
@@ -538,7 +551,8 @@ export class ZLinkChannelReceiveLoop {
       undefined,
       receivedAt,
       this.expired ? ZLinkFrameworkErrorKind.ShuttingDown : arrivalRejectionKind,
-      receivedAtMs
+      receivedAtMs,
+      permit
     );
   }
 
@@ -695,6 +709,7 @@ export class ZLinkSubscriberReceiveLoop {
           classification.decodedHeader,
           receivedAt,
           applicationJobPermit,
+          this.dispatcher.hasFilters !== false,
           this.reportError
         )
       );
@@ -731,10 +746,11 @@ export class ZLinkSubscriberReceiveLoop {
     topicMessage: ReturnType<ZLinkChannelBackendAdapter['createTopicMessage']>,
     signal: AbortSignal | undefined,
     decodedHeader: ZLinkChannelEnvelopeHeader | undefined,
-    receivedAt: Date
+    receivedAt: Date,
+    permit?: ApplicationJobQueuePermit
   ): void | Promise<void> {
     if (this.expired) return;
-    return this.dispatcher.dispatch(topicMessage, signal, decodedHeader, receivedAt);
+    return this.dispatcher.dispatch(topicMessage, signal, decodedHeader, receivedAt, permit);
   }
 
   private async acquirePermit(signal: AbortSignal): Promise<ApplicationJobQueuePermit | undefined> {
@@ -932,6 +948,7 @@ export class ZLinkRouteReceiveLoop {
           signal,
           receivedAt,
           applicationJobPermit,
+          this.dispatcher.hasFilters !== false,
           this.reportError
         )
       );
@@ -968,7 +985,8 @@ export class ZLinkRouteReceiveLoop {
   dispatchReceived(
     received: ZLinkChannelLoopReceived,
     signal: AbortSignal | undefined,
-    receivedAt: Date
+    receivedAt: Date,
+    permit?: ApplicationJobQueuePermit
   ): boolean | void | Promise<boolean | void> {
     return this.dispatcher.dispatch(
       received,
@@ -977,7 +995,8 @@ export class ZLinkRouteReceiveLoop {
       tryDecodeChannelHeader(received.parts, this.dispatcher.flowEnabled?.() ?? true),
       true,
       receivedAt,
-      this.expired
+      this.expired,
+      permit
     );
   }
 

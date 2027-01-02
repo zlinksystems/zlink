@@ -25,7 +25,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository
 import systems.zlink.framework.spots.ZLinkEntrySpot
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler
 import systems.zlink.framework.spots.ZLinkEntrySpotActorSendHandler
@@ -45,7 +45,7 @@ class KotlinRecreatedActorRoutingTest {
         logger.addHandler(file)
         try {
             received = CompletableFuture()
-            val locations = ZLinkInMemoryLocationStore()
+            val locations = ZLinkInMemoryLocationRepository()
             val owner = lifecycle(locations, null)
             owner.start()
             try {
@@ -109,7 +109,7 @@ class KotlinRecreatedActorRoutingTest {
     }
 
     private fun lifecycle(
-        locations: ZLinkInMemoryLocationStore,
+        locations: ZLinkInMemoryLocationRepository,
         endpoint: String?,
     ): ZLinkFrameworkLifecycle {
         val options = DefaultZLinkFrameworkOptions()

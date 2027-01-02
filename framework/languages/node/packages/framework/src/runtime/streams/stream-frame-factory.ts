@@ -15,7 +15,7 @@ import {
 import type { ZLinkDispatchErrorReporter } from '../channels';
 import { markPayloadEncodeFailure } from '../diagnostics/encode-failure';
 import { currentOrCreateFlow } from '../diagnostics/flow-context';
-import { stringifyFrameworkJsonV1 } from '../messaging/framework-json-v1';
+import { encodeFrameworkJsonV1Utf8 } from '../messaging/framework-json-v1';
 import { ZLinkEncodedActorReply } from '../messaging/encoded-actor-reply';
 import { selectSerializerWithContentType } from '../messaging/payload-codec';
 import { readZLinkPacketJsonContract } from '../../contracts/Handlers/Attributes';
@@ -27,7 +27,6 @@ import {
   streamWireHeader,
   type ZLinkUnencodedStreamFrame,
   utf8Decode,
-  utf8Encode,
   ZLinkStreamCodec,
   type ZLinkStreamFrameHeader,
   ZLinkStreamHeaderFlags,
@@ -272,15 +271,13 @@ export class ZLinkStreamFrameMessageFactory {
     }
     return {
       codec: ZLinkStreamCodec.Json,
-      payload: utf8Encode(
-        stringifyFrameworkJsonV1(
-          payload,
-          direction === 'Error'
-            ? undefined
-            : readZLinkPacketJsonContract(packetName)?.[
-                direction === 'Response' ? 'reply' : 'payload'
-              ]
-        )
+      payload: encodeFrameworkJsonV1Utf8(
+        payload,
+        direction === 'Error'
+          ? undefined
+          : readZLinkPacketJsonContract(packetName)?.[
+              direction === 'Response' ? 'reply' : 'payload'
+            ]
       )
     };
   }

@@ -1,8 +1,10 @@
 import {
-  decodeRecord,
-  decodeRecordBuffer,
-  encodeRecord,
-  RecordKind
+  encodeRecordFromHead,
+  encodeTransientRecordFromHead,
+  extractRecordBuffer,
+  RECORD_PREFIX_BYTES,
+  RecordKind,
+  validateRecordHeadEnd
 } from '../foundation/record-envelope';
 import { JSON_CONTENT_TYPE } from '../foundation/service-wire-constants';
 export { JSON_CONTENT_TYPE } from '../foundation/service-wire-constants';
@@ -40,7 +42,11 @@ import {
   validateJsonDecodeType
 } from '../messaging/payload-codec';
 import { isCanonicalCodecContentType } from '../../contracts/Configuration/CodecContentType';
-import { parseFrameworkJsonV1, stringifyFrameworkJsonV1 } from '../messaging/framework-json-v1';
+import {
+  encodeFrameworkJsonV1Utf8,
+  parseFrameworkJsonV1,
+  withBorrowedFrameworkJsonV1Utf8
+} from '../messaging/framework-json-v1';
 import { markPayloadEncodeFailure } from '../diagnostics/encode-failure';
 import { currentOrCreateFlow } from '../diagnostics/flow-context';
 import { encodeChannelMultipartApplicationPayload } from '../foundation/service-wire-m6a-codec';
@@ -150,6 +156,23 @@ export interface ZLinkChannelEnvelope {
   readonly header: ZLinkChannelEnvelopeHeader;
 }
 
+class ChannelRecordEnvelope implements ZLinkChannelEnvelope {
+  readonly packetName: string;
+  private cachedPayload: Buffer | undefined;
+
+  constructor(
+    readonly header: ZLinkChannelEnvelopeHeader,
+    readonly recordBytes: Buffer,
+    readonly payloadOffset: number
+  ) {
+    this.packetName = header.messageName;
+  }
+
+  get payload(): Buffer {
+    return (this.cachedPayload ??= this.recordBytes.subarray(this.payloadOffset));
+  }
+}
+
 export interface ZLinkChannelEnvelopeCodecRegistry {
   readonly serializers: ReadonlyMap<string, ZLinkMessageSerializer>;
 }
@@ -203,6 +226,13 @@ export function encodeChannelEnvelopeParts(
   );
 }
 
+/**
+ * Internal hot-path encoder for client-server channel send/request records.
+ * Returns a transient process-local scratch view (when within the scratch cap)
+ * valid only until the next transient record encode; callers must hand it to a
+ * synchronous consumer (such as native binding submit) immediately and never
+ * retain or queue the returned Buffer.
+ */
 export function encodeChannelRecordBufferAtDeadline(
   kind: ZLinkChannelMessageKind,
   channelName: string,
@@ -411,7 +441,7 @@ export function encodeChannelErrorReplyParts(
     metadata,
     request.flowId,
     request.flowOrigin,
-    encodeJsonText(null),
+    encodeFrameworkJsonV1Utf8(null),
     forService
   );
 }
@@ -423,9 +453,16 @@ export function decodeChannelReply<TReply>(
   requestName?: string,
   record = false
 ): TReply {
-  const fields = record ? decodeRecord(parts, RecordKind.Channel) : undefined;
-  const header =
-    fields === undefined ? decodeChannelHeader(parts) : decodeChannelHead(fields.head, true);
+  let recordBytes: Buffer | undefined;
+  let headEnd = 0;
+  let header: ZLinkChannelEnvelopeHeader;
+  if (record) {
+    recordBytes = extractRecordBuffer(parts);
+    headEnd = validateRecordHeadEnd(recordBytes, RecordKind.Channel);
+    header = decodeChannelHead(recordBytes, true, RECORD_PREFIX_BYTES, headEnd);
+  } else {
+    header = decodeChannelHeader(parts);
+  }
   if (header.kind === ZLinkChannelMessageKind.Error) {
     throw decodeChannelError(header);
   }
@@ -441,13 +478,14 @@ export function decodeChannelReply<TReply>(
   }
   requireAdmissionQueueJson(header);
   return decodeFrameworkPayloadMessage(
-    fields?.payload ?? parts[1]?.data(),
+    recordBytes ?? parts[1]?.data(),
     codecs,
     replyType as Type<TReply> | undefined,
     header.contentType,
     header.messageName,
     'reply',
-    'channel'
+    'channel',
+    recordBytes === undefined ? 0 : headEnd
   );
 }
 
@@ -491,17 +529,14 @@ export function decodeChannelEnvelope(
   record = false,
   rawPayload?: Buffer
 ): ZLinkChannelEnvelope {
-  const fields =
-    rawPayload !== undefined
-      ? decodeRecordBuffer(rawPayload, RecordKind.Channel)
-      : record
-        ? decodeRecord(parts, RecordKind.Channel)
-        : undefined;
+  const recordBytes = rawPayload ?? (record ? extractRecordBuffer(parts) : undefined);
+  const headEnd =
+    recordBytes !== undefined ? validateRecordHeadEnd(recordBytes, RecordKind.Channel) : 0;
   let header =
     decodedHeader ??
-    (fields === undefined
+    (recordBytes === undefined
       ? decodeChannelHeader(parts, flowEnabled)
-      : decodeChannelHead(fields.head, flowEnabled));
+      : decodeChannelHead(recordBytes, flowEnabled, RECORD_PREFIX_BYTES, headEnd));
   if (!flowEnabled && (header.flowId !== undefined || header.flowOrigin !== undefined)) {
     // Spec 27 §4: with tracing Off the processing point neither reads the
     // inbound flow fields into context nor copies them into the reply or any
@@ -509,7 +544,11 @@ export function decodeChannelEnvelope(
     // (dispatch fields, reply encoders, traces) naturally flow-free.
     header = { ...header, flowId: undefined, flowOrigin: undefined };
   }
-  const payload = fields?.payload ?? parts.at(1)?.data();
+  if (recordBytes !== undefined) {
+    // The owning receive loop keeps the Message open until dispatch completes.
+    return new ChannelRecordEnvelope(header, recordBytes, headEnd);
+  }
+  const payload = parts.at(1)?.data();
   if (payload === undefined) {
     throw new ZLinkConfigurationException('Channel envelope body part is missing.');
   }
@@ -536,7 +575,7 @@ export function decodeChannelPayload(
   contract?: ZLinkPacketJsonContract
 ): unknown {
   try {
-    const { header, payload } = envelope;
+    const { header } = envelope;
     const { contentType } = header;
     if (
       contentType !== JSON_CONTENT_TYPE &&
@@ -549,18 +588,22 @@ export function decodeChannelPayload(
     const serializer = codecs?.serializers.get(contentType);
     if (serializer !== undefined) {
       return serializer.deserialize(
-        encodedPayloadFromOwned(payload),
+        encodedPayloadFromOwned(envelope.payload),
         (messageType ?? Object) as never
       );
     }
     if (contentType === BINARY_CONTENT_TYPE) {
       // The receive loop owns the Message for the duration of dispatch.
-      return payload;
+      return envelope.payload;
     }
     if (contentType === JSON_CONTENT_TYPE) {
       validateJsonDecodeType(messageType);
+      const text =
+        envelope instanceof ChannelRecordEnvelope
+          ? envelope.recordBytes.toString('utf8', envelope.payloadOffset)
+          : envelope.payload.toString();
       return materializeZLinkMessageValue(
-        parseWireJson(payload.toString(), schemaForInboundChannelEnvelope(header, contract)),
+        parseWireJson(text, schemaForInboundChannelEnvelope(header, contract)),
         messageType
       );
     }
@@ -639,6 +682,9 @@ function encodePayload(
   let declaredType;
   let contentType: string;
   let message: MessageLike;
+  const isRecord = forService === 'record' || forService === 'record-buffer';
+  let jsonSchema: ZLinkJsonSchema | undefined;
+  let useBorrowedJson = false;
   try {
     if (isZLinkMessage(value) && value.isEncoded()) {
       const payload = value.toEncodedPayload();
@@ -657,13 +703,40 @@ function encodePayload(
         const payload = selected.serializer.serialize(value);
         contentType = selected.contentType;
         message = borrowEncodedPayload(payload) ?? payload.data();
+      } else if (Buffer.isBuffer(value) || value instanceof Uint8Array || isMessage(value)) {
+        contentType = BINARY_CONTENT_TYPE;
+        message = value;
       } else {
-        contentType = contentTypeOf(value);
-        message = toMessageLike(value, readZLinkPacketJsonContract(packetName)?.[contractPart]);
+        contentType = JSON_CONTENT_TYPE;
+        jsonSchema = readZLinkPacketJsonContract(packetName)?.[contractPart];
+        if (isRecord) {
+          useBorrowedJson = true;
+          message = EMPTY_BUFFER;
+        } else {
+          message = encodeFrameworkJsonV1Utf8(value, jsonSchema);
+        }
       }
     }
   } catch (error) {
     throw markPayloadEncodeFailure(error);
+  }
+  if (useBorrowedJson) {
+    return writeBorrowedJsonChannelOutput(
+      kind,
+      channelName,
+      packetName,
+      contentType,
+      request,
+      correlationId,
+      deadlineUnixMs,
+      topic,
+      contractPart,
+      metadata,
+      createFlow,
+      value,
+      jsonSchema,
+      forService
+    );
   }
   const flow = request ?? (createFlow ? currentOrCreateFlow('Application') : undefined);
   return writeChannelOutput(
@@ -687,19 +760,6 @@ function encodePayload(
   );
 }
 
-function toMessageLike(value: unknown, schema?: ZLinkJsonSchema): MessageLike {
-  if (Buffer.isBuffer(value) || value instanceof Uint8Array || isMessage(value)) {
-    return value;
-  }
-  return encodeJsonText(value, schema);
-}
-
-function contentTypeOf(value: unknown): string {
-  return Buffer.isBuffer(value) || value instanceof Uint8Array || isMessage(value)
-    ? BINARY_CONTENT_TYPE
-    : JSON_CONTENT_TYPE;
-}
-
 function isMessage(value: unknown): value is Message {
   return (
     typeof value === 'object' &&
@@ -708,8 +768,60 @@ function isMessage(value: unknown): value is Message {
   );
 }
 
-function encodeJsonText(value: unknown, schema?: ZLinkJsonSchema): string {
-  return stringifyFrameworkJsonV1(value, schema);
+const EMPTY_BUFFER = Buffer.alloc(0);
+const NO_OUTPUT_ERROR = Symbol('no-output-error');
+
+function writeBorrowedJsonChannelOutput(
+  kind: ZLinkChannelMessageKind,
+  channelName: string,
+  packetName: string,
+  contentType: string,
+  request: ZLinkChannelEnvelopeHeader | undefined,
+  correlationId: string | undefined,
+  deadlineUnixMs: number | undefined,
+  topic: string | undefined,
+  contractPart: 'payload' | 'reply',
+  metadata: ReadonlyMap<string, string>,
+  createFlow: boolean,
+  value: unknown,
+  jsonSchema: ZLinkJsonSchema | undefined,
+  forService: ChannelRecordTarget | 'record-buffer'
+): Buffer | readonly MessageLike[] {
+  let outputError: unknown = NO_OUTPUT_ERROR;
+  try {
+    return withBorrowedFrameworkJsonV1Utf8(value, jsonSchema, (borrowedBytes) => {
+      try {
+        const flow = request ?? (createFlow ? currentOrCreateFlow('Application') : undefined);
+        return writeChannelOutput(
+          kind,
+          channelName,
+          packetName,
+          contentType,
+          request === undefined
+            ? correlationIdForOutboundKind(kind, correlationId)
+            : request.correlationId,
+          deadlineUnixMs === undefined ? null : formatDeadlineText(deadlineUnixMs),
+          topic ?? null,
+          contractPart === 'reply' ? undefined : null,
+          contractPart === 'reply' ? undefined : null,
+          undefined,
+          applicationMetadataRecord(metadata),
+          flow?.flowId,
+          flow?.flowOrigin,
+          borrowedBytes,
+          forService
+        );
+      } catch (err) {
+        outputError = err;
+        throw err;
+      }
+    });
+  } catch (error) {
+    if (Object.is(error, outputError)) {
+      throw error;
+    }
+    throw markPayloadEncodeFailure(error);
+  }
 }
 
 function writeChannelParts(
@@ -853,13 +965,18 @@ function writeChannelOutput(
     if (payloadView !== undefined) {
       return encodeChannelMultipartApplicationPayload(writer.buf, writer.pos, payloadView);
     }
-    if (isRecord) {
-      const record = encodeRecord(
+    if (forService === 'record-buffer') {
+      return encodeTransientRecordFromHead(
         RecordKind.Channel,
-        writer.buf.subarray(0, writer.pos),
+        writer.buf,
+        writer.pos,
         recordPayload
       );
-      return forService === 'record-buffer' ? record : ([record] as readonly MessageLike[]);
+    }
+    if (isRecord) {
+      return [
+        encodeRecordFromHead(RecordKind.Channel, writer.buf, writer.pos, recordPayload)
+      ] as readonly MessageLike[];
     }
     const bytes = writer.finish();
     return [Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes), payload];
@@ -906,11 +1023,15 @@ export function decodeChannelHeaderRecord(payload: Buffer): Record<string, unkno
   };
 }
 
-function decodeChannelHeaderRecordIntoScratch(payload: Buffer): Record<string, unknown> {
+function decodeChannelHeaderRecordIntoScratch(
+  payload: Buffer,
+  offset = 0,
+  end = payload.length
+): Record<string, unknown> {
   try {
     const target = CHANNEL_HEADER_TARGET;
     // A header that starts with a known prefix already has its first four fields decoded.
-    const known = CHANNEL_HEADER_PREFIXES.matching(payload);
+    const known = CHANNEL_HEADER_PREFIXES.matching(payload, offset, end);
     target.kind = known === undefined ? 0 : known.kind;
     target.channelName = known === undefined ? '' : known.channelName;
     target.messageName = known === undefined ? '' : known.messageName;
@@ -927,8 +1048,8 @@ function decodeChannelHeaderRecordIntoScratch(payload: Buffer): Record<string, u
     const metadata = target.metadata;
     if (Array.isArray(metadata)) metadata.length = 0;
     CHANNEL_HEADER_READER.buf = payload;
-    CHANNEL_HEADER_READER.pos = known === undefined ? 0 : known.bytes.length;
-    CHANNEL_HEADER_READER.len = payload.length;
+    CHANNEL_HEADER_READER.pos = known === undefined ? offset : offset + known.bytes.length;
+    CHANNEL_HEADER_READER.len = end;
     const decoded = CHANNEL_HEADER_CODEC.decode(
       CHANNEL_HEADER_READER,
       undefined,
@@ -942,7 +1063,9 @@ function decodeChannelHeaderRecordIntoScratch(payload: Buffer): Record<string, u
         decoded.kind,
         decoded.channelName,
         decoded.messageName,
-        decoded.contentType
+        decoded.contentType,
+        offset,
+        end
       );
     }
     return decoded;
@@ -964,15 +1087,24 @@ export function decodeChannelHeader(
   flowEnabled = true,
   record = false
 ): ZLinkChannelEnvelopeHeader {
-  if (record) return decodeChannelHead(decodeRecord(parts, RecordKind.Channel).head, flowEnabled);
+  if (record) {
+    const recordBytes = extractRecordBuffer(parts);
+    const headEnd = validateRecordHeadEnd(recordBytes, RecordKind.Channel);
+    return decodeChannelHead(recordBytes, flowEnabled, RECORD_PREFIX_BYTES, headEnd);
+  }
   if (parts.length === 0) {
     throw new ZLinkConfigurationException('Channel envelope header part is missing.');
   }
   return decodeChannelHead(parts[0].data(), flowEnabled);
 }
 
-function decodeChannelHead(head: Buffer, flowEnabled: boolean): ZLinkChannelEnvelopeHeader {
-  const decoded = decodeChannelHeaderRecordIntoScratch(head);
+function decodeChannelHead(
+  head: Buffer,
+  flowEnabled: boolean,
+  offset = 0,
+  end = head.length
+): ZLinkChannelEnvelopeHeader {
+  const decoded = decodeChannelHeaderRecordIntoScratch(head, offset, end);
   try {
     return validateChannelHeader(decoded, flowEnabled);
   } catch (error) {

@@ -23,7 +23,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task AgedSpotRouteStaysUsableOnStoreCommunicationFailureAndThrottlesRetries()
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var owner = await ClaimOwnerAsync(backing, "owner-a");
         var confirmedStoreTime = time.GetUtcNow();
         var options = new ZLinkLocationOptions
@@ -172,7 +172,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task AgedActorRouteStaysUsableOnStoreCommunicationFailureAndThrottlesRetries()
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var owner = await ClaimOwnerAsync(backing, "owner-actor");
         var confirmedStoreTime = time.GetUtcNow();
         var options = new ZLinkLocationOptions
@@ -441,7 +441,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task TwoConnectedHostsProcessActorAndInstanceSpotMessagesDuringStoreOutage()
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var outage = new SwitchableProviderStore(backing);
         var sharedStore = new SpotCloseFaultStore(outage);
         await using var server = await SpotCloseHost.StartAsync(
@@ -569,7 +569,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task ReadyInstanceSpotServesActivationOperationDuringStoreOutage()
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var outage = new SwitchableProviderStore(backing);
         var sharedStore = new SpotCloseFaultStore(outage);
         await using var server = await SpotCloseHost.StartAsync(
@@ -830,7 +830,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task LeaseReadBeforeForgetStoreDoesNotRepopulateCacheOrTokenExpiries()
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var oldToken = await ClaimOwnerAsync(backing, "owner-a");
         var readStarted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -881,7 +881,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task OlderLeaseReadCompletionReturnsAcceptedNewerSnapshot()
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var olderToken = new ZLinkLocationOwnerToken("owner-a", 1);
         var newerToken = new ZLinkLocationOwnerToken("owner-a", 2);
         var firstReadStarted = new TaskCompletionSource(
@@ -940,7 +940,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task ActorLookupHeldDuringStoreReplacedDoesNotRepopulateOrReturnOldRoute()
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var owner = await ClaimOwnerAsync(backing, "owner-a");
         var row = InMemoryLocationStoreTests.Actor("owner-a") with
         {
@@ -1004,7 +1004,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task ActorLookupHeldOnLeaseDoesNotOverwriteNewerVersionInSameStore()
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
         var ownerB = await ClaimOwnerAsync(backing, "owner-b");
         var rowV1 = InMemoryLocationStoreTests.Actor("owner-a") with
@@ -1122,7 +1122,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task ActorLookupHeldOnLeaseWithDifferentObservedVersionReturnsLiveResultWithoutCaching()
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
         var ownerB = await ClaimOwnerAsync(backing, "owner-b");
         var rowV1 = InMemoryLocationStoreTests.Actor("owner-a") with
@@ -1214,7 +1214,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task ActorLookupHeldOnLeaseWithObservedMissingReturnsLiveResultWithoutCaching()
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
         var rowV1 = InMemoryLocationStoreTests.Actor("owner-a") with
         {
@@ -1293,7 +1293,7 @@ public sealed class PeerOwnerStoreOutageTests
     )
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
         var rowV1 = InMemoryLocationStoreTests.Actor("owner-a") with
         {
@@ -1403,7 +1403,7 @@ public sealed class PeerOwnerStoreOutageTests
     )
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
         var rowV1 = InMemoryLocationStoreTests.Spot(
             "owner-a",
@@ -1515,7 +1515,7 @@ public sealed class PeerOwnerStoreOutageTests
     )
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
         var ownerB = await ClaimOwnerAsync(backing, "owner-b");
         var v1 = InMemoryLocationStoreTests.Actor("owner-a") with
@@ -1609,7 +1609,7 @@ public sealed class PeerOwnerStoreOutageTests
     )
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
         var ownerB = await ClaimOwnerAsync(backing, "owner-b");
         var v1 = InMemoryLocationStoreTests.Spot(
@@ -1648,13 +1648,26 @@ public sealed class PeerOwnerStoreOutageTests
         var lookupB = resolvers.ResolveSpotRowWithStatusAsync(key).AsTask();
         await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        // A starts and finishes on v1.
-        var a = await resolvers
-            .ResolveSpotRowWithStatusAsync(key)
-            .AsTask()
-            .WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(ZLinkLocationResolutionKind.Ready, a.Kind);
-        Assert.Equal("node-a", a.Row?.OwnerNodeRid.ToString());
+        Task<(
+            ZLinkResolvedSpotLocation? Row,
+            ZLinkLocationResolutionKind Kind,
+            ZLinkAuthoritySnapshot? Authority
+        )>? lookupA = null;
+        if (cacheEnabled)
+        {
+            // With caching enabled, A coalesces onto B's in-flight read (single-flight).
+            lookupA = resolvers.ResolveSpotRowWithStatusAsync(key).AsTask();
+        }
+        else
+        {
+            // With caching disabled, A starts its own Store read and finishes on v1.
+            var aDirect = await resolvers
+                .ResolveSpotRowWithStatusAsync(key)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(ZLinkLocationResolutionKind.Ready, aDirect.Kind);
+            Assert.Equal("node-a", aDirect.Row?.OwnerNodeRid.ToString());
+        }
 
         // Another host moves the Spot without notifying this host.
         store.AuthorityObservedAsync = null;
@@ -1679,6 +1692,15 @@ public sealed class PeerOwnerStoreOutageTests
             (ZLinkLocationResolutionKind.Ready, versionChanges ? "node-b" : "node-a"),
             (b.Kind, b.Row?.OwnerNodeRid.ToString())
         );
+        if (lookupA is not null)
+        {
+            var aJoined = await lookupA.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(
+                (ZLinkLocationResolutionKind.Ready, versionChanges ? "node-b" : "node-a"),
+                (aJoined.Kind, aJoined.Row?.OwnerNodeRid.ToString())
+            );
+            Assert.Equal(1, gate.ReadCount);
+        }
 
         var readsBeforeFollowUp = gate.ReadCount;
         var followUp = await resolvers
@@ -1689,7 +1711,7 @@ public sealed class PeerOwnerStoreOutageTests
             (ZLinkLocationResolutionKind.Ready, versionChanges ? "node-b" : "node-a"),
             (followUp.Kind, followUp.Row?.OwnerNodeRid.ToString())
         );
-        var expectCached = cacheEnabled && !versionChanges;
+        var expectCached = cacheEnabled;
         Assert.Equal(expectCached ? 0 : 1, gate.ReadCount - readsBeforeFollowUp);
     }
 
@@ -1704,7 +1726,7 @@ public sealed class PeerOwnerStoreOutageTests
     )
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
         var ownerB = await ClaimOwnerAsync(backing, "owner-b");
         var id = $"held-peer-read-v2-{objectKind}-{cacheEnabled}";
@@ -1907,16 +1929,18 @@ public sealed class PeerOwnerStoreOutageTests
     }
 
     [Theory]
-    [InlineData("actor")]
-    [InlineData("spot")]
+    [InlineData("actor", true)]
+    [InlineData("spot", true)]
+    [InlineData("spot", false)]
     public async Task OverlappingSameGenerationDifferentVersionLookupsReturnReadyWithoutStaleCache(
-        string objectKind
+        string objectKind,
+        bool cacheEnabled
     )
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
-        var id = $"same-gen-diff-version-{objectKind}";
+        var id = $"same-gen-diff-version-{objectKind}-{cacheEnabled}";
         var authorityKey =
             objectKind == "actor"
                 ? ZLinkActorAuthorityPayloadCodec.AuthorityKey(id)
@@ -1969,7 +1993,7 @@ public sealed class PeerOwnerStoreOutageTests
         var gate = (GatedAuthorityReadStore)(object)store;
         var options = new ZLinkLocationOptions
         {
-            RouteCacheMaxAge = TimeSpan.FromSeconds(5),
+            RouteCacheMaxAge = cacheEnabled ? TimeSpan.FromSeconds(5) : TimeSpan.Zero,
             PollingInterval = TimeSpan.Zero,
             OwnerLeaseTtl = LeaseTtl,
         };
@@ -2142,6 +2166,8 @@ public sealed class PeerOwnerStoreOutageTests
         );
         Assert.NotEqual(updated.Snapshot.StoreVersion, updated2.Snapshot.StoreVersion);
         store.AuthorityObservedAsync = savedObserved;
+        if (objectKind == "spot" && cacheEnabled)
+            await resolvers.ObserveAuthorityAsync(authorityKey, updated2.Snapshot.StoreVersion);
 
         if (objectKind == "actor")
         {
@@ -2202,7 +2228,7 @@ public sealed class PeerOwnerStoreOutageTests
     )
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
         var ownerB = await ClaimOwnerAsync(backing, "owner-b");
         var id = $"held-after-notify-v2-{objectKind}";
@@ -2393,7 +2419,7 @@ public sealed class PeerOwnerStoreOutageTests
     )
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
         var id = $"held-after-notify-missing-{objectKind}";
         var authorityKey =
@@ -2553,7 +2579,7 @@ public sealed class PeerOwnerStoreOutageTests
     )
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
         var ownerB = await ClaimOwnerAsync(backing, "owner-b");
         var id = $"held-before-notify-v1-{objectKind}-{cacheEnabled}";
@@ -2675,6 +2701,11 @@ public sealed class PeerOwnerStoreOutageTests
                 );
         Assert.NotEqual(v1Snapshot.StoreVersion, v2Snapshot.StoreVersion);
         store.AuthorityObservedAsync = savedObserved;
+        if (objectKind == "spot" && cacheEnabled)
+            await resolvers.ObserveAuthorityAsync(
+                ZLinkAuthorityKeyCodec.EncodeSpot(id),
+                v2Snapshot.StoreVersion
+            );
 
         if (objectKind == "actor")
         {
@@ -2735,17 +2766,19 @@ public sealed class PeerOwnerStoreOutageTests
     }
 
     [Theory]
-    [InlineData("actor")]
-    [InlineData("spot")]
+    [InlineData("actor", true)]
+    [InlineData("spot", true)]
+    [InlineData("spot", false)]
     public async Task LookupHeldBeforeReadNotificationWithOlderVersionDoesNotCacheOrInvalidateNewerRead(
-        string objectKind
+        string objectKind,
+        bool cacheEnabled
     )
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
         var ownerB = await ClaimOwnerAsync(backing, "owner-b");
-        var id = $"held-before-notify-v1-pending-lease-{objectKind}";
+        var id = $"held-before-notify-v1-pending-lease-{objectKind}-{cacheEnabled}";
         var v1Snapshot =
             objectKind == "actor"
                 ? Assert.IsType<ZLinkAuthoritySnapshot>(
@@ -2794,7 +2827,7 @@ public sealed class PeerOwnerStoreOutageTests
         var gate = (GatedAuthorityReadStore)(object)store;
         var options = new ZLinkLocationOptions
         {
-            RouteCacheMaxAge = TimeSpan.FromSeconds(5),
+            RouteCacheMaxAge = cacheEnabled ? TimeSpan.FromSeconds(5) : TimeSpan.Zero,
             PollingInterval = TimeSpan.Zero,
             OwnerLeaseTtl = LeaseTtl,
         };
@@ -2884,6 +2917,11 @@ public sealed class PeerOwnerStoreOutageTests
                     );
             Assert.NotEqual(v1Snapshot.StoreVersion, v2Snapshot.StoreVersion);
             store.AuthorityObservedAsync = savedObserved;
+            if (objectKind == "spot" && cacheEnabled)
+                await resolvers.ObserveAuthorityAsync(
+                    ZLinkAuthorityKeyCodec.EncodeSpot(id),
+                    v2Snapshot.StoreVersion
+                );
 
             // A reads and notifies v2, then waits on ownerB lease check before caching.
             var lookupA =
@@ -2979,7 +3017,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task ActorClientSendStartedBeforePeerReadRoutesToMovedOwner()
     {
         var time = new ManualTimeProvider();
-        var store = new SpotCloseFaultStore(new ZLinkInMemoryProviderLocationStore(time));
+        var store = new SpotCloseFaultStore(new ZLinkInMemoryLocationStore(time));
         await using var targetA = await SpotCloseHost.StartAsync(store, timeProvider: time);
         await using var targetB = await SpotCloseHost.StartAsync(store, timeProvider: time);
         var submissions = new ConcurrentQueue<(string Method, RoutingId? Target)>();
@@ -3108,7 +3146,7 @@ public sealed class PeerOwnerStoreOutageTests
     )
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
         var spotId = $"spot-creating-invalidated-{observeNextVersion}";
         var key = new ZLinkSpotLocationKey(spotId);
@@ -3241,7 +3279,7 @@ public sealed class PeerOwnerStoreOutageTests
     )
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
         var spotId = $"spot-creating-explicit-invalidate-{scenario}";
         var key = new ZLinkSpotLocationKey(spotId);
@@ -3379,7 +3417,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task SpotLookupInvalidatedDuringLeaseReadReturnsNoSnapshot(string state)
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var ownerA = await ClaimOwnerAsync(backing, "owner-a");
         var spotId = $"spot-lease-invalidated-{state}";
         var key = new ZLinkSpotLocationKey(spotId);
@@ -3482,7 +3520,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task InstanceSpotResolutionInvalidatedWhileCreatingDoesNotSelectOldTargetOrSend()
     {
         var time = new ManualTimeProvider();
-        var store = new SpotCloseFaultStore(new ZLinkInMemoryProviderLocationStore(time));
+        var store = new SpotCloseFaultStore(new ZLinkInMemoryLocationStore(time));
         await using var oldTarget = await SpotCloseHost.StartAsync(store, timeProvider: time);
         var submissions = new ConcurrentQueue<(string Method, RoutingId? Target)>();
         await using var source = await SpotCloseHost.StartAsync(
@@ -3603,7 +3641,7 @@ public sealed class PeerOwnerStoreOutageTests
     )
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(backing, time);
         var ownerA = await ClaimOwnerAsync(repository, "owner-a");
         var id = $"{objectKind}-datalost-isolation-lease";
@@ -3867,7 +3905,7 @@ public sealed class PeerOwnerStoreOutageTests
     )
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var repositoryA = new ZLinkProviderLocationRepository(backing, time);
         var repositoryB = new ZLinkProviderLocationRepository(backing, time);
         var ownerA = await ClaimOwnerAsync(repositoryA, "owner-a");
@@ -4021,7 +4059,7 @@ public sealed class PeerOwnerStoreOutageTests
     )
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         Func<ValueTask?>? beforeIsolationRevisionRead = null;
         var repositoryA = new ZLinkProviderLocationRepository(
             ReadInterceptingStore.Create(
@@ -4357,7 +4395,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task InstanceSpotLookupHeldOnLeaseInvalidatedByDataLostIsolationIsUnavailableWithoutPendingCreationTarget()
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var faultStore = new SpotCloseFaultStore(backing);
         await using var host = await SpotCloseHost.StartAsync(
             faultStore,
@@ -4525,7 +4563,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task LeaseTrackerInterleavedFoundAndMissingNeverDiverge()
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         var token1 = new ZLinkLocationOwnerToken("owner-a", 1);
         var token2 = new ZLinkLocationOwnerToken("owner-a", 2);
         var firstStarted = new TaskCompletionSource(
@@ -4643,7 +4681,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task AgedActorRouteFallsBackOnLeaseCommunicationFailureWhenVersionUnchanged()
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         await backing.ClaimLiveOwnerAsync("owner-a", LeaseTtl);
         var row = InMemoryLocationStoreTests.Actor("owner-a") with
         {
@@ -4709,7 +4747,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task AgedActorRouteInvalidatedBeforeLeaseFailureWhenVersionChanges()
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(time);
+        var backing = new ZLinkInMemoryLocationRepository(time);
         await backing.ClaimLiveOwnerAsync("owner-a", LeaseTtl);
         var row1 = InMemoryLocationStoreTests.Actor("owner-a") with
         {
@@ -4939,7 +4977,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task ReadyInstanceSpotFallbackRefusesStateChangesBeforeHandlerStarts()
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var outage = new SwitchableProviderStore(backing);
         var sharedStore = new SpotCloseFaultStore(outage);
         await using var server = await SpotCloseHost.StartAsync(
@@ -5084,7 +5122,7 @@ public sealed class PeerOwnerStoreOutageTests
     public async Task ReadyInstanceSpotFallbackRefusesWhenRelocationSealAcquiredDuringSourceWait()
     {
         var time = new ManualTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var outage = new SwitchableProviderStore(backing);
         var sharedStore = new SpotCloseFaultStore(outage);
         await using var server = await SpotCloseHost.StartAsync(

@@ -16,6 +16,7 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.binding.ZLinkJavaReadyRouteTestAccess;
@@ -26,7 +27,6 @@ import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.spots.*;
@@ -1695,7 +1695,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
     }
 
     private static final class ObservedStore implements ZLinkLocationStore {
-        final ZLinkInMemoryProviderLocationStore inner = new ZLinkInMemoryProviderLocationStore();
+        final ZLinkInMemoryLocationStore inner = new ZLinkInMemoryLocationStore();
         private final String spotId;
         private final Observation observation;
         private long originalGeneration;

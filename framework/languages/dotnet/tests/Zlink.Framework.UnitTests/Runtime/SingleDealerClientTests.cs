@@ -206,7 +206,7 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task ManualAndAutomaticSameEndpoint_WithDifferentNotation_DeduplicatesToOneConnection()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var serverServices = new ServiceCollection();
         serverServices.AddSingleton(new NamedTag("srv"));
         serverServices.AddZLinkFramework(options =>
@@ -928,7 +928,7 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task MalformedAutomaticDescriptorEndpoint_IsIsolatedFromOtherEndpointsAndChannels()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repo = new ZLinkProviderLocationRepository(store);
 
         var serverServices = new ServiceCollection();

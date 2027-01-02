@@ -422,7 +422,7 @@ public sealed class DiscardedActorJoinCompletionTests
         {
             var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
             var store = new JoinCommitGateStore(
-                new ZLinkInMemoryProviderLocationStore(time),
+                new ZLinkInMemoryLocationStore(time),
                 $"authority\0actor\0{ActorId}"
             );
             var probe = new DiscardedJoinProbe();

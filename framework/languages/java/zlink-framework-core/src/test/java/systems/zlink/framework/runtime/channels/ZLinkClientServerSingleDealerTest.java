@@ -42,7 +42,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteInte
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.testsupport.ZLinkTestPorts;
 import systems.zlink.framework.testsupport.ZLinkTestRepeat;
@@ -259,7 +259,7 @@ final class ZLinkClientServerSingleDealerTest {
             throws Exception {
         EchoHandler.tag = "A";
         EchoHandler.holdGate = null;
-        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
 
         DefaultZLinkFrameworkOptions srvAOpts = new DefaultZLinkFrameworkOptions();
         srvAOpts.addLocationStore(store);
@@ -293,9 +293,20 @@ final class ZLinkClientServerSingleDealerTest {
                         ZLinkFrameworkRuntimeTestAccess.channels(client)
                                 .clientServerClientRuntime("dedup");
                 awaitCondition(
-                        () -> clientRuntime.connectedEndpointCount() == 2,
-                        Duration.ofSeconds(5),
-                        "expected automatic discovery alongside manual endpoint, deduplicated to 2");
+                        () -> {
+                            ZLinkClientServerStatus status =
+                                    client.clientServerRuntime().snapshot("dedup");
+                            return clientRuntime.connectedEndpointCount() == 2
+                                    && status.targets().size() == 2
+                                    && status.targets().stream()
+                                            .allMatch(
+                                                    target ->
+                                                            target.state() == ZLinkPeerState.READY
+                                                                    && target.weight() > 0);
+                        },
+                        Duration.ofSeconds(30),
+                        "expected automatic discovery alongside manual endpoint, deduplicated to 2"
+                                + " READY connections");
 
                 // Confirm requests reach BOTH server A (manual+auto dedup) and server B (auto
                 // only).
@@ -328,7 +339,7 @@ final class ZLinkClientServerSingleDealerTest {
         EchoHandler.handled.set(0);
         int port = ZLinkTestPorts.unused();
         String endpoint = "tcp://127.0.0.1:" + port;
-        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         DefaultZLinkFrameworkOptions serverOptions = new DefaultZLinkFrameworkOptions();
         serverOptions.addLocationStore(store);
         serverOptions
@@ -475,7 +486,7 @@ final class ZLinkClientServerSingleDealerTest {
     void automaticChannelMembership() throws Exception {
         EchoHandler.tag = "LEASE-A";
         EchoHandler.holdGate = null;
-        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         DefaultZLinkFrameworkOptions serverAOptions = new DefaultZLinkFrameworkOptions();
         serverAOptions
                 .addClientServerChannel("lease-expiry")
@@ -1346,7 +1357,7 @@ final class ZLinkClientServerSingleDealerTest {
     void malformedAutomaticDescriptorEndpointIsIsolated() throws Exception {
         EchoHandler.tag = "ISO8";
         EchoHandler.holdGate = null;
-        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         List<String> loggedWarnings = new CopyOnWriteArrayList<>();
         java.util.logging.Logger clientLogger =
                 java.util.logging.Logger.getLogger(ZLinkClientServerClientRuntime.class.getName());

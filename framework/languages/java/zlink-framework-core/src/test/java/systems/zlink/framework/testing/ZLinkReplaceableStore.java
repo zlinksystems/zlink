@@ -12,7 +12,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreValueCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess;
 
 import java.util.Arrays;
 import java.util.List;
@@ -33,10 +33,11 @@ public final class ZLinkReplaceableStore implements ZLinkLocationStore {
     /** Every call fails and changes nothing. */
     public volatile boolean unavailable;
 
-    private volatile ZLinkLocationStore namespace = new ZLinkInMemoryProviderLocationStore();
+    private volatile ZLinkLocationStore namespace =
+            ZLinkInMemoryLocationStoreTestAccess.createEmpty();
 
     public void empty() {
-        namespace = new ZLinkInMemoryProviderLocationStore();
+        namespace = ZLinkInMemoryLocationStoreTestAccess.createEmpty();
     }
 
     @Override

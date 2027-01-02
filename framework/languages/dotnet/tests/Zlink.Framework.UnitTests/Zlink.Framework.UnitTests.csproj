@@ -3,6 +3,7 @@
         <TargetFrameworks>$(ZLinkFrameworkTargetFrameworks)</TargetFrameworks>
         <IsPackable>false</IsPackable>
         <IsTestProject>true</IsTestProject>
+        <GenerateProgramFile>false</GenerateProgramFile>
         <!-- Allocation comparisons require a fixed JIT code version throughout all windows.
              Tier promotion can remove allocations between the baseline and comparison. -->
         <TieredCompilation>false</TieredCompilation>
@@ -62,6 +63,7 @@
         <Compile Include="Runtime/EntrySpotGateTests.cs"/>
         <Compile Include="Runtime/ActorRemoteDestroyAcceptanceTests.cs"/>
         <Compile Include="Runtime/BoundSessionDisconnectTests.cs"/>
+        <Compile Include="Runtime/BoundSessionSendSourceAcceptanceTests.cs"/>
         <Compile Include="Runtime/LocationStoreOnlyRelocationTests.cs"/>
         <Compile Include="Runtime/LocationStoreFormatMarkerTests.cs"/>
         <Compile Include="Runtime/OrderedBoundSessionPushTests.cs"/>
@@ -156,6 +158,7 @@
         <Compile Include="Runtime/SpotPublishRelocationTests.cs"/>
         <Compile Include="Runtime/SpotMemberRelayRelocationTests.cs"/>
         <Compile Include="Runtime/SpotRelocationSettlementTests.cs"/>
+        <Compile Include="Runtime/SpotRelocationSettlementTests.ImmediatePreserve.cs"/>
         <Compile Include="Runtime/SpotTargetRelocationReleaseTests.cs"/>
         <Compile Include="Runtime/UserSpotStagingIngressTests.cs"/>
         <Compile Include="Runtime/SpotActorDispatchErrorReasonTests.cs"/>
@@ -226,9 +229,11 @@
         <Compile Include="Runtime/MeshMailboxReadinessTests.cs"/>
         <Compile Include="Runtime/MeshPermitHandoffTests.cs"/>
         <Compile Include="Runtime/IsolatedTestProcess.cs"/>
+        <Compile Include="Runtime/IsolatedTestProcessTests.cs"/>
         <Compile Include="Runtime/TestUnderlyingSocketPoller.cs"/>
         <Compile Include="Runtime/MeshReceiveWakeTests.cs"/>
         <Compile Include="Runtime/ReceiveClaimCostTests.cs"/>
+        <Compile Include="Runtime/DispatchContextIsolationTests.cs"/>
         <Compile Include="Runtime/ReceiveClaimAuthorityFailureTests.cs"/>
         <Compile Include="Runtime/MeshReplyPayloadOwnershipTests.cs"/>
         <Compile Include="Runtime/MeshOutboundPayloadOwnershipTests.cs"/>
@@ -326,8 +331,10 @@
         <Compile Include="Runtime/ConnectorJsonProfileTests.cs"/>
         <Compile Include="Runtime/ProtobufInJsonTests.cs"/>
         <Compile Include="Runtime/ClientServerChannelRuntimeTests.ProtobufInJson.cs"/>
+        <Compile Include="Runtime/ClientServerChannelRuntimeTests.BackpressuredState.cs"/>
         <Compile Include="Runtime/HandlerResultAwaiterTests.cs"/>
         <Compile Include="Runtime/HttpExecutionSchedulerTests.cs"/>
+        <Compile Include="Runtime/InMemoryLocationStoreSpecTests.cs"/>
         <Compile Include="Runtime/InMemoryLocationStoreTests.cs"/>
         <Compile Include="Runtime/InMemoryLocationStoreCounterTests.cs"/>
         <Compile Include="../Common/LocationStoreCounterContract.cs" Link="Common/LocationStoreCounterContract.cs"/>
@@ -340,6 +347,7 @@
         <Compile Include="Runtime/LocationLifecycleTests.CommittedAdoption.cs"/>
         <Compile Include="Runtime/LayeringConvergenceTests.cs"/>
         <Compile Include="Runtime/LocationResolverTests.cs"/>
+        <Compile Include="Runtime/SpotRouteSingleFlightTests.cs"/>
         <Compile Include="Runtime/ActorRouteCacheConfirmationTests.cs"/>
         <Compile Include="Runtime/LocationRuntimeQueryTests.cs"/>
         <Compile Include="Runtime/InstanceSpotActivationTests.cs"/>
@@ -554,6 +562,7 @@
         <Compile Include="Runtime/FrameworkHostDisposeTests.cs"/>
         <Compile Include="Runtime/SourceLeaveTurnSerializationTests.cs"/>
         <Compile Include="Runtime/SpotSubscriptionRelocationReadyTests.cs"/>
+        <Compile Include="Runtime/SpotRequestDeadlineCaptureTests.cs"/>
         <Compile Include="../Common/FrameworkGlobalUsings.cs" Link="GlobalUsings.cs"/>
         <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
         <Compile Include="../Common/TestRepeat.cs" Link="Common/TestRepeat.cs"/>
