@@ -751,6 +751,36 @@ final class ZLinkClosingObjectsHostRelocationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    void actorDestroyedDuringAuthorityReadIsSkipped(boolean prepare) throws Exception {
+        try (var hosts = new Hosts(true)) {
+            String id = hosts.createOnSource(Kind.ACTOR, "closed");
+            var remove = hosts.removal(Kind.ACTOR, id);
+            var key = storeKey(Kind.ACTOR, id);
+            var read = new Gate();
+            hosts.sourceStore.holdNextReadBefore(key, read);
+            var relocation = hosts.relocate(WAIT);
+            await(read.entered);
+            if (prepare) {
+                var next = new Gate();
+                hosts.sourceStore.holdNextReadBefore(key, next);
+                read.release.complete(null);
+                read = next;
+                await(read.entered);
+            }
+            try {
+                assertTrue(await(remove.get()));
+                awaitCondition(() -> hosts.owner(Kind.ACTOR, id) == null);
+                awaitCondition(() -> hosts.source.actors().destroyClosingDecision(id) == null);
+            } finally {
+                read.release.complete(null);
+            }
+            assertRelocated(relocation);
+            assertEquals(null, hosts.owner(Kind.ACTOR, id));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void missingActorAuthorityWithLiveLeaseDependsOnLocalFence(boolean fenced) throws Exception {
         try (var hosts = new Hosts(new ZLinkReplaceableStore(), true, Duration.ofMinutes(5))) {
             String actorId = hosts.createOnSource(Kind.ACTOR, "missing");

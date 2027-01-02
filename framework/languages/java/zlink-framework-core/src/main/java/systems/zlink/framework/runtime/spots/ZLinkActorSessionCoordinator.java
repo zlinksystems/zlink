@@ -76,6 +76,10 @@ final class ZLinkActorSessionCoordinator {
         return actors == null ? null : actors.destroyClosingDecision(actorId);
     }
 
+    java.util.function.BooleanSupplier watchLocalDestroy(String actorId, long generation) {
+        return actors == null ? () -> false : actors.watchLocalDestroy(actorId, generation);
+    }
+
     boolean wasDiscardedByExecutionRightLoss(String actorId, long expectedGeneration) {
         return actors != null
                 && actors.wasDiscardedByExecutionRightLoss(actorId, expectedGeneration);

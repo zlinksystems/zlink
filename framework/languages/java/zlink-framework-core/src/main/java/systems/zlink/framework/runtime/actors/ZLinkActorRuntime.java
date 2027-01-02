@@ -444,10 +444,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                 .anyMatch(entry -> !entry.settled()));
     }
 
-    /**
-     * Returns the {@code Closing} CAS decision stage for {@code actorId}, or {@code null} when no
-     * destroy is registered.
-     */
     public boolean wasDiscardedByExecutionRightLoss(String actorId, long expectedGeneration) {
         // The execution fence closes before its cleanup callback records the generation.
         var context = actorRegistry.currentContext(actorId);
@@ -517,6 +513,18 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         }
     }
 
+    public java.util.function.BooleanSupplier watchLocalDestroy(String actorId, long generation) {
+        var context = actorRegistry.currentContext(actorId);
+        if (context == null || context.objectGeneration() != generation) {
+            return () -> false;
+        }
+        return () -> context.state.destroyedLocally();
+    }
+
+    /**
+     * Returns the {@code Closing} CAS decision stage for {@code actorId}, or {@code null} when no
+     * destroy is registered.
+     */
     public CompletionStage<Boolean> destroyClosingDecision(String actorId) {
         return dispatches.closingDecision(actorId);
     }

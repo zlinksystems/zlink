@@ -299,6 +299,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
             systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken sourceOwner,
             ZLinkStoreCancellation cancellation,
             Supplier<CompletionStage<T>> operation) {
+        var destroyed = actors.watchLocalDestroy(actorId, expectedGeneration);
         return ZLinkRelocationClosingRace.settle(
                         () -> actors.destroyClosingDecision(actorId),
                         () -> locations.read(ZLinkAuthorityKeyCodec.actor(actorId), cancellation),
@@ -307,14 +308,15 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                             // Check the original lease on that lane before reading the discard log.
                             if (expectedGeneration != 0
                                     && current instanceof ZLinkAuthorityMissing) {
-                                if (actors.isSourceOwnerLeaseLost(sourceOwner)
-                                        || !actors.wasDiscardedByExecutionRightLoss(
-                                                actorId, expectedGeneration)) {
-                                    throw new ZLinkUserSpotRetireRuntime
-                                            .RelocationAuthorityErrorException(
-                                            "Missing source authority for Actor " + actorId);
+                                if (!actors.isSourceOwnerLeaseLost(sourceOwner)) {
+                                    if (actors.wasDiscardedByExecutionRightLoss(
+                                            actorId, expectedGeneration)) {
+                                        return false;
+                                    }
+                                    if (destroyed.getAsBoolean()) return true;
                                 }
-                                return false;
+                                throw new ZLinkUserSpotRetireRuntime.RelocationAuthorityErrorException(
+                                        "Missing source authority for Actor " + actorId);
                             }
                             if (actors.wasDiscardedByExecutionRightLoss(
                                     actorId, expectedGeneration)) {
