@@ -453,6 +453,27 @@ TEST (ZLinkFrameworkLocationRuntime, ReleasesCommittedClaimWhenStartupIsCancelle
     EXPECT_EQ (1, store.claim_calls ());
 }
 
+namespace
+{
+// Measure on the startup thread so waking the observer is outside the budget.
+auto cancelled_start_duration (location_runtime_t &runtime, std::stop_token token)
+{
+    return std::async (std::launch::async, [&runtime, token] {
+        const auto started = std::chrono::steady_clock::now ();
+        try {
+            runtime.start (zlink::routing_id_t::from ("node-a"), token);
+            ADD_FAILURE () << "startup cancellation was not propagated";
+        }
+        catch (const std::system_error &error) {
+            const auto elapsed = std::chrono::steady_clock::now () - started;
+            EXPECT_EQ (std::make_error_code (std::errc::operation_canceled), error.code ());
+            return elapsed;
+        }
+        return std::chrono::steady_clock::now () - started;
+    });
+}
+} // namespace
+
 TEST (ZLinkFrameworkLocationRuntime, BoundsNonCooperativeClaimAndPreservesCancellation)
 {
     startup_owner_lease_repository_t store;
@@ -467,15 +488,8 @@ TEST (ZLinkFrameworkLocationRuntime, BoundsNonCooperativeClaimAndPreservesCancel
                          .owner_lease_renew_timeout = renew_timeout},
       "owner-a");
 
-    const auto started_at = std::chrono::steady_clock::now ();
-    try {
-        runtime.start (zlink::routing_id_t::from ("node-a"), cancellation.get_token ());
-        FAIL () << "startup cancellation was not propagated";
-    }
-    catch (const std::system_error &error) {
-        EXPECT_EQ (std::make_error_code (std::errc::operation_canceled), error.code ());
-    }
-    EXPECT_LT (std::chrono::steady_clock::now () - started_at, renew_timeout);
+    auto elapsed = cancelled_start_duration (runtime, cancellation.get_token ());
+    EXPECT_LT (elapsed.get (), renew_timeout);
     EXPECT_EQ (1, store.read_calls ());
     EXPECT_FALSE (runtime.current_owner_token ().has_value ());
     std::this_thread::sleep_for (std::chrono::milliseconds (10));
@@ -526,16 +540,8 @@ TEST (ZLinkFrameworkLocationRuntime, BoundsNonCooperativeCancellationRelease)
                          .owner_lease_renew_timeout = renew_timeout},
       "owner-a");
 
-    const auto started_at = std::chrono::steady_clock::now ();
-    try {
-        runtime.start (zlink::routing_id_t::from ("node-a"), cancellation.get_token ());
-        FAIL () << "startup cancellation was not propagated";
-    }
-    catch (const std::system_error &error) {
-        EXPECT_EQ (std::make_error_code (std::errc::operation_canceled), error.code ());
-    }
-    EXPECT_LT (std::chrono::steady_clock::now () - started_at,
-               renew_timeout + std::chrono::milliseconds (60));
+    auto elapsed = cancelled_start_duration (runtime, cancellation.get_token ());
+    EXPECT_LT (elapsed.get (), renew_timeout + std::chrono::milliseconds (60));
     EXPECT_EQ (1, store.release_calls ());
     EXPECT_FALSE (runtime.current_owner_token ().has_value ());
     std::this_thread::sleep_for (std::chrono::milliseconds (10));

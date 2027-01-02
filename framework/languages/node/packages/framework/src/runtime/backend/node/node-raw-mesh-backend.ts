@@ -1960,10 +1960,6 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     return this.requireStateful().acceptRelocatedActorTerminal(operation, replyRouteId, result);
   }
 
-  takeRelocatedTerminalReservation(operation: { readonly high: bigint; readonly low: bigint }) {
-    return this.requireStateful().takeRelocatedTerminalReservation(operation);
-  }
-
   waitForSessionBindingEgress(request: ServiceSessionRelocationSeal) {
     return this.requireStateful().waitForSessionBindingEgress(request);
   }
@@ -2982,6 +2978,7 @@ class MailboxClaim implements RawClaim {
         decoded = decodeMultipartRecord(this.runtime, record);
       } catch (error) {
         record.applicationJob?.close();
+        record.ingress?.boundSessionReservation?.release();
         // A publish that ends here is no longer the Spot's work, so no relocation takes it over.
         (record.stateful as ServiceStatefulMailboxData | undefined)?.publishTurn?.take();
         if (error instanceof ServiceWireProtocolError) {
@@ -3362,17 +3359,36 @@ function decodeStatefulRecord(
 function receiveIngressLifecycle(record: ServiceMailboxRecord): {
   readonly receivedAt?: Date;
   readonly applicationJobPermit?: import('../../application-jobs/contracts').ApplicationJobPermitPort;
+  readonly takeBoundSessionReservation?: () =>
+    | import('../../foundation/service-stateful-runtime').ServiceBoundSessionSubmissionReservation
+    | undefined;
   readonly releaseRetainedIngress?: () => void;
 } {
   const applicationJob = record.applicationJob;
+  let boundSessionReservation = record.ingress?.boundSessionReservation;
+  const takeBoundSessionReservation =
+    boundSessionReservation === undefined
+      ? undefined
+      : () => {
+          const current = boundSessionReservation;
+          boundSessionReservation = undefined;
+          if (record.ingress !== undefined && record.ingress.boundSessionReservation === current) {
+            record.ingress.boundSessionReservation = undefined;
+          }
+          return current;
+        };
+  const releaseRetainedIngress =
+    applicationJob === undefined && boundSessionReservation === undefined
+      ? undefined
+      : () => {
+          applicationJob?.close();
+          takeBoundSessionReservation?.()?.release();
+        };
   return {
     ...(record.receivedAt === undefined ? {} : { receivedAt: record.receivedAt }),
-    ...(applicationJob === undefined
-      ? {}
-      : {
-          applicationJobPermit: applicationJob,
-          releaseRetainedIngress: () => applicationJob.close()
-        })
+    ...(applicationJob === undefined ? {} : { applicationJobPermit: applicationJob }),
+    ...(takeBoundSessionReservation === undefined ? {} : { takeBoundSessionReservation }),
+    ...(releaseRetainedIngress === undefined ? {} : { releaseRetainedIngress })
   };
 }
 

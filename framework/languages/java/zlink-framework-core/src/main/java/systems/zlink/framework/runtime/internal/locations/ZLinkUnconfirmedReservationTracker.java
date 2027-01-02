@@ -45,6 +45,9 @@ public interface ZLinkUnconfirmedReservationTracker {
     /** Ends tracking when the creation of a previously unconfirmed reservation finishes. */
     default void finishReservation(String reservationId) {}
 
+    /** Releases a continued reservation after its creation ended without a confirmed outcome. */
+    default void releaseUnconfirmedReservation(String reservationId) {}
+
     interface Write {
         /** Marks this submitted write as having received a definitive Store answer. */
         void answered();
