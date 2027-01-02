@@ -480,20 +480,23 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal async ValueTask<ZLinkRelocationWorkloadDrainResult> DrainRelocationWorkloadsAsync(
         ZLinkRelocationWorkloadDrainControl control
-    ) =>
-        await new ZLinkRelocationWorkloadCoordinator(
-            (phase, token) =>
-                TryDrainSpotsAsync(
-                    relocate: true,
-                    hostShutdown: false,
-                    phase,
-                    control.AbsoluteDeadline,
-                    token
-                ),
-            DrainActorsAsync
-        )
+    )
+    {
+        using var discardTracking = _actorSessionManager.BeginRelocationDiscardTracking();
+        return await new ZLinkRelocationWorkloadCoordinator(
+                (phase, token) =>
+                    TryDrainSpotsAsync(
+                        relocate: true,
+                        hostShutdown: false,
+                        phase,
+                        control.AbsoluteDeadline,
+                        token
+                    ),
+                DrainActorsAsync
+            )
             .DrainAsync(control)
             .ConfigureAwait(false);
+    }
 
     internal async ValueTask<bool> QuiesceServingChannelsForDrainAsync(
         ZLinkLocationAutoConnectHost? autoConnect,
@@ -991,7 +994,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         // the lifecycle owner. Neither fence enters an object's state lane.
         foreach (var execution in executions)
             if (execution is ZLinkActorRuntimeState actor)
+            {
+                actor.MarkDiscardedByExecutionRightLoss();
                 actor.FenceRuntimeGeneration();
+            }
             else if (execution is ZLinkSpotActivation spot)
                 spot.FenceLocationExecution();
     }
