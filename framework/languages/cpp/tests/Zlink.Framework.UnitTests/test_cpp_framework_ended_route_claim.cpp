@@ -3,6 +3,9 @@
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/channels/route_packet_dispatcher.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/locations/in_memory_location_store.hpp"
+#include "runtime/locations/owner_lease_read_order.hpp"
+#include "runtime/locations/peer_owner_tracker.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
 
@@ -580,5 +583,105 @@ TEST_F (EndedRouteClaim, DropsReplyRelayFromEndedAdmittedRoute)
                0u);
     EXPECT_EQ (node.receive_next (node.begin_receive_turn (), now ()),
                mesh::raw_mesh_pump_result_t::no_data);
+}
+
+TEST_F (EndedRouteClaim, RetiredEndedAdmissionWakesUnpausedReceiveAndDoesNotSpinWhenPaused)
+{
+    zlink::dealer_socket_t source (*context);
+    connect (source);
+    ASSERT_NO_FATAL_FAILURE (admit (source));
+    ASSERT_NO_FATAL_FAILURE (end (source));
+
+    node.forget_peer (remote.node_routing_id, remote.advertised_endpoint);
+    ASSERT_TRUE (ended_is_claimable ());
+
+    // While receive is paused, any pending one-shot wake from forget_peer must settle
+    // within a bounded number of calls, after which wait_for_activity waits until timeout
+    // (returns std::nullopt) instead of busy-spinning, and begin_receive_turn does not
+    // force POLLIN.
+    constexpr int kMaxPendingWakes = 2;
+    bool waited_until_timeout = false;
+    for (int attempt = 0; attempt <= kMaxPendingWakes; ++attempt) {
+        const auto ready = node.wait_for_activity (30ms, /*accept_application_receive=*/false);
+        if (!ready.has_value ()) {
+            waited_until_timeout = true;
+            break;
+        }
+        if (*ready != zlink::poll_event_flag_t::none)
+            (void) node.begin_receive_turn (*ready, /*accept_application_receive=*/false, now ());
+    }
+    EXPECT_TRUE (waited_until_timeout);
+    const auto paused_turn =
+      node.begin_receive_turn ({}, /*accept_application_receive=*/false, now ());
+    ASSERT_TRUE (paused_turn);
+    EXPECT_EQ (
+      static_cast<short> (*paused_turn) & static_cast<short> (zlink::poll_event_flag_t::pollin), 0);
+    EXPECT_TRUE (ended_is_claimable ());
+
+    // Once receive is unpaused, wait_for_activity wakes immediately and begin_receive_turn
+    // forces POLLIN so an empty receive clears the retired ended admission.
+    const auto unpaused_ready = node.wait_for_activity (30s, /*accept_application_receive=*/true);
+    EXPECT_TRUE (unpaused_ready.has_value ());
+    const auto unpaused_turn =
+      node.begin_receive_turn ({}, /*accept_application_receive=*/true, now ());
+    ASSERT_TRUE (unpaused_turn);
+    EXPECT_NE (static_cast<short> (*unpaused_turn)
+                 & static_cast<short> (zlink::poll_event_flag_t::pollin),
+               0);
+    EXPECT_EQ (node.receive_next (unpaused_turn, now ()), mesh::raw_mesh_pump_result_t::no_data);
+    EXPECT_FALSE (ended_is_claimable ());
+}
+
+TEST_F (EndedRouteClaim, PeerOwnerTrackerRetainsEntryDuringEndedAdmissionAndPrunesWithoutReconnect)
+{
+    zlink::dealer_socket_t source (*context);
+    connect (source);
+    ASSERT_NO_FATAL_FAILURE (admit (source));
+    ASSERT_NO_FATAL_FAILURE (end (source));
+    ASSERT_TRUE (node.topology ().retains_admission (remote.node_routing_id, 1));
+
+    framework::runtime::in_memory_location_repository_t store;
+    framework::runtime::peer_owner_tracker_t tracker (store);
+    const auto read = [&] {
+        return framework::runtime::owner_lease_read_order_t::begin (tracker.store_epoch ());
+    };
+    const auto connected = [&] (const zlink::routing_id_t &rid, std::uint64_t gen) {
+        return node.topology ().retains_admission (rid.to_bytes (), gen);
+    };
+    const auto at = [] (std::int64_t sec) {
+        return std::chrono::system_clock::time_point{std::chrono::seconds{sec}};
+    };
+    const framework::mesh_node_descriptor_t mesh_desc{
+      .mesh_name = "ended-route",
+      .rid = zlink::routing_id_t::from (remote.node_routing_id),
+      .lifecycle_generation = 1,
+      .descriptor_revision = 1,
+      .endpoint = remote.advertised_endpoint,
+      .state = framework::framework_runtime_state_t::serving,
+      .security_identity = "test",
+      .owner_id = "peer-owner",
+      .lease_generation = 1};
+
+    auto excluded = tracker.channel_exclusion ("ended-route", remote.node_routing_id, 1);
+    tracker.observe_descriptors ("ended-route", read (), {mesh_desc}, connected);
+    tracker.on_owner_lease_read (
+      "peer-owner", read (), framework::owner_lease_found_t{{"peer-owner", 1}, at (50), at (10)});
+    EXPECT_FALSE (excluded ());
+
+    // Missing descriptor while ended admission remains: tracker retains the entry.
+    const auto missing_scan = read ();
+    tracker.observe_descriptors ("ended-route", missing_scan, {}, connected);
+    tracker.confirm_absence ("ended-route", missing_scan);
+    EXPECT_TRUE (excluded ());
+
+    // Retire and drain ended admission without reconnect: next scan prunes the entry.
+    node.retire_ended_admission (remote.node_routing_id, 1);
+    const auto turn = node.begin_receive_turn ({}, /*accept_application_receive=*/true, now ());
+    ASSERT_TRUE (turn);
+    EXPECT_EQ (node.receive_next (turn, now ()), mesh::raw_mesh_pump_result_t::no_data);
+    EXPECT_FALSE (node.topology ().retains_admission (remote.node_routing_id, 1));
+
+    tracker.observe_descriptors ("ended-route", read (), {}, connected);
+    EXPECT_FALSE (excluded ());
 }
 }

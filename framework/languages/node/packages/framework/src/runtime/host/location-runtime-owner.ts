@@ -7,7 +7,6 @@ import type { ZLinkRuntimeEventPublisher } from '../diagnostics';
 import type { ZLinkFrameworkRegistration } from '../configuration';
 import type { ZLinkChannelRuntimeManager } from '../channels';
 import {
-  ZLinkInMemoryProviderLocationStore,
   ZLinkLocationLifecycle,
   ZLinkLocationRuntime,
   ZLinkLocationStoreRepository,
@@ -305,29 +304,6 @@ export class ZLinkLocationRuntimeOwner {
       ...zlinkRuntimeDefaultLocationOptions,
       ...locations.options
     });
-    if (locations.useInMemoryStores) {
-      const provider = new ZLinkInMemoryProviderLocationStore();
-      const store = new ZLinkLocationStoreRepository(
-        provider,
-        undefined,
-        this.options.metrics,
-        this.monotonicNowMs,
-        locations.options.ownerLeaseFencingMarginMs,
-        undefined,
-        releaseWaitMs
-      );
-      return {
-        locationStore: store,
-        authorityStore: store,
-        clientServerStore: store,
-        fanoutStore: store,
-        peerStore: store,
-        spotStore: store,
-        actorStore: store,
-        routeStore: store,
-        ownerLeaseStore: store
-      };
-    }
     const provider = locations.storeInstance;
     if (provider !== undefined) {
       const store = new ZLinkLocationStoreRepository(

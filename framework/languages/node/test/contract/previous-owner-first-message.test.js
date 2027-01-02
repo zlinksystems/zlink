@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { randomUUID } = require('node:crypto');
@@ -14,9 +15,6 @@ const {
 } = require('../../packages/framework/dist/contracts');
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 
 class Notice {
   constructor(tag) {
@@ -69,7 +67,7 @@ async function startPair(
 ) {
   const nonce = randomUUID().slice(0, 8);
   const mesh = `prev-owner-${nonce}`;
-  const backing = new ZLinkInMemoryProviderLocationStore();
+  const backing = createEmptyInMemoryLocationStoreForTesting();
   let blockAuthorityReads = false;
   const blockedReads = [];
   const provider = {

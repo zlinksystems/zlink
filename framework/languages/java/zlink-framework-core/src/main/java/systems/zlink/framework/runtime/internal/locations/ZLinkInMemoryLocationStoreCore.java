@@ -247,7 +247,7 @@ public final class ZLinkInMemoryLocationStoreCore implements ZLinkLocationStore 
                         String snapshotId = UUID.randomUUID().toString();
                         snapshots.put(
                                 snapshotId,
-                                new ScanSnapshot(prefix, items, now, now.plus(SCAN_RETENTION)));
+                                new ScanSnapshot(prefix, items, now, now().plus(SCAN_RETENTION)));
                         next = new ZLinkStoreScanCursor(snapshotId + ":" + end);
                     }
                     return new ZLinkStoreScanPageResult(new ZLinkStoreScanPage(page, next, now));

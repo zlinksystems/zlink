@@ -23,6 +23,7 @@ internal sealed record ZLinkHandlerEndpointDescriptor(
 )
 {
     internal ZLinkEnvelopeHeader? ReplyHeader { get; set; }
+    internal ZLinkChannelHandlerInvoker? TypedInvoker { get; init; }
 }
 
 internal sealed record ZLinkRouteHandlerEndpointDescriptor(
@@ -33,7 +34,10 @@ internal sealed record ZLinkRouteHandlerEndpointDescriptor(
     Type MessageType,
     Type? ReplyType,
     IReadOnlySet<string> Groups
-);
+)
+{
+    internal ZLinkChannelHandlerInvoker? TypedInvoker { get; init; }
+}
 
 internal enum ZLinkHandlerEndpointSurface
 {

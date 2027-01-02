@@ -6,11 +6,26 @@ internal static class ZLinkHandlerInvocationEngine
 
     public static ValueTask<object?> InvokeAsync(
         object handler,
+        ZLinkChannelHandlerInvoker invoker,
+        object? message,
+        IZLinkMessageContext context,
+        CancellationToken cancellationToken,
+        ZLinkApplicationJobQueueLease? admission = null
+    )
+    {
+        admission?.Dispose();
+        ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
+        return invoker(handler, message, context, cancellationToken);
+    }
+
+    public static ValueTask<object?> InvokeAsync(
+        object handler,
         ZLinkHandlerMethodInvoker invoker,
         IReadOnlyList<ZLinkHandlerArgumentKind> argumentPlan,
         object? message,
         IZLinkMessageContext context,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkApplicationJobQueueLease? admission = null
     )
     {
         object? arg0 = null;
@@ -55,6 +70,7 @@ internal static class ZLinkHandlerInvocationEngine
             }
         }
 
+        admission?.Dispose();
         ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
         return invoker(handler, arg0, arg1, arg2, arg3, arg4);
     }

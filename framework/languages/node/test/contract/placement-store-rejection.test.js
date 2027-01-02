@@ -1,4 +1,6 @@
 'use strict';
+const { EmptyLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
+const { ZLinkInMemoryLocationStore } = require('../../packages/framework/dist');
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -446,7 +448,7 @@ for (const record of ['the same record', 'a new record']) {
     class Room {}
     Injectable({ scope: Scope.TRANSIENT })(Room);
     const builder = nestjs.zlinkFramework().options({
-      locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
+      locations: { storeInstance: new ZLinkInMemoryLocationStore(), options: { ownerLeaseFencingMarginMs: 1_100 } }
     });
     builder
       .addRouteMesh('refused-record')
@@ -530,7 +532,7 @@ test('a closed owner admission refuses new route lookups with ShuttingDown befor
 
 test('a Location Store that cannot be read ends creation with Unavailable', async () => {
   const outage = new Error('provider is down');
-  class Provider extends internal.ZLinkInMemoryProviderLocationStore {
+  class Provider extends EmptyLocationStoreForTesting {
     async read() {
       throw outage;
     }
