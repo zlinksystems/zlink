@@ -11,9 +11,11 @@ internal sealed class ZLinkSpotHandleWatchHost(
     ZLinkStoreLocationResolvers rows,
     ZLinkSpotHandleRegistry? handles,
     ZLinkLocationOptions options,
-    IZLinkRuntimeFailureReporter errorSink
+    IZLinkRuntimeFailureReporter errorSink,
+    TimeProvider? timeProvider = null
 ) : IHostedService, IAsyncDisposable, IDisposable
 {
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     private readonly object _lifecycleGate = new();
     private CancellationTokenSource? _stop;
     private Task[] _watches = [];
@@ -105,7 +107,8 @@ internal sealed class ZLinkSpotHandleWatchHost(
             catch (Exception failure)
             {
                 errorSink.ReportRuntimeTaskException(nameof(WatchAsync), failure);
-                await Task.Delay(options.PollingInterval, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(options.PollingInterval, _time, cancellationToken)
+                    .ConfigureAwait(false);
             }
         }
     }
@@ -117,7 +120,7 @@ internal sealed class ZLinkSpotHandleWatchHost(
         {
             try
             {
-                await Task.Delay(interval, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(interval, _time, cancellationToken).ConfigureAwait(false);
                 // Each handle refreshes through its own logical lookup key;
                 // a key with no current row invalidates at its current
                 // version so a strictly newer row can resurrect it.

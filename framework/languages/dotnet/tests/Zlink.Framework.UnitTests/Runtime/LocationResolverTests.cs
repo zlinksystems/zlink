@@ -1143,14 +1143,21 @@ public sealed class LocationResolverTests
         var handle = Assert.IsType<ZLinkResolvedSpotHandle>(
             await addresses.ResolveActorSpotHandleAsync(actor.ActorId)
         );
+        var clock = new ControllableTimeProvider();
+        fixture.Time.TimerFactory = clock.CreateTimer;
+        var pollErrors = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+        using var errorSink = new ZLinkRuntimeErrorSink();
+        errorSink.UnhandledCallbackException += pollErrors.Enqueue;
         await using var host = new ZLinkSpotHandleWatchHost(
             null,
             fixture.Resolvers,
             handles,
             locationOptions,
-            new ZLinkRuntimeErrorSink()
+            errorSink,
+            fixture.Time
         );
         await host.StartAsync(CancellationToken.None);
+        Assert.True(clock.HasTimerDueIn(locationOptions.PollingInterval));
 
         await AuthorityLocationTestFixture.PublishActorAsync(
             fixture.Store,
@@ -1165,7 +1172,15 @@ public sealed class LocationResolverTests
         );
 
         fixture.Time.Advance(TimeSpan.FromSeconds(15));
-        await WaitUntilAsync(() => handle.SpotId == "spot-new", TimeSpan.FromSeconds(2));
+        var nextPollArmed = clock.WaitForNextTimerAsync(locationOptions.PollingInterval);
+        clock.AdvanceMonotonic(locationOptions.PollingInterval);
+        await nextPollArmed.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(
+            pollErrors.IsEmpty,
+            $"Unexpected polling errors: {string.Join("; ", pollErrors.Select(static error => error.ToString()))}"
+        );
+        Assert.Equal("spot-new", handle.SpotId);
         Assert.Equal(RoutingId.From("node-2"), handle.Snapshot.NodeRid);
         Assert.Equal("play", handle.Snapshot.RouterChannelId);
     }
@@ -1243,13 +1258,6 @@ public sealed class LocationResolverTests
                 )
             )
         );
-    }
-
-    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
-    {
-        using var cancellation = new CancellationTokenSource(timeout);
-        while (!condition())
-            await Task.Delay(10, cancellation.Token);
     }
 
     private static async Task<ResolverFixture> FixtureAsync()
