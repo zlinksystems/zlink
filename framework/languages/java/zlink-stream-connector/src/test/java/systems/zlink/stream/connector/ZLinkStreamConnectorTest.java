@@ -20,6 +20,9 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.messaging.Message;
 
 import java.lang.reflect.Proxy;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -1242,26 +1245,26 @@ final class ZLinkStreamConnectorTest {
 
     @Test
     void transportConnectFailureExposesDisconnectedCode() throws Exception {
-        int port;
-        try (var listener = new java.net.ServerSocket(0)) {
-            port = listener.getLocalPort();
-        }
-        for (String scheme : List.of("tcp", "tls", "ws", "wss")) {
-            var connector =
-                    createConnector(
-                            options(
-                                    URI.create(scheme + "://127.0.0.1:" + port),
-                                    ZLinkStreamDispatchMode.MANUAL,
-                                    false,
-                                    false,
-                                    ZLinkStreamCompression.NONE));
-            var failure =
-                    assertThrows(
-                            ZLinkStreamException.class,
-                            () -> ConnectorTestAwait.await(connector.connect()));
-            assertEquals(ZLinkStreamErrorCode.DISCONNECTED, failure.errorCode(), scheme);
-            assertTrue(failure.getCause() != null);
-            assertEquals(ZLinkStreamConnectionState.DISCONNECTED, connector.state());
+        try (var reserved = new Socket()) {
+            reserved.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            int port = reserved.getLocalPort();
+            for (String scheme : List.of("tcp", "tls", "ws", "wss")) {
+                var connector =
+                        createConnector(
+                                options(
+                                        URI.create(scheme + "://127.0.0.1:" + port),
+                                        ZLinkStreamDispatchMode.MANUAL,
+                                        false,
+                                        false,
+                                        ZLinkStreamCompression.NONE));
+                var failure =
+                        assertThrows(
+                                ZLinkStreamException.class,
+                                () -> ConnectorTestAwait.await(connector.connect()));
+                assertEquals(ZLinkStreamErrorCode.DISCONNECTED, failure.errorCode(), scheme);
+                assertTrue(failure.getCause() != null);
+                assertEquals(ZLinkStreamConnectionState.DISCONNECTED, connector.state());
+            }
         }
     }
 
