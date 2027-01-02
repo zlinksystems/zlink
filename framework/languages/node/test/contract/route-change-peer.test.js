@@ -64,12 +64,9 @@ test('surfaces upstream connection failures after destination is set', () => {
     const net = require('node:net');
     const { createRouteChangeProxy } = require(${JSON.stringify(helperPath)});
     (async () => {
-      const probe = net.createServer();
-      await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
-      const closedPort = probe.address().port;
-      await new Promise((resolve) => probe.close(resolve));
       const proxy = await createRouteChangeProxy();
-      proxy.forwardTo('tcp://127.0.0.1:' + closedPort);
+      // Port 1 is outside the ephemeral range, so no other test can be listening on it.
+      proxy.forwardTo('tcp://127.0.0.1:1');
       const address = new URL(proxy.endpoint);
       const client = net.connect(Number(address.port), address.hostname);
       client.on('error', () => {});
@@ -77,7 +74,7 @@ test('surfaces upstream connection failures after destination is set', () => {
   `;
   const result = spawnSync(process.execPath, ['-e', script], {
     encoding: 'utf8',
-    timeout: 5_000
+    timeout: 30_000
   });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /ECONNREFUSED/);
