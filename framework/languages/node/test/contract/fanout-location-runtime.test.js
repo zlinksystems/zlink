@@ -732,7 +732,12 @@ async function fanoutDiscoveryFixture(t, onOpen = () => {}) {
   const owner = await store.claimOwnerLease('remote-owner', 30_000);
   await store.updateFanoutPublisher(fanoutDescriptor(owner.token), 1);
   const registration = internal.createFrameworkRegistration({
-    channels: { events: { subscriber: { manualConnections: [] }, publishHandlers: [{ packetName: 'event', handler: { handle() {} } }] } },
+    channels: {
+      events: {
+        subscriber: { manualConnections: [] },
+        publishHandlers: [{ packetName: 'event', handler: { handle() {} } }]
+      }
+    },
     locations: { useInMemoryStores: true }
   });
   const calls = [];
@@ -744,10 +749,20 @@ async function fanoutDiscoveryFixture(t, onOpen = () => {}) {
       onOpen(runtime);
       return fakeSubscriber('late');
     },
-    async closeFanoutSubscriberConnection() { calls.push('close'); }
+    async closeFanoutSubscriberConnection() {
+      calls.push('close');
+    }
   };
   const runtime = new ZLinkFanoutLocationRuntime(
-    registration, sockets, local, provider, { pollingIntervalMs: 60_000 }, () => { calls.push('receive'); return async () => {}; }
+    registration,
+    sockets,
+    local,
+    provider,
+    { pollingIntervalMs: 60_000 },
+    () => {
+      calls.push('receive');
+      return async () => {};
+    }
   );
   t.after(() => runtime.stop());
   return { runtime, store, calls };
@@ -778,27 +793,31 @@ test('fanout ignores discovery completing after stop', { timeout: 3000 }, async 
   assert.equal(runtime.timer, undefined);
 });
 
-test('fanout isolates restarted discovery from late success and failure', { timeout: 3000 }, async (t) => {
-  const { runtime, store, calls } = await fanoutDiscoveryFixture(t);
-  await runtime.start();
-  const success = pauseNextListing(store);
-  const oldTick = runtime.tick();
-  await success.entered.promise;
-  const failure = pauseNextListing(store);
-  const failedTick = runtime.tick();
-  const page = await failure.entered.promise;
-  await runtime.stop();
-  await runtime.start();
-  const timer = runtime.timer;
-  calls.length = 0;
-  success.pending.resolve({ ...page, items: [] });
-  await oldTick;
-  failure.pending.reject(new Error('old scan failed'));
-  await assert.rejects(failedTick, /old scan failed/);
-  assert.equal(runtime.timer, timer);
-  assert.deepEqual(calls, []);
-  assert.equal(runtime.topologyTargets('events').length, 1);
-});
+test(
+  'fanout isolates restarted discovery from late success and failure',
+  { timeout: 3000 },
+  async (t) => {
+    const { runtime, store, calls } = await fanoutDiscoveryFixture(t);
+    await runtime.start();
+    const success = pauseNextListing(store);
+    const oldTick = runtime.tick();
+    await success.entered.promise;
+    const failure = pauseNextListing(store);
+    const failedTick = runtime.tick();
+    const page = await failure.entered.promise;
+    await runtime.stop();
+    await runtime.start();
+    const timer = runtime.timer;
+    calls.length = 0;
+    success.pending.resolve({ ...page, items: [] });
+    await oldTick;
+    failure.pending.reject(new Error('old scan failed'));
+    await assert.rejects(failedTick, /old scan failed/);
+    assert.equal(runtime.timer, timer);
+    assert.deepEqual(calls, []);
+    assert.equal(runtime.topologyTargets('events').length, 1);
+  }
+);
 
 test('fanout closes an unregistered socket when opening triggers stop', async (t) => {
   let stopping;
