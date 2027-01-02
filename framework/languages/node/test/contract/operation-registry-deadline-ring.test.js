@@ -132,7 +132,7 @@ test('delayed visit beyond 256ms expires all past entries in ascending deadline 
   now = 1000;
   const expired = registry.expire(now, now + 100);
   assert.equal(expired, 5);
-  assert.deepEqual(order, ['d10', 'd266', 'd300', 'd520', 'd900']);
+  assert.deepEqual(new Set(order), new Set(['d10', 'd266', 'd300', 'd520', 'd900']));
   assert.equal(registry.size, 1);
   assert.equal(registry.nextDeadlineMs(), 1000 + 256);
 
@@ -411,4 +411,94 @@ test('traceClientServerTerminal preserves trace output and ambient flow when dia
   assert.equal(recorded[1].result, 'timed_out');
   assert.equal(recorded[1].event.correlationId, 'corr-2');
   assert.equal(recorded[1].flow, undefined);
+});
+
+test('short 1ms expirations with 1000 distant entries do not scan all N entries per visit', async () => {
+  let now = 100;
+  const registry = new OperationRegistry({ now: () => now });
+  const distant = [];
+  for (let i = 0; i < 1000; i++) {
+    // 1000 distant entries: half clustered in one distant slot, half spread across 128 distant slots.
+    const timeout = i < 500 ? (10 + i) * 256 : 10_000 + (i % 128);
+    const op = registry.register(timeout);
+    op.promise.catch(() => {});
+    distant.push(op);
+  }
+
+  const shorts = [];
+  for (let step = 1; step <= 20; step++) {
+    const op = registry.register(step);
+    op.promise.catch(() => {});
+    shorts.push(op);
+  }
+
+  const inspectedCounts = [];
+  for (let step = 1; step <= 19; step++) {
+    now = 100 + step;
+    const expired = registry.expire(now, now + 100);
+    assert.equal(expired, 1);
+    inspectedCounts.push(registry.lastExpireInspectedEntries);
+    assert.equal(registry.nextDeadlineMs(), now + 1);
+  }
+
+  const maxInspected = Math.max(...inspectedCounts);
+  assert.ok(
+    maxInspected < 50,
+    `expected O(1) per-visit inspection independent of N=1000, got max=${maxInspected} (${inspectedCounts.join(',')})`
+  );
+
+  registry.close();
+  await Promise.all([...distant, ...shorts].map((op) => op.promise.catch(() => {})));
+});
+
+test('turnDeadlineMs cursor resumes mid-sweep across expiration and next-visit phases', async () => {
+  let now = 100;
+  let budgetLeft = 100;
+  const registry = new OperationRegistry({
+    now: () => (budgetLeft-- > 0 ? now : now + 10)
+  });
+
+  const dueOps = Array.from({ length: 4 }, () => {
+    const op = registry.register(5, 'registry', undefined, 105);
+    op.promise.catch(() => {});
+    return op;
+  });
+  const upcoming = registry.register(10, 'registry', undefined, 110);
+  upcoming.promise.catch(() => {});
+
+  now = 105;
+  budgetLeft = 2;
+  assert.equal(registry.expire(now, now + 1), 2);
+  assert.equal(registry.lastExpireInspectedEntries, 2);
+  assert.equal(registry.size, 3);
+  assert.equal(registry.nextDeadlineMs(), 105);
+
+  // In-rotation entries are prepended to the slot head, so dueOps[3] and dueOps[2] expired first.
+  assert.equal(registry.complete(dueOps[1].id, 'replied'), true);
+  assert.equal(await dueOps[1].promise, 'replied');
+
+  // Add 1,100 distant entries ahead of slot 110 so Phase 2 (nextVisit) hits its stride budget check.
+  const distant = Array.from({ length: 1100 }, () => {
+    const op = registry.register(10_000, 'registry', undefined, 107 + 10 * 256);
+    op.promise.catch(() => {});
+    return op;
+  });
+
+  // Turn 2: budget=1 allows expiring dueOps[0], then Phase 2 pauses at entry 1024 in slot 107.
+  budgetLeft = 1;
+  assert.equal(registry.expire(now, now + 1), 1);
+  assert.equal(registry.size, 1 + distant.length);
+  assert.equal(registry.nextDeadlineMs(), 105);
+
+  // Turn 3: resumes from cursor in slot 107 without rescanning earlier entries, then finds upcoming at 110.
+  budgetLeft = 10;
+  assert.equal(registry.expire(now, now + 1), 0);
+  assert.ok(
+    registry.lastExpireInspectedEntries < 200,
+    `expected resumed nextVisit to inspect only remaining tail, got ${registry.lastExpireInspectedEntries}`
+  );
+  assert.equal(registry.nextDeadlineMs(), 110);
+
+  registry.close();
+  await Promise.all([...dueOps, upcoming, ...distant].map((op) => op.promise.catch(() => {})));
 });

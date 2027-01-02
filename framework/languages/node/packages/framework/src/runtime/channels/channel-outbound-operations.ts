@@ -407,11 +407,6 @@ export class ZLinkChannelOutboundOperations {
     if (channel.signalState.channels.size > 0 || !channel.signalState.signal.aborted) return;
     channel.signalState.signal.removeEventListener('abort', channel.signalState.onAbort);
     this.clientServerDrainStates.delete(channel.signalState.signal);
-    if (this.cachedDrainSignal === channel.signalState.signal) {
-      this.cachedDrainSignal = undefined;
-      this.cachedDrainChannelName = undefined;
-      this.cachedDrainChannel = undefined;
-    }
   }
 
   /** @internal */
@@ -1339,6 +1334,7 @@ class BackpressuredClientServerRequest<TReply>
     } finally {
       closeMessages(replyParts);
     }
+    // Non-mapped ClientServer requests settle exclusively through this observer, so isSettled() tracks pending state.
     if (this.isSettled() || (this.useUpstreamMapper && !this.operation.isPending())) return;
     if (this.useUpstreamMapper) {
       this.operation.complete(decoded);
