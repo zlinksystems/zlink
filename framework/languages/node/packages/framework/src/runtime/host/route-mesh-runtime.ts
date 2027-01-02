@@ -53,7 +53,7 @@ export type ZLinkDrainForceReason =
   'deadline_exceeded' | 'drain_state_publish_failed' | 'owner_cleanup_failed' | 'teardown_failed';
 
 type ZLinkMeshDrainResult =
-  | { readonly kind: 'drained' }
+  | ({ readonly kind: 'drained' } & ZLinkMeshDrainOutcome)
   | {
       readonly kind: 'forceStopped';
       readonly reason: ZLinkDrainForceReason;
@@ -519,14 +519,14 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
       const rejected = settled.filter(
         (result): result is PromiseRejectedResult => result.status === 'rejected'
       );
-      if (rejected.length === 0) {
-        this.hostRetiringPrepared = false;
-        return { kind: 'drained' };
-      }
       const targetCommittedCount = settled.reduce((total, result) => {
         if (result.status !== 'fulfilled') return total;
         return total + Math.max(0, result.value?.targetCommittedCount ?? 0);
       }, 0);
+      if (rejected.length === 0) {
+        // The host still owns retirement rollback until it settles all meshes.
+        return { kind: 'drained', targetCommittedCount };
+      }
       const authorityError = rejected.find(
         (result) => result.reason instanceof ServiceRelocationAuthorityError
       )?.reason as ServiceRelocationAuthorityError | undefined;

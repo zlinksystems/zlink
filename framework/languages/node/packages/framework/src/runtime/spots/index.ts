@@ -373,8 +373,9 @@ export class DefaultZLinkSpotManager {
     return members;
   }
 
-  hasRelocationDiscard(meshName: string): boolean {
+  hasRelocationDiscard(meshName?: string): boolean {
     if (this.relocationDiscards === undefined) return false;
+    if (meshName === undefined) return this.relocationDiscards.size > 0;
     for (const activation of this.relocationDiscards.keys()) {
       if (activation.meshName === meshName) return true;
     }
