@@ -46,6 +46,7 @@
 
 namespace
 {
+using namespace zlink::framework::test::target_reservation;
 creation_terminal_record_t make_terminal (const creation_operation_identity_t &op)
 {
     return {op, {std::byte{0x08}, std::byte{0x01}}, std::chrono::system_clock::now () + 5min};
@@ -652,6 +653,10 @@ TEST (LocalCreationAdmissionTest, MapsRelocatingRelocatedAndDrainingPerSpec)
     EXPECT_EQ (state.host_relocation_admission_rejection (), framework_error_kind_t::shutting_down);
 }
 
+} // namespace
+
+namespace zlink::framework::test::target_reservation
+{
 void TargetReservationCleanup::check_cleanup (bool before_abort,
                                               bool reply,
                                               bool close_host,
@@ -780,6 +785,10 @@ void TargetReservationCleanup::check_cleanup (bool before_abort,
       std::holds_alternative<authority_missing_t> (repo.read_authority (key).result ().value ()));
 }
 
+} // namespace zlink::framework::test::target_reservation
+
+namespace
+{
 TEST_F (TargetReservationCleanup, LocationSectionSeven)
 {
     check_cleanup (true, true, true);

@@ -10,28 +10,28 @@
 #include "runtime/locations/target_reservation.hpp"
 #include "runtime/stateful/public_host_runtime_authority_shared.hpp"
 
-namespace
+namespace zlink::framework::test::target_reservation
 {
 using namespace std::chrono_literals;
 using namespace zlink::framework;
 using namespace zlink::framework::runtime;
 
-location_owner_token_t make_owner (std::string id = "owner-1", std::int64_t gen = 1)
+inline location_owner_token_t make_owner (std::string id = "owner-1", std::int64_t gen = 1)
 {
     return {std::move (id), gen};
 }
 
-object_creation_key_t actor_key (std::string id = "actor-1")
+inline object_creation_key_t actor_key (std::string id = "actor-1")
 {
     return {placement_object_kind_t::actor, std::move (id)};
 }
 
-authority_snapshot_t make_creating_snapshot (const std::string &actor_id,
-                                             const std::string &reservation_id,
-                                             const std::string &store_version = "v1",
-                                             std::uint64_t obj_gen = 1,
-                                             std::uint64_t owner_gen = 1,
-                                             location_owner_token_t owner = make_owner ())
+inline authority_snapshot_t make_creating_snapshot (const std::string &actor_id,
+                                                    const std::string &reservation_id,
+                                                    const std::string &store_version = "v1",
+                                                    std::uint64_t obj_gen = 1,
+                                                    std::uint64_t owner_gen = 1,
+                                                    location_owner_token_t owner = make_owner ())
 {
     authority_snapshot_t snap;
     snap.store_version = store_version;
@@ -48,8 +48,8 @@ authority_snapshot_t make_creating_snapshot (const std::string &actor_id,
     return snap;
 }
 
-object_reserve_request_t make_reserve_request (const std::string &actor_id = "actor-1",
-                                               location_owner_token_t owner = make_owner ())
+inline object_reserve_request_t make_reserve_request (const std::string &actor_id = "actor-1",
+                                                      location_owner_token_t owner = make_owner ())
 {
     object_reserve_request_t req;
     req.key = actor_key (actor_id);
@@ -59,12 +59,12 @@ object_reserve_request_t make_reserve_request (const std::string &actor_id = "ac
     return req;
 }
 
-creation_operation_identity_t make_operation (std::uint64_t low = 42)
+inline creation_operation_identity_t make_operation (std::uint64_t low = 42)
 {
     return {node_rid_t::from_string ("source-1"), 3, {1, low}};
 }
 
-task_t<void> completed_void ()
+inline task_t<void> completed_void ()
 {
     co_return;
 }
@@ -114,7 +114,7 @@ class recording_location_store_t final : public location_store_t
     std::shared_ptr<location_store_t> _inner;
 };
 
-mesh_node_descriptor_t
+inline mesh_node_descriptor_t
 make_node_descriptor (const location_owner_token_t &owner,
                       const std::string &rid_text = "node-1",
                       placement_object_kind_t kind = placement_object_kind_t::user_spot,
@@ -143,9 +143,9 @@ make_node_descriptor (const location_owner_token_t &owner,
     return desc;
 }
 
-std::vector<std::byte> make_user_spot_payload (user_spot_authority_state_t state,
-                                               const std::string &spot_id,
-                                               const location_owner_token_t &owner)
+inline std::vector<std::byte> make_user_spot_payload (user_spot_authority_state_t state,
+                                                      const std::string &spot_id,
+                                                      const location_owner_token_t &owner)
 {
     return encode_user_spot_authority_payload (
       {.state = state,
@@ -166,4 +166,4 @@ class TargetReservationCleanup : public ::testing::Test
                         bool close_host = false,
                         bool renew_during_read = false);
 };
-} // namespace
+} // namespace zlink::framework::test::target_reservation

@@ -3,6 +3,7 @@
 
 namespace
 {
+using namespace zlink::framework::test::target_reservation;
 TEST (TargetReservationTest, ContinuedCleanupWaitsForCreationAndOutstandingWrites)
 {
     for (bool late_reply : {false, true}) {
