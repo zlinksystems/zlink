@@ -363,8 +363,8 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     });
     const key = authorityKey(target.targetSpotId);
     let failure: Error = new Error('Instance activation commit lost its reservation.');
-    let cancelledWrite = false;
-    const ownsLive = () => sameOwner(this.options.owner(), owner) && !stopSignal?.aborted;
+    const readyWrite = { cancelled: false };
+    const ownsLive = () => sameOwner(this.options.owner(), owner) && stopSignal?.aborted !== true;
     const stop = createTargetSettlementStopSignal(
       ownsLive,
       this.options.subscribeLeaseEnded,
@@ -396,7 +396,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
           }
           return result;
         } catch (error) {
-          cancelledWrite = stopSignal?.aborted === true;
+          readyWrite.cancelled = stopSignal?.aborted === true;
           failure =
             error instanceof ZLinkFrameworkException
               ? error
@@ -421,7 +421,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       }
     }
     let observed = settled.kind === 'reservationEnded' ? settled.authority : undefined;
-    if (cancelledWrite && sameOwner(this.options.owner(), owner)) {
+    if (readyWrite.cancelled && sameOwner(this.options.owner(), owner)) {
       observed = await this.readCancelledReady(key, owner);
     }
     if (observed?.kind !== 'snapshot' || !sameOwner(this.options.owner(), owner)) {
