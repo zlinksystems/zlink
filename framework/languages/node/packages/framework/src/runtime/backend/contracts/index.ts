@@ -284,6 +284,8 @@ export interface ZLinkBackendMeshNode {
   ): import('../../foundation/durable-service-request').PeerRouteObservation;
   hasPeerRouteOrConnectionIntent?(targetRid: unknown, endpoint: string): boolean;
   isPeerRouteReady?(targetRid: unknown, lifecycleGeneration?: bigint): boolean;
+  retainsPeerAdmission?(targetRid: unknown, lifecycleGeneration?: bigint): boolean;
+  retireEndedAdmission?(targetRid: unknown, lifecycleGeneration?: bigint): void;
   waitForPeerRoute?(
     targetRid: unknown,
     lifecycleGeneration: bigint,

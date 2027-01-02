@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -36,7 +37,7 @@ function deferred() {
 async function startLocationRuntime(t, ownerId) {
   let now = 1_000;
   const storeNow = () => new Date(now);
-  const provider = new internal.ZLinkInMemoryProviderLocationStore(storeNow);
+  const provider = createEmptyInMemoryLocationStoreForTesting(storeNow);
   const repository = new internal.ZLinkLocationStoreRepository(
     provider,
     storeNow,

@@ -9,8 +9,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
@@ -29,7 +31,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -265,5 +270,170 @@ final class ZLinkOrderedSessionRequestTest {
             assertEquals(1, completed.get());
             assertEquals(0, owner.pendingCount());
         }
+    }
+
+    @Test
+    void localUnreliablePushBypassesBlockedReliableSubmissionAndPreservesChannelOrder() {
+        ZLinkBoundSessionPushIngressTest.withNode(
+                node -> {
+                    node.setRoutingId(RoutingId.from("session-owner"));
+                    long localGen = node.status().lifecycleGeneration();
+                    RoutingId sessionRid = RoutingId.from("session-local-unreliable");
+                    long bindingGen = 5;
+                    var binding =
+                            new ZLinkJavaRawSpotNode.ActorSessionBinding(
+                                    node.routingId(),
+                                    localGen,
+                                    "owner-local",
+                                    1,
+                                    sessionRid,
+                                    new ZLinkBackendActorRef(node.routingId(), "actor-a", 1),
+                                    localGen,
+                                    bindingGen,
+                                    3,
+                                    4,
+                                    false);
+                    var received = new CopyOnWriteArrayList<String>();
+                    var latestByChannel =
+                            new java.util.concurrent.ConcurrentHashMap<Integer, String>();
+                    var unreliableArrived = new CountDownLatch(2);
+                    var reliableArrived = new CountDownLatch(1);
+                    node.setBoundSessionSendHandler(
+                            (sourceNodeRid, sourceGen, command, payload, remoteIngress) -> {
+                                var decoded =
+                                        ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(payload);
+                                String body;
+                                try {
+                                    body = decoded.get(0).toUtf8String();
+                                } finally {
+                                    decoded.forEach(Message::close);
+                                }
+                                int ch = command.channel();
+                                received.add(ch + ":" + body);
+                                if (ch >= 0) {
+                                    latestByChannel.put(ch, body);
+                                    unreliableArrived.countDown();
+                                } else {
+                                    reliableArrived.countDown();
+                                }
+                                return CompletableFuture.completedFuture(true);
+                            });
+
+                    var heldRelay =
+                            node.reserveSessionReply(node.routingId(), sessionRid, bindingGen);
+                    try (Message reliableMsg = Message.from("reliable");
+                            Message firstMsg = Message.from("first");
+                            Message secondMsg = Message.from("second")) {
+                        var reliable =
+                                node.sendBoundSession(binding, List.of(reliableMsg), -1)
+                                        .toCompletableFuture();
+                        var first =
+                                node.sendBoundSession(binding, List.of(firstMsg), 3)
+                                        .toCompletableFuture();
+                        var second =
+                                node.sendBoundSession(binding, List.of(secondMsg), 3)
+                                        .toCompletableFuture();
+
+                        try {
+                            first.get(1, TimeUnit.SECONDS);
+                            second.get(1, TimeUnit.SECONDS);
+                            assertTrue(unreliableArrived.await(1, TimeUnit.SECONDS));
+                        } catch (Exception ex) {
+                            throw new AssertionError(
+                                    "unreliable push blocked behind reliable submission", ex);
+                        }
+                        assertFalse(reliable.isDone());
+                        assertEquals(List.of("3:first", "3:second"), List.copyOf(received));
+                        assertEquals("second", latestByChannel.get(3));
+
+                        heldRelay.discard();
+                        try {
+                            reliable.get(5, TimeUnit.SECONDS);
+                            assertTrue(reliableArrived.await(5, TimeUnit.SECONDS));
+                        } catch (Exception ex) {
+                            throw new AssertionError("reliable push failed after release", ex);
+                        }
+                        assertEquals(
+                                List.of("3:first", "3:second", "-1:reliable"),
+                                List.copyOf(received));
+                    } finally {
+                        heldRelay.discard();
+                    }
+                });
+    }
+
+    @Test
+    void localUnreliablePushMatchesReliableFailureSemantics() {
+        ZLinkBoundSessionPushIngressTest.withNode(
+                node -> {
+                    node.setRoutingId(RoutingId.from("session-owner"));
+                    long localGen = node.status().lifecycleGeneration();
+                    RoutingId sessionRid = RoutingId.from("session-local-fail");
+                    var validBinding =
+                            new ZLinkJavaRawSpotNode.ActorSessionBinding(
+                                    node.routingId(),
+                                    localGen,
+                                    "owner-local",
+                                    1,
+                                    sessionRid,
+                                    new ZLinkBackendActorRef(node.routingId(), "actor-a", 1),
+                                    localGen,
+                                    5,
+                                    3,
+                                    4,
+                                    false);
+                    var staleBinding =
+                            new ZLinkJavaRawSpotNode.ActorSessionBinding(
+                                    node.routingId(),
+                                    localGen + 1,
+                                    "owner-local",
+                                    1,
+                                    sessionRid,
+                                    new ZLinkBackendActorRef(node.routingId(), "actor-a", 1),
+                                    localGen,
+                                    5,
+                                    3,
+                                    4,
+                                    false);
+                    try (Message msg = Message.from("payload")) {
+                        node.setBoundSessionSendHandler(
+                                (src, gen, cmd, payload, remote) ->
+                                        CompletableFuture.completedFuture(false));
+                        CompletionException rejected =
+                                assertThrows(
+                                        CompletionException.class,
+                                        () ->
+                                                node.sendBoundSession(validBinding, List.of(msg), 2)
+                                                        .toCompletableFuture()
+                                                        .join());
+                        assertEquals(
+                                SubmitResult.NOT_CONNECTED,
+                                ((ZlinkSubmitException) rejected.getCause()).getResult());
+
+                        node.setBoundSessionSendHandler(
+                                (src, gen, cmd, payload, remote) -> {
+                                    throw new IllegalStateException("handler boom");
+                                });
+                        CompletionException threw =
+                                assertThrows(
+                                        CompletionException.class,
+                                        () ->
+                                                node.sendBoundSession(validBinding, List.of(msg), 2)
+                                                        .toCompletableFuture()
+                                                        .join());
+                        assertEquals("handler boom", threw.getCause().getMessage());
+
+                        CompletionException stale =
+                                assertThrows(
+                                        CompletionException.class,
+                                        () ->
+                                                node.sendBoundSession(staleBinding, List.of(msg), 2)
+                                                        .toCompletableFuture()
+                                                        .join());
+                        assertEquals(
+                                SubmitResult.NOT_CONNECTED,
+                                ((ZlinkSubmitException) stale.getCause()).getResult());
+                    }
+                });
     }
 }
