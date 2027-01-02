@@ -722,3 +722,300 @@ test('automatic fanout stop attempts every local publisher removal after a store
     'completed removal attempts must clear the owned descriptor collection'
   );
 });
+
+async function fanoutDiscoveryFixture(t, onOpen = () => {}) {
+  const store = new internal.ZLinkInMemoryLocationRepository();
+  const provider = locationStores(store);
+  const local = new internal.ZLinkLocationRuntime({ stores: provider, ownerId: 'client-owner' });
+  await local.start('client-host');
+  t.after(() => local.stop());
+  const owner = await store.claimOwnerLease('remote-owner', 30_000);
+  await store.updateFanoutPublisher(fanoutDescriptor(owner.token), 1);
+  const registration = internal.createFrameworkRegistration({
+    channels: {
+      events: {
+        subscriber: { manualConnections: [] },
+        publishHandlers: [{ packetName: 'event', handler: { handle() {} } }]
+      }
+    },
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
+  });
+  const calls = [];
+  const sockets = {
+    notifyFanoutTopology() {},
+    removeFanoutPublisher() {},
+    openFanoutSubscriberConnection() {
+      calls.push('open');
+      onOpen(runtime);
+      return fakeSubscriber('late');
+    },
+    async closeFanoutSubscriberConnection() {
+      calls.push('close');
+    }
+  };
+  let listCalls = 0;
+  const originalList = store.listFanoutPublishers.bind(store);
+  store.listFanoutPublishers = async (...args) => {
+    listCalls += 1;
+    return originalList(...args);
+  };
+  const runtime = new ZLinkFanoutLocationRuntime(
+    registration,
+    sockets,
+    local,
+    provider,
+    { pollingIntervalMs: 60_000 },
+    () => {
+      calls.push('receive');
+      return async () => {};
+    }
+  );
+  t.after(() => runtime.stop());
+  return { runtime, store, calls, listCallCount: () => listCalls };
+}
+
+// Keep the Node 20 runtime matrix green without depending on
+// Promise.withResolvers; that arrived in Node 22.
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function pauseNextListing(store) {
+  const list = store.listFanoutPublishers.bind(store);
+  const entered = deferred();
+  const pending = deferred();
+  store.listFanoutPublishers = async (...args) => {
+    store.listFanoutPublishers = list;
+    const page = await list(...args);
+    entered.resolve(page);
+    return pending.promise;
+  };
+  return { entered, pending };
+}
+
+test('fanout ignores discovery completing after stop', { timeout: 3000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { runtime, store, calls, listCallCount } = await fanoutDiscoveryFixture(t);
+  const { entered, pending } = pauseNextListing(store);
+  const starting = runtime.start();
+  const page = await entered.promise;
+  await runtime.stop();
+  pending.resolve(page);
+  await starting;
+  assert.deepEqual(calls, []);
+  const callsBeforeTick = listCallCount();
+  t.mock.timers.tick(60_000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(listCallCount(), callsBeforeTick);
+  assert.deepEqual(calls, []);
+});
+
+test(
+  'fanout isolates restarted discovery from late success and failure',
+  { timeout: 3000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { runtime, store, calls, listCallCount } = await fanoutDiscoveryFixture(t);
+    await runtime.start();
+    const success = pauseNextListing(store);
+    const oldTick = runtime.tick();
+    await success.entered.promise;
+    const failure = pauseNextListing(store);
+    const failedTick = runtime.tick();
+    const page = await failure.entered.promise;
+    await runtime.stop();
+    await runtime.start();
+    calls.length = 0;
+    success.pending.resolve({ ...page, items: [] });
+    await oldTick;
+    failure.pending.reject(new Error('old scan failed'));
+    await assert.rejects(failedTick, /old scan failed/);
+    assert.deepEqual(calls, []);
+    assert.equal(runtime.topologyTargets('events').length, 1);
+    const callsBeforeTick = listCallCount();
+    t.mock.timers.tick(60_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(listCallCount(), callsBeforeTick + 1);
+    assert.deepEqual(calls, []);
+    assert.equal(runtime.topologyTargets('events').length, 1);
+  }
+);
+
+test('fanout closes an unregistered socket when opening triggers stop', async (t) => {
+  let stopping;
+  const { runtime, calls } = await fanoutDiscoveryFixture(t, (opening) => {
+    stopping = opening.stop();
+  });
+  await runtime.start();
+  await stopping;
+  assert.deepEqual(calls, ['open', 'close']);
+});
+
+async function delayedPublisher(t, { renew = false, options } = {}) {
+  const store = new internal.ZLinkInMemoryLocationRepository();
+  const stores = locationStores(store);
+  const local = new internal.ZLinkLocationRuntime({
+    stores,
+    ownerId: 'publisher',
+    options
+  });
+  await local.start('publisher-node');
+  const registration = internal.createFrameworkRegistration({
+    channels: { events: { routingId: 'events-publisher', publisher: {} } },
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
+  });
+  let endpoint = 'tcp://127.0.0.1:45101';
+  const runtime = new ZLinkFanoutLocationRuntime(
+    registration,
+    { publisher() {}, fanoutPublisherEndpoint: () => endpoint },
+    local,
+    stores,
+    { pollingIntervalMs: 60_000 },
+    () => async () => {}
+  );
+  t.after(async () => {
+    await runtime.stop();
+    await local.stop();
+  });
+  if (renew) await runtime.start();
+  const update = store.updateFanoutPublisher.bind(store);
+  const entered = deferred();
+  const release = deferred();
+  store.updateFanoutPublisher = async (...args) => {
+    store.updateFanoutPublisher = update;
+    const result = await update(...args);
+    assert.equal(result.status, 'stored');
+    entered.resolve();
+    await release.promise;
+    return result;
+  };
+  const starting = renew ? runtime.tick() : runtime.start();
+  await entered.promise;
+  await runtime.stop();
+  endpoint = 'tcp://127.0.0.1:45102';
+  return { runtime, store, starting, release, endpoint, local };
+}
+
+test('fanout removes a claim acknowledged after stop', { timeout: 3000 }, async (t) => {
+  const { store, starting, release } = await delayedPublisher(t);
+  release.resolve();
+  await starting;
+  assert.deepEqual((await store.listFanoutPublishers('events')).items, []);
+});
+
+test('fanout restarts at a new endpoint after a late claim', { timeout: 3000 }, async (t) => {
+  const { runtime, store, starting, release, endpoint } = await delayedPublisher(t);
+  release.resolve();
+  await starting;
+  await runtime.start();
+  assert.deepEqual(
+    (await store.listFanoutPublishers('events')).items.map((row) => row.endpoint),
+    [endpoint]
+  );
+});
+
+test(
+  'fanout cancellation releases a restart waiting on a previous claim',
+  { timeout: 3000 },
+  async (t) => {
+    const { runtime, starting, release } = await delayedPublisher(t);
+    try {
+      const controller = new AbortController();
+      const cancelled = runtime.start(controller.signal);
+      controller.abort();
+      await assert.rejects(cancelled, { name: 'AbortError' });
+      const restart = runtime.start();
+      await runtime.stop();
+      await restart;
+    } finally {
+      release.resolve();
+      await starting;
+    }
+  }
+);
+
+test(
+  'fanout retries failed late removal before a changed endpoint claim',
+  { timeout: 3000 },
+  async (t) => {
+    const { runtime, store, starting, release, endpoint } = await delayedPublisher(t);
+    const remove = store.removeFanoutPublisher.bind(store);
+    store.removeFanoutPublisher = async (...args) => {
+      store.removeFanoutPublisher = remove;
+      throw new Error('late removal failed');
+    };
+    const restarting = runtime.start();
+    release.resolve();
+    await assert.rejects(starting, /late removal failed/);
+    await restarting;
+    assert.deepEqual(
+      (await store.listFanoutPublishers('events')).items.map((row) => row.endpoint),
+      [endpoint]
+    );
+  }
+);
+
+test(
+  'fanout leaves the restarted publisher intact after a delayed renewal',
+  { timeout: 3000 },
+  async (t) => {
+    const { runtime, store, starting, release, endpoint } = await delayedPublisher(t, {
+      renew: true
+    });
+    assert.deepEqual((await store.listFanoutPublishers('events')).items, []);
+    const restart = runtime.start();
+    release.resolve();
+    await Promise.all([starting, restart]);
+    const page = await store.listFanoutPublishers('events');
+    assert.deepEqual(
+      page.items.map((row) => row.endpoint),
+      [endpoint]
+    );
+  }
+);
+
+test('fanout skips failed cleanup from an older lease', { timeout: 3000 }, async (t) => {
+  const { runtime, store, starting, release, endpoint, local } = await delayedPublisher(t);
+  const remove = store.removeFanoutPublisher.bind(store);
+  const old = local.currentOwnerToken;
+  store.removeFanoutPublisher = async (key, owner, signal) => {
+    if (owner.leaseGeneration === old.leaseGeneration) throw new Error('obsolete removal');
+    return remove(key, owner, signal);
+  };
+  release.resolve();
+  await assert.rejects(starting, /obsolete removal/);
+  await local.stop();
+  await local.start('publisher-node');
+  assert.notEqual(local.currentOwnerToken.leaseGeneration, old.leaseGeneration);
+  await runtime.start();
+  const page = await store.listFanoutPublishers('events');
+  assert.deepEqual(
+    page.items.map((row) => [row.endpoint, row.leaseGeneration]),
+    [[endpoint, local.currentOwnerToken.leaseGeneration]]
+  );
+});
+
+test('fanout bounds an unresponsive late removal before retrying', { timeout: 3000 }, async (t) => {
+  const { runtime, store, starting, release, endpoint } = await delayedPublisher(t, {
+    options: { ownerLeaseRenewTimeoutMs: 100 }
+  });
+  const remove = store.removeFanoutPublisher.bind(store);
+  store.removeFanoutPublisher = () => {
+    store.removeFanoutPublisher = remove;
+    return new Promise(() => {});
+  };
+  const restart = runtime.start();
+  release.resolve();
+  await assert.rejects(starting, { name: 'ZLinkDescriptorPublicationUnconfirmedError' });
+  await restart;
+  assert.deepEqual(
+    (await store.listFanoutPublishers('events')).items.map((row) => row.endpoint),
+    [endpoint]
+  );
+});
