@@ -23,6 +23,148 @@ public sealed class CreationCommitSettlementTests
     private const string Instance = "instance";
 
     [Theory]
+    [InlineData(Actor, false)]
+    [InlineData(Spot, false)]
+    [InlineData(Actor, true)]
+    [InlineData(Spot, true)]
+    public async Task Cancellation_before_the_first_submission_returns_the_reservation(
+        string kind,
+        bool drain
+    )
+    {
+        await using var host = await SettlementHost.StartAsync(kind);
+        using var request = new CancellationTokenSource();
+        var writes = 0;
+        var aborting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Store.OnReadyCommit = (apply, _) =>
+        {
+            Interlocked.Increment(ref writes);
+            return apply();
+        };
+        host.Store.BeforeAbort = async token =>
+        {
+            aborting.TrySetResult();
+            await release.Task.WaitAsync(token);
+        };
+        host.CancelAtCommitBoundary(request);
+
+        Task<ZLinkFrameworkTerminationResult>? stopping = null;
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                host.CreateAtTargetAsync(host.NewCreationOperation(), request.Token)
+                    .WaitAsync(TestTimeouts.Hang)
+            );
+            await aborting.Task.WaitAsync(TestTimeouts.Hang);
+            Assert.Equal(1, host.ActiveAdmissions);
+            if (drain)
+            {
+                var started = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                using var registration = host.ShutdownStarted.Register(() =>
+                    started.TrySetResult()
+                );
+                stopping = host.ShutdownAsync(TimeSpan.FromSeconds(10));
+                await started.Task.WaitAsync(TestTimeouts.Hang);
+                Assert.False(stopping.IsCompleted);
+            }
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await host.WaitForReleasedAdmissionAsync();
+        Assert.Equal(0, Volatile.Read(ref writes));
+        if (stopping is null)
+        {
+            Assert.False(host.HasLocalObject);
+            Assert.False(await host.HasAuthorityAsync());
+            Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
+        }
+        else
+        {
+            Assert.Equal(
+                ZLinkFrameworkTerminationOutcome.Stopped,
+                (await stopping.WaitAsync(TestTimeouts.Hang)).Outcome
+            );
+            Assert.IsNotType<ZLinkStoreReadResult.Found>(
+                await host.Store.ReadAsync(host.AuthorityKey)
+            );
+        }
+    }
+
+    [Theory]
+    [InlineData(Actor, true, true)]
+    [InlineData(Actor, true, false)]
+    [InlineData(Actor, false, true)]
+    [InlineData(Actor, false, false)]
+    [InlineData(Spot, true, true)]
+    [InlineData(Spot, true, false)]
+    [InlineData(Spot, false, true)]
+    [InlineData(Spot, false, false)]
+    public async Task Pending_ready_write_has_no_failure_reply(
+        string kind,
+        bool applied,
+        bool shutdown
+    )
+    {
+        await using var host = await SettlementHost.StartAsync(kind);
+        using var deadline = new CancellationTokenSource();
+        using var call = CancellationTokenSource.CreateLinkedTokenSource(
+            deadline.Token,
+            host.ShutdownStarted
+        );
+        var operation = host.NewCreationOperation();
+        Task<ZLinkFrameworkTerminationResult>? stopping = null;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Store.OnReadyCommit = async (apply, token) =>
+        {
+            var result = applied ? await apply() : null;
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return result ?? await apply();
+        };
+
+        var creation = host.CreateAtTargetAsync(operation, call.Token);
+        try
+        {
+            await entered.Task.WaitAsync(TestTimeouts.Hang);
+            if (shutdown)
+                stopping = host.ShutdownAsync(TimeSpan.FromSeconds(10));
+            else
+                deadline.CancelAfter(TimeSpan.Zero);
+            await Assert.ThrowsAsync<ZLinkTargetReservation.OutcomeUnconfirmedException>(() =>
+                creation.WaitAsync(TestTimeouts.Hang)
+            );
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        if (stopping is not null)
+        {
+            Assert.Equal(
+                ZLinkFrameworkTerminationOutcome.Stopped,
+                (await stopping.WaitAsync(TestTimeouts.Hang)).Outcome
+            );
+        }
+        else
+        {
+            await host.WaitUntilServesAsync();
+            Assert.Equal(CreatedAs.Existing, await host.GetOrCreateAsync());
+            host.AssertFirstMessageHandledOnce();
+        }
+        Assert.IsType<ZLinkStoreReadResult.Found>(
+            await host.Store.ReadAsync(ZLinkProviderLocationRepository.TerminalKey(operation))
+        );
+    }
+
+    [Theory]
     [InlineData(Actor)]
     [InlineData(Spot)]
     [InlineData(Instance)]
@@ -722,14 +864,17 @@ internal sealed class SettlementHost : IAsyncDisposable
         Assert.Equal(0, ActiveAdmissions);
     }
 
+    private ZLinkAuthorityKey ObjectKey =>
+        _kind == "actor"
+            ? ZLinkActorAuthorityPayloadCodec.AuthorityKey(Id)
+            : ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(Id);
+
+    internal ZLinkStoreKey AuthorityKey =>
+        ZLinkProviderLocationRepository.AuthorityMetaKey(ObjectKey);
+
     internal async Task<bool> HasAuthorityAsync() =>
-        await _host
-            .Runtime.Registration.Locations.ResolveStore()!
-            .ReadAuthorityAsync(
-                _kind == "actor"
-                    ? ZLinkActorAuthorityPayloadCodec.AuthorityKey(Id)
-                    : ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(Id)
-            ) is ZLinkAuthorityReadResult.Found;
+        await _host.Runtime.Registration.Locations.ResolveStore()!.ReadAuthorityAsync(ObjectKey)
+        is ZLinkAuthorityReadResult.Found;
 
     internal async Task<bool> IsTrackedAsync()
     {
@@ -844,6 +989,76 @@ internal sealed class SettlementHost : IAsyncDisposable
 
     private int FirstMessageHandled =>
         _host.State.InstanceHandlerMarkers.Count(static marker => marker == "message-1");
+
+    // Both targets read the creation clock after the final preparation check, before
+    // handing the Ready write to the detached worker. Stop the call at that boundary.
+    internal void CancelAtCommitBoundary(CancellationTokenSource request) =>
+        _host.Runtime.Registration.CreationDeadlineTimeProvider = new CancelOnReadClock(
+            request,
+            // Actor also checks its deadline before local activation.
+            _kind == "actor"
+                ? 2
+                : 1
+        );
+
+    private sealed class CancelOnReadClock(CancellationTokenSource request, int reads)
+        : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow()
+        {
+            if (Interlocked.Decrement(ref reads) == 0)
+                request.Cancel();
+            return DateTimeOffset.UtcNow;
+        }
+    }
+
+    internal ZLinkCreationOperationId NewCreationOperation()
+    {
+        var node = _host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Node;
+        return new ZLinkCreationOperationId(
+            node.RoutingId,
+            node.MeshStatus().LifecycleGeneration,
+            1,
+            42
+        );
+    }
+
+    internal async Task CreateAtTargetAsync(
+        ZLinkCreationOperationId operation,
+        CancellationToken token
+    )
+    {
+        var runtime = _host.Runtime;
+        var source = runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
+        var generation = source.Node.MeshStatus().LifecycleGeneration;
+        var term = runtime.LocationLifecycle!.CaptureOwnerExecutionTerm();
+        var expires = (ulong)DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds();
+        var contentType = ZLinkEnvelopeCodec.DefaultContentType;
+        if (_kind == "actor")
+            await source.CreateActorLocalAsync(
+                Id,
+                SpotCloseHost.ActorType,
+                generation,
+                operation,
+                contentType,
+                default,
+                expires,
+                term,
+                token
+            );
+        else
+            await source.CreateUserSpotLocalAsync(
+                Id,
+                SpotCloseHost.SpotType,
+                generation,
+                operation,
+                contentType,
+                default,
+                expires,
+                term,
+                token
+            );
+    }
 
     internal async Task<CreatedAs> GetOrCreateAsync(CancellationToken cancellationToken = default)
     {
@@ -1053,6 +1268,8 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
     private int _terminalReadsToFail;
     private readonly SemaphoreSlim _failedTerminalReads = new(0);
 
+    internal Func<CancellationToken, Task>? BeforeAbort { get; set; }
+
     internal ReadyCommit? OnReadyCommit
     {
         set => Volatile.Write(ref _onReadyCommit, value);
@@ -1134,6 +1351,15 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
         // Two writes keep the authority and change capacity. Reserve only takes capacity, and Ready
         // gives the reserved part back.
         var capacity = request.Mutations.OfType<ZLinkStoreMutation.Add>().ToArray();
+        if (
+            BeforeAbort is { } beforeAbort
+            && capacity.Any(static add => add.Delta < 0)
+            && request.Mutations.Any(static change =>
+                change is ZLinkStoreMutation.Delete delete
+                && delete.Key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+            )
+        )
+            await beforeAbort(cancellationToken);
         if (
             capacity.Length != 0
             && request.Mutations.Any(static mutation =>

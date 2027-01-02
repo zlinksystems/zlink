@@ -20,6 +20,8 @@ internal sealed class ZLinkClientServerDispatcher(
 
     internal bool FlowCaptureEnabled => flowCaptureEnabled();
 
+    internal bool HasFilters => commandPipeline.HasFilters || requestPipeline.HasFilters;
+
     public async ValueTask DispatchAsync(
         string channelName,
         IRouterSocket router,
@@ -35,7 +37,8 @@ internal sealed class ZLinkClientServerDispatcher(
         ZLinkClientServerServerIdentity? identity = null,
         Func<RoutingId, string?>? resolvePeerAddress = null,
         bool? acceptedAtReceive = null,
-        long receivedTimestamp = 0
+        long receivedTimestamp = 0,
+        ZLinkApplicationJobQueueLease? admission = null
     )
     {
         var serverRidHex = identity?.ServerRidHex;
@@ -76,7 +79,8 @@ internal sealed class ZLinkClientServerDispatcher(
                 protocolError.Message,
                 serverRidHex,
                 receivedAt,
-                receivedTimestamp
+                receivedTimestamp,
+                admission
             );
             return;
         }
@@ -92,7 +96,8 @@ internal sealed class ZLinkClientServerDispatcher(
                 "ClientServer command envelope cannot carry a reply token.",
                 serverRidHex,
                 receivedAt,
-                receivedTimestamp
+                receivedTimestamp,
+                admission
             );
             return;
         }
@@ -107,7 +112,8 @@ internal sealed class ZLinkClientServerDispatcher(
                 "ClientServer request envelope requires a reply token.",
                 serverRidHex,
                 receivedAt,
-                receivedTimestamp
+                receivedTimestamp,
+                admission
             );
             return;
         }
@@ -122,7 +128,8 @@ internal sealed class ZLinkClientServerDispatcher(
                 $"ClientServer server cannot accept '{header.Kind}' envelopes.",
                 serverRidHex,
                 receivedAt,
-                receivedTimestamp
+                receivedTimestamp,
+                admission
             );
             return;
         }
@@ -151,7 +158,8 @@ internal sealed class ZLinkClientServerDispatcher(
                 identity?.IsFenced ?? false,
                 serverRidHex,
                 receivedAt,
-                receivedTimestamp
+                receivedTimestamp,
+                admission
             );
             return;
         }
@@ -168,7 +176,8 @@ internal sealed class ZLinkClientServerDispatcher(
                     identity.IsFenced,
                     serverRidHex,
                     receivedAt,
-                    receivedTimestamp
+                    receivedTimestamp,
+                    admission
                 );
                 return;
             }
@@ -187,7 +196,8 @@ internal sealed class ZLinkClientServerDispatcher(
                             cancellationToken,
                             metadata,
                             receivedAt: receivedAt,
-                            serverRid: serverRidHex
+                            serverRid: serverRidHex,
+                            admission: admission
                         )
                         .ConfigureAwait(false);
                     break;
@@ -206,7 +216,8 @@ internal sealed class ZLinkClientServerDispatcher(
                                 header,
                                 receivedAt,
                                 receivedTimestamp,
-                                serverRidHex
+                                serverRidHex,
+                                admission
                             ),
                             static (s, replyHeader, reply, replyType) =>
                             {
@@ -221,7 +232,8 @@ internal sealed class ZLinkClientServerDispatcher(
                                     replyType,
                                     s.serverRidHex,
                                     s.receivedAt,
-                                    s.receivedTimestamp
+                                    s.receivedTimestamp,
+                                    s.admission
                                 );
                                 return ValueTask.CompletedTask;
                             },
@@ -238,7 +250,8 @@ internal sealed class ZLinkClientServerDispatcher(
                                     null,
                                     s.serverRidHex,
                                     s.receivedAt,
-                                    s.receivedTimestamp
+                                    s.receivedTimestamp,
+                                    s.admission
                                 );
                                 return ValueTask.CompletedTask;
                             },
@@ -246,7 +259,8 @@ internal sealed class ZLinkClientServerDispatcher(
                             metadata,
                             receivedAt: receivedAt,
                             serverRid: serverRidHex,
-                            waitingReply: static s => TakeWaiting(s.received.ReplyToken)
+                            waitingReply: static s => TakeWaiting(s.received.ReplyToken),
+                            admission: admission
                         )
                         .ConfigureAwait(false);
                     break;
@@ -409,7 +423,8 @@ internal sealed class ZLinkClientServerDispatcher(
         string message,
         string? serverRid = null,
         DateTimeOffset? receivedAt = null,
-        long receivedTimestamp = 0
+        long receivedTimestamp = 0,
+        ZLinkApplicationJobQueueLease? admission = null
     )
     {
         var canReply =
@@ -457,7 +472,8 @@ internal sealed class ZLinkClientServerDispatcher(
             null,
             serverRid,
             receivedAt,
-            receivedTimestamp
+            receivedTimestamp,
+            admission
         );
     }
 
@@ -575,7 +591,8 @@ internal sealed class ZLinkClientServerDispatcher(
         bool fenced,
         string? serverRid = null,
         DateTimeOffset? receivedAt = null,
-        long receivedTimestamp = 0
+        long receivedTimestamp = 0,
+        ZLinkApplicationJobQueueLease? admission = null
     )
     {
         var canReply =
@@ -604,7 +621,8 @@ internal sealed class ZLinkClientServerDispatcher(
                 null,
                 serverRid,
                 receivedAt,
-                receivedTimestamp
+                receivedTimestamp,
+                admission
             );
             return;
         }
@@ -695,7 +713,8 @@ internal sealed class ZLinkClientServerDispatcher(
         Type? bodyType,
         string? serverRid,
         DateTimeOffset? receivedAt,
-        long receivedTimestamp
+        long receivedTimestamp,
+        ZLinkApplicationJobQueueLease? admission = null
     )
     {
         var dispatchHeader = ZLinkDispatchHeader.From(requestHeader);
@@ -711,7 +730,8 @@ internal sealed class ZLinkClientServerDispatcher(
             bodyType,
             serverRid,
             receivedAt,
-            receivedTimestamp
+            receivedTimestamp,
+            admission
         );
     }
 
@@ -729,11 +749,13 @@ internal sealed class ZLinkClientServerDispatcher(
         Type? bodyType,
         string? serverRid,
         DateTimeOffset? receivedAt,
-        long receivedTimestamp
+        long receivedTimestamp,
+        ZLinkApplicationJobQueueLease? admission = null
     )
     {
         if (received.ReplyToken is null)
             return null;
+        admission?.Dispose();
         ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
         if (
             replyGate.TryInvoke(

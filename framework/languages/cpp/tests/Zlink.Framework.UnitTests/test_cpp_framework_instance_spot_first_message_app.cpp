@@ -265,7 +265,12 @@ class room_t final : public fw::instance_spot_t
     scenario_t &_scenario;
 };
 
-void configure (host_t &host, scenario_t &scenario, const char *rid, bool fast_renewal = false)
+void configure (host_t &host,
+                scenario_t &scenario,
+                const char *rid,
+                bool fast_renewal = false,
+                std::shared_ptr<fw::location_store_t> store_override = nullptr,
+                std::optional<int> placement_weight = std::nullopt)
 {
     auto &options = host.app.add_zlink_framework ();
     if (fast_renewal) {
@@ -273,7 +278,7 @@ void configure (host_t &host, scenario_t &scenario, const char *rid, bool fast_r
         options.configure_locations ().owner_lease_fencing_margin =
           zlink::framework::test::short_owner_lease_fencing_margin;
     }
-    options.add_location_store (scenario.store);
+    options.add_location_store (store_override ? std::move (store_override) : scenario.store);
     auto mesh = options.add_route_mesh (mesh_name);
     mesh.set_object_role (fw::object_role_t::server)
       .set_routing_id (zlink::routing_id_t::from (rid))
@@ -284,6 +289,8 @@ void configure (host_t &host, scenario_t &scenario, const char *rid, bool fast_r
             return std::make_shared<room_t> (std::move (context), scenario);
         },
         [] (auto &factory) { factory.recreate_on_relocation (); });
+    if (placement_weight)
+        mesh.set_placement_weight (*placement_weight);
 }
 
 // The application side of one started host.
@@ -559,5 +566,77 @@ TEST (InstanceSpotFirstMessageApp, AnUnreadableReservationDoesNotStopOtherIds)
             ASSERT_TRUE (observe ([&] { return store.lease_writes.load () >= seen + 6; }));
         }
     }
+}
+
+// Location runtime §7.1: a first request whose target cannot read the authority completes with a
+// channel error reply without selecting another candidate.
+TEST (InstanceSpotFirstMessageApp, InitialAuthorityReadCompletesWithChannelError)
+{
+    class target_read_failure_store_t final : public fw::location_store_t
+    {
+      public:
+        target_read_failure_store_t (std::shared_ptr<fw::location_store_t> inner,
+                                     std::shared_ptr<std::atomic_int> reads) :
+            _inner (std::move (inner)), _reads (std::move (reads))
+        {
+        }
+        fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
+        {
+            if (key.value == std::string ("authority") + '\0' + "spot" + '\0' + room_id
+                && _reads->fetch_add (1, std::memory_order_acq_rel) == 0)
+                throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                                 "authority read unavailable");
+            co_return co_await _inner->read (std::move (key));
+        }
+        fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
+        {
+            return _inner->write (std::move (request));
+        }
+        fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
+        {
+            return _inner->scan (std::move (request));
+        }
+
+      private:
+        std::shared_ptr<fw::location_store_t> _inner;
+        std::shared_ptr<std::atomic_int> _reads;
+    };
+
+    scenario_t scenario;
+    auto target_reads = std::make_shared<std::atomic_int> (0);
+    auto target_store =
+      std::make_shared<target_read_failure_store_t> (scenario.store, target_reads);
+    host_t source, target_a, target_b;
+    configure (source, scenario, source_rid, false, nullptr, 0);
+    configure (target_a, scenario, "first-message-target-a", false, target_store);
+    configure (target_b, scenario, "first-message-target-b", false, target_store);
+    ASSERT_TRUE (source.start (mesh_name));
+    ASSERT_TRUE (target_a.start (mesh_name));
+    ASSERT_TRUE (target_b.start (mesh_name));
+    client_t client (source);
+    client_t peer_a (target_a);
+    client_t peer_b (target_b);
+    for (auto *services : {&client.services, &peer_a.services, &peer_b.services})
+        ASSERT_TRUE (observe ([&] {
+            return services->get_required<fw::route_mesh_runtime_t> ()
+                     .snapshot (mesh_name)
+                     ->ready_peer_count
+                   == 2;
+        }));
+
+    auto first = client.ask (1);
+    ASSERT_TRUE (observe ([&] { return first.await_ready (); }));
+    ASSERT_FALSE (first.result ());
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, first.result ().error_kind ());
+    EXPECT_EQ (1, target_reads->load (std::memory_order_acquire));
+    EXPECT_TRUE (scenario.events ().empty ());
+    EXPECT_TRUE (scenario.store->room_is_missing ());
+
+    auto second = client.ask (2);
+    ASSERT_TRUE (observe ([&] { return second.await_ready (); }));
+    ASSERT_TRUE (second.result ());
+    EXPECT_EQ (2, second.result ().value ().item);
+    ASSERT_EQ (1u, scenario.events ().size ());
+    EXPECT_TRUE (scenario.events ().front ().starts_with ("2@"));
 }
 } // namespace

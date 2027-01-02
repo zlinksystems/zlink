@@ -22,8 +22,14 @@ internal sealed partial class ZLinkProviderLocationRepository(
 
     public void BindStoreObserver(
         Action<ZLinkStoreId, DateTimeOffset> storeAnswered,
-        Action storeChanged
+        Action<ZLinkStoreMembership> storeChanged
     ) => _provider.BindStoreObserver(() => _joinedStore?.Id, storeAnswered, storeChanged);
+
+    private void NotifyStoreChanged(JoinedStore store)
+    {
+        if (ReferenceEquals(_joinedStore, store))
+            _provider.NotifyStoreChanged(store.Membership);
+    }
 
     public bool IsStoreReachable => _provider.IsStoreReachable;
 
@@ -43,9 +49,16 @@ internal sealed partial class ZLinkProviderLocationRepository(
     private const int MaximumDescriptorWriteRetries = 3;
     internal static readonly ZLinkStoreKey OwnerCounterKey = Key($"{Prefix}owner-counter");
 
+    public ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
+        string ownerId,
+        TimeSpan leaseTtl,
+        CancellationToken cancellationToken = default
+    ) => ClaimOwnerLeaseAsync(ownerId, leaseTtl, expectedMembership: null, cancellationToken);
+
     public async ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
         string ownerId,
         TimeSpan leaseTtl,
+        ZLinkStoreMembership? expectedMembership,
         CancellationToken cancellationToken = default
     )
     {
@@ -53,7 +66,18 @@ internal sealed partial class ZLinkProviderLocationRepository(
         if (leaseTtl <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(leaseTtl));
 
-        var store = await JoinStoreAsync(cancellationToken).ConfigureAwait(false);
+        JoinedStore store;
+        if (expectedMembership is not null)
+        {
+            var current = _joinedStore;
+            if (current is null || !ReferenceEquals(current.Membership, expectedMembership))
+                return new ZLinkOwnerLeaseClaimResult.StoreChanged(expectedMembership);
+            store = current;
+        }
+        else
+        {
+            store = await JoinStoreAsync(cancellationToken).ConfigureAwait(false);
+        }
         var ownerKey = OwnerKey(ownerId);
         while (true)
         {
@@ -76,14 +100,16 @@ internal sealed partial class ZLinkProviderLocationRepository(
             // Store §1: only a value read after an earlier observation of the same counter proves regression.
             if (priorOwnerCounter > 0 && generation < priorOwnerCounter)
             {
-                _provider.NotifyStoreChanged();
-                return new ZLinkOwnerLeaseClaimResult.StoreChanged();
+                NotifyStoreChanged(store);
+                return new ZLinkOwnerLeaseClaimResult.StoreChanged(store.Membership);
             }
             if (counter is ZLinkStoreReadResult.Found)
                 store.RecordOwnerCounter(generation);
             if (generation == MaximumGeneration)
                 return new ZLinkOwnerLeaseClaimResult.GenerationExhausted();
 
+            if (expectedMembership is not null && !ReferenceEquals(_joinedStore, store))
+                return new ZLinkOwnerLeaseClaimResult.StoreChanged(expectedMembership);
             var token = new ZLinkLocationOwnerToken(ownerId, generation);
             ZLinkStoreWriteResult result;
             try
@@ -179,8 +205,8 @@ internal sealed partial class ZLinkProviderLocationRepository(
             {
                 if (!await IsStillJoinedAsync(store, cancellationToken).ConfigureAwait(false))
                 {
-                    _provider.NotifyStoreChanged();
-                    return new ZLinkOwnerLeaseClaimResult.StoreChanged();
+                    NotifyStoreChanged(store);
+                    return new ZLinkOwnerLeaseClaimResult.StoreChanged(store.Membership);
                 }
                 continue;
             }
@@ -1422,7 +1448,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
 
         private Func<ZLinkStoreId?>? _joinedStoreId;
         private Action<ZLinkStoreId, DateTimeOffset>? _storeAnswered;
-        private Action? _storeChanged;
+        private Action<ZLinkStoreMembership>? _storeChanged;
         private int _storeReachable = 1;
 
         internal bool IsStoreReachable => Volatile.Read(ref _storeReachable) != 0;
@@ -1432,7 +1458,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
         internal void BindStoreObserver(
             Func<ZLinkStoreId?> joinedStoreId,
             Action<ZLinkStoreId, DateTimeOffset> storeAnswered,
-            Action storeChanged
+            Action<ZLinkStoreMembership> storeChanged
         )
         {
             _joinedStoreId = joinedStoreId;
@@ -1440,7 +1466,8 @@ internal sealed partial class ZLinkProviderLocationRepository(
             _storeChanged = storeChanged;
         }
 
-        internal void NotifyStoreChanged() => _storeChanged?.Invoke();
+        internal void NotifyStoreChanged(ZLinkStoreMembership membership) =>
+            _storeChanged?.Invoke(membership);
 
         private void RecordReachable(bool reachable) =>
             Volatile.Write(ref _storeReachable, reachable ? 1 : 0);

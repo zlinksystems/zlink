@@ -878,6 +878,11 @@ TEST (PeerOwnerTracker, RouteCache_ConcurrentReadsCheckCurrentAuthorityAndLeaseO
             };
             store.on_read_owner_lease = [&] (std::string) { return lease_b.task (); };
             auto first = resolve ();
+            if (!actor) {
+                // Spot single-flight coalesces concurrent reads within route_cache_max_age (1ms).
+                // Let the first in-flight read exceed max_age so the second starts a distinct read.
+                std::this_thread::sleep_for (2ms);
+            }
             auto second = resolve ();
             EXPECT_FALSE (first.await_ready ());
             EXPECT_FALSE (second.await_ready ());
@@ -1096,6 +1101,8 @@ TEST (PeerOwnerTracker, RouteCache_ConfirmedInvalidLeaseAndNewAuthorityLeaseFail
     auto reval_1 = resolvers.resolve_spot_address ("mesh-a", "spot-inv");
     EXPECT_EQ (auto_connect_cache_test_access_t::spot_in_flight_attempts (resolvers), 1U);
 
+    // Invalidate v2 so the next lookup starts a separate read instead of joining.
+    resolvers.invalidate_spot_address ("spot-inv");
     store.on_read_owner_lease = nullptr;
     const auto spot_v3 = resolvers.resolve_spot_address ("mesh-a", "spot-inv").result ().value ();
     ASSERT_TRUE (spot_v3);
@@ -1538,6 +1545,8 @@ TEST (PeerOwnerTracker, RouteCache_ConcurrentReadyReadsOnlyPublishTheLatestObser
         ASSERT_EQ (store.lease_reads.load (), 1);
         if (order == order_t::newer_after_recovery)
             resolvers.invalidate_all_routes_after_store_recovery ();
+        else
+            auto_connect_cache_test_access_t::expire_pending_spot_read (resolvers, "spot-race");
         auto second = resolvers.resolve_spot_address ("mesh-a", "spot-race");
         ASSERT_EQ (store.lease_reads.load (), 2);
 
@@ -2019,4 +2028,38 @@ TEST (PeerOwnerTracker, GracefulLeaseReleaseDoesNotStoreAfterConcurrentEndedAdmi
     // Even if route_retention still returns true (e.g., same RID+generation re-admitted),
     // the stale graceful-release value must NOT have been stored.
     EXPECT_FALSE (tracker.cached ("mesh-a", rid_bytes, 1));
+}
+
+TEST (PeerOwnerTracker, RouteCacheTable_CommitDoesNotMoveSoftExpiryBackwardAndClearsAttempt)
+{
+    location_options_t options;
+    options.route_cache_max_age = 100ms;
+    options.owner_lease_renew_interval = 500ms;
+    const auto t0 = std::chrono::steady_clock::now ();
+    const auto t2 = t0 + 50ms;
+
+    route_cache_table_t<std::string> table;
+    ASSERT_TRUE (
+      table.commit ("k", "1", t2, options.route_cache_max_age, at_sec (60), "v1", 0, 0, 1));
+    EXPECT_EQ (table.at_for_test ("k").meta.soft_expires_at, t2 + 100ms);
+
+    // Expire and start a revalidation attempt.
+    const auto lookup = table.lookup ("k", t2 + 120ms, options, 0, at_sec (10));
+    ASSERT_EQ (lookup.action, route_cache_action_t::revalidate);
+    ASSERT_TRUE (lookup.handle);
+    EXPECT_EQ (table.in_flight_attempt_count (), 1U);
+    EXPECT_NE (table.at_for_test ("k").meta.active_attempt_id, 0U);
+
+    // A late-finishing read whose read_started_at (t0) is older than the cached entry's
+    // soft_expires_at (t2 + 100ms) must not move soft_expires_at backward, AND must still
+    // clear active_attempt_id and _in_flight_attempts so subsequent expiry revalidates.
+    EXPECT_TRUE (table.commit ("k", "1", t0, options.route_cache_max_age, at_sec (60), "v1", 0, 0,
+                               2, lookup.handle));
+    EXPECT_EQ (table.at_for_test ("k").meta.soft_expires_at, t2 + 100ms);
+    EXPECT_EQ (table.at_for_test ("k").meta.active_attempt_id, 0U);
+    EXPECT_EQ (table.in_flight_attempt_count (), 0U);
+
+    const auto after_expiry = table.lookup ("k", t2 + 120ms, options, 0, at_sec (10));
+    EXPECT_EQ (after_expiry.action, route_cache_action_t::revalidate);
+    EXPECT_TRUE (after_expiry.handle);
 }
