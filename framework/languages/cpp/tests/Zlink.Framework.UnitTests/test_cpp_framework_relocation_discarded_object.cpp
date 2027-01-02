@@ -175,16 +175,18 @@ class RelocationDiscardedObjectTest : public testing::Test
 
     void TearDown () override { source_store->release_all (); }
 
-    void start_cluster_with_actors_on_source (const std::vector<std::string> &ids)
+    void start_cluster_with_actors_on_source (const std::vector<std::string> &ids,
+                                              bool with_spot = false)
     {
+        const bool create_spot = with_spot || ids.empty ();
         // Start source first and create actors while source is the sole server.
         configure (source, source_evidence, first_rid, source_store, source_follow_duration, 0,
-                   ids.empty (), entry_kind_t::member, std::nullopt, std::chrono::hours (1));
+                   create_spot, entry_kind_t::member, std::nullopt, std::chrono::hours (1));
         source.start ();
         ASSERT_TRUE (ready_with_manual_lease_renewal (source));
 
         auto source_services = source.app.advanced ().services ().build_provider ();
-        if (ids.empty ()) {
+        if (create_spot) {
             ASSERT_TRUE (source_services.get_required<fw::spot_manager_t> ()
                            .get_or_create (fw::spot_id_t (local_spot), room_type)
                            .timeout (wait_budget)
@@ -200,7 +202,7 @@ class RelocationDiscardedObjectTest : public testing::Test
         }
 
         configure (target, target_evidence, second_rid, raw_store, source_follow_duration, 0,
-                   ids.empty (), entry_kind_t::member, std::nullopt, std::chrono::hours (1));
+                   create_spot, entry_kind_t::member, std::nullopt, std::chrono::hours (1));
         target.start ();
         ASSERT_TRUE (ready_with_manual_lease_renewal (target));
 
@@ -662,6 +664,39 @@ TEST_F (RelocationDiscardedObjectTest,
     EXPECT_EQ (result->value ().outcome, fw::relocation_outcome_t::blocked);
     EXPECT_EQ (result->value ().reason, fw::relocation_reason_t::relocation_failed);
     EXPECT_EQ (host_state, fw::framework_runtime_state_t::serving);
+}
+
+TEST_F (RelocationDiscardedObjectTest, SpotDiscardedAfterActorCommitBlocksSettlement)
+{
+    ASSERT_NO_FATAL_FAILURE (start_cluster_with_actors_on_source ({std::string (actor_id)}, true));
+    auto services = source.app.advanced ().services ().build_provider ();
+    auto node =
+      fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (node);
+    const auto state =
+      fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ())
+        .front ()
+        ->spot_state;
+    const auto queue = state->lane.run ([&] {
+        return fw::detail::spot_context_access_t::state (state->spot_contexts_by_id.at (local_spot))
+          ->serial_queue;
+    }).get ();
+    ASSERT_TRUE (queue);
+    auto relocating = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    // The application has not signaled Spot readiness. Source retirement proves the Actor committed.
+    ASSERT_TRUE (rt::eventually ([&] { return node->local_actor_count () == 0; }));
+    using status_t = rt::serial_execution_queue_t::execution_status_t;
+    auto discarded = node->request_location_execution_discard ([queue] (const auto &gate) {
+        return &gate == queue.get () ? status_t::ownership_lost : status_t::allowed;
+    });
+    ASSERT_TRUE (discarded.result_for (wait_budget));
+    auto result = relocating.result_for (wait_budget);
+    ASSERT_TRUE (result && *result);
+    EXPECT_EQ (result->value ().outcome, fw::relocation_outcome_t::blocked);
+    EXPECT_EQ (result->value ().reason, fw::relocation_reason_t::relocation_failed);
+    EXPECT_EQ (services.get_required<fw::framework_runtime_t> ().status ().state,
+               fw::framework_runtime_state_t::error);
 }
 
 } // namespace
