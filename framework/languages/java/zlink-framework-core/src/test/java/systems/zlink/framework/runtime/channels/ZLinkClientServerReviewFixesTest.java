@@ -1184,6 +1184,11 @@ final class ZLinkClientServerReviewFixesTest {
         AtomicBoolean throwInMonitorOnce = new AtomicBoolean(true);
         AtomicBoolean throwInWaitContinuously = new AtomicBoolean(false);
         AtomicInteger waitErrorCalls = new AtomicInteger(0);
+        CountDownLatch waitErrorsReached = new CountDownLatch(3);
+        java.util.concurrent.atomic.AtomicLong firstWaitErrorNanos =
+                new java.util.concurrent.atomic.AtomicLong();
+        java.util.concurrent.atomic.AtomicLong thirdWaitErrorNanos =
+                new java.util.concurrent.atomic.AtomicLong();
         AtomicBoolean throwInTopology = new AtomicBoolean(false);
         AtomicBoolean throwInReporter = new AtomicBoolean(true);
         AtomicInteger topologyCalls = new AtomicInteger(0);
@@ -1193,7 +1198,13 @@ final class ZLinkClientServerReviewFixesTest {
                     @Override
                     public int waitForClientServerEvents(Duration timeout) {
                         if (throwInWaitContinuously.get()) {
-                            waitErrorCalls.incrementAndGet();
+                            int call = waitErrorCalls.incrementAndGet();
+                            if (call == 1) {
+                                firstWaitErrorNanos.set(System.nanoTime());
+                            } else if (call == 3) {
+                                thirdWaitErrorNanos.set(System.nanoTime());
+                            }
+                            waitErrorsReached.countDown();
                             throw new IllegalStateException("simulated wait failure");
                         }
                         return super.waitForClientServerEvents(timeout);
@@ -1281,12 +1292,14 @@ final class ZLinkClientServerReviewFixesTest {
             // 3) Continuous waitForClientServerEvents failures must back off (no CPU spin).
             throwInWaitContinuously.set(true);
             dealer.triggerTurn(0);
-            Thread.sleep(120);
-            throwInWaitContinuously.set(false);
-            int burstCalls = waitErrorCalls.get();
             assertTrue(
-                    burstCalls >= 1 && burstCalls <= 15,
-                    "expected backoff during 120ms wait error burst, got " + burstCalls + " calls");
+                    waitErrorsReached.await(5, TimeUnit.SECONDS),
+                    "expected repeated wait errors to reach 3 calls");
+            throwInWaitContinuously.set(false);
+            long backoffNanos = thirdWaitErrorNanos.get() - firstWaitErrorNanos.get();
+            assertTrue(
+                    backoffNanos >= TimeUnit.MILLISECONDS.toNanos(20),
+                    "expected backoff across 3 wait errors, elapsed ns=" + backoffNanos);
             assertFalse(dealerClosed.get());
         }
         assertTrue(dealerClosed.get(), "DEALER must be closed once runtime closes");
@@ -1411,6 +1424,11 @@ final class ZLinkClientServerReviewFixesTest {
         CountDownLatch batchDispatched = new CountDownLatch(5);
         AtomicBoolean throwWaitContinuously = new AtomicBoolean(false);
         AtomicInteger waitErrorCalls = new AtomicInteger(0);
+        CountDownLatch waitErrorsReached = new CountDownLatch(3);
+        java.util.concurrent.atomic.AtomicLong firstWaitErrorNanos =
+                new java.util.concurrent.atomic.AtomicLong();
+        java.util.concurrent.atomic.AtomicLong thirdWaitErrorNanos =
+                new java.util.concurrent.atomic.AtomicLong();
         AtomicBoolean throwInReportOnce = new AtomicBoolean(true);
         AtomicBoolean waitAfterBatchReleased = new AtomicBoolean(false);
         AtomicInteger waitCalls = new AtomicInteger();
@@ -1432,7 +1450,13 @@ final class ZLinkClientServerReviewFixesTest {
                     @Override
                     public boolean waitForReadable(Duration timeout) {
                         if (throwWaitContinuously.get()) {
-                            waitErrorCalls.incrementAndGet();
+                            int call = waitErrorCalls.incrementAndGet();
+                            if (call == 1) {
+                                firstWaitErrorNanos.set(System.nanoTime());
+                            } else if (call == 3) {
+                                thirdWaitErrorNanos.set(System.nanoTime());
+                            }
+                            waitErrorsReached.countDown();
                             throw new IllegalStateException("router wait failed");
                         }
                         if (!inbound.isEmpty()) {
@@ -1494,16 +1518,18 @@ final class ZLinkClientServerReviewFixesTest {
             // Now trigger repeated waitForReadable failures + throwing reportFailure callback.
             waitAfterBatchReleased.set(true);
             throwWaitContinuously.set(true);
-            Thread.sleep(120);
-            throwWaitContinuously.set(false);
-            int errorCalls = waitErrorCalls.get();
-            assertFalse(throwInReportOnce.get(), "throwing reportFailure was not exercised");
             assertTrue(
-                    errorCalls >= 2 && errorCalls <= 15,
+                    waitErrorsReached.await(5, TimeUnit.SECONDS),
+                    "expected repeated wait errors to reach 3 calls");
+            throwWaitContinuously.set(false);
+            assertFalse(throwInReportOnce.get(), "throwing reportFailure was not exercised");
+            long backoffNanos = thirdWaitErrorNanos.get() - firstWaitErrorNanos.get();
+            assertTrue(
+                    backoffNanos >= TimeUnit.MILLISECONDS.toNanos(20),
                     "receive loop must survive throwing reportFailure and back off repeated errors "
-                            + "(got "
-                            + errorCalls
-                            + " calls in 120ms)");
+                            + "(elapsed ns="
+                            + backoffNanos
+                            + ")");
         } finally {
             loops.close();
             loops.awaitTermination();
