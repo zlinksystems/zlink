@@ -265,22 +265,52 @@ test('the record decides a Ready write whose reply was lost', async (t) => {
   assert.equal((await f.read()).allocation.state, 'active');
 });
 
-test('every waiting message fails without running when Ready was not written', async (t) => {
+test('a missing Ready reservation ends all three waiting messages before dispatch', async (t) => {
   const f = await fixture(t, true);
   const host = await f.start('node-a', 'owner-1');
-  f.failNextWrite(commitsSpot, 'write failed');
+  f.interceptNextWrite(commitsSpot, async () => {
+    const current = await f.read();
+    assert.equal(current.allocation.state, 'reserved');
+    const result = await f.store.abort({
+      key: { kind: 'instance_spot', globalId: SPOT },
+      reservationId: current.pendingCreation.reservationId,
+      expectedStoreVersion: current.storeVersion.value,
+      target: { meshName: 'mesh', nodeRid: 'node-a', nodeLifecycleGeneration: 1n, owner: host.owner }
+    });
+    assert.equal(result.kind, 'aborted');
+    throw new Error('write failed');
+  });
   const { admitted, ended } = receiveAll(host, [host.record(), host.record(), host.record()]);
   for (const { status, reason } of await ended) {
     assert.equal(status, 'rejected');
-    assert.equal(reason.kind, ZLinkFrameworkErrorKind.Unavailable);
+    assert.equal(reason.kind, unavailable.kind);
   }
   assert.deepEqual(admitted, []);
   assert.equal(host.discards, 1);
   assert.equal((await f.read()).kind, 'missing');
-
   await host.receive(host.record(), () => void admitted.push('next'));
   assert.deepEqual(admitted, ['next']);
   assert.equal(host.factories, 2);
+});
+
+test('Instance Ready keeps the first materialization after the initiating deadline', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const f = await fixture(t, true);
+  const host = await f.start('node-a', 'owner-1');
+  const first = host.record();
+  f.interceptNextWrite(commitsSpot, async () => {
+    t.mock.timers.tick(DEADLINE_MS + 1);
+    assert.ok(BigInt(Date.now()) > first.deadlineUnixMs);
+    throw new Error('write failed');
+  });
+  const { admitted, ended } = receiveAll(host, [first, host.record(), host.record()]);
+  for (const { status } of await ended) assert.equal(status, 'fulfilled');
+  assert.deepEqual(admitted, [0, 1, 2]);
+  assert.equal((await f.read()).allocation.state, 'active');
+  await host.receive(host.record(), () => void admitted.push('next'));
+  assert.deepEqual(admitted, [0, 1, 2, 'next']);
+  assert.equal(host.factories, 1);
+  assert.equal(host.discards, 0);
 });
 
 test('the deadline of the first request ends the activation and what joined it', async (t) => {

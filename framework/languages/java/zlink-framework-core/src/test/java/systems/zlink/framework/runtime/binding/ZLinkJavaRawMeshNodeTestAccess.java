@@ -355,4 +355,9 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
                         })
                 .thenApply(ignored -> null);
     }
+
+    public static void delayLocalInstanceReply(
+            ZLinkInternalMeshNode node, java.util.function.Supplier<CompletionStage<Void>> delay) {
+        ((ZLinkJavaRawMeshNode) node).localInstanceReplyDelayForTest = delay;
+    }
 }

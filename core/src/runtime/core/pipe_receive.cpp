@@ -43,6 +43,20 @@ void observe_decoder_credit (zlink::pipe_t *pipe_,
               pipe_decoder_credit_test_hook_userdata.load (
                 std::memory_order_acquire));
 }
+
+std::atomic<zlink::pipe_routing_id_read_test_hook_fn>
+  pipe_routing_id_read_test_hook (NULL);
+std::atomic<void *> pipe_routing_id_read_test_hook_userdata (NULL);
+
+void observe_routing_id_read (zlink::pipe_t *pipe_, bool before_account_)
+{
+    const zlink::pipe_routing_id_read_test_hook_fn hook =
+      pipe_routing_id_read_test_hook.load (std::memory_order_acquire);
+    if (hook)
+        hook (pipe_, before_account_,
+              pipe_routing_id_read_test_hook_userdata.load (
+                std::memory_order_acquire));
+}
 #endif
 
 //  The single decoder admission decision. Every check samples the ledger
@@ -267,6 +281,7 @@ bool zlink::pipe_t::read_internal (msg_t *msg_,
     }
 
     bool prefetched_batch_exhausted = false;
+    unsigned char msg_flags = 0;
     while (true) {
         prefetched_batch_exhausted = false;
         // Raw terminal and private bookkeeping frames do not need a
@@ -292,14 +307,20 @@ bool zlink::pipe_t::read_internal (msg_t *msg_,
                 // it atomically with the admission decision, unlike EAGAIN
                 // capacity rejection, which leaves the frame queued.
                 const int saved_errno = probe.error_number;
-                if (_registry_accounting) {
-                    const uint64_t frame_bytes = frame_accounted_bytes (msg_);
-                    const uint64_t counted_messages =
-                      counted_pending_message_ref (*msg_);
-                    get_ctx ()->_physical_queue_registry.release_committed_frame (
-                      _in_physical_queue, frame_bytes, counted_messages);
+                const unsigned char rejected_flags = msg_->flags ();
+                if (!is_internal_unaccounted_frame (*msg_, rejected_flags)) {
+                    if (_registry_accounting) {
+                        const uint64_t frame_bytes =
+                          frame_accounted_bytes (msg_);
+                        const uint64_t counted_messages =
+                          (rejected_flags & msg_t::more) == 0 ? 1 : 0;
+                        get_ctx ()->_physical_queue_registry
+                          .release_committed_frame (
+                            _in_physical_queue, frame_bytes, counted_messages);
+                    }
+                    account_inbound_frame (msg_, rejected_flags,
+                                           prefetched_batch_exhausted, state);
                 }
-                account_inbound_frame (msg_, prefetched_batch_exhausted, state);
                 if (admission_failed_out_)
                     *admission_failed_out_ = true;
                 if (admission_consumed_out_)
@@ -313,12 +334,8 @@ bool zlink::pipe_t::read_internal (msg_t *msg_,
         }
 
         //  If this is a credential, ignore it and receive next message.
-        if (unlikely (msg_->is_credential ())) {
-            if (_registry_accounting)
-                get_ctx ()->_physical_queue_registry.release_committed_frame (
-                  _in_physical_queue, frame_accounted_bytes (msg_),
-                  counted_pending_message_ref (*msg_));
-            account_inbound_frame (msg_, prefetched_batch_exhausted, state);
+        msg_flags = msg_->flags ();
+        if (unlikely ((msg_flags & msg_t::credential) != 0)) {
             if (DeferControl)
                 return true;
             const int rc = msg_->close ();
@@ -334,14 +351,26 @@ bool zlink::pipe_t::read_internal (msg_t *msg_,
             process_delimiter ();
         return false;
     }
-
-    if (_registry_accounting) {
-        const uint64_t frame_bytes = frame_accounted_bytes (msg_);
-        const uint64_t counted_messages = counted_pending_message_ref (*msg_);
-        get_ctx ()->_physical_queue_registry.release_committed_frame (
-          _in_physical_queue, frame_bytes, counted_messages);
+    const bool is_routing_id = unlikely ((msg_flags & msg_t::routing_id) != 0);
+#ifdef ZLINK_BUILD_TESTS
+    if (is_routing_id)
+        observe_routing_id_read (this, true);
+#endif
+    if (likely (!is_routing_id)) {
+        if (_registry_accounting) {
+            const uint64_t frame_bytes = frame_accounted_bytes (msg_);
+            const uint64_t counted_messages =
+              (msg_flags & msg_t::more) == 0 ? 1 : 0;
+            get_ctx ()->_physical_queue_registry.release_committed_frame (
+              _in_physical_queue, frame_bytes, counted_messages);
+        }
+        account_inbound_frame (msg_, msg_flags, prefetched_batch_exhausted,
+                               state);
     }
-    account_inbound_frame (msg_, prefetched_batch_exhausted, state);
+#ifdef ZLINK_BUILD_TESTS
+    if (is_routing_id)
+        observe_routing_id_read (this, false);
+#endif
 
     return true;
 }
@@ -384,14 +413,17 @@ void zlink::pipe_t::read_record_tail (msg_t *parts_out_, size_t part_count_)
         msg_t *const part = parts_out_ ? &parts_out_[i] : &dropped;
         const bool read = _in_pipe->read (part, &prefetched_batch_exhausted);
         zlink_assert (read);
-        const uint64_t frame_bytes = frame_accounted_bytes (part);
-        tail_bytes = UINT64_MAX - tail_bytes < frame_bytes
-                       ? UINT64_MAX
-                       : tail_bytes + frame_bytes;
-        if (_registry_accounting)
-            get_ctx ()->_physical_queue_registry.release_committed_frame (
-              _in_physical_queue, frame_bytes,
-              counted_pending_message_ref (*part));
+        const unsigned char part_flags = part->flags ();
+        if (likely (!is_internal_unaccounted_frame (*part, part_flags))) {
+            const uint64_t frame_bytes = frame_accounted_bytes (part);
+            tail_bytes = UINT64_MAX - tail_bytes < frame_bytes
+                           ? UINT64_MAX
+                           : tail_bytes + frame_bytes;
+            if (_registry_accounting)
+                get_ctx ()->_physical_queue_registry.release_committed_frame (
+                  _in_physical_queue, frame_bytes,
+                  (part_flags & msg_t::more) == 0 ? 1 : 0);
+        }
         if (!parts_out_) {
             const int rc = dropped.close ();
             errno_assert (rc == 0);
@@ -510,18 +542,29 @@ int zlink::pipe_t::write_reserved_decoder_frame (
     }
     const uint64_t hwm = _out_planned_hwm->load (std::memory_order_acquire);
 
+    const unsigned char msg_flags = msg_->flags ();
+    const bool more = (msg_flags & msg_t::more) != 0;
+    const bool is_delimiter = msg_->is_delimiter ();
+    const bool internal_unaccounted =
+      is_delimiter || is_internal_unaccounted_flags (msg_flags);
     decoder_frame_reservation_t *const reserved = *reservation_;
     if (!_registry_accounting) {
         const uint64_t incomplete_before = _out_incomplete_bytes;
         *reservation_ = NULL;
         if (!reserved->active
             || reserved->payload_bytes != static_cast<uint64_t> (msg_->size ())
-            || reserved->msg_flags != msg_->flags ()) {
+            || reserved->msg_flags != msg_flags) {
             reserved->active = false;
             errno = EPROTO;
             return -1;
         }
         reserved->active = false;
+        if (unlikely (internal_unaccounted)) {
+            publish_outbound_frame_unlocked (*msg_, more);
+            if (!more && !is_delimiter)
+                _out_complete_record_pending = true;
+            return 0;
+        }
 
         if (reserved->frame_bytes == UINT64_MAX
             || _out_incomplete_bytes
@@ -534,8 +577,7 @@ int zlink::pipe_t::write_reserved_decoder_frame (
         _out_incomplete_bytes += reserved->frame_bytes;
         _out_incomplete_payload_bytes += reserved->payload_bytes;
 
-        const bool more = (reserved->msg_flags & msg_t::more) != 0;
-        const bool complete_frame = !more && !msg_->is_delimiter ();
+        const bool complete_frame = !more;
         const uint64_t bytes_written =
           _bytes_written.load (std::memory_order_acquire);
         const uint64_t peers_bytes_read =
@@ -559,8 +601,7 @@ int zlink::pipe_t::write_reserved_decoder_frame (
               UINT64_MAX - retained_bytes < message_bytes
                 ? UINT64_MAX
                 : retained_bytes + message_bytes;
-            if (!msg_->is_routing_id () && !msg_->is_credential ())
-                ++new_msgs_written;
+            ++new_msgs_written;
             _out_incomplete_bytes = 0;
             _out_incomplete_payload_bytes = 0;
             if (incomplete_before != 0)
@@ -573,6 +614,15 @@ int zlink::pipe_t::write_reserved_decoder_frame (
         } else if (more) {
             publish_outbound_provisional_unlocked ();
         }
+        return 0;
+    }
+
+    if (unlikely (internal_unaccounted)) {
+        get_ctx ()->_physical_queue_registry.release_decoder_frame (
+          reservation_);
+        publish_outbound_frame_unlocked (*msg_, more);
+        if (!more && !is_delimiter)
+            _out_complete_record_pending = true;
         return 0;
     }
 
@@ -594,8 +644,7 @@ int zlink::pipe_t::write_reserved_decoder_frame (
     }
     _out_incomplete_payload_bytes += payload_bytes;
 
-    const bool more = (msg_->flags () & msg_t::more) != 0;
-    const bool complete_frame = !more && !msg_->is_delimiter ();
+    const bool complete_frame = !more;
     const uint64_t bytes_written =
       _bytes_written.load (std::memory_order_acquire);
     const uint64_t peers_bytes_read =
@@ -610,8 +659,7 @@ int zlink::pipe_t::write_reserved_decoder_frame (
     const int commit_rc =
       get_ctx ()->_physical_queue_registry.commit_decoder_frame (
         _out_physical_queue, reservation_, incomplete_before, payload_bytes,
-        msg_->flags (),
-        counted_pending_message_ref (*msg_), &registry_oversize);
+        msg_flags, complete_frame, &registry_oversize);
     if (commit_rc != 0) {
         _out_incomplete_bytes = incomplete_before;
         _out_incomplete_payload_bytes = payload_before;
@@ -630,8 +678,7 @@ int zlink::pipe_t::write_reserved_decoder_frame (
           UINT64_MAX - retained_bytes < message_bytes
             ? UINT64_MAX
             : retained_bytes + message_bytes;
-        if (!msg_->is_routing_id () && !msg_->is_credential ())
-            ++new_msgs_written;
+        ++new_msgs_written;
         _out_incomplete_bytes = 0;
         _out_incomplete_payload_bytes = 0;
         if (incomplete_before != 0)
@@ -789,12 +836,12 @@ void zlink::pipe_t::add_inbound_incomplete_bytes (uint64_t bytes_)
 }
 
 void zlink::pipe_t::account_inbound_frame (
-  const msg_t *msg_, bool prefetched_batch_exhausted_,
+  const msg_t *msg_, unsigned char msg_flags_, bool prefetched_batch_exhausted_,
   lifecycle_state_t state_)
 {
     add_inbound_incomplete_bytes (frame_accounted_bytes (msg_));
 
-    if ((msg_->flags () & msg_t::more) != 0) {
+    if ((msg_flags_ & msg_t::more) != 0) {
         // A snapshot may observe a multipart while its reader has consumed
         // only its prefix. Publish that prefix locally so the registry can
         // subtract it lazily without a registry update on this frame.
@@ -802,8 +849,7 @@ void zlink::pipe_t::account_inbound_frame (
                                                 std::memory_order_release);
         return;
     }
-    complete_inbound_record (!msg_->is_routing_id () && !msg_->is_credential (),
-                             prefetched_batch_exhausted_, state_);
+    complete_inbound_record (true, prefetched_batch_exhausted_, state_);
 }
 
 // _in_incomplete_bytes holds every byte of the record whose last part was read.
@@ -910,5 +956,19 @@ void zlink::test_set_pipe_decoder_credit_hook (
     pipe_decoder_credit_test_hook_userdata.store (userdata_,
                                                   std::memory_order_release);
     pipe_decoder_credit_test_hook.store (hook_, std::memory_order_release);
+}
+
+void zlink::test_set_pipe_routing_id_read_hook (
+  pipe_routing_id_read_test_hook_fn hook_, void *userdata_)
+{
+    if (!hook_) {
+        pipe_routing_id_read_test_hook.store (NULL, std::memory_order_release);
+        pipe_routing_id_read_test_hook_userdata.store (
+          NULL, std::memory_order_release);
+        return;
+    }
+    pipe_routing_id_read_test_hook_userdata.store (userdata_,
+                                                   std::memory_order_release);
+    pipe_routing_id_read_test_hook.store (hook_, std::memory_order_release);
 }
 #endif

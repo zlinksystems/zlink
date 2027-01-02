@@ -38,6 +38,7 @@
 #include <zlink/framework/contracts/handlers/handler_registry.hpp>
 #include <zlink/framework/contracts/http/http.hpp>
 #include <zlink/framework/contracts/locations/diagnostics.hpp>
+#include <zlink/framework/contracts/locations/in_memory_location_store.hpp>
 #include <zlink/framework/contracts/locations/keys.hpp>
 #include <zlink/framework/contracts/locations/location.hpp>
 #include <zlink/framework/contracts/locations/options.hpp>

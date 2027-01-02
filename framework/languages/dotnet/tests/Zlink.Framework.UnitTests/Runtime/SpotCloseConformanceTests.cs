@@ -1079,10 +1079,109 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         string expectedReason
     ) => await RunAcceptedReadySendDiagnosticAsync(hostMode, sealedAdmission, expectedReason);
 
+    [Fact]
+    public async Task Accepted_Ready_send_diagnostic_ignores_delayed_dispatch_error_for_other_spot()
+    {
+        global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var options = new ZLinkDispatchOptionsModel();
+        options.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+        var blocker = new ZLinkMessageFlowTracer(
+            options,
+            new BlockingDeliveryLogger(entered, release)
+        );
+        var priorSpotId = $"prior-close-{Guid.NewGuid():N}";
+        var priorFlowPath = Path.Combine(
+            Path.GetTempPath(),
+            "zlink-close-dotnet",
+            $"prior-close-{Guid.NewGuid():N}.flow"
+        );
+        try
+        {
+            blocker.Trace(
+                new ZLinkMessageFlowEvent(
+                    ZLinkMessageFlowOutcome.Received,
+                    ZLinkDispatchErrorSurface.InstanceSpot,
+                    ZLinkDispatchMessageKind.Send,
+                    PacketName: "blocker",
+                    SpotId: priorSpotId
+                )
+            );
+            Assert.True(entered.Wait(Wait));
+            using (var priorFlow = new TestHostMessageFlowListener(priorFlowPath))
+            {
+                var priorTracer = new ZLinkMessageFlowTracer(options);
+                priorTracer.TraceDispatchError(
+                    new ZLinkDispatchFailure(
+                        ZLinkDispatchErrorSurface.InstanceSpot,
+                        ZLinkDispatchMessageKind.Request,
+                        ZLinkDispatchErrorReason.Shutdown,
+                        ZLinkDispatchErrorAction.ReplyError,
+                        "prior-close-request",
+                        SpotCloseHost.MeshName,
+                        SpotId: priorSpotId,
+                        Exception: new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.ShuttingDown,
+                            "Prior scenario dispatch error."
+                        )
+                    )
+                );
+            }
+            var observed = await RunAcceptedReadySendDiagnosticAsync(
+                "Draining",
+                sealedAdmission: false,
+                expectedReason: "shutdown",
+                onListenerAttached: listener =>
+                {
+                    release.Set();
+                    global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+                    Assert.Contains(
+                        listener.ReadLines(),
+                        line =>
+                            line.Contains("event=zlink.dispatch_error", StringComparison.Ordinal)
+                            && HasSpotId(line, priorSpotId)
+                    );
+                }
+            );
+            Assert.Equal("instance_spot", observed.Surface);
+            Assert.Equal("shutdown", observed.Reason);
+        }
+        finally
+        {
+            release.Set();
+            global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+        }
+    }
+
+    private sealed class BlockingDeliveryLogger(
+        ManualResetEventSlim entered,
+        ManualResetEventSlim release
+    ) : Microsoft.Extensions.Logging.ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel,
+            Microsoft.Extensions.Logging.EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            entered.Set();
+            release.Wait(TimeSpan.FromSeconds(10));
+        }
+    }
+
     private async Task<SendDiagnosticObservation> RunAcceptedReadySendDiagnosticAsync(
         string hostMode,
         bool sealedAdmission,
-        string expectedReason
+        string expectedReason,
+        Action<TestHostMessageFlowListener>? onListenerAttached = null
     )
     {
         var flowPath = Path.Combine(
@@ -1091,6 +1190,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             $"release-ready-send-{hostMode}-{sealedAdmission}-{Guid.NewGuid():N}.flow"
         );
         using var listener = new TestHostMessageFlowListener(flowPath);
+        onListenerAttached?.Invoke(listener);
         output.WriteLine($"Message flow file: {flowPath}");
         await using var host = await SpotCloseHost.StartAsync();
         var spotId = $"release-ready-send-{Guid.NewGuid():N}";
@@ -1116,9 +1216,11 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             );
         Assert.NotNull(closing);
 
+        var flowId = Systems.Zlink.Stream.Connector.Runtime.Protocol.ZlinkStreamFlowId.Create();
         try
         {
-            await host.SendInstanceAsync(spotId, "ready-send-released");
+            using (ZLinkFlowContext.EnterExisting(flowId, ZLinkFlowOrigin.Application))
+                await host.SendInstanceAsync(spotId, "ready-send-released");
             using var observeDeadline = new CancellationTokenSource(Wait);
             await ObserveOwnerAcceptanceAsync(closing, observeDeadline.Token);
             host.Runtime.DrainAdmission.BeginDrain(
@@ -1132,15 +1234,14 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             Assert.Equal("Missing", await host.AuthorityAsync(spotId));
             Assert.DoesNotContain("ready-send-released", host.State.InstanceHandlerMarkers);
             global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
-            var records = listener
-                .ReadLines()
-                .Where(line =>
-                    line.Contains("event=zlink.dispatch_error", StringComparison.Ordinal)
-                );
-            var record = Assert.Single(records);
+            var record = SingleDispatchErrorForFlow(listener, flowId);
             Assert.Contains("\"action\":\"drop\"", record);
             Assert.Contains($"\"reason\":\"{expectedReason}\"", record);
-            var diagnostic = await ObserveSendDiagnosticAsync(listener);
+            Assert.Contains($"\"spot_id\":\"{spotId}\"", record);
+            var diagnostic = await ObserveSendDiagnosticAsync(
+                listener,
+                line => HasFlowId(line, flowId)
+            );
             Assert.Equal("instance_spot", diagnostic.Surface);
             Assert.Equal(expectedReason, diagnostic.Reason);
             return diagnostic;
@@ -1192,7 +1293,10 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             );
         Assert.NotNull(closing);
 
-        var pending = host.RequestInstanceAsync(spotId, "ready-request-released");
+        var flowId = Systems.Zlink.Stream.Connector.Runtime.Protocol.ZlinkStreamFlowId.Create();
+        Task<SpotCloseInstanceReply> pending;
+        using (ZLinkFlowContext.EnterExisting(flowId, ZLinkFlowOrigin.Application))
+            pending = host.RequestInstanceAsync(spotId, "ready-request-released");
         try
         {
             using var observeDeadline = new CancellationTokenSource(Wait);
@@ -1212,17 +1316,145 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             Assert.Equal("Missing", await host.AuthorityAsync(spotId));
             Assert.DoesNotContain("ready-request-released", host.State.InstanceHandlerMarkers);
             global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
-            var records = listener
-                .ReadLines()
-                .Where(line =>
-                    line.Contains("event=zlink.dispatch_error", StringComparison.Ordinal)
-                );
-            var record = Assert.Single(records);
+            var record = SingleDispatchErrorForFlow(listener, flowId);
             Assert.Contains("\"surface\":\"instance_spot\"", record);
             Assert.Contains("\"message_kind\":\"request\"", record);
             Assert.Contains("\"action\":\"reply_error\"", record);
             var expectedReason = hostMode == "Draining" ? "shutdown" : "stale_target";
             Assert.Contains($"\"reason\":\"{expectedReason}\"", record);
+            Assert.Contains($"\"spot_id\":\"{spotId}\"", record);
+        }
+        finally
+        {
+            host.State.ReleaseOnClosing.TrySetResult();
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Accepted_Ready_rejection_diagnostic_records_target_spot_id(
+        bool senderIsSpot,
+        bool isRequest
+    )
+    {
+        var flowPath = Path.Combine(
+            Path.GetTempPath(),
+            "zlink-close-dotnet",
+            $"reject-target-spot-id-{senderIsSpot}-{isRequest}-{Guid.NewGuid():N}.flow"
+        );
+        using var listener = new TestHostMessageFlowListener(flowPath);
+        output.WriteLine($"Message flow file: {flowPath}");
+        await using var host = await SpotCloseHost.StartAsync();
+
+        string? senderSpotId = null;
+        IZLinkInstanceSpotContext? senderContext = null;
+        if (senderIsSpot)
+        {
+            senderSpotId = $"reject-sender-spot-{Guid.NewGuid():N}";
+            host.State.OnInstanceConstructed = context =>
+            {
+                if (context.SpotId == senderSpotId)
+                    senderContext = context;
+            };
+            await host.RequestInstanceAsync(senderSpotId);
+            Assert.NotNull(senderContext);
+        }
+
+        var targetSpotId = $"reject-target-spot-{Guid.NewGuid():N}";
+        await host.RequestInstanceAsync(targetSpotId);
+        host.State.HoldOnClosing = true;
+        host.State.HandlerMode = "closeAndReturn";
+        await host.RequestInstanceAsync(targetSpotId);
+        await host.State.OnClosingEntered.Task.WaitAsync(Wait);
+        host.State.HandlerMode = null;
+
+        var authority = Assert
+            .IsType<ZLinkAuthorityReadResult.Found>(
+                await host
+                    .Runtime.Registration.Locations.ResolveStore()!
+                    .ReadAuthorityAsync(
+                        ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(targetSpotId)
+                    )
+            )
+            .Snapshot;
+        var closing = await host
+            .Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName)
+            .Catalog.TryGetInstanceActivationAsync(
+                targetSpotId,
+                SpotCloseHost.InstanceType,
+                authority.ObjectGeneration
+            );
+        Assert.NotNull(closing);
+
+        var flowId = Systems.Zlink.Stream.Connector.Runtime.Protocol.ZlinkStreamFlowId.Create();
+        Task<SpotCloseInstanceReply>? pending = null;
+        try
+        {
+            if (senderIsSpot)
+            {
+                host.State.OnInstanceHandler = async _ =>
+                {
+                    using (ZLinkFlowContext.EnterExisting(flowId, ZLinkFlowOrigin.Application))
+                    {
+                        if (isRequest)
+                            pending = senderContext!
+                                .Outbound.RequestToSpot(
+                                    targetSpotId,
+                                    new SpotCloseProbeRequest("spot-reject")
+                                )
+                                .InstanceSpot(SpotCloseHost.InstanceType)
+                                .InMesh(SpotCloseHost.MeshName)
+                                .Timeout(TimeSpan.FromSeconds(10))
+                                .Async<SpotCloseInstanceReply>()
+                                .AsTask();
+                        else
+                            await senderContext!
+                                .Outbound.SendToSpot(
+                                    targetSpotId,
+                                    new SpotCloseProbeSignal("spot-reject")
+                                )
+                                .InstanceSpot(SpotCloseHost.InstanceType)
+                                .InMesh(SpotCloseHost.MeshName)
+                                .Async();
+                    }
+                };
+                await host.RequestInstanceAsync(senderSpotId!, "trigger-from-spot");
+                host.State.OnInstanceHandler = null;
+            }
+            else
+            {
+                using (ZLinkFlowContext.EnterExisting(flowId, ZLinkFlowOrigin.Application))
+                {
+                    if (isRequest)
+                        pending = host.RequestInstanceAsync(targetSpotId, "non-spot-reject");
+                    else
+                        await host.SendInstanceAsync(targetSpotId, "non-spot-reject");
+                }
+            }
+
+            using var observeDeadline = new CancellationTokenSource(Wait);
+            await ObserveOwnerAcceptanceAsync(closing, observeDeadline.Token);
+            host.Runtime.DrainAdmission.BeginDrain(ZLinkDrainOwner.Shutdown);
+            host.State.ReleaseOnClosing.TrySetResult();
+            if (pending is not null)
+            {
+                var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    pending.WaitAsync(Wait)
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+            }
+            Assert.True(await host.State.ContextCloseTask!.WaitAsync(Wait));
+            await closing.PendingApplicationCompletion.WaitAsync(Wait);
+            global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+
+            var record = SingleDispatchErrorForFlow(listener, flowId);
+            Assert.Contains("\"surface\":\"instance_spot\"", record);
+            Assert.Contains($"\"spot_id\":\"{targetSpotId}\"", record);
+            if (senderSpotId is not null)
+                Assert.DoesNotContain($"\"spot_id\":\"{senderSpotId}\"", record);
         }
         finally
         {
@@ -2502,12 +2734,17 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
                 new("stale"),
                 instanceIntent ? string.Empty : null
             ).Async();
-            sendDiagnostic = await ObserveSendDiagnosticAsync(flow);
+            sendDiagnostic = await ObserveSendDiagnosticAsync(
+                flow,
+                line => HasSpotId(line, spotId)
+            );
         }
         global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
-        var records = flow.ReadLines()
-            .Where(line => line.Contains("event=zlink.dispatch_error", StringComparison.Ordinal));
-        var record = Assert.Single(records);
+        var record = SingleDispatchError(
+            flow,
+            $"spot_id={spotId}",
+            line => HasSpotId(line, spotId)
+        );
         var request = given.GetProperty("messageKind").GetString() == "request";
         Assert.Contains("\"surface\":\"instance_spot\"", record);
         Assert.Contains("\"reason\":\"stale_target\"", record);
@@ -2555,8 +2792,80 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
 
     private sealed record SendDiagnosticObservation(string Surface, string Reason);
 
+    [Fact]
+    public void Single_dispatch_error_for_flow_ignores_other_flows_and_reports_duplicates()
+    {
+        global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+        var flowPath = Path.Combine(
+            Path.GetTempPath(),
+            "zlink-close-dotnet",
+            $"single-dispatch-error-{Guid.NewGuid():N}.flow"
+        );
+        using var listener = new TestHostMessageFlowListener(flowPath);
+        const string expectedFlow = "01a2d647-0000-7000-8000-000000000001";
+        const string unrelatedFlow = "01a2d647-0000-7000-8000-000000000002";
+        var unrelatedLine =
+            $"zlink flow: label=dotnet-test-host phase= surface=spot kind=request packet=SpotCloseProbeRequest flow={unrelatedFlow} origin=inbound event=zlink.dispatch_error";
+        var expectedLine1 =
+            $"zlink flow: label=dotnet-test-host phase= surface=instance_spot kind=send packet=SpotCloseProbeSignal flow={expectedFlow} origin=application event=zlink.dispatch_error reason=stale_target action=drop";
+        var expectedLine2 =
+            $"zlink flow: label=dotnet-test-host phase= surface=instance_spot kind=send packet=SpotCloseProbeSignal flow={expectedFlow} origin=application event=zlink.dispatch_error reason=shutdown action=drop";
+
+        File.WriteAllLines(flowPath, [unrelatedLine, expectedLine1]);
+        Assert.Equal(expectedLine1, SingleDispatchErrorForFlow(listener, expectedFlow));
+
+        File.WriteAllLines(flowPath, [unrelatedLine, expectedLine1, expectedLine2]);
+        var failure = Assert.Throws<Xunit.Sdk.XunitException>(() =>
+            SingleDispatchErrorForFlow(listener, expectedFlow)
+        );
+        Assert.IsType<Xunit.Sdk.SingleException>(failure.InnerException);
+        Assert.Contains(unrelatedLine, failure.Message, StringComparison.Ordinal);
+        Assert.Contains(expectedLine1, failure.Message, StringComparison.Ordinal);
+        Assert.Contains(expectedLine2, failure.Message, StringComparison.Ordinal);
+    }
+
+    private static bool HasFlowId(string line, string flowId) =>
+        line.Contains($" flow={flowId} ", StringComparison.Ordinal);
+
+    private static bool HasSpotId(string line, string spotId) =>
+        line.Contains($"\"spot_id\":\"{spotId}\"", StringComparison.Ordinal);
+
+    private static string SingleDispatchErrorForFlow(
+        TestHostMessageFlowListener listener,
+        string flowId
+    ) => SingleDispatchError(listener, $"flow_id={flowId}", line => HasFlowId(line, flowId));
+
+    private static string SingleDispatchError(
+        TestHostMessageFlowListener listener,
+        string scope,
+        Func<string, bool> matches
+    )
+    {
+        var allDispatchErrors = listener
+            .ReadLines()
+            .Where(line => line.Contains("event=zlink.dispatch_error", StringComparison.Ordinal))
+            .ToArray();
+        var matching = allDispatchErrors.Where(matches).ToArray();
+        try
+        {
+            return Assert.Single(matching);
+        }
+        catch (Xunit.Sdk.SingleException exception)
+        {
+            var details =
+                allDispatchErrors.Length == 0
+                    ? "(none)"
+                    : string.Join(Environment.NewLine, allDispatchErrors);
+            throw new Xunit.Sdk.XunitException(
+                $"{exception.Message}{Environment.NewLine}Expected 1 zlink.dispatch_error for {scope} (matched {matching.Length}, total {allDispatchErrors.Length}):{Environment.NewLine}{details}",
+                exception
+            );
+        }
+    }
+
     private static async Task<SendDiagnosticObservation> ObserveSendDiagnosticAsync(
-        TestHostMessageFlowListener listener
+        TestHostMessageFlowListener listener,
+        Func<string, bool> matches
     )
     {
         using var deadline = new CancellationTokenSource(Wait);
@@ -2565,7 +2874,10 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             deadline.Token.ThrowIfCancellationRequested();
             foreach (var line in listener.ReadLines())
             {
-                if (!line.Contains("event=zlink.dispatch_error", StringComparison.Ordinal))
+                if (
+                    !line.Contains("event=zlink.dispatch_error", StringComparison.Ordinal)
+                    || !matches(line)
+                )
                     continue;
                 var tagsOffset = line.IndexOf(" tags=", StringComparison.Ordinal);
                 using var tags = JsonDocument.Parse(line[(tagsOffset + " tags=".Length)..]);

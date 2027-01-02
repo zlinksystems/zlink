@@ -80,15 +80,37 @@ internal sealed class ZLinkActorDrainCoordinator(
         CancellationToken cancellationToken
     )
     {
+        ZLinkLocationOwnerToken? sourceOwner =
+            runtime.LocationRuntime?.TryGetLiveOwnerToken(out var liveSourceOwner) == true
+                ? liveSourceOwner
+                : null;
+        bool IsSourceOwnerLeaseLost()
+        {
+            var locations = runtime.LocationRuntime;
+            if (locations is null)
+                return false;
+            return sourceOwner is { } expected
+                ? !locations.IsOwnerLeaseValid(expected)
+                : !locations.HasOwnerLease;
+        }
         var allStates = ActorsForDrain(actorSessions.SnapshotStates());
+        var seenStates = new HashSet<ZLinkActorRuntimeState>(ReferenceEqualityComparer.Instance);
         var activeStates = new List<ZLinkActorRuntimeState>(allStates.Length);
         foreach (var state in allStates)
+        {
+            seenStates.Add(state);
             if (
                 (
                     await state.GetRelocationDecisionAsync(cancellationToken).ConfigureAwait(false)
                 ).Eligibility != ZLinkRelocationEligibility.Skip
             )
                 activeStates.Add(state);
+        }
+        foreach (var discardedState in actorSessions.SnapshotDiscardedDuringRelocation())
+        {
+            if (seenStates.Add(discardedState))
+                activeStates.Add(discardedState);
+        }
         if (activeStates.Count == 0)
             return new ZLinkActorDrainResult(
                 true,
@@ -134,7 +156,12 @@ internal sealed class ZLinkActorDrainCoordinator(
         var committedUnitCount = checked(
             (ulong)outcomes.Sum(static outcome => checked((long)outcome.Result.CommittedUnitCount))
         );
-        var authorityError = outcomes.Any(static outcome => outcome.Result.AuthorityError);
+        var authorityError =
+            outcomes.Any(static outcome => outcome.Result.AuthorityError)
+            || (
+                outcomes.Any(static outcome => outcome.Result.DiscardedByExecutionRightLoss)
+                && IsSourceOwnerLeaseLost()
+            );
         var commitKnowledge = ZLinkRelocationCommitKnowledge.NotCommitted;
         foreach (var outcome in outcomes)
             commitKnowledge = ZLinkRelocationDrainAggregation.CombineCommitKnowledge(
@@ -231,6 +258,16 @@ internal sealed class ZLinkActorDrainCoordinator(
                 }
             }
 
+            if (actorState.IsDiscardedByExecutionRightLoss)
+                return new ZLinkActorDrainResult(
+                    false,
+                    ZLinkFrameworkRelocationReason.RelocationFailed,
+                    0,
+                    ZLinkRelocationCommitKnowledge.NotCommitted,
+                    true,
+                    IsSourceOwnerLeaseLost(),
+                    DiscardedByExecutionRightLoss: true
+                );
             var actor = actorState.Actor;
             var sourceNode = actorState.NativeActorRef?.NodeRid;
             var actorType = actorState.ActorType;
@@ -279,7 +316,8 @@ internal sealed class ZLinkActorDrainCoordinator(
                             actorState,
                             candidate.Descriptor,
                             absoluteDeadline,
-                            cancellationToken
+                            cancellationToken,
+                            sourceOwner
                         )
                         .ConfigureAwait(false);
                     //  Deferred는 "지금은 못 옮긴다"이므로 재시도가 의도된
@@ -340,7 +378,9 @@ internal sealed class ZLinkActorDrainCoordinator(
                             : 0UL,
                         error.CommitKnowledge,
                         error.SourceTerminalized,
-                        error.InnerException is ZLinkAuthorityGenerationExhaustedException
+                        error.AuthorityError
+                            || error.InnerException is ZLinkAuthorityGenerationExhaustedException,
+                        DiscardedByExecutionRightLoss: error.DiscardedByExecutionRightLoss
                     );
                 }
                 catch (ZLinkFrameworkException error)
@@ -525,7 +565,8 @@ internal readonly record struct ZLinkActorDrainResult(
     bool SourceTerminalized = false,
     bool AuthorityError = false,
     bool HasNonCancelUnknownCommit = false,
-    bool WaitingForTarget = false
+    bool WaitingForTarget = false,
+    bool DiscardedByExecutionRightLoss = false
 )
 {
     internal static ZLinkActorDrainResult PendingTarget =>
@@ -542,7 +583,9 @@ internal sealed class ZLinkActorRelocationFailureException : Exception
         ZLinkFrameworkRelocationReason reason,
         ZLinkRelocationCommitKnowledge commitKnowledge,
         bool sourceTerminalized,
-        Exception innerException
+        Exception innerException,
+        bool authorityError = false,
+        bool discardedByExecutionRightLoss = false
     )
         : base(
             $"Actor relocation failed. reason={reason} commit={commitKnowledge}.",
@@ -552,6 +595,8 @@ internal sealed class ZLinkActorRelocationFailureException : Exception
         Reason = reason;
         CommitKnowledge = commitKnowledge;
         SourceTerminalized = sourceTerminalized;
+        AuthorityError = authorityError;
+        DiscardedByExecutionRightLoss = discardedByExecutionRightLoss;
     }
 
     internal ZLinkFrameworkRelocationReason Reason { get; }
@@ -559,6 +604,10 @@ internal sealed class ZLinkActorRelocationFailureException : Exception
     internal ZLinkRelocationCommitKnowledge CommitKnowledge { get; }
 
     internal bool SourceTerminalized { get; }
+
+    internal bool AuthorityError { get; }
+
+    internal bool DiscardedByExecutionRightLoss { get; }
 
     internal static bool IsRetryableTargetFailure(Exception error) =>
         error switch

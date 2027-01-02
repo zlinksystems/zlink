@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.ZLinkMessageContext;
@@ -31,6 +32,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
@@ -747,25 +749,140 @@ final class ZLinkClosingObjectsHostRelocationTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void actorDestroyedDuringAuthorityReadIsSkipped(boolean prepare) throws Exception {
+        try (var hosts = new Hosts(true)) {
+            String id = hosts.createOnSource(Kind.ACTOR, "closed");
+            var remove = hosts.removal(Kind.ACTOR, id);
+            var key = storeKey(Kind.ACTOR, id);
+            var read = new Gate();
+            hosts.sourceStore.holdNextReadBefore(key, read);
+            var relocation = hosts.relocate(WAIT);
+            await(read.entered);
+            if (prepare) {
+                var next = new Gate();
+                hosts.sourceStore.holdNextReadBefore(key, next);
+                read.release.complete(null);
+                read = next;
+                await(read.entered);
+            }
+            try {
+                assertTrue(await(remove.get()));
+                awaitCondition(() -> hosts.owner(Kind.ACTOR, id) == null);
+                awaitCondition(() -> hosts.source.actors().destroyClosingDecision(id) == null);
+            } finally {
+                read.release.complete(null);
+            }
+            assertRelocated(relocation);
+            assertEquals(null, hosts.owner(Kind.ACTOR, id));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void missingActorAuthorityWithLiveLeaseDependsOnLocalFence(boolean fenced) throws Exception {
+        try (var hosts = new Hosts(new ZLinkReplaceableStore(), true, Duration.ofMinutes(5))) {
+            String actorId = hosts.createOnSource(Kind.ACTOR, "missing");
+            var capture = gate("capture:" + actorId);
+            var relocation = hosts.relocate(WAIT);
+            await(capture.entered);
+            var runtime = ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source);
+            var owner = runtime.currentOwnerToken();
+            hosts.sourceStore.missingKey = storeKey(Kind.ACTOR, actorId);
+            var cleanup = new Gate();
+            var disposal =
+                    fenced
+                            ? CompletableFuture.runAsync(
+                                    () ->
+                                            ZLinkLocationRuntimeTestAccess.discardAfterFence(
+                                                    runtime,
+                                                    authorityKey(Kind.ACTOR, actorId),
+                                                    () -> {
+                                                        cleanup.entered.complete(null);
+                                                        cleanup.release.join();
+                                                    }))
+                            : CompletableFuture.completedFuture(null);
+            try {
+                if (fenced) await(cleanup.entered);
+                capture.release.completeExceptionally(new IllegalStateException("move aborted"));
+                var result = await(relocation);
+                assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome());
+                assertEquals(ZLinkFrameworkRelocationReason.RELOCATION_FAILED, result.reason());
+                assertTrue(runtime.holdsOwnerLease(owner));
+                assertEquals(
+                        fenced
+                                ? ZLinkFrameworkRuntimeState.SERVING
+                                : ZLinkFrameworkRuntimeState.ERROR,
+                        hosts.source.state());
+            } finally {
+                hosts.sourceStore.missingKey = null;
+                cleanup.release.complete(null);
+                await(disposal);
+            }
+        }
+    }
+
     /** Recreating the same ID succeeds after an ended Actor move without another renewal. */
-    @Test
-    void recreateFollowsEndedActorMoveWithoutExtraRenewal() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void recreateFollowsEndedActorMoveWithoutExtraRenewal(boolean completeOnLocationLane)
+            throws Exception {
         var replaceable = new ZLinkReplaceableStore();
         try (var hosts = new Hosts(replaceable, true, Duration.ofMinutes(5))) {
             String actorId = hosts.createOnSource(Kind.ACTOR, "mover");
             var captureGate = gate("capture:" + actorId);
+            // Keep the batch open so descriptor rollback runs outside the location lane.
+            var sibling =
+                    completeOnLocationLane
+                            ? gate("capture:" + hosts.createOnSource(Kind.ACTOR, "sibling"))
+                            : null;
             var relocating = hosts.relocate(WAIT).toCompletableFuture();
             await(captureGate.entered);
+            if (sibling != null) await(sibling.entered);
 
             var locationRuntime = ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source);
             replaceable.empty();
             assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(hosts.source)));
             assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(hosts.source));
             assertEquals(null, hosts.owner(Kind.ACTOR, actorId));
-            assertEquals(1, ZLinkLocationRuntimeTestAccess.localGenerationCount(locationRuntime));
+            assertEquals(
+                    sibling == null ? 1 : 2,
+                    ZLinkLocationRuntimeTestAccess.localGenerationCount(locationRuntime));
 
-            captureGate.release.completeExceptionally(new IllegalStateException("move aborted"));
-            await(relocating.handle((ignored, failure) -> null));
+            Runnable abortMove =
+                    () ->
+                            captureGate.release.completeExceptionally(
+                                    new IllegalStateException("move aborted"));
+            if (sibling == null) {
+                // Hold the discard turn until rollback also queues its owner lookup.
+                // The missing authority is observed before local disposal runs.
+                var lane = new Gate();
+                var held =
+                        ZLinkLocationRuntimeTestAccess.holdStateLane(
+                                locationRuntime, lane.entered, lane.release);
+                await(lane.entered);
+                var aborted = CompletableFuture.runAsync(abortMove);
+                try {
+                    awaitCondition(
+                            () -> ZLinkLocationRuntimeTestAccess.queuedTurns(locationRuntime) >= 2);
+                } finally {
+                    lane.release.complete(null);
+                }
+                await(held);
+                await(aborted);
+            } else {
+                ZLinkLocationRuntimeTestAccess.runOnStateLane(locationRuntime, abortMove);
+                sibling.release.completeExceptionally(new IllegalStateException("sibling aborted"));
+            }
+            var result = await(relocating);
+            assertEquals(
+                    ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome(), result::toString);
+            assertEquals(
+                    ZLinkFrameworkRelocationReason.RELOCATION_FAILED,
+                    result.reason(),
+                    result::toString);
+            assertEquals(ZLinkFrameworkRuntimeState.ERROR, hosts.source.state());
             awaitCondition(
                     () ->
                             ZLinkLocationRuntimeTestAccess.localGenerationCount(locationRuntime)
@@ -791,15 +908,10 @@ final class ZLinkClosingObjectsHostRelocationTest {
                                     .create(actorId, "actor")
                                     .timeout(WAIT)
                                     .submit()));
-            // Weighted placement may pick either SERVING host when the aborted move rolled source
-            // back to SERVING, or target alone when lease loss ended relocation as RELOCATED.
+            // Store replacement lost the source owner lease and ended relocation in ERROR,
+            // so placement picks target.
             RoutingId owner = hosts.owner(Kind.ACTOR, actorId);
-            assertTrue(
-                    SOURCE.equals(owner) || TARGET.equals(owner),
-                    "expected recreated actor owner to be source or target, got " + owner);
-            if (hosts.source.state() != ZLinkFrameworkRuntimeState.SERVING) {
-                assertEquals(TARGET, owner);
-            }
+            assertEquals(TARGET, owner);
             assertEquals(owner.toString(), await(hosts.requestObject(Kind.ACTOR, actorId)));
             assertTrue(await(hosts.beginRemove(Kind.ACTOR, actorId)));
             awaitCondition(() -> hosts.owner(Kind.ACTOR, actorId) == null);
@@ -1042,6 +1154,7 @@ final class ZLinkClosingObjectsHostRelocationTest {
 
     private static final class InterceptingStore implements ZLinkLocationStore {
         private final ZLinkLocationStore delegate;
+        private volatile ZLinkStoreKey missingKey;
         private final AtomicReference<KeyedGate> heldDelete = new AtomicReference<>();
         private final AtomicReference<KeyedGate> heldPut = new AtomicReference<>();
         private final AtomicReference<KeyedGate> heldRead = new AtomicReference<>();
@@ -1104,6 +1217,10 @@ final class ZLinkClosingObjectsHostRelocationTest {
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
                 ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            if (key.equals(missingKey)) {
+                return CompletableFuture.completedFuture(
+                        new ZLinkStoreReadMissing(java.time.Instant.now()));
+            }
             var failure = readFailures.get(key);
             if (failure != null) {
                 return CompletableFuture.failedFuture(failure);

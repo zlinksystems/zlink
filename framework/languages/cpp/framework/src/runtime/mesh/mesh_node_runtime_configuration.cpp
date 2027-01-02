@@ -92,8 +92,14 @@ bool mesh_node_runtime_t::retains_admission (const zlink::routing_id_t &rid,
 {
     if (!_node || !generation)
         return false;
-    const auto peer = _node->transport ().topology ().peer (rid.to_bytes ());
-    return peer && peer->ready && peer->descriptor.lifecycle_generation == generation;
+    return _node->transport ().topology ().retains_admission (rid.to_bytes (), generation);
+}
+
+void mesh_node_runtime_t::retire_ended_admission (const zlink::routing_id_t &rid,
+                                                  std::uint64_t generation)
+{
+    if (_node)
+        _node->transport ().retire_ended_admission (rid.to_bytes (), generation);
 }
 
 void mesh_node_runtime_t::bind_channel_owners (
