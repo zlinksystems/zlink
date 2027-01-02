@@ -570,7 +570,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                             nodes,
                                             node == null
                                                     ? (rid, gen) -> false
-                                                    : node::isCanonicalRelocationTargetAdmitted);
+                                                    : node::retainsPeerAdmission);
                                 }
                                 locationRuntime.meshNodesListed(meshName, nodes);
                             }

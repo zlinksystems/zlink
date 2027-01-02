@@ -1027,7 +1027,7 @@ public_host_runtime_t::dispatch_bound_session_send (mesh::service_mailbox_record
           return task_t<void> (detail::boundary_failure<void> (
             detail::boundary_error_t::disconnected, "Session writer is not configured"));
       },
-      mailbox_record.source_routing_id, remote_ingress);
+      mailbox_record.source_routing_id, remote_ingress, !record.channel && !outbound_ticket);
     co_return static_cast<bool> (submitted);
 }
 

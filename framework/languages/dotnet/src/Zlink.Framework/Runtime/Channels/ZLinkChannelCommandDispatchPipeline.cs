@@ -10,7 +10,9 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
     TimeProvider? timeProvider = null
 )
 {
-    public Task DispatchAsync(
+    internal bool HasFilters => dispatcher.HasFilters;
+
+    public ValueTask DispatchAsync(
         string channelName,
         ZLinkMultipartPayloadView parts,
         ZLinkEnvelopeHeader header,
@@ -18,7 +20,8 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
         ZLinkMessageMetadata? metadata = null,
         RoutingId? sourceNodeRid = null,
         DateTimeOffset? receivedAt = null,
-        string? serverRid = null
+        string? serverRid = null,
+        ZLinkApplicationJobQueueLease? admission = null
     ) =>
         DispatchAsync(
             channelName,
@@ -28,10 +31,11 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
             metadata,
             sourceNodeRid,
             receivedAt,
-            serverRid
+            serverRid,
+            admission
         );
 
-    internal async Task DispatchAsync(
+    internal async ValueTask DispatchAsync(
         string channelName,
         ZLinkMultipartPayloadView parts,
         ZLinkDispatchHeader header,
@@ -39,7 +43,8 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
         ZLinkMessageMetadata? metadata = null,
         RoutingId? sourceNodeRid = null,
         DateTimeOffset? receivedAt = null,
-        string? serverRid = null
+        string? serverRid = null,
+        ZLinkApplicationJobQueueLease? admission = null
     )
     {
         var scope = new ZLinkDispatchFlowScope(
@@ -116,7 +121,8 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
                                 context,
                                 ZLinkHandlerDispatchKind.ChannelSend,
                                 cancellationToken,
-                                serverRid: serverRid
+                                serverRid: serverRid,
+                                admission: admission
                             )
                             .ConfigureAwait(false)
                     ).HandlerInvoked
@@ -134,7 +140,7 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
         }
     }
 
-    public async Task DispatchAsync(
+    public async ValueTask DispatchAsync(
         string channelName,
         IReadOnlyList<Message> parts,
         ZLinkEnvelopeHeader header,

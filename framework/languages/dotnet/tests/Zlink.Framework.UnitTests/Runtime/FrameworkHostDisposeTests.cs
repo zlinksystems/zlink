@@ -28,19 +28,21 @@ public sealed class FrameworkHostDisposeTests
     )
     {
         var store = new ZLinkInMemoryLocationStore();
+        using var reservedPort = TestPortReservation.Acquire();
+        var port = reservedPort.Port;
         IHost? host = null;
         IServiceProvider? provider = null;
         if (useHost)
         {
             var builder = Host.CreateApplicationBuilder();
-            Configure(builder.Services, store);
+            Configure(builder.Services, store, port);
             host = builder.Build();
             provider = host.Services;
         }
         else
         {
             var services = new ServiceCollection();
-            Configure(services, store);
+            Configure(services, store, port);
             provider = services.BuildServiceProvider();
         }
 
@@ -48,7 +50,6 @@ public sealed class FrameworkHostDisposeTests
         var locationRuntime = provider.GetRequiredService<ZLinkLocationRuntime>();
         var repository = provider.GetRequiredService<IZLinkLocationRepository>();
         IHostedService? hosted = null;
-        int port;
         IZLinkBackendRuntimeContext context;
 
         if (useHost)
@@ -71,7 +72,7 @@ public sealed class FrameworkHostDisposeTests
         var endpoint = state
             .ClientServerServerBundles.Values.Single()
             .ClientServerServer!.ReadAsync();
-        port = new Uri((await endpoint).AdvertisedEndpoint).Port;
+        Assert.Equal(port, new Uri((await endpoint).AdvertisedEndpoint).Port);
         context = Assert.IsAssignableFrom<IZLinkBackendRuntimeContext>(runtime.Context);
         _ = context.GetCoreHwmBudgetSnapshot();
         Assert.IsType<ZLinkOwnerLeaseReadResult.Found>(
@@ -163,9 +164,13 @@ public sealed class FrameworkHostDisposeTests
     [InlineData(true)]
     public async Task Dispose_after_listener_bind_failure_is_safe(bool asynchronous)
     {
-        using var blocker = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
+        using var reservedPort = TestPortReservation.Acquire();
+        var port = reservedPort.Port;
+        using var blocker = new TcpListener(IPAddress.Loopback, port)
+        {
+            ExclusiveAddressUse = true,
+        };
         blocker.Start();
-        var port = ((IPEndPoint)blocker.LocalEndpoint).Port;
         var store = new ZLinkInMemoryLocationStore();
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddZLinkFramework(options =>

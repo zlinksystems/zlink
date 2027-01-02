@@ -1,5 +1,5 @@
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
-import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
+import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './provider-store-helpers';
 import type { ZLinkCapacityVector, ZLinkMeshNodeDescriptor } from './internal-location-contracts';
 
 export interface CapacityRecord {

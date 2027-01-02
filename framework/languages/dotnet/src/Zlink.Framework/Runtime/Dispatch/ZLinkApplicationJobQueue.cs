@@ -1681,6 +1681,20 @@ internal sealed class ZLinkApplicationJobQueueRecordOwner : IDisposable
 internal static class ZLinkApplicationJobQueueInvocation
 {
     private static readonly AsyncLocal<Scope?> Current = new();
+    private static readonly Scope[] SharedActiveScopes = CreateSharedActiveScopes();
+
+    private static Scope[] CreateSharedActiveScopes()
+    {
+        var values = Enum.GetValues<ZLinkApplicationJobOrigin>();
+        var max = 0;
+        foreach (var value in values)
+            if ((int)value > max)
+                max = (int)value;
+        var scopes = new Scope[max + 1];
+        foreach (var value in values)
+            scopes[(int)value] = new Scope(value);
+        return scopes;
+    }
 
     // Handler entry releases the queue permit, but the invocation still owns its turn.
     internal static bool IsActive => Current.Value is not null;
@@ -1697,6 +1711,30 @@ internal static class ZLinkApplicationJobQueueInvocation
     }
 
     /// <summary>
+    /// Enters an immutable turn-level active invocation scope for unfiltered ClientServer
+    /// dispatch batches. Per-message leases are released explicitly rather than stored on
+    /// this shared scope, avoiding per-message AsyncLocal ExecutionContext copies.
+    /// </summary>
+    internal static TurnScope EnterActiveTurn(ZLinkApplicationJobOrigin origin)
+    {
+        var shared = SharedActiveScopes[(int)origin];
+        var previous = Current.Value;
+        if (ReferenceEquals(previous, shared))
+            return default;
+        Current.Value = shared;
+        return new TurnScope(previous, shared);
+    }
+
+    internal readonly struct TurnScope(Scope? previous, Scope? entered) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (entered is not null && ReferenceEquals(Current.Value, entered))
+                Current.Value = previous;
+        }
+    }
+
+    /// <summary>
     /// Continues the invocation on the turn of another owner, whose execution context is
     /// that of the flow which happens to run it. Call this from the async method that runs
     /// the turn; the invocation leaves that context when the method returns.
@@ -1705,7 +1743,7 @@ internal static class ZLinkApplicationJobQueueInvocation
 
     internal static void ReleaseForHandlerStart()
     {
-        if (Current.Value is { } scope)
+        if (Current.Value is { } scope && Volatile.Read(ref scope.Lease) is not null)
             Interlocked.Exchange(ref scope.Lease, null)?.Dispose();
     }
 
@@ -1741,23 +1779,46 @@ internal static class ZLinkApplicationJobQueueInvocation
             scope.CountAgain();
     }
 
-    internal sealed class Scope(Scope? previous, ZLinkApplicationJobQueueLease lease) : IDisposable
+    internal sealed class Scope : IDisposable
     {
-        private readonly Scope? _previous = previous;
-        internal readonly ZLinkApplicationJobQueue Owner = lease.Owner;
-        internal readonly ZLinkApplicationJobOrigin Origin = lease.Origin;
-        internal readonly long PayloadBytes = lease.PayloadBytes;
-        internal ZLinkApplicationJobQueueLease? Lease = lease;
+        private readonly Scope? _previous;
+        internal readonly ZLinkApplicationJobQueue? Owner;
+        internal readonly ZLinkApplicationJobOrigin Origin;
+        internal readonly long PayloadBytes;
+        internal ZLinkApplicationJobQueueLease? Lease;
         internal int OwnerReservationTransferred;
         private int _disposed;
 
+        internal Scope(Scope? previous, ZLinkApplicationJobQueueLease lease)
+        {
+            _previous = previous;
+            Owner = lease.Owner;
+            Origin = lease.Origin;
+            PayloadBytes = lease.PayloadBytes;
+            Lease = lease;
+        }
+
+        internal Scope(ZLinkApplicationJobOrigin origin)
+        {
+            Owner = null;
+            Origin = origin;
+            _disposed = 1;
+        }
+
         internal void ReleaseDurablePermit() => Interlocked.Exchange(ref Lease, null)?.Dispose();
+
+        private ZLinkApplicationJobQueue RequireOwner(string operation) =>
+            Owner
+            ?? throw new InvalidOperationException(
+                $"Cannot call {operation} on a shared turn-level invocation scope without a per-message admission owner."
+            );
 
         /// <summary>
         /// Enters the job that a relay of this packet to an Actor on the same host
         /// makes. It counts as a job of the source that the packet came from.
         /// </summary>
-        internal Scope EnterRelay() => Enter(Owner.CountHeld(Origin, PayloadBytes));
+        internal Scope EnterRelay() =>
+            Enter(RequireOwner(nameof(EnterRelay)).CountHeld(Origin, PayloadBytes));
 
         /// <summary>
         /// Counts the job again after its permit was returned. Fails when the dispatch
@@ -1765,7 +1826,8 @@ internal static class ZLinkApplicationJobQueueInvocation
         /// </summary>
         internal void CountAgain()
         {
-            Interlocked.Exchange(ref Lease, Owner.CountHeld(Origin, PayloadBytes))?.Dispose();
+            var owner = RequireOwner(nameof(CountAgain));
+            Interlocked.Exchange(ref Lease, owner.CountHeld(Origin, PayloadBytes))?.Dispose();
             if (Volatile.Read(ref _disposed) == 0)
                 return;
             ReleaseDurablePermit();

@@ -1,10 +1,10 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const nestjs = require('../../packages/nestjs/dist');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
 const connector = require('../../packages/stream-connector/dist');
 const { createBrowserSafeStreamApp } = require('./helpers/browser-safe-stream-app');
 const telemetry = require('./helpers/telemetry-log-capture');
@@ -37,7 +37,7 @@ function deferred() {
 
 async function startActorHost(t, fault, withSession = fault === 'session') {
   await telemetry.observed();
-  const base = new ZLinkInMemoryProviderLocationStore();
+  const base = createEmptyInMemoryLocationStoreForTesting();
   const storeError = new Error('Controlled Actor authority write failure');
   const deleteObserved = deferred();
   const allowDelete = deferred();

@@ -23,6 +23,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <atomic>
 #include <cstdint>
@@ -1410,7 +1411,7 @@ class sized_event_host_t final
 
 // Core 1.34.0 never delivered an event above the receive HWM, nor anything
 // after it, when an earlier event was still unread as it arrived.
-TEST (CppFrameworkFanoutSubscription, EventAboveReceiveHwmArrivesAfterUnreadEvent)
+TEST (CppFrameworkFanoutSubscription, ReceivesEachEventExactlyOnceAcrossReceiveHwm)
 {
     namespace fw = zlink::framework;
     using fw::test::host_lifecycle::wait_until;
@@ -1525,13 +1526,17 @@ TEST (CppFrameworkFanoutSubscription, EventAboveReceiveHwmArrivesAfterUnreadEven
     ASSERT_EQ (capacity ().application_job_queue.queued_application_jobs, 1u) << progress ();
 
     release.run ();
-    const std::vector<std::string> expected{describe ({1, small_body}), describe ({2, small_body}),
-                                            describe ({3, small_body}), describe ({4, large_body}),
-                                            describe ({5, small_body})};
+    std::vector<std::string> expected{describe ({1, small_body}), describe ({2, small_body}),
+                                      describe ({3, small_body}), describe ({4, large_body}),
+                                      describe ({5, small_body})};
     EXPECT_TRUE (wait_until ([&] { return log->handled ().size () >= expected.size (); }, 8s))
       << progress ();
     EXPECT_EQ (subscriber.stop (), 0);
-    EXPECT_EQ (log->handled (), expected);
+    // Interaction Model §6 (Classic Fanout) does not guarantee handler recording order.
+    auto actual = log->handled ();
+    std::sort (actual.begin (), actual.end ());
+    std::sort (expected.begin (), expected.end ());
+    EXPECT_EQ (actual, expected);
 }
 
 TEST (CppFrameworkFanoutSubscription, ForcedShutdownReleasesExternalPublisher)

@@ -63,7 +63,10 @@ internal sealed class ZLinkChannelReceiveLoop(
             (work, token) => dispatchContext.DispatchAsync(work, token),
             work => dispatchContext.Reject(work),
             maximumConcurrentTurns: Execution.ZLinkProcessExecutionPool.ApplicationWorkerCount,
-            replyGate: replyGate
+            replyGate: replyGate,
+            sharedInvocationOrigin: clientServerDispatcher.HasFilters
+                ? null
+                : ZLinkApplicationJobOrigin.Remote
         );
         dispatchContext = new ClientServerChannelDispatchContext(
             clientServerDispatcher,
@@ -624,22 +627,38 @@ internal sealed class ZLinkChannelReceiveLoop(
         {
             try
             {
-                using var invocation = ZLinkApplicationJobQueueInvocation.Enter(work.Admission);
-                await dispatcher
-                    .DispatchAsync(
-                        channelName,
-                        router,
-                        work.Received,
-                        replyGate,
-                        cancellationToken,
-                        work.Envelope,
-                        work.ReceivedAt,
-                        identity,
-                        _resolvePeerAddress,
-                        acceptedAtReceive: work.Accepted,
-                        receivedTimestamp: work.ReceivedTimestamp
-                    )
-                    .ConfigureAwait(false);
+                var hasFilters = dispatcher.HasFilters;
+                using var filteredInvocation = hasFilters
+                    ? ZLinkApplicationJobQueueInvocation.Enter(work.Admission)
+                    : null;
+                using var fallbackTurn =
+                    !hasFilters && !ZLinkApplicationJobQueueInvocation.IsActive
+                        ? ZLinkApplicationJobQueueInvocation.EnterActiveTurn(work.Admission.Origin)
+                        : default;
+                try
+                {
+                    await dispatcher
+                        .DispatchAsync(
+                            channelName,
+                            router,
+                            work.Received,
+                            replyGate,
+                            cancellationToken,
+                            work.Envelope,
+                            work.ReceivedAt,
+                            identity,
+                            _resolvePeerAddress,
+                            acceptedAtReceive: work.Accepted,
+                            receivedTimestamp: work.ReceivedTimestamp,
+                            admission: hasFilters ? null : work.Admission
+                        )
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (!hasFilters)
+                        work.Admission.Dispose();
+                }
             }
             finally
             {

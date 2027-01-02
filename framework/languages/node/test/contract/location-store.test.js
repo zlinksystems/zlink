@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const zlink = require('@zlink-systems/zlink');
@@ -7,7 +8,7 @@ const locationWrites = internal;
 
 test('in-memory location store issues generations and fences owner writes', async () => {
   let nowMs = Date.UTC(2026, 6, 3, 0, 0, 0);
-  const store = new internal.ZLinkInMemoryLocationStore(() => new Date(nowMs));
+  const store = new internal.ZLinkInMemoryLocationRepository(() => new Date(nowMs));
 
   let result = await store.claimOwnerLease('owner-a', 30000);
   assert.equal(result.kind, 'claimed');
@@ -83,7 +84,7 @@ test('in-memory location store issues generations and fences owner writes', asyn
 
 test('in-memory MeshNode NEW_CLAIM does not wait for a descriptor that never existed', async () => {
   const storeNow = Date.UTC(2026, 6, 3, 0, 0, 0);
-  const store = new internal.ZLinkInMemoryLocationStore(
+  const store = new internal.ZLinkInMemoryLocationRepository(
     () => new Date(storeNow),
     () => 0
   );
@@ -135,7 +136,7 @@ test('in-memory MeshNode NEW_CLAIM does not wait for a descriptor that never exi
 });
 
 test('in-memory location store lists filters pages and bumps change stamps', async () => {
-  const store = new internal.ZLinkInMemoryLocationStore(
+  const store = new internal.ZLinkInMemoryLocationRepository(
     () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0))
   );
 
@@ -197,7 +198,7 @@ test('in-memory location store lists filters pages and bumps change stamps', asy
 });
 
 test('in-memory location store matches the formal operation trace for core write statuses', async () => {
-  const store = new internal.ZLinkInMemoryLocationStore(
+  const store = new internal.ZLinkInMemoryLocationRepository(
     () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0))
   );
   const trace = [];
@@ -345,7 +346,7 @@ test('in-memory location store matches the formal operation trace for core write
 
 test('in-memory exact MeshNode descriptor store enforces its fences', async () => {
   const nowMs = Date.UTC(2026, 6, 3, 0, 0, 0);
-  const store = new internal.ZLinkInMemoryLocationStore(() => new Date(nowMs));
+  const store = new internal.ZLinkInMemoryLocationRepository(() => new Date(nowMs));
   const meshLease = await store.claimOwnerLease('mesh-owner-a', 30_000);
   const descriptor = {
     meshName: 'game',
@@ -505,7 +506,7 @@ test('Framework-issued Entry Spot IDs are lowercase UUID v4 identities', () => {
 test('provider repository confirms a repeated MeshNode NewClaim whose first response was lost', async () => {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
   const store = new internal.ZLinkLocationStoreRepository(
-    new internal.ZLinkInMemoryProviderLocationStore(now),
+    createEmptyInMemoryLocationStoreForTesting(now),
     now
   );
   const lease = await store.claimOwnerLease('mesh-owner', 30_000);
@@ -563,7 +564,7 @@ test('provider repository confirms a repeated MeshNode NewClaim whose first resp
 
 test('provider repository confirms a MeshNode descriptor write whose response was lost', async () => {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const inner = new internal.ZLinkInMemoryProviderLocationStore(now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(now);
   let loseNextMeshWrite = false;
   const provider = {
     read: (key, signal) => inner.read(key, signal),

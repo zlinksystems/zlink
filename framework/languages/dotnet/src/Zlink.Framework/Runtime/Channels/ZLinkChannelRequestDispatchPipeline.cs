@@ -10,7 +10,9 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
     TimeProvider? timeProvider = null
 )
 {
-    internal async Task DispatchAsync<TState>(
+    internal bool HasFilters => dispatcher.HasFilters;
+
+    internal async ValueTask DispatchAsync<TState>(
         string channelName,
         ZLinkMultipartPayloadView parts,
         ZLinkDispatchHeader header,
@@ -22,7 +24,8 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
         RoutingId? sourceNodeRid = null,
         DateTimeOffset? receivedAt = null,
         string? serverRid = null,
-        Func<TState, ZLinkWaitingReply?>? waitingReply = null
+        Func<TState, ZLinkWaitingReply?>? waitingReply = null,
+        ZLinkApplicationJobQueueLease? admission = null
     )
     {
         var scope = new ZLinkDispatchFlowScope(
@@ -126,7 +129,8 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
                         context,
                         ZLinkHandlerDispatchKind.ChannelRequest,
                         cancellationToken,
-                        serverRid: serverRid
+                        serverRid: serverRid,
+                        admission: admission
                     )
                     .ConfigureAwait(false);
                 if (!dispatch.HandlerInvoked)
@@ -184,7 +188,7 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
 
     // Generic reply state lets callers pass cached static lambdas instead of
     // allocating two closures per request.
-    public async Task DispatchAsync<TState>(
+    public async ValueTask DispatchAsync<TState>(
         string channelName,
         IReadOnlyList<Message> parts,
         ZLinkEnvelopeHeader header,
