@@ -1,12 +1,8 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { RoutingId } = require('@zlink-systems/zlink');
-const {
-  ZLinkInMemoryProviderLocationStore,
-  ZLinkLocationStoreRepository,
-  ZLinkLocationWriteIntent,
-  ZLinkLocationWriteStatus
-} = require('../../packages/framework/dist/internal');
+const { ZLinkLocationStoreRepository, ZLinkLocationWriteIntent, ZLinkLocationWriteStatus } = require('../../packages/framework/dist/internal');
 const {
   aggregateDescriptor,
   actorAuthorityPayload
@@ -17,7 +13,7 @@ const {
 } = require('../../../../runtime/conformance/location-contention-v1.json');
 
 async function freshStore(t, backend) {
-  if (backend === 'memory') return { store: new ZLinkInMemoryProviderLocationStore() };
+  if (backend === 'memory') return { store: createEmptyInMemoryLocationStoreForTesting() };
   const f = await etcdFixture(t, { namespacePrefix: 'contention' });
   if (f === undefined) return undefined;
   return { store: f.location };
@@ -315,7 +311,7 @@ for (const backend of ['memory', 'etcd']) {
 }
 
 test('a lower descriptor limit takes effect on new reservations and leaves existing reservations committable', async () => {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const repository = new ZLinkLocationStoreRepository(store);
   const target = await setup(repository, 2);
   const requests = [actorRequest(target, 0), actorRequest(target, 1)];

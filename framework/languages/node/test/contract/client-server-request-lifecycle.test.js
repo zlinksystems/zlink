@@ -1,4 +1,5 @@
 'use strict';
+const { ZLinkInMemoryLocationStore } = require('../../packages/framework/dist');
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -613,7 +614,7 @@ test('failed manual connect rolls back manualEndpoints so later reconciles do no
         client: { manualConnections: [] }
       }
     },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new ZLinkInMemoryLocationStore() }
   });
   const fakeDealer = {
     nativeInstance: {},
@@ -1119,7 +1120,7 @@ test('a request on a new connection succeeds while the Server still holds the ol
 });
 
 test('publishDrainingServers waits for in-flight publishServers and publishes Draining at latest revision+1', async () => {
-  const store = new framework.ZLinkInMemoryLocationStore();
+  const store = new framework.ZLinkInMemoryLocationRepository();
   const stores = {
     locationStore: store,
     ownerLeaseStore: store,
@@ -1141,7 +1142,7 @@ test('publishDrainingServers waits for in-flight publishServers and publishes Dr
         sendHandlers: [{ packetName: 'Note', handler: { handle() {} } }]
       }
     },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new ZLinkInMemoryLocationStore() }
   });
   const sockets = new ZLinkChannelSocketRegistry(
     registration,

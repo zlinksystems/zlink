@@ -1,4 +1,5 @@
 'use strict';
+const { ZLinkInMemoryLocationStore } = require('../packages/framework/dist');
 
 const assert = require('node:assert/strict');
 const { performance } = require('node:perf_hooks');
@@ -136,7 +137,10 @@ async function run() {
   class AppModule {}
   Module({
     imports: [
-      nest.ZLinkModule.forRoot({ ...builder.build(), locations: { useInMemoryStores: true } })
+      nest.ZLinkModule.forRoot({
+        ...builder.build(),
+        locations: { storeInstance: new ZLinkInMemoryLocationStore() }
+      })
     ],
     providers: [
       ActorFactory,

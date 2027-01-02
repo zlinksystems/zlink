@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Xunit.Abstractions;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
@@ -344,6 +345,87 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         Assert.False(fixture.Node.HasWithdrawnAdmittedLifecycle(fixture.PeerRid));
     }
 
+    [Fact]
+    public async Task IntentRemovalDefersAndRetiresWhileEndedAdmissionRemains()
+    {
+        await using var fixture = new Fixture();
+        var intentId = fixture.Node.ConnectPeer(
+            fixture.PeerEndpoint,
+            fixture.PeerRid,
+            ZLinkServiceSecurityIdentity.Plaintext
+        );
+        var generation = await fixture.AdmitAndCloseAsync();
+        Assert.True(fixture.Claims(generation, WireCommand.ChannelSend));
+
+        Assert.False(
+            fixture.Node.DisconnectPeerBeforeAdmission(
+                fixture.PeerRid,
+                fixture.PeerEndpoint,
+                Lifecycle
+            )
+        );
+        await WaitUntilAsync(() => !fixture.Claims(generation, WireCommand.ChannelSend));
+        Assert.True(
+            fixture.Node.DisconnectPeerBeforeAdmission(
+                fixture.PeerRid,
+                fixture.PeerEndpoint,
+                Lifecycle
+            )
+        );
+        Assert.DoesNotContain(fixture.Node.Peers(), peer => peer.ConnectionIntentId == intentId);
+    }
+
+    [Fact]
+    public async Task PeerOwnerValueSurvivesEndedAdmissionAndPrunesWithoutReconnect()
+    {
+        await using var fixture = new Fixture();
+        var owners = new ZLinkPeerOwnerValues();
+        fixture.Node.PeerOwnerValues = owners;
+
+        var descriptor = new ZLinkMeshNodeDescriptor(
+            MeshName,
+            fixture.PeerRid,
+            LifecycleGeneration: Lifecycle,
+            DescriptorRevision: 1,
+            Endpoint: fixture.PeerEndpoint,
+            ChannelWeights: new Dictionary<string, int>(StringComparer.Ordinal)
+            {
+                [ChannelName] = 100,
+            },
+            SecurityIdentity: ZLinkServiceSecurityIdentity.Plaintext,
+            OwnerId: "peer-owner",
+            LeaseGeneration: 1,
+            UpdatedAt: DateTimeOffset.UnixEpoch
+        );
+
+        await using var first = fixture.Connect();
+        var generation = await fixture.AdmitAsync(first);
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), [descriptor]);
+        owners.ObserveOwnerLease(
+            descriptor.OwnerId,
+            owners.BeginRead(),
+            new ZLinkOwnerLeaseReadResult.Found(
+                new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration),
+                DateTimeOffset.UtcNow + TimeSpan.FromMinutes(1),
+                DateTimeOffset.UtcNow
+            )
+        );
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), []);
+        Assert.NotNull(owners.TryGetRemembered(MeshName, fixture.PeerRid, Lifecycle));
+
+        first.Close();
+        await WaitUntilAsync(() => fixture.Route.SelectedGeneration == 0);
+        Assert.True(fixture.Claims(generation, WireCommand.ChannelSend));
+        Assert.NotNull(owners.TryGetRemembered(MeshName, fixture.PeerRid, Lifecycle));
+
+        fixture.Node.PruneMissingOwners();
+        Assert.NotNull(owners.TryGetRemembered(MeshName, fixture.PeerRid, Lifecycle));
+
+        fixture.Node.RemovePeerExpectation(fixture.PeerRid, fixture.PeerEndpoint);
+        await WaitUntilAsync(() => !fixture.Claims(generation, WireCommand.ChannelSend));
+        Assert.Null(owners.TryGetRemembered(MeshName, fixture.PeerRid, Lifecycle));
+    }
+
     private static void SendChannel(IDealerSocket dealer, string value)
     {
         var envelope = new ZLinkEnvelopeHeader(
@@ -380,6 +462,54 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         {
             ZLinkMessageParts.DisposeAll(parts);
         }
+    }
+
+    [Fact]
+    public async Task UnusedConnectingIntentRemovedWhileSameRidAdmittedAtDifferentEndpoint()
+    {
+        await using var fixture = new Fixture();
+        var owners = new ZLinkPeerOwnerValues();
+        fixture.Node.PeerOwnerValues = owners;
+
+        var descriptor = new ZLinkMeshNodeDescriptor(
+            MeshName,
+            fixture.PeerRid,
+            LifecycleGeneration: Lifecycle,
+            DescriptorRevision: 1,
+            Endpoint: fixture.PeerEndpoint,
+            ChannelWeights: new Dictionary<string, int>(StringComparer.Ordinal)
+            {
+                [ChannelName] = 100,
+            },
+            SecurityIdentity: ZLinkServiceSecurityIdentity.Plaintext,
+            OwnerId: "peer-owner",
+            LeaseGeneration: 1,
+            UpdatedAt: DateTimeOffset.UnixEpoch
+        );
+
+        await using var peerAtB = fixture.Connect();
+        _ = await fixture.AdmitAsync(peerAtB);
+        owners.ObserveDescriptors(MeshName, owners.BeginRead(), [descriptor]);
+        owners.ObserveOwnerLease(
+            descriptor.OwnerId,
+            owners.BeginRead(),
+            new ZLinkOwnerLeaseReadResult.Found(
+                new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration),
+                DateTimeOffset.UtcNow + TimeSpan.FromMinutes(1),
+                DateTimeOffset.UtcNow
+            )
+        );
+        Assert.NotNull(owners.TryGetRemembered(MeshName, fixture.PeerRid, Lifecycle));
+
+        // Add an unused Connecting intent at endpoint A for the same RID while B is admitted.
+        var intentA = fixture.Node.ConnectPeer(
+            $"inproc://unused-intent-{Guid.NewGuid():N}",
+            fixture.PeerRid
+        );
+
+        Assert.True(fixture.Node.RemovePeerConnectionIfNotAdmitted(intentA));
+        Assert.NotEqual(0UL, fixture.Route.ReadyGeneration);
+        Assert.NotNull(owners.TryGetRemembered(MeshName, fixture.PeerRid, Lifecycle));
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition)

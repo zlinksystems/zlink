@@ -75,7 +75,7 @@ test('Instance timer request rejected during app close completes once with Shutt
   Injectable()(RequestTimer);
   nestjs.zlinkSpotPacketHandler({ spot: () => ProbeSpot, packetName: 'Ping' })(PingHandler);
   const builder = nestjs.zlinkFramework().options({
-    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore(), options: { ownerLeaseFencingMarginMs: 1_100 } }
   });
   builder.configureDispatch().messageFlow('detailed').traceSampleRate(1);
   builder

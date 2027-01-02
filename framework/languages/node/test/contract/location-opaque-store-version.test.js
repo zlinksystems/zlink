@@ -1,5 +1,6 @@
 'use strict';
 
+const { EmptyLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -10,14 +11,14 @@ const {
   ZLinkFrameworkRuntimeState,
   ZLinkSpotCreateState
 } = require('../../packages/framework/dist');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
+const { ZLinkInMemoryLocationStore } = require('../../packages/framework/dist/internal');
 const { etcdFixture } = require('./helpers/etcd-fixture');
 
 const meshName = 'opaque-version';
 const versionPrefix = 'e1:0123456789abcdef:';
 
 // Etcd spec §3.4: the Framework does not interpret a Store version.
-class OpaqueVersionStore extends ZLinkInMemoryProviderLocationStore {
+class OpaqueVersionStore extends EmptyLocationStoreForTesting {
   async read(key, signal) {
     const result = await super.read(key, signal);
     return result.kind === 'found' ? { ...result, value: withOpaqueVersion(result.value) } : result;
@@ -125,7 +126,7 @@ test('a host serves a User Spot through a Store whose versions are not numbers',
 });
 
 test('a host serves a User Spot through a Store whose versions are numbers', async () => {
-  await serveUserSpot(new ZLinkInMemoryProviderLocationStore());
+  await serveUserSpot(new ZLinkInMemoryLocationStore());
 });
 
 test('a host serves a User Spot through the etcd Location Store', async (t) => {
