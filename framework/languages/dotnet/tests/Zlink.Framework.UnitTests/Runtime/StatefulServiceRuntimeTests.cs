@@ -3938,7 +3938,7 @@ public sealed partial class StatefulServiceRuntimeTests
     {
         ProductionUserSpot.Reset();
         var suffix = Guid.NewGuid().ToString("N");
-        var locationProvider = new ZLinkInMemoryProviderLocationStore();
+        var locationProvider = new ZLinkInMemoryLocationStore();
         var locationStore = new ZLinkProviderLocationRepository(locationProvider);
         var sourceRid = RoutingId.From($"public-source-{suffix}");
         var targetRid = RoutingId.From($"public-target-{suffix}");

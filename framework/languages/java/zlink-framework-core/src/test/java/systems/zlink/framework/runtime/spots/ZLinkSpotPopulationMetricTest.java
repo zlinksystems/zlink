@@ -9,7 +9,7 @@ import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 
@@ -24,7 +24,7 @@ final class ZLinkSpotPopulationMetricTest {
     void entryPopulationIsOneAfterStartupIncludingLateSinkInstallation(boolean lateSink)
             throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("spot-metrics")
                 .listen("inproc://spot-metrics-" + UUID.randomUUID())
                 .objects()

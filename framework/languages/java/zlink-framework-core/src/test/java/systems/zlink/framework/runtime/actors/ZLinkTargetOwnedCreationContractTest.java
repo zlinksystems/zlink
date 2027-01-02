@@ -71,7 +71,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
@@ -109,7 +109,7 @@ final class ZLinkTargetOwnedCreationContractTest {
     @Test
     void providerReserveStoresOnlyAuthorityAndNeverCreationRequestRecord() throws Exception {
         var writes = new CopyOnWriteArrayList<String>();
-        var raw = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var raw = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var recording =
                 new systems.zlink.framework.locationprovider.ZLinkLocationStore() {
                     @Override
@@ -182,7 +182,7 @@ final class ZLinkTargetOwnedCreationContractTest {
 
     @Test
     void reserveReturnsStoredTerminalEvenAfterObjectIsDeleted() throws Exception {
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var ownerA = claim(store, "owner-a");
         var ownerB = claim(store, "owner-b");
         var descA = descriptor(TARGET_A, ownerA, 1, 1);
@@ -267,7 +267,7 @@ final class ZLinkTargetOwnedCreationContractTest {
     @Test
     void userSpotCreatedTerminalIsStoredAtomicallyWithReadyAndReplayedAfterDelete()
             throws Exception {
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var ownerA = claim(store, "owner-a");
         var ownerB = claim(store, "owner-b");
         var descA = descriptor(TARGET_A, ownerA, 1, 1);
@@ -380,7 +380,7 @@ final class ZLinkTargetOwnedCreationContractTest {
 
     @Test
     void lostReserveResponseRecoversExistingReservationAndRunsOnce() throws Exception {
-        var delegate = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var delegate = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner = claim(delegate, "owner-a");
         var desc = descriptor(TARGET_A, owner, 1, 1);
         delegate.updateMeshNode(desc, ZLinkLocationWriteIntent.NEW_CLAIM)
@@ -480,7 +480,7 @@ final class ZLinkTargetOwnedCreationContractTest {
 
     @Test
     void canceledCallerStopsRetryAfterAnUnansweredTargetReserve() throws Exception {
-        var delegate = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var delegate = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner = claim(delegate, "owner-stop-retry");
         var desc = descriptor(TARGET_A, owner, 1, 1);
         delegate.updateMeshNode(desc, ZLinkLocationWriteIntent.NEW_CLAIM)
@@ -550,7 +550,7 @@ final class ZLinkTargetOwnedCreationContractTest {
     }
 
     private static int cancelledReserveAttempts(int expireOnAttempt) throws Exception {
-        var delegate = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var delegate = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner = claim(delegate, "owner-retry");
         var desc = descriptor(TARGET_A, owner, 1, 1);
         delegate.updateMeshNode(desc, ZLinkLocationWriteIntent.NEW_CLAIM)
@@ -685,7 +685,7 @@ final class ZLinkTargetOwnedCreationContractTest {
 
     @Test
     void fullTargetLeavesNoPendingReservationAndCapacityExhaustedIsReturned() throws Exception {
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner = claim(store, "owner-a");
         var desc = descriptor(TARGET_A, owner, 1, 1);
         store.updateMeshNode(desc, ZLinkLocationWriteIntent.NEW_CLAIM)
@@ -721,7 +721,7 @@ final class ZLinkTargetOwnedCreationContractTest {
     @Test
     void rejectedOperationReplayedWithLostReserveReadsAuthorityThenTerminalAndDoesNotResubmit()
             throws Exception {
-        var delegate = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var delegate = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner = claim(delegate, "owner-a");
         var desc = descriptor(TARGET_A, owner, 1, 2);
         delegate.updateMeshNode(desc, ZLinkLocationWriteIntent.NEW_CLAIM)
@@ -818,7 +818,7 @@ final class ZLinkTargetOwnedCreationContractTest {
 
     @Test
     void reserveConflictReadsAuthorityThenTerminalAndReturnsStoredResult() throws Exception {
-        var delegate = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var delegate = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner = claim(delegate, "owner-a");
         var desc = descriptor(TARGET_A, owner, 1, 2);
         delegate.updateMeshNode(desc, ZLinkLocationWriteIntent.NEW_CLAIM)
@@ -912,7 +912,7 @@ final class ZLinkTargetOwnedCreationContractTest {
 
     @Test
     void resultBatchConflictOnSameTargetRetriesOnceAndRunsCallbackOnce() throws Exception {
-        var raw = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var raw = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var conflictedOnce = new AtomicBoolean();
         var commitAttempts = new AtomicInteger();
         var readOrder = new CopyOnWriteArrayList<String>();
@@ -1039,7 +1039,7 @@ final class ZLinkTargetOwnedCreationContractTest {
 
     @Test
     void lostResultBatchResponseAppliedReturnsTerminalFoundWithoutResubmitting() throws Exception {
-        var delegate = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var delegate = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner = claim(delegate, "owner-a");
         var desc = descriptor(TARGET_A, owner, 1, 2);
         delegate.updateMeshNode(desc, ZLinkLocationWriteIntent.NEW_CLAIM)
@@ -1136,7 +1136,7 @@ final class ZLinkTargetOwnedCreationContractTest {
     @Test
     void lostResultBatchResponseUnappliedResubmitsWithoutDeadlineAndStopsWhenLeaseEnds()
             throws Exception {
-        var delegate = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var delegate = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner = claim(delegate, "owner-a");
         var desc = descriptor(TARGET_A, owner, 1, 2);
         delegate.updateMeshNode(desc, ZLinkLocationWriteIntent.NEW_CLAIM)
@@ -1264,7 +1264,7 @@ final class ZLinkTargetOwnedCreationContractTest {
 
     @Test
     void abortReservationConflictRetriesAndClearsPendingReservation() throws Exception {
-        var delegate = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var delegate = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner = claim(delegate, "owner-a");
         var desc = descriptor(TARGET_A, owner, 1, 2);
         delegate.updateMeshNode(desc, ZLinkLocationWriteIntent.NEW_CLAIM)
@@ -1326,7 +1326,7 @@ final class ZLinkTargetOwnedCreationContractTest {
 
     @Test
     void expiredTerminalRetentionOmitsTerminalAndCommitsAuthority() throws Exception {
-        var raw = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var raw = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var repo = new ZLinkProviderLocationRepository(raw);
         var owner =
                 assertInstanceOf(
@@ -1461,8 +1461,8 @@ final class ZLinkTargetOwnedCreationContractTest {
         assertEquals(ZLinkFrameworkErrorKind.PROTOCOL_ERROR, spotIntentErr.kind());
     }
 
-    private static ZLinkLocationOwnerToken claim(ZLinkInMemoryLocationStore store, String ownerId)
-            throws Exception {
+    private static ZLinkLocationOwnerToken claim(
+            ZLinkInMemoryLocationRepository store, String ownerId) throws Exception {
         return assertInstanceOf(
                         ZLinkOwnerLeaseClaimed.class,
                         store.claimOwnerLease(ownerId, Duration.ofHours(1))

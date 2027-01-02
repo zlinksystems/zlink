@@ -216,7 +216,7 @@ final class ZLinkLocationHeartbeatBoundaryTest {
     @Test
     void renewalsAfterAStallKeepTheObjectsAndTheDescriptorOfTheSameLease() throws Exception {
         var clock = new AtomicLong(1L);
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
         var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
         var locations = ZLinkRegisteredLocationStores.fromUnified(store);
         var runtime =
@@ -278,7 +278,7 @@ final class ZLinkLocationHeartbeatBoundaryTest {
         }
     }
 
-    private static ZLinkMeshNodeDescriptor descriptor(ZLinkInMemoryLocationStore store) {
+    private static ZLinkMeshNodeDescriptor descriptor(ZLinkInMemoryLocationRepository store) {
         var rows =
                 store.listMeshNodes("game", ZLinkPageRequest.firstPage())
                         .toCompletableFuture()

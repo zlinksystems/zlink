@@ -27,6 +27,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.locations.ZLinkPlacementCapacity;
@@ -39,7 +40,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescripto
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.testing.ZLinkEndedLifecycleFixture;
 import systems.zlink.framework.testing.ZLinkMonotonicClock;
@@ -362,7 +362,9 @@ final class ZLinkStartupDescriptorPublicationTest {
     @RepeatTest(100)
     void servingFixedRidLeaseGenerationRecoveryStoresOnItsFirstRenew() throws Exception {
         var clock = new MutableClock(Instant.parse("2026-11-06T00:00:00Z"));
-        var inner = new ZLinkInMemoryProviderLocationStore(clock);
+        var inner =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
         var store = new FixedRidWaitStore(inner);
         try (var runtime =
                 start(options(store, "fixed-rid-lease-recovery", Duration.ofSeconds(2)))) {
@@ -392,7 +394,9 @@ final class ZLinkStartupDescriptorPublicationTest {
     @RepeatTest(100)
     void servingFixedRidMissingDescriptorIsReclaimedAfterLeaseGenerationChange() throws Exception {
         var clock = new MutableClock(Instant.parse("2026-11-06T00:00:00Z"));
-        var inner = new ZLinkInMemoryProviderLocationStore(clock);
+        var inner =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
         var store = new FixedRidWaitStore(inner);
         try (var runtime =
                 start(options(store, "fixed-rid-missing-row-recovery", Duration.ofSeconds(2)))) {
@@ -531,7 +535,9 @@ final class ZLinkStartupDescriptorPublicationTest {
     @RepeatTest(100)
     void expiredFixedRidLeaseLeavesStartupPreparingWithoutClaimingDescriptor() throws Exception {
         var clock = new MutableClock(Instant.parse("2026-11-06T00:00:00Z"));
-        var inner = new ZLinkInMemoryProviderLocationStore(clock);
+        var inner =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
         var seed = new ZLinkProviderLocationRepository(inner);
         var previousOwner =
                 assertInstanceOf(
@@ -590,7 +596,7 @@ final class ZLinkStartupDescriptorPublicationTest {
     @RepeatTest(100)
     void normalFixedRidRestartAfterDescriptorRemovalServesWithoutWaiting() throws Exception {
         var monotonicNanos = new AtomicLong();
-        var store = new FixedRidWaitStore(new ZLinkInMemoryProviderLocationStore());
+        var store = new FixedRidWaitStore(new ZLinkInMemoryLocationStore());
         var repository =
                 new ZLinkProviderLocationRepository(store, monotonicNanos::get, RELEASE_WAIT);
         var stores = ZLinkRegisteredLocationStores.fromUnified(repository);
@@ -662,7 +668,7 @@ final class ZLinkStartupDescriptorPublicationTest {
     @RepeatTest(100)
     void automaticRidHostPublishesImmediatelyWhenDescriptorIsMissing() throws Exception {
         var monotonicNanos = new AtomicLong();
-        var store = new FixedRidWaitStore(new ZLinkInMemoryProviderLocationStore());
+        var store = new FixedRidWaitStore(new ZLinkInMemoryLocationStore());
         var repository =
                 new ZLinkProviderLocationRepository(store, monotonicNanos::get, RELEASE_WAIT);
         var stores = ZLinkRegisteredLocationStores.fromUnified(repository);
@@ -709,10 +715,10 @@ final class ZLinkStartupDescriptorPublicationTest {
         return new FixedRidWaitStore(endedLifecycle(monotonicNanos, routingId));
     }
 
-    private static ZLinkInMemoryProviderLocationStore endedLifecycle(
+    private static ZLinkInMemoryLocationStore endedLifecycle(
             AtomicLong monotonicNanos, String routingId) {
         var inner =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(
                                 Instant.parse("2026-11-06T00:00:00Z"), monotonicNanos::get));
         ZLinkEndedLifecycleFixture.leaveDescriptor(inner, "game", RoutingId.from(routingId));
@@ -859,7 +865,7 @@ final class ZLinkStartupDescriptorPublicationTest {
      * whether their confirmation reads are available, while {@link #losing} is set.
      */
     private static final class LostDescriptorResponseStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryProviderLocationStore inner;
+        private final ZLinkInMemoryLocationStore inner;
         private final AtomicBoolean losing = new AtomicBoolean(true);
         private final AtomicInteger publicationRequests = new AtomicInteger();
         private final AtomicReference<ZLinkStoreKey> lostRow = new AtomicReference<>();
@@ -875,15 +881,11 @@ final class ZLinkStartupDescriptorPublicationTest {
                 ZLinkFrameworkRuntimeState failedState,
                 boolean applied,
                 boolean confirmingReadAvailable) {
-            this(
-                    new ZLinkInMemoryProviderLocationStore(),
-                    failedState,
-                    applied,
-                    confirmingReadAvailable);
+            this(new ZLinkInMemoryLocationStore(), failedState, applied, confirmingReadAvailable);
         }
 
         LostDescriptorResponseStore(
-                ZLinkInMemoryProviderLocationStore inner,
+                ZLinkInMemoryLocationStore inner,
                 ZLinkFrameworkRuntimeState failedState,
                 boolean applied,
                 boolean confirmingReadAvailable) {
@@ -941,8 +943,7 @@ final class ZLinkStartupDescriptorPublicationTest {
 
     /** Fails reads after a successful owner claim, before descriptor publication starts. */
     private static final class ReadFailureAfterClaimStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryProviderLocationStore inner =
-                new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkInMemoryLocationStore inner = new ZLinkInMemoryLocationStore();
         private final AtomicBoolean claimed = new AtomicBoolean();
         private final AtomicBoolean failing = new AtomicBoolean(true);
         private final boolean synchronous;
@@ -988,8 +989,7 @@ final class ZLinkStartupDescriptorPublicationTest {
 
     /** Fails every request with a provider error until {@link #available} is set. */
     private static final class UnavailableStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryProviderLocationStore inner =
-                new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkInMemoryLocationStore inner = new ZLinkInMemoryLocationStore();
         private final AtomicBoolean available = new AtomicBoolean();
 
         @Override
@@ -1017,13 +1017,13 @@ final class ZLinkStartupDescriptorPublicationTest {
     }
 
     private static final class FixedRidWaitStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryProviderLocationStore inner;
+        private final ZLinkInMemoryLocationStore inner;
         private final AtomicInteger descriptorWrites = new AtomicInteger();
         private final AtomicInteger descriptorDeletes = new AtomicInteger();
         private final AtomicInteger appliedDescriptorDeletes = new AtomicInteger();
         private final AtomicBoolean failDescriptorWrites = new AtomicBoolean();
 
-        FixedRidWaitStore(ZLinkInMemoryProviderLocationStore inner) {
+        FixedRidWaitStore(ZLinkInMemoryLocationStore inner) {
             this.inner = inner;
         }
 

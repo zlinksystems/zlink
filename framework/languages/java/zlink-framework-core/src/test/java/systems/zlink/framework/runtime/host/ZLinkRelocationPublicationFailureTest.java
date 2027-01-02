@@ -17,7 +17,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotClosingContext;
 import systems.zlink.framework.spots.ZLinkSpotContext;
@@ -436,7 +436,7 @@ final class ZLinkRelocationPublicationFailureTest {
 
     private static final class AppliedWriteStore implements ZLinkLocationStore {
         private static final String DESCRIPTOR_PREFIX = "mesh-node\0";
-        final ZLinkInMemoryLocationStore inner = new ZLinkInMemoryLocationStore();
+        final ZLinkInMemoryLocationRepository inner = new ZLinkInMemoryLocationRepository();
         final ZLinkProviderLocationRepository repository =
                 new ZLinkProviderLocationRepository(inner);
         final AtomicBoolean armed = new AtomicBoolean();

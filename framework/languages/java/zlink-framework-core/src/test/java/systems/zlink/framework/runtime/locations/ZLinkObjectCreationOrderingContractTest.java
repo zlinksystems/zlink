@@ -38,7 +38,7 @@ final class ZLinkObjectCreationOrderingContractTest {
     }
 
     private static void withRuntime(String ownerId, RuntimeAction action) throws Exception {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var scheduler = Executors.newSingleThreadScheduledExecutor();
         try (var runtime =
                 new ZLinkLocationRuntime(

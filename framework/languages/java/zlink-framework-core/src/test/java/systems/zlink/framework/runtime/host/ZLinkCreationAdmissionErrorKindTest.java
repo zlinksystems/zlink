@@ -52,7 +52,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkTimerAdmissionTestRuntime;
@@ -789,7 +789,7 @@ final class ZLinkCreationAdmissionErrorKindTest {
     }
 
     private static final class CountingStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryLocationStore delegate;
+        private final ZLinkInMemoryLocationRepository delegate;
         final ConcurrentHashMap<String, AtomicInteger> reads = new ConcurrentHashMap<>();
         final Set<String> objects = ConcurrentHashMap.newKeySet();
         final ConcurrentHashMap<String, Gate> heldReadyWrites = new ConcurrentHashMap<>();
@@ -797,7 +797,7 @@ final class ZLinkCreationAdmissionErrorKindTest {
         final AtomicReference<Gate> heldRelocatingPublish = new AtomicReference<>();
         private volatile Gate takenRelocatingPublish;
 
-        CountingStore(ZLinkInMemoryLocationStore delegate) {
+        CountingStore(ZLinkInMemoryLocationRepository delegate) {
             this.delegate = delegate;
         }
 
@@ -902,7 +902,7 @@ final class ZLinkCreationAdmissionErrorKindTest {
     }
 
     private static final class Fixture implements AutoCloseable {
-        final ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        final ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         final ZLinkProviderLocationRepository repository =
                 new ZLinkProviderLocationRepository(locations);
         final CountingStore sourceStore = new CountingStore(locations);

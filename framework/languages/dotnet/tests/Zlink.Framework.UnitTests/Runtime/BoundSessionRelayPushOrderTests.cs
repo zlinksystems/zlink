@@ -41,7 +41,7 @@ public sealed class BoundSessionRelayPushOrderTests
         bool close = false
     )
     {
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         const string ownerRidPrefix = "a";
         var discovery = discoverAfterAdmission
             ? new DeferredDiscovery(locations, ownerRidPrefix)

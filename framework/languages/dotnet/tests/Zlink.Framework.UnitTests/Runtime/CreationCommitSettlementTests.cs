@@ -328,7 +328,11 @@ public sealed class CreationCommitSettlementTests
     public async Task An_object_created_while_admission_closes_serves_after_the_renewal(string kind)
     {
         var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
-        await using var host = await SettlementHost.StartAsync(kind, time);
+        await using var host = await SettlementHost.StartAsync(
+            kind,
+            time,
+            storeTime: new ControllableTimeProvider(time.GetUtcNow())
+        );
         host.Store.OnReadyCommit = async (apply, _) =>
         {
             var applied = await apply();
@@ -785,8 +789,8 @@ internal sealed class SettlementHost : IAsyncDisposable
             kind,
             new ReadyCommitStore(
                 (storeTime ?? time) is { } clock
-                    ? new ZLinkInMemoryProviderLocationStore(clock)
-                    : new ZLinkInMemoryProviderLocationStore()
+                    ? new ZLinkInMemoryLocationStore(clock)
+                    : new ZLinkInMemoryLocationStore()
             ),
             time,
             messages: 0

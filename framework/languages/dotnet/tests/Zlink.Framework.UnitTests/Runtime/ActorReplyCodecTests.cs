@@ -441,7 +441,7 @@ public sealed class ActorReplyCodecTests
 
         internal static async Task<ActorHosts> StartAsync(bool remote)
         {
-            var locationStore = new ZLinkInMemoryProviderLocationStore();
+            var locationStore = new ZLinkInMemoryLocationStore();
             var probe = new PacketProbe();
             var actorHost = await StartHostAsync("actor", locationStore, probe);
             CodecTestHost? callerHost = null;

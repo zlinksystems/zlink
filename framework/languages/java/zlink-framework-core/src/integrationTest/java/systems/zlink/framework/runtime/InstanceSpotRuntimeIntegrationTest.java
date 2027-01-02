@@ -29,7 +29,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTesting;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -67,7 +67,7 @@ final class InstanceSpotRuntimeIntegrationTest {
         SourceEntrySpot.afterCloseStart = new CompletableFuture<>();
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
         String spotId = "close-order-" + suffix;
-        var store = new GatedDeleteStore(new ZLinkInMemoryLocationStore(), spotId);
+        var store = new GatedDeleteStore(new ZLinkInMemoryLocationRepository(), spotId);
 
         var targetOptions = new DefaultZLinkFrameworkOptions();
         targetOptions.addLocationStore(store);
@@ -324,7 +324,7 @@ final class InstanceSpotRuntimeIntegrationTest {
         String spotId = "release-failure-" + suffix;
         var store =
                 new GatedDeleteStore(
-                        new ZLinkInMemoryLocationStore(),
+                        new ZLinkInMemoryLocationRepository(),
                         spotId,
                         failureStage == CloseScenario.DOUBLE_RELEASE ? 2 : failRelease ? 1 : 0,
                         failureStage == CloseScenario.WINDOW || sealedBoundary,
@@ -1432,7 +1432,7 @@ final class InstanceSpotRuntimeIntegrationTest {
         SourceEntrySpot.afterCloseStart = new CompletableFuture<>();
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
         String spotId = "closing-verdict-" + suffix;
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
 
         var targetOptions = new DefaultZLinkFrameworkOptions();
         targetOptions.addLocationStore(store);
@@ -1528,7 +1528,7 @@ final class InstanceSpotRuntimeIntegrationTest {
         EchoInstanceSpot.idleEvicted = new CompletableFuture<>();
         IdleSourceEntrySpot.reset();
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         String spotId = "idle-" + suffix;
         IdleSourceEntrySpot.store = store;
         IdleSourceEntrySpot.spotId = spotId;
@@ -1780,7 +1780,7 @@ final class InstanceSpotRuntimeIntegrationTest {
         static CompletableFuture<Void> start;
         static AtomicReference<Request> request;
         static CompletableFuture<String> reply;
-        static ZLinkInMemoryLocationStore store;
+        static ZLinkInMemoryLocationRepository store;
         static String spotId;
         private final ZLinkEntrySpotContext context;
 
@@ -1929,7 +1929,7 @@ final class InstanceSpotRuntimeIntegrationTest {
     }
 
     private static CompletionStage<Void> awaitAuthorityMissing(
-            ZLinkInMemoryLocationStore store, String spotId, long deadlineNanos) {
+            ZLinkInMemoryLocationRepository store, String spotId, long deadlineNanos) {
         return store.read(ZLinkAuthorityKeyCodec.spot(spotId), () -> false)
                 .thenCompose(
                         read -> {

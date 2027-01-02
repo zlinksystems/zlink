@@ -49,7 +49,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.ReleaseSourceLeave.TrySetResult();
         trace.ReleaseTargetLifecycle.TrySetResult();
 
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var actorId = $"relocating-member-{Guid.NewGuid():N}";
         var spotId = $"relocating-spot-{Guid.NewGuid():N}";
         var timeout = TimeSpan.FromSeconds(10);
@@ -353,7 +353,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.ReleaseSourceLeave.TrySetResult();
         trace.ReleaseTargetLifecycle.TrySetResult();
 
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var actorId = $"relocating-member-{Guid.NewGuid():N}";
         var spotId = $"relocating-spot-{Guid.NewGuid():N}";
         var timeout = TimeSpan.FromSeconds(10);

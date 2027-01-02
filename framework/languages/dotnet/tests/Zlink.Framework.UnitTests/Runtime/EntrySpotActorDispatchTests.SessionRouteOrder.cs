@@ -66,7 +66,7 @@ public sealed partial class EntrySpotActorDispatchTests
         var callbackEvents = new ConcurrentQueue<string>();
         var trace = new RelocationBehaviorTrace();
         var transport = new CanonicalRelocationTransportProbe(trace);
-        var locationStore = new ZLinkInMemoryProviderLocationStore();
+        var locationStore = new ZLinkInMemoryLocationStore();
         var meshName = RelocationBehaviorHost.MeshName;
         var stableType = isInstance ? $"route-order-instance-{mode}" : $"route-order-user-{mode}";
         await using var host = await RelocationBehaviorHost.StartAsync(

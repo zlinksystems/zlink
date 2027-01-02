@@ -14,7 +14,7 @@ public sealed partial class LocationRuntimeTests
     public async Task OwnerWaitDistinguishesHostStopFromCallerCancellation()
     {
         var canceledRuntime = NewRuntime(
-            new ZLinkInMemoryLocationStore(),
+            new ZLinkInMemoryLocationRepository(),
             new ManualTimeProvider()
         );
         using var cancellation = new CancellationTokenSource();
@@ -24,7 +24,10 @@ public sealed partial class LocationRuntimeTests
         );
         await canceledRuntime.DisposeAsync();
 
-        var stoppedRuntime = NewRuntime(new ZLinkInMemoryLocationStore(), new ManualTimeProvider());
+        var stoppedRuntime = NewRuntime(
+            new ZLinkInMemoryLocationRepository(),
+            new ManualTimeProvider()
+        );
         await stoppedRuntime.StopAsync();
         var stopped = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await stoppedRuntime.WaitForExecutionTermAsync(0, CancellationToken.None)
@@ -650,7 +653,7 @@ public sealed partial class LocationRuntimeTests
     [Fact]
     public async Task ForceStop2646_Expired_Stop_Closes_Local_Heartbeat_Without_Store_Work()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var ownerStore = new CancelingOwnerCleanupStore(store);
         var runtime = new ZLinkLocationRuntime(
             new ZLinkLocationOptions
@@ -678,7 +681,7 @@ public sealed partial class LocationRuntimeTests
     public async Task Owner_Lease_Renew_Tracks_Health_And_Recovers_After_Store_Failure()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var flaky = new FlakyOwnerLeaseStore(store);
         await using var runtime = NewRuntime(flaky, time);
 
@@ -703,7 +706,7 @@ public sealed partial class LocationRuntimeTests
     public async Task Owner_Lease_Admission_Uses_The_Confirmed_Token()
     {
         var time = new ManualTimeProvider();
-        var store = new OutageLeaseStore(new ZLinkInMemoryLocationStore(time));
+        var store = new OutageLeaseStore(new ZLinkInMemoryLocationRepository(time));
         await using var runtime = NewRuntime(store, time);
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
         var owner = runtime.OwnerToken;
@@ -717,7 +720,7 @@ public sealed partial class LocationRuntimeTests
     public async Task Owner_Admission_Uses_The_Monotonic_Fencing_Deadline()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions
         {
             OwnerLeaseTtl = TimeSpan.FromSeconds(15),
@@ -754,7 +757,7 @@ public sealed partial class LocationRuntimeTests
     [Fact]
     public async Task Owner_Lease_Claim_Timeout_RechecksAndInstallsTheConfirmedLease()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var ambiguous = new AmbiguousCommittedClaimStore(store);
         var runtime = new ZLinkLocationRuntime(
             new ZLinkLocationOptions { OwnerLeaseRenewTimeout = TimeSpan.FromMilliseconds(25) },
@@ -799,7 +802,7 @@ public sealed partial class LocationRuntimeTests
     public async Task Tokenless_ClaimConflict_RechecksAndConvergesOnTheSameOwnerLease()
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var ambiguous = new AmbiguousCommittedClaimStore(store, hiddenReads: 1);
         var runtime = new ZLinkLocationRuntime(
             new ZLinkLocationOptions { OwnerLeaseRenewTimeout = TimeSpan.FromMilliseconds(25) },
@@ -820,7 +823,7 @@ public sealed partial class LocationRuntimeTests
     [Fact]
     public async Task Startup_ClaimTimeout_CompletesWithoutAnAdmissionDeadline()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var hanging = new HangingOwnerLeaseStore(store);
         var runtime = new ZLinkLocationRuntime(
             new ZLinkLocationOptions
@@ -847,7 +850,7 @@ public sealed partial class LocationRuntimeTests
     public async Task Authority_Reservation_Race_Gives_One_Winner_Across_Runtimes()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         await using var runtimeA = NewRuntime(store, time);
         await using var runtimeB = NewRuntime(store, time);
         await runtimeA.RenewOwnerLeaseOnceAsync();
@@ -882,7 +885,7 @@ public sealed partial class LocationRuntimeTests
     public async Task Authority_Cas_Rejects_A_Stale_Writer_After_A_Newer_Commit()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         await using var runtime = NewRuntime(store, time);
         await runtime.RenewOwnerLeaseOnceAsync();
         await RegisterObjectNodeAsync(runtime);
@@ -930,7 +933,7 @@ public sealed partial class LocationRuntimeTests
     public async Task Shutdown_Removes_Owner_Lease_Then_Bulk_Removes_Rows()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         await using var runtime = NewRuntime(store, time);
         await runtime.StartAsync(RoutingId.From("node-1"));
         await RegisterObjectNodeAsync(runtime);
@@ -964,7 +967,7 @@ public sealed partial class LocationRuntimeTests
     [Fact]
     public async Task StopAsync_Propagates_Caller_Cancellation_And_Remains_Safe_To_Dispose()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var ownerStore = new CancelingOwnerCleanupStore(inner);
         var runtime = new ZLinkLocationRuntime(
             new ZLinkLocationOptions
@@ -993,7 +996,7 @@ public sealed partial class LocationRuntimeTests
     [Fact]
     public async Task Drain_Cleanup_Failure_Keeps_Lease_Heartbeat_Until_Retry_Succeeds()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var store = new FailOnceOwnerCleanupStore(inner);
         var options = new ZLinkLocationOptions
         {
@@ -1021,7 +1024,7 @@ public sealed partial class LocationRuntimeTests
     [Fact]
     public async Task Drain_Cleanup_Removes_Every_Owner_Row_And_The_Owner_Lease()
     {
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var runtime = new ZLinkLocationRuntime(new ZLinkLocationOptions(), store);
         await runtime.StartAsync(RoutingId.From("node-drain"));
         await RegisterObjectNodeAsync(runtime);
@@ -1057,7 +1060,7 @@ public sealed partial class LocationRuntimeTests
     public async Task Startup_WithoutAnOwnerLease_BlocksAdmission_AndHeartbeatClaimsAfterRecovery()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var flaky = new FlakyOwnerLeaseStore(store) { Fail = true };
         var runtime = new ZLinkLocationRuntime(
             new ZLinkLocationOptions
@@ -1110,7 +1113,7 @@ public sealed partial class LocationRuntimeTests
         {
             OwnerLeaseRenewTimeout = TimeSpan.FromMilliseconds(25),
         };
-        var store = new OutageLeaseStore(new ZLinkInMemoryLocationStore(time))
+        var store = new OutageLeaseStore(new ZLinkInMemoryLocationRepository(time))
         {
             ConflictClaim = true,
             HoldRead = true,
@@ -1152,7 +1155,7 @@ public sealed partial class LocationRuntimeTests
     public async Task Restart_UsesFreshOwnerGeneration_AndReportsStoppedLeaseUnhealthy()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         await using var runtime = NewRuntime(store, time);
 
         await runtime.StartAsync(RoutingId.From("stable-node"));
@@ -1180,7 +1183,10 @@ public sealed partial class LocationRuntimeTests
         var time = new HeartbeatTimeProvider(options.OwnerLeaseRenewTimeout);
         await using var runtime = new ZLinkLocationRuntime(
             options,
-            new FlakyOwnerLeaseStore(new ZLinkInMemoryLocationStore(time)) { Fail = claimFails },
+            new FlakyOwnerLeaseStore(new ZLinkInMemoryLocationRepository(time))
+            {
+                Fail = claimFails,
+            },
             time
         );
         runtime.OwnerLeaseRenewed += _ => time.Timestamp = 50;
@@ -1199,7 +1205,11 @@ public sealed partial class LocationRuntimeTests
     {
         var options = new ZLinkLocationOptions();
         var time = new ControllableTimeProvider();
-        var runtime = new ZLinkLocationRuntime(options, new ZLinkInMemoryLocationStore(time), time);
+        var runtime = new ZLinkLocationRuntime(
+            options,
+            new ZLinkInMemoryLocationRepository(time),
+            time
+        );
         await using var runtimeDispose = time.DisposeWithRealTimeAdvance(runtime);
         var probe = new OwnerLeaseRenewalProbe(runtime);
         runtime.OwnerLeaseRenewed += OnInitialClaim;
@@ -1227,7 +1237,7 @@ public sealed partial class LocationRuntimeTests
             OwnerLeaseRenewInterval = TimeSpan.FromMilliseconds(100),
         };
         var time = new HeartbeatTimeProvider(options.OwnerLeaseRenewTimeout);
-        var inner = new ZLinkInMemoryLocationStore(time);
+        var inner = new ZLinkInMemoryLocationRepository(time);
         var store = new BlockingHeartbeatStore(inner, blockedRenewCall: 1);
         var runtime = new ZLinkLocationRuntime(options, store, time);
         try
@@ -1254,7 +1264,7 @@ public sealed partial class LocationRuntimeTests
     [Fact]
     public async Task DisposeAsync_WaitsForInFlightHeartbeatBeforeCleaningOwnerResources()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var store = new BlockingHeartbeatStore(inner);
         var runtime = new ZLinkLocationRuntime(
             new ZLinkLocationOptions
@@ -1285,7 +1295,7 @@ public sealed partial class LocationRuntimeTests
     [Fact]
     public async Task DisposeAsync_PreventsQueuedStartFromCreatingANewRuntimeGeneration()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var store = new BlockingHeartbeatStore(inner);
         var runtime = new ZLinkLocationRuntime(
             new ZLinkLocationOptions
@@ -1329,7 +1339,7 @@ public sealed partial class LocationRuntimeTests
             OwnerLeaseTtl = TimeSpan.FromSeconds(15),
         };
         var time = new HeartbeatTimeProvider(options.OwnerLeaseRenewTimeout);
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var runtime = new ZLinkLocationRuntime(options, store, time);
         var provider = new ServiceCollection().AddSingleton(_ => runtime).BuildServiceProvider();
         _ = provider.GetRequiredService<ZLinkLocationRuntime>();

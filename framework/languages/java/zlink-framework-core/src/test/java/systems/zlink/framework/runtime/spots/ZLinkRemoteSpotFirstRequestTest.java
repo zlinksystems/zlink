@@ -15,7 +15,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
@@ -36,7 +36,7 @@ final class ZLinkRemoteSpotFirstRequestTest {
     @Test
     void newObjectClientRequestsExistingRemoteSpotWithoutPeerWarmup() throws Exception {
         CALLS.set(0);
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var stores =
                 ZLinkRegisteredLocationStores.fromUnified(
                         new ZLinkProviderLocationRepository(locations));
@@ -104,7 +104,7 @@ final class ZLinkRemoteSpotFirstRequestTest {
                             : scenario == 3 ? AsynchronousFailureFilter.class : null;
             boolean handlerRegistered = scenario != 1;
             CALLS.set(0);
-            var locations = new ZLinkInMemoryLocationStore();
+            var locations = new ZLinkInMemoryLocationRepository();
             var stores =
                     ZLinkRegisteredLocationStores.fromUnified(
                             new ZLinkProviderLocationRepository(locations));
@@ -246,7 +246,7 @@ final class ZLinkRemoteSpotFirstRequestTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            ZLinkInMemoryLocationStore locations, String rid, boolean server) {
+            ZLinkInMemoryLocationRepository locations, String rid, boolean server) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         var mesh =

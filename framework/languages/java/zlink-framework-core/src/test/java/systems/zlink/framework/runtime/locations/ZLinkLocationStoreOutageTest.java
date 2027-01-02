@@ -471,8 +471,9 @@ public final class ZLinkLocationStoreOutageTest {
             ZLinkLocationRepository backing =
                     provider
                             ? new ZLinkProviderLocationRepository(
-                                    new ZLinkInMemoryProviderLocationStore(clock))
-                            : new ZLinkInMemoryLocationStore(clock);
+                                    systems.zlink.framework.locations
+                                            .ZLinkInMemoryLocationStoreTestAccess.create(clock))
+                            : new ZLinkInMemoryLocationRepository(clock);
             store = new LeaseStore(backing);
             runtime =
                     new ZLinkLocationRuntime(

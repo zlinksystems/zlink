@@ -293,7 +293,7 @@ internal sealed class RemoteDestroyHosts : IAsyncDisposable
         TimeSpan? callerPollingInterval = null
     )
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var owner = await DestroyHost.StartAsync(store);
         DestroyHost? caller = null;
         try

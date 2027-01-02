@@ -18,7 +18,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         const string mesh = RelocationBehaviorHost.MeshName;
         var actorId = $"draining-actor-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace { ActorId = actorId };
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var connect = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
@@ -83,7 +83,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         const string mesh = RelocationBehaviorHost.MeshName;
         var spotId = $"draining-instance-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var connect = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
@@ -164,7 +164,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.ReleaseTargetLifecycle.TrySetResult();
         trace.ReleaseSourceLeave.TrySetResult();
         trace.ReleaseJoinHandler.TrySetResult();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
         var interruptionSamples = new ConcurrentQueue<double>();
         using var metrics = new MeterListener
@@ -474,7 +474,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         var trace = new RelocationBehaviorTrace();
         trace.ReleaseTargetLifecycle.TrySetResult();
         trace.ReleaseSourceLeave.TrySetResult();
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var rowKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
             ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
         );

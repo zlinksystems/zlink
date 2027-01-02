@@ -7,6 +7,10 @@
 - The inter-server wire format has changed to protobuf, so 0.37.0 servers do not connect to 0.36.x or older servers. Do not mix 0.36.x and 0.37.0 servers; upgrade all servers together. (#66)
 - The Location Store creation terminal record (`creation-operation-terminal-v2`) also moved to protobuf. With no migration, deploy after the deadline plus five minutes of any in-flight creation. (#66)
 
+## Public API Changes
+
+- Adds the official in-memory Location Store `systems.zlink.framework.locations.ZLinkInMemoryLocationStore` for Java and Kotlin. A server running all roles in a single process can register it with `options.addLocationStore(new ZLinkInMemoryLocationStore());` without an external store. Stored data is lost when the process ends, and it should not be used when multiple processes need to discover one another. (#2083)
+
 ## Behavior changes
 
 - An Actor returning to its Entry Spot now waits for Entry Spot `onJoinedActor` to finish before processing its next message, matching Spot membership §4.1. (#1807)
