@@ -449,6 +449,14 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
      * destroy is registered.
      */
     public boolean wasDiscardedByExecutionRightLoss(String actorId, long expectedGeneration) {
+        // The execution fence closes before its cleanup callback records the generation.
+        var context = actorRegistry.currentContext(actorId);
+        if (context != null
+                && context.execution != null
+                && context.execution.discarded()
+                && (expectedGeneration == 0L || context.objectGeneration() == expectedGeneration)) {
+            return true;
+        }
         Long discardedGeneration;
         synchronized (relocationDiscardLock) {
             discardedGeneration = executionDiscardedGenerations.get(actorId);

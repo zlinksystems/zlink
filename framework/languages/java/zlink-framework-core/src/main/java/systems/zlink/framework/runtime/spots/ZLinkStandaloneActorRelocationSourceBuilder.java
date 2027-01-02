@@ -303,6 +303,19 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                         () -> actors.destroyClosingDecision(actorId),
                         () -> locations.read(ZLinkAuthorityKeyCodec.actor(actorId), cancellation),
                         current -> {
+                            // The location lane may still have the discard queued after abort.
+                            // Check the original lease on that lane before reading the discard log.
+                            if (expectedGeneration != 0
+                                    && current instanceof ZLinkAuthorityMissing) {
+                                if (actors.isSourceOwnerLeaseLost(sourceOwner)
+                                        || !actors.wasDiscardedByExecutionRightLoss(
+                                                actorId, expectedGeneration)) {
+                                    throw new ZLinkUserSpotRetireRuntime
+                                            .RelocationAuthorityErrorException(
+                                            "Missing source authority for Actor " + actorId);
+                                }
+                                return false;
+                            }
                             if (actors.wasDiscardedByExecutionRightLoss(
                                     actorId, expectedGeneration)) {
                                 return false;
