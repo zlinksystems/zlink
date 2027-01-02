@@ -1,4 +1,5 @@
-export const Names = { mesh: 'my-game-world', stream: 'players' } as const;
+export const Names = { mesh: 'game', stream: 'players', api: 'api' } as const;
+export const PacketNames = { ping: 'PingRequest' } as const;
 const messageFollowMs = 30_000;
 const relocationMs = 25_000;
 const startupMs = 30_000;
@@ -24,5 +25,3 @@ export const Control = {
   safe: 'SAFE_TO_SHUTDOWN',
   stopped: 'STOPPED '
 } as const;
-export const NodeEntrypoints = { session: 'server/session/main.ts' } as const;
-export type NodeRole = keyof typeof NodeEntrypoints;

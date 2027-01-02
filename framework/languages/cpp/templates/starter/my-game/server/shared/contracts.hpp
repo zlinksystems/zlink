@@ -9,10 +9,9 @@ namespace MyGame
 {
 struct Names
 {
-    static constexpr auto mesh = "my-game-world";
+    static constexpr auto mesh = "game";
     static constexpr auto stream = "players";
-    // Node ID, role, config file stem and executable suffix of the Session node.
-    static constexpr auto session = "session";
+    static constexpr auto api = "api";
 };
 struct Limits
 {

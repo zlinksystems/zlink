@@ -27,18 +27,18 @@ Every server process in this project is a stateful ZLink node. Before writing co
 
 Details: [Responsibilities of Play and API Nodes](https://docs.zlink.systems/node/guide/server/03-concepts/#10-stateful-game-nodes-and-the-http-lobby)
 
-This Node.js 22 starter provides one Session node, Location server hosting, diagnostics, stdin control, and a connection e2e runner. It has no game state or game packets. [README](README.md) owns build, run, and deployment instructions.
+This Node.js 22 starter provides one process with an in-memory store, diagnostics, stdin control, and a connection e2e runner. It has no game state or game packets. [README](README.md) owns build, run, and deployment instructions.
 
 ## Node responsibilities
 
-| Module                      | Responsibility and extension point                                                            |
-| --------------------------- | --------------------------------------------------------------------------------------------- |
-| `server/session/main.ts`    | Register STREAM and the mesh listener; add registrations when introducing application objects |
-| `server/session/session.ts` | Connection callbacks; add authentication and application packet handling                      |
-| `server/shared/`            | Settings, hosting, and the single `Control` marker definition                                 |
-| `e2e/client.mts`            | Observable scenarios; add new scenario IDs to `Scenarios` and the descriptor together         |
-| `e2e/runner.ts`             | Start nodes, capture logs, and clean up owned resources                                       |
-| `e2e/structure.ts`          | Check actual configuration and registration declarations before startup                       |
+| Module                      | Responsibility and extension point                                                    |
+| --------------------------- | ------------------------------------------------------------------------------------- |
+| `server/main.ts`            | Select a layout and reuse registrations from `server/parts.ts`                        |
+| `server/session/session.ts` | Connection callbacks; add authentication and application packet handling              |
+| `server/shared/`            | Messages, hosting, and the single `Control` marker definition                         |
+| `e2e/client.mts`            | Observable scenarios; add new scenario IDs to `Scenarios` and the descriptor together |
+| `e2e/runner.ts`             | Start nodes, capture logs, and clean up owned resources                               |
+| `e2e/structure.ts`          | Validate the single process and its client connection before startup                  |
 
 `zlink.structure.json` describes initial composition, not runtime placement. This starter declares no application channels or Spots. When adding them, extend the checker to compare their names and types with registration constants.
 
@@ -97,7 +97,7 @@ Each fact has one state owner. When gameplay is added, replies inside an Actor h
 
 Run one scenario with `./run-e2e.sh --scenario connect`. Close the connection only after receiving the reply to the last request. The server may miss a send that is immediately followed by close.
 
-Run `./run-server.sh` or `.\run-server.cmd` to build and start the local nodes and the Location server. Use the WebSocket endpoint printed by `Server ready` and stop the server with Ctrl+C. In another terminal, `./run-e2e.sh` or `.\run-e2e.cmd` detects that server and runs compatible scenarios. Stop the server for full Docker isolation. On PowerShell 7 the corresponding scripts are `run-server.ps1` and `run-e2e.ps1`.
+Run `./run-server.sh` or `.\run-server.cmd` to build and start one local server with an in-memory store. Use the WebSocket endpoint printed by `Server ready` and stop the server with Ctrl+C. In another terminal, `./run-e2e.sh` or `.\run-e2e.cmd` detects that server and runs compatible scenarios. Stop the server for full Docker isolation. On PowerShell 7 the corresponding scripts are `run-server.ps1` and `run-e2e.ps1`.
 
 Node stdout, stderr, Framework message-flow files and failure details are under `.logs/run-<id>/`. Docker build and cleanup logs are under `.logs/docker-<project>/`. Use the log paths printed by each command.
 
@@ -105,13 +105,13 @@ Node stdout, stderr, Framework message-flow files and failure details are under 
 
 Run the README commands from this directory. For debugger attachment, use `--local` or `-Local` and attach to the spawned node process. The `connect` scenario owns the current smoke check; add gameplay scenarios without replacing it. Preserve received-result assertions and check failure exit codes as well as success.
 
-Use OS-assigned ports, unique Location server namespaces, and unique Compose projects. Clean up only resources created by the run. A cleanup error or an intermittent failure is a failure; preserve the first logs before another run.
+Use OS-assigned ports in isolated runs and unique Compose projects. Clean up only resources created by the run. A cleanup error or an intermittent failure is a failure; preserve the first logs before another run.
 
-The runner owns the run result and preserves both connection and connector cleanup failures. It reports the scenario exception before cleanup errors and returns exit 1 for either kind of failure. Node, container, and Location server cleanup continue after an individual cleanup error.
+The runner owns the run result and preserves both connection and connector cleanup failures. It reports the scenario exception before cleanup errors and returns exit 1 for either kind of failure. Node and container cleanup continue after an individual cleanup error.
 
 ## Debugging settings
 
-`runHost` enables dispatch diagnostics at `Normal` and writes Framework message flow to node stderr. The runner also collects those records in the node's `*.flow.log` file. Node stdout and stderr are stored separately as `session-0.out.log` and `session-0.err.log` under `.logs/run-<id>/`. Keep the existing flow listener. The `.out.log` file also contains `ZLINK_E2E_DIAG` JSON lines with ISO UTC timestamps for process spawn, READY wait start, READY receipt, and READY timeout; timeout records include the last received line and its timestamp.
+`runHost` enables dispatch diagnostics at `Normal` and writes Framework message flow to node stderr. The runner also collects those records in the node's `*.flow.log` file. Node stdout and stderr are stored separately as `single-0.out.log` and `single-0.err.log` under `.logs/run-<id>/`. Keep the existing flow listener. The `.out.log` file also contains `ZLINK_E2E_DIAG` JSON lines with ISO UTC timestamps for process spawn, READY wait start, READY receipt, and READY timeout; timeout records include the last received line and its timestamp.
 
 Read the first exception and the preceding flow/correlation records. A connection-only run may contain no application message-flow events because it dispatches no game packets. Startup failures before dispatch must retain their exception and stack.
 
@@ -129,8 +129,8 @@ Compare public API usage with the guide and a working sample first. Preserve the
 
 ## Client connection
 
-The [README client connection section](README.md#client-connection) owns the shared client installation table and minimal TypeScript example. The Session `players` listener defaults to `ws://127.0.0.1:0` in `server/config/session.json` (WebSocket root path `/`, OS-assigned port). Use its actual STREAM address from `READY`; mesh and Location server are internal endpoints. External clients need a running deployment with a reachable interface and exposed port; HTTPS web clients require `wss://`.
+The [README client connection section](README.md#client-connection) owns the shared client installation table and minimal TypeScript example. The Session `players` listener defaults to `ws://0.0.0.0:7000` via `STREAM_BIND` (WebSocket root path `/`, port 7000). Use its actual STREAM address from `READY`; mesh and Location server are internal endpoints. External clients need a running deployment with a reachable interface and exposed port; HTTPS web clients require `wss://`.
 
-The starter has no game DTOs, packet handlers, Actors, or application login. The public connector performs the STREAM handshake; the client scenario connects and closes. Add typed contracts, server handlers, and tests before sending game packets.
+The starter has a sample API Ping handler and no game Actors or application login. The public connector performs the STREAM handshake; the client scenario connects and closes. Add typed contracts, server handlers, and tests before sending game packets.
 
 Match connector versions to `package.json` dependencies `@zlink-systems/framework` and `@zlink-systems/stream-connector`; check examples against the public connector source and pinned package. Preserve the endpoint, HTTP preconditions, packet names, and push/reply distinction when updating the README.

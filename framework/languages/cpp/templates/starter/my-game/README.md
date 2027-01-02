@@ -1,29 +1,47 @@
 # MyGame C++ starter
 
-This setup runs one Session node that accepts STREAM connections over WebSocket, with an etcd Location server for object-location records. It provides hosting, diagnostics, process control, and an e2e starting point. It contains no application Spot, Actor, Entry, authentication, subscriptions, or game packets.
+## Start on one host
 
-```mermaid
-flowchart LR
-    Client["STREAM client"] -->|WebSocket| Session["Session node"]
-    Session -->|Location / lease| Location[(Location server)]
+Install CMake 3.24+, Ninja and a C++20 compiler.
+
+Run `./run-server.sh` (Windows: `run-server.cmd`) with no arguments to start all roles in one process with an in-memory location store.
+
+Run `./run-e2e.sh --local` in another terminal to check connectivity. Press Ctrl+C in the server terminal to stop.
+
+## Run on separate hosts
+
+For separate hosts, initialize the shared store with `docker compose up -d location`. Set HOST_IP on each host and run one command per terminal. Stop the store with `docker compose down` afterwards.
+
+```bash
+HOST_IP=127.0.0.1 ./run-server.sh api
+HOST_IP=127.0.0.1 ./run-server.sh room
+HOST_IP=127.0.0.1 ./run-server.sh session
 ```
 
-## Server and e2e
+- `HOST_IP` is the address other servers use to reach this process. Set it for every distributed layout.
+- `ETCD_ENDPOINT` points all hosts to the shared location store. It defaults to `http://127.0.0.1:2379` with namespace `zlink`.
+- `STREAM_BIND` sets the WebSocket listener for players in single and session. It defaults to `ws://0.0.0.0:7000`.
 
-Run the server from the project directory. The local build requires CMake, Ninja, a C++20 compiler and Docker Compose to run the Location server.
-
-| Shell | Start the server | Run e2e in a second terminal |
+| Layout | Roles | TCP |
 | --- | --- | --- |
-| Bash | `./run-server.sh` | `./run-e2e.sh` |
-| Windows (PowerShell 7) | `.\run-server.cmd` | `.\run-e2e.cmd` |
+| single | rooms, api, api-calls, players | auto |
+| session | room-calls, api-calls, players | 7102 |
+| room | rooms, api-calls | 7101 |
+| api | api | 7201 |
 
-Use the WebSocket address printed after `Server ready` for game clients. Press Ctrl+C in the server terminal to stop the nodes and Location server. E2e attaches automatically when the server has published `.logs/server.json`. With no running server, e2e starts an isolated Docker deployment. The attached `connect` scenario checks the client connection. The isolated run also drains and stops the Session node.
+`Started layout=single store=in-memory roles=rooms,api,api-calls,players listeners=...`
 
-Each run saves node stdout (`*.out.log`), stderr (`*.err.log`), Framework message-flow (`*.flow.log`) and failure details (`failure.log`, on failure) under `.logs/run-<id>/`. Build and Docker Compose logs are also under `.logs/`. See [한국어](README.ko.md).
+`server/main.cpp` selects the store and roles for the requested layout. An unknown name prints an error and exits before the server starts. `server/parts.hpp` registers listeners and handlers for each role. All layouts share these registrations.
 
-## Prerequisites
+## Read the logs
 
-Docker with Compose v2 and a running Linux-container daemon is required. Use Bash on Linux or PowerShell 7 on Windows. The Docker build installs the C++ toolchain and CMake; the host does not need them for the default run. The `Dockerfile` defines the Ubuntu 24.04 base in `UBUNTU_IMAGE` and Docker CLI 28.5.1 in `DOCKER_CLI_IMAGE`.
+Each run writes to `.logs/run-<id>/`. Look in `single.out.log` for stdout and startup addresses, `single.err.log` for stderr and `single.flow.log` for Framework message flow. On failure, check `failure.log` for the cause.
+
+## Replace a server during deployment
+
+Keep standard input (stdin) open for `my-game-server`. Send `drain` to the old process and wait for `RELOCATION_REQUESTED`, `RELOCATED` and `SAFE_TO_SHUTDOWN` in order. Then send `shutdown`. Verify `STOPPED` and exit code 0 before starting the new version.
+
+## Build prerequisites
 
 `bootstrap.cmake` is the only file that names the Framework version, `0.35.0`. `cmake -P bootstrap.cmake` downloads this platform's prebuilt from the `framework-cpp/v0.35.0` GitHub Release, checks it against the SHA-256 checksum published with it, and extracts it into `.zlink/install`. The prebuilt carries Core, the C++ binding, the Framework libraries, Boost headers, and nlohmann_json, so no package manager runs. The Docker build and local mode run the same script. Do not add repository source references or a private feed.
 
@@ -31,8 +49,7 @@ Docker with Compose v2 and a running Linux-container daemon is required. Use Bas
 
 ### Endpoint and first packet
 
-Connect to the Session `players` STREAM listener. `server/config/session.json` pins `StreamEndpoint` to `ws://127.0.0.1:0`: loopback with an OS-assigned port. Read the Session stdout line `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}` and use its actual `streamEndpoint`, not port `0`. `server/shared/hosting.hpp` emits this value and `e2e/world.hpp` consumes it. Mesh and Location server (`EtcdEndpoint`) addresses are internal endpoints; nodes share the same `LocationNamespace` (`zlink` by default).
-
+Use the players address in the startup log.
 The listener is reachable from its host/network namespace. Keep a deployment running separately from e2e, which owns and removes its nodes; configure a reachable `StreamEndpoint` interface and port and expose it from containers for external clients. The WebSocket listener supports native and browser clients.
 
 This starter has no application packets or application handshake. `on_connected` completes without sending a message, and `on_packet` rejects incoming application packets with `No application packets are registered yet.` A client can connect and close; add typed DTOs and Session handlers before sending game messages.
@@ -106,7 +123,7 @@ The build command removes its image tags after checking the build; Docker retain
 .\run-e2e.cmd -BuildOnly
 ```
 
-Both commands build the targets listed in `CMakeLists.txt`: `my-game-session` and `my-game-e2e`.
+Both commands build the targets listed in `CMakeLists.txt`: `my-game-server` and `my-game-e2e`.
 
 ## Local e2e
 
@@ -127,7 +144,7 @@ The `connect` scenario waits for node READY, connects and closes one public STRE
 
 A successful run prints `✓ connect` and `Scenarios: 1/1 passed`. Cleanup failures return a nonzero exit code.
 
-The runner and the node run in containers that share one network namespace, so loopback listeners and OS-assigned ports keep working. The runner assigns Compose names and uses the Location server namespace (zlink by default). Logs and generated run settings are in `.logs/run-<id>/`; Docker build and cleanup logs are in `.logs/docker-<project>/`.
+The runner and the node run in containers that share one network namespace, so loopback listeners and OS-assigned ports keep working. The runner assigns Compose names for isolated runs. Logs and generated run settings are in `.logs/run-<id>/`; Docker build and cleanup logs are in `.logs/docker-<project>/`.
 
 Validate the structure without starting the Location server or the node.
 
@@ -168,11 +185,3 @@ Add `--no-build` or `-NoBuild` only after a local build. Local build-only uses `
 The pinned C++ Framework release can publish a `tcp://` address for a STREAM listener configured with WebSocket. The runner reports a startup failure when this occurs. [#5460](https://github.com/zlink-systems/zlink/issues/5460)
 
 Validated against the published Framework 0.35.0 packages.
-
-## Deployment sequence
-
-Start the Location server, set `EtcdEndpoint` and a `LocationNamespace` matching the Location server (zlink by default) in `server/config/session.json`, then start the Session executable with the configuration path: `my-game-session <config.json>`. The Docker `node` target runs `/app/bin/my-game-session /app/node.json`; copy your settings to that path and keep stdin open. Publish STREAM on a reachable interface when clients run outside the node's network namespace.
-
-Wait for `READY <json>` before admitting clients. It contains the node ID and the actual mesh and STREAM endpoints. This starter registers a RouteMesh listener for future node composition but registers no object server or game Entry. Add gameplay from a separately downloaded sample before deploying a play node.
-
-After clients disconnect, write `drain` to stdin. Wait for `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`, then write `shutdown`, wait for `STOPPED`, and verify exit code zero. `Control` in `server/shared/contracts.hpp` owns these markers. The starter checks an empty host drain; it does not demonstrate moving connected clients or game state to another node.

@@ -1,7 +1,7 @@
 #pragma once
-#include "config.hpp"
+#include "contracts.hpp"
 #include <zlink/framework.hpp>
-#include <zlink/locations/etcd.hpp>
+#include <vector>
 #include <atomic>
 #include <iostream>
 #include <syncstream>
@@ -25,10 +25,46 @@ template <class Status> bool safe_to_shutdown (const Status &status)
         throw std::runtime_error (
           "Framework public SafeToShutdown observation is unavailable (#1740)");
 }
+struct Startup
+{
+    std::string layout;
+    std::string store;
+    std::string roles;
+    std::vector<std::pair<fx::listener_kind_t, std::string>> listeners;
+
+    void add_role (std::string_view name)
+    {
+        if (!roles.empty ())
+            roles += ",";
+        roles += name;
+    }
+
+    void report (fx::framework_runtime_t &runtime) const
+    {
+        nlohmann::json output{{"id", layout}, {"meshEndpoint", nullptr}, {"apiEndpoint", nullptr},
+                              {"streamEndpoint", nullptr}};
+        std::string addresses;
+        for (const auto &[kind, name] : listeners) {
+            const auto endpoint = runtime.listener_status (kind, name).endpoint;
+            if (!addresses.empty ())
+                addresses += ",";
+            addresses += name + "=" + endpoint;
+            if (kind == fx::listener_kind_t::route_mesh)
+                output["meshEndpoint"] = endpoint;
+            else if (kind == fx::listener_kind_t::client_server)
+                output["apiEndpoint"] = endpoint;
+            else
+                output["streamEndpoint"] = endpoint;
+        }
+        std::osyncstream (std::cout) << "Started layout=" << layout << " store=" << store
+                                    << " roles=" << roles << " listeners=" << addresses << std::endl
+                                    << Control::ready << output.dump () << std::endl;
+    }
+};
 class NodeControl final : public fx::hosted_service_t
 {
     fx::app_t &app_;
-    const NodeConfig &config_;
+    const Startup &startup_;
     std::thread control_;
     std::atomic<bool> failed_{false};
 
@@ -52,30 +88,26 @@ class NodeControl final : public fx::hosted_service_t
         co_await serving_ready->task ();
         runtime_observation->close ();
 
-        auto &meshes = services.get_required<fx::route_mesh_runtime_t> ();
-        auto mesh_ready = std::make_shared<fx::task_completion_source_t<void>> ();
-        auto mesh_observation = meshes.observe (
-          Names::mesh, Limits::observation_capacity, [mesh_ready] (const auto &observed) {
-              if (observed.loss.discarded_terminal_count != 0)
-                  mesh_ready->complete (fx::result_t<void>::failure (
-                    fx::framework_error_kind_t::internal_failure, "Readiness observation lost"));
-              else if (observed.status.is_ready)
-                  mesh_ready->complete (fx::result_t<void>::success ());
-          });
-        co_await mesh_ready->task ();
-        mesh_observation->close ();
-        nlohmann::json output{
-          {"id", config_.Id},
-          {"meshEndpoint",
-           runtime.listener_status (fx::listener_kind_t::route_mesh, Names::mesh).endpoint}};
-        output["streamEndpoint"] =
-          runtime.listener_status (fx::listener_kind_t::stream, Names::stream).endpoint;
-        std::osyncstream (std::cout) << Control::ready << output.dump () << std::endl;
+        if (startup_.layout != "api") {
+            auto &meshes = services.get_required<fx::route_mesh_runtime_t> ();
+            auto mesh_ready = std::make_shared<fx::task_completion_source_t<void>> ();
+            auto mesh_observation = meshes.observe (
+              Names::mesh, Limits::observation_capacity, [mesh_ready] (const auto &observed) {
+                  if (observed.loss.discarded_terminal_count != 0)
+                      mesh_ready->complete (fx::result_t<void>::failure (
+                        fx::framework_error_kind_t::internal_failure, "Readiness observation lost"));
+                  else if (observed.status.is_ready)
+                      mesh_ready->complete (fx::result_t<void>::success ());
+              });
+            co_await mesh_ready->task ();
+            mesh_observation->close ();
+        }
+        startup_.report (runtime);
         co_return;
     }
 
   public:
-    NodeControl (fx::app_t &app, const NodeConfig &config) : app_ (app), config_ (config) {}
+    NodeControl (fx::app_t &app, const Startup &startup) : app_ (app), startup_ (startup) {}
     bool failed () const { return failed_; }
     fx::task_t<void> start (fx::service_provider_t &services) override
     {
@@ -150,7 +182,7 @@ class NodeControl final : public fx::hosted_service_t
             control_.join ();
     }
 };
-inline fx::zlink_framework_options_t &configure_host (fx::app_t &app, const NodeConfig &config)
+inline fx::zlink_framework_options_t &configure_host (fx::app_t &app)
 {
     app.logging ()
       .set_min_level (fx::log_level_t::trace)
@@ -166,14 +198,11 @@ inline fx::zlink_framework_options_t &configure_host (fx::app_t &app, const Node
     auto &options = app.add_zlink_framework ();
     options.set_message_follow_duration (Limits::message_follow);
     options.configure_dispatch ().message_flow (fx::message_flow_log_mode_t::normal);
-    options.add_location_store (
-      std::make_shared<fx::etcd::etcd_location_store_t> (fx::etcd::etcd_location_options_t{
-        .endpoints = {config.EtcdEndpoint}, .key_namespace = config.LocationNamespace}));
     return options;
 }
-inline int run_host (fx::app_t &app, const NodeConfig &config, int argc, char **argv)
+inline int run_host (fx::app_t &app, const Startup &startup, int argc, char **argv)
 {
-    auto control = std::make_unique<NodeControl> (app, config);
+    auto control = std::make_unique<NodeControl> (app, startup);
     auto *result = control.get ();
     app.add_hosted_service (std::move (control));
     const auto code = app.run (argc, argv);
