@@ -1149,7 +1149,10 @@ export class ZLinkFrameworkRuntimeHost
     this.relocationOperation = operation;
     operation.promise = (async () => {
       await Promise.resolve();
-      const endDiscardTracking = this.actorManager?.beginRelocationDiscardTracking();
+      const endDiscardTracking =
+        typeof this.actorManager?.beginRelocationDiscardTracking === 'function'
+          ? this.actorManager.beginRelocationDiscardTracking()
+          : undefined;
       try {
         return await this.runRelocation(
           operation.mode,

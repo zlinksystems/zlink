@@ -765,7 +765,14 @@ final class ZLinkClosingObjectsHostRelocationTest {
             assertEquals(1, ZLinkLocationRuntimeTestAccess.localGenerationCount(locationRuntime));
 
             captureGate.release.completeExceptionally(new IllegalStateException("move aborted"));
-            await(relocating.handle((ignored, failure) -> null));
+            var result = await(relocating);
+            assertEquals(
+                    ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome(), result::toString);
+            assertEquals(
+                    ZLinkFrameworkRelocationReason.RELOCATION_FAILED,
+                    result.reason(),
+                    result::toString);
+            assertEquals(ZLinkFrameworkRuntimeState.ERROR, hosts.source.state());
             awaitCondition(
                     () ->
                             ZLinkLocationRuntimeTestAccess.localGenerationCount(locationRuntime)
@@ -791,15 +798,10 @@ final class ZLinkClosingObjectsHostRelocationTest {
                                     .create(actorId, "actor")
                                     .timeout(WAIT)
                                     .submit()));
-            // Weighted placement may pick either SERVING host when the aborted move rolled source
-            // back to SERVING, or target alone when lease loss ended relocation as RELOCATED.
+            // Store replacement lost the source owner lease and ended relocation in ERROR,
+            // so placement picks target.
             RoutingId owner = hosts.owner(Kind.ACTOR, actorId);
-            assertTrue(
-                    SOURCE.equals(owner) || TARGET.equals(owner),
-                    "expected recreated actor owner to be source or target, got " + owner);
-            if (hosts.source.state() != ZLinkFrameworkRuntimeState.SERVING) {
-                assertEquals(TARGET, owner);
-            }
+            assertEquals(TARGET, owner);
             assertEquals(owner.toString(), await(hosts.requestObject(Kind.ACTOR, actorId)));
             assertTrue(await(hosts.beginRemove(Kind.ACTOR, actorId)));
             awaitCondition(() -> hosts.owner(Kind.ACTOR, actorId) == null);
