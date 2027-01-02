@@ -738,6 +738,7 @@ final class ZLinkSpotTimerRegistryTest {
         var executor = new ZLinkRelocatedTimerRebindTest.ManualScheduler();
         CountDownLatch replacementHandled = new CountDownLatch(1);
         AtomicBoolean previousHandled = new AtomicBoolean();
+        var lane = new ZLinkStateLane();
         ZLinkSpotTimerRegistry registry =
                 new ZLinkSpotTimerRegistry(
                         "spot",
@@ -748,7 +749,8 @@ final class ZLinkSpotTimerRegistryTest {
                                         : new ReplacementTimerHandler(replacementHandled),
                         List.of(),
                         "test",
-                        (timerName, operation) -> operation.get());
+                        (timerName, operation) -> operation.get(),
+                        lane);
         registry.setSpot(new TestSpot());
 
         try {
@@ -764,6 +766,7 @@ final class ZLinkSpotTimerRegistryTest {
                             .get(5, TimeUnit.SECONDS);
             Runnable replacementTick = executor.due.poll(5, TimeUnit.SECONDS);
             assertNotNull(replacementTick);
+            awaitIdleLane(lane);
             assertTrue(previous.isDisposed());
             assertFalse(replacement.isDisposed());
 
