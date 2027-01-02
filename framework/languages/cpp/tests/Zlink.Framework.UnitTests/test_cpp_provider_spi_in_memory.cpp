@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace zlink::framework::test
@@ -229,8 +230,14 @@ TEST (InMemoryLocationStoreSpec, ScanSnapshotsAreRetainedOnlyWhenPaginatedAndEvi
     const auto wall =
       std::chrono::system_clock::time_point{std::chrono::milliseconds{1'700'000'000'000}};
     auto steady = std::chrono::steady_clock::time_point{};
-    auto store = detail::in_memory_location_store_access_t::create ([wall] { return wall; },
-                                                                    [&] { return steady; }, true);
+    auto page_work = std::chrono::milliseconds::zero ();
+    auto store = detail::in_memory_location_store_access_t::create (
+      [wall] { return wall; },
+      [&] {
+          const auto observed = steady;
+          steady += std::exchange (page_work, std::chrono::milliseconds::zero ());
+          return observed;
+      });
     const std::string prefix = "spec.scan/";
 
     ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
@@ -246,8 +253,11 @@ TEST (InMemoryLocationStoreSpec, ScanSnapshotsAreRetainedOnlyWhenPaginatedAndEvi
     EXPECT_FALSE (std::get<store_scan_page_t> (single_page).next_cursor.has_value ());
     EXPECT_EQ (detail::in_memory_location_store_access_t::active_snapshot_count (*store), 0u);
 
+    // Ten seconds elapse between observing the records and returning page one.
+    page_work = std::chrono::seconds{10};
     const auto first_page = store->scan ({prefix, std::nullopt, 1u}).result ().value ();
     ASSERT_TRUE (std::holds_alternative<store_scan_page_t> (first_page));
+    EXPECT_EQ (std::get<store_scan_page_t> (first_page).store_now, wall);
     const auto first_cursor = std::get<store_scan_page_t> (first_page).next_cursor;
     ASSERT_TRUE (first_cursor.has_value ());
     EXPECT_EQ (detail::in_memory_location_store_access_t::active_snapshot_count (*store), 1u);
@@ -261,6 +271,9 @@ TEST (InMemoryLocationStoreSpec, ScanSnapshotsAreRetainedOnlyWhenPaginatedAndEvi
     steady += std::chrono::minutes{1};
     const auto second_page = store->scan ({prefix, first_cursor, 1u}).result ().value ();
     ASSERT_TRUE (std::holds_alternative<store_scan_page_t> (second_page));
+    EXPECT_EQ (std::get<store_scan_page_t> (second_page).store_now, wall);
+    ASSERT_EQ (std::get<store_scan_page_t> (second_page).items.size (), 1u);
+    EXPECT_EQ (std::get<store_scan_page_t> (second_page).items.front ().value.store_now, wall);
     EXPECT_FALSE (std::get<store_scan_page_t> (second_page).next_cursor.has_value ());
     EXPECT_EQ (detail::in_memory_location_store_access_t::active_snapshot_count (*store), 128u);
 

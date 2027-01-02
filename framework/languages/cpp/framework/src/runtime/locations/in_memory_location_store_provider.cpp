@@ -421,14 +421,13 @@ task_t<store_scan_result_t> in_memory_location_store_t::scan (store_scan_request
              it != impl->_values.end () && it->first.starts_with (request.prefix); ++it)
             items.push_back ({{it->first}, it->second});
 
-
         const auto end = impl_t::slice_end (items, 0, request.limit);
         auto page = impl_t::make_page (items, 0, end, current);
         if (end < items.size ()) {
             const auto id = random_hex_16 ();
             page.next_cursor = store_scan_cursor_t{id + ":" + std::to_string (end)};
             impl->_snapshot_list.push_back (impl_t::scan_snapshot_t{
-              id, request.prefix, std::move (items), current, current + scan_retention});
+              id, request.prefix, std::move (items), current, impl->now () + scan_retention});
             auto last = std::prev (impl->_snapshot_list.end ());
             impl->_snapshots.emplace (id, last);
         }
