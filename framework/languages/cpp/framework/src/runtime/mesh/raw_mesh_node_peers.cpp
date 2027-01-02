@@ -195,6 +195,8 @@ bool raw_mesh_node_owner_t::disconnect_peer_owned (
             if (auto retired = _topology.retire_ended_admissions_at_endpoint_on_lane (
                   endpoint, expected_routing_id))
                 notifications.push_back (std::move (retired));
+            if (_topology.has_retired_ended_admissions ())
+                signal_activity ();
         }
         const auto &ended_routing_id = !expected_routing_id.empty () || !admitted
                                          ? expected_routing_id
@@ -601,12 +603,24 @@ task_t<void> raw_mesh_node_owner_t::forget_peer_async (std::vector<std::uint8_t>
         changed ();
 }
 
+void raw_mesh_node_owner_t::retire_ended_admission (
+  const std::vector<std::uint8_t> &node_routing_id, std::uint64_t lifecycle_generation)
+{
+    const bool retired = _lane.run_sync ([this, &node_routing_id, lifecycle_generation] {
+        return _topology.retire_ended_admission_on_lane (node_routing_id, lifecycle_generation);
+    });
+    if (retired)
+        signal_activity ();
+}
+
 std::function<void ()>
 raw_mesh_node_owner_t::forget_peer_owned (const std::vector<std::uint8_t> &node_routing_id,
                                           const std::string &endpoint)
 {
     auto changed = _topology.forget_peer_on_lane (node_routing_id, endpoint);
     end_peer_operations_if_disconnected_locked (node_routing_id);
+    if (_topology.has_retired_ended_admissions ())
+        signal_activity ();
     return changed;
 }
 

@@ -1,6 +1,7 @@
 'use strict';
 // Location runtime §3.5: an unreadable authority record stops only its own ID. The host keeps its
 // lease and creates other IDs. The record stays until the old Spot has ended, and then goes away.
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate: turn } = require('node:timers/promises');
@@ -49,7 +50,7 @@ async function startHost(t) {
   Injectable()(PingHandler);
   nestjs.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'Ping' })(PingHandler);
   const storeNow = () => new Date(performance.timeOrigin + performance.now());
-  const provider = new framework.ZLinkInMemoryProviderLocationStore(storeNow);
+  const provider = createEmptyInMemoryLocationStoreForTesting(storeNow);
   const builder = nestjs
     .zlinkFramework()
     .addLocationStore(provider)

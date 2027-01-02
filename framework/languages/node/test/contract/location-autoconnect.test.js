@@ -133,7 +133,7 @@ test('spot auto-connect preserves a rejected intent and the binding ConnectError
 });
 
 test('auto-connect reports typed connect rejection and continues peers before reconciling the same intent', async () => {
-  const store = new internal.ZLinkInMemoryLocationStore();
+  const store = new internal.ZLinkInMemoryLocationRepository();
   const runtime = runtimeFor(store, 'owner-local');
   await runtime.start(rid('node-local'));
   const failure = new zlink.ConnectError(zlink.ConnectResult.InvalidArgument);
@@ -247,7 +247,7 @@ test('spot auto-connect uses the concrete endpoint resolved by the started MeshN
 });
 
 test('spot auto-connect derives RouteMesh candidates from live MeshNode descriptors', async () => {
-  const store = new internal.ZLinkInMemoryLocationStore(
+  const store = new internal.ZLinkInMemoryLocationRepository(
     () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)),
     undefined,
     0
@@ -525,7 +525,7 @@ test('RouteMesh automatic discovery keeps the lower RID as the sole initiator', 
 
 test('store peer resolver reads store each time and joins owner liveness', async () => {
   let nowMs = Date.UTC(2026, 6, 3, 0, 0, 0);
-  const store = new internal.ZLinkInMemoryLocationStore(() => new Date(nowMs));
+  const store = new internal.ZLinkInMemoryLocationRepository(() => new Date(nowMs));
   await store.claimOwnerLease('owner-live', 1000);
   await store.updatePeer(
     peer(
@@ -567,7 +567,7 @@ test('store peer resolver reads store each time and joins owner liveness', async
 });
 
 test('store resolver refreshes a cached owner miss when a newly observed row names that owner', async () => {
-  const store = new internal.ZLinkInMemoryLocationStore(
+  const store = new internal.ZLinkInMemoryLocationRepository(
     () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0))
   );
   const tracker = new internal.ZLinkOwnerLeaseTracker({
@@ -604,7 +604,7 @@ test('store resolver refreshes a cached owner miss when a newly observed row nam
 test('store resolver refreshes a cached expired lease when the same owner renews before a row read', async () => {
   let nowMs = Date.UTC(2026, 6, 3, 0, 0, 0);
   let monotonicMs = 0;
-  const store = new internal.ZLinkInMemoryLocationStore(() => new Date(nowMs));
+  const store = new internal.ZLinkInMemoryLocationRepository(() => new Date(nowMs));
   const ownerRenewed = await store.claimOwnerLease('owner-renewed', 100);
   const tracker = new internal.ZLinkOwnerLeaseTracker({
     store,
@@ -641,7 +641,7 @@ test('store resolver refreshes a cached expired lease when the same owner renews
 });
 
 test('auto-connect reconciler publishes local row diffs handover and stays fail-static on store failure', async () => {
-  const store = new internal.ZLinkInMemoryLocationStore(
+  const store = new internal.ZLinkInMemoryLocationRepository(
     () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0))
   );
   const runtime = runtimeFor(store, 'owner-local');
@@ -730,7 +730,7 @@ test('auto-connect reconciler publishes local row diffs handover and stays fail-
 });
 
 test('auto-connect reconciler does not mark a target active when executor skips dial', async () => {
-  const store = new internal.ZLinkInMemoryLocationStore(
+  const store = new internal.ZLinkInMemoryLocationRepository(
     () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0))
   );
   const runtime = runtimeFor(store, 'owner-local');
@@ -1186,7 +1186,7 @@ test('auto-connect reconciler retries the last desired target only within store 
 });
 
 test('publish-only auto-connect capability does not query or reconcile peers', async () => {
-  const store = new internal.ZLinkInMemoryLocationStore(
+  const store = new internal.ZLinkInMemoryLocationRepository(
     () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0))
   );
   const runtime = runtimeFor(store, 'owner-local');
@@ -1234,7 +1234,7 @@ test('publish-only auto-connect capability does not query or reconcile peers', a
 });
 
 test('auto-connect reconciler retains an existing draining peer without dialing a new draining peer', async () => {
-  const store = new internal.ZLinkInMemoryLocationStore(
+  const store = new internal.ZLinkInMemoryLocationRepository(
     () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0))
   );
   const runtime = runtimeFor(store, 'owner-local');

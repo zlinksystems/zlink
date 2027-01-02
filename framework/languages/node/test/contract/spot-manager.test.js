@@ -1793,7 +1793,7 @@ test('ZLinkSpotManager shares concurrent close and completes it after onClosing 
 });
 
 test('ZLinkSpotManager claims location before activation and releases on close', async () => {
-  const store = new framework.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
+  const store = new framework.ZLinkInMemoryLocationRepository(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
   const nodeA = await locationLifecycleNode(store, 'owner-a', 'node-a');
   const nodeB = await locationLifecycleNode(store, 'owner-b', 'node-b');
   let activatedA = 0;
@@ -1910,7 +1910,7 @@ test('local User Spot onCreate preserves an empty application exception', async 
 });
 
 test('ZLinkSpotManager rolls location claim back when activation fails or rejects', async () => {
-  const store = new framework.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
+  const store = new framework.ZLinkInMemoryLocationRepository(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
   const node = await locationLifecycleNode(store, 'owner-a', 'node-a');
 
   class FailingSpot {

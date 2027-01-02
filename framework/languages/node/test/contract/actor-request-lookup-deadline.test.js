@@ -1,10 +1,10 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const nestjs = require('../../packages/nestjs/dist');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
 const fixture = require('../../../../runtime/conformance/actor-request-lookup-deadline-v1.json');
 
 function deferred() {
@@ -19,7 +19,7 @@ test(
   'Actor request deadline includes pending authority read and prevents late submission',
   { timeout: 10000 },
   async (t) => {
-    const base = new ZLinkInMemoryProviderLocationStore();
+    const base = createEmptyInMemoryLocationStoreForTesting();
     const entered = deferred();
     const release = deferred();
     const returned = deferred();

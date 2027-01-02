@@ -1076,7 +1076,7 @@ bool verify_relocation_publish_failure_keeps_admission_closed_until_serving_roll
         std::atomic_bool armed{false};
         std::atomic_bool relocating_failed{false};
         std::atomic_bool rollback_entered{false};
-        std::atomic_bool rollback_release{false};
+        zlink::framework::task_completion_source_t<void> rollback_release;
 
         zlink::framework::task_t<zlink::framework::store_read_result_t>
         read (zlink::framework::store_key_t key) override
@@ -1114,12 +1114,13 @@ bool verify_relocation_publish_failure_keeps_admission_closed_until_serving_roll
         {
             if (armed.load (std::memory_order_acquire)
                 && relocating_failed.load (std::memory_order_acquire)
-                && request.prefix.find ("mesh-node") != std::string::npos
-                && !rollback_entered.exchange (true, std::memory_order_acq_rel)) {
-                while (!rollback_release.load (std::memory_order_acquire))
-                    std::this_thread::sleep_for (std::chrono::milliseconds (5));
+                && request.prefix.find ("mesh-node") != std::string::npos) {
+                // A discovery poll can arrive before the rollback reads the same rows.
+                // Hold both without occupying a Store worker.
+                rollback_entered.store (true, std::memory_order_release);
+                co_await rollback_release.task ();
             }
-            return _inner->scan (std::move (request));
+            co_return co_await _inner->scan (std::move (request));
         }
 
       private:
@@ -1203,7 +1204,7 @@ bool verify_relocation_publish_failure_keeps_admission_closed_until_serving_roll
         }
     }
 
-    source_store->rollback_release.store (true, std::memory_order_release);
+    source_store->rollback_release.complete (zlink::framework::result_t<void>::success ());
     const auto moved = relocation.result ().value ();
     source_store->armed.store (false, std::memory_order_release);
 

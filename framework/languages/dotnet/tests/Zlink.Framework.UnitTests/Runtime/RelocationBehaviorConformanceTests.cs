@@ -1902,13 +1902,7 @@ public sealed partial class RelocationBehaviorConformanceTests
 
         var client = source.Services.GetRequiredService<IZLinkActorClient>();
         var join = client
-            .RequestToActor(
-                actorId,
-                new BeginBehaviorJoin(
-                    targetSpotId,
-                    replaceRouteAt == 1 ? TimeSpan.FromSeconds(2) : null
-                )
-            )
+            .RequestToActor(actorId, new BeginBehaviorJoin(targetSpotId))
             .Timeout(TimeSpan.FromSeconds(15))
             .Async<BehaviorAck>()
             .AsTask();

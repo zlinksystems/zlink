@@ -1,4 +1,5 @@
 'use strict';
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { randomUUID } = require('node:crypto');
@@ -6,9 +7,6 @@ const { Module, Injectable, Scope } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
 const n = require('../../packages/nestjs/dist');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const telemetry = require('./helpers/telemetry-log-capture');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 
@@ -19,7 +17,7 @@ test(
   { timeout: 15000 },
   async (t) => {
     const hostClock = fixedRidHostClock(t);
-    const store = new ZLinkInMemoryProviderLocationStore();
+    const store = createEmptyInMemoryLocationStoreForTesting();
     const mesh = `first-${randomUUID()}`;
     const apps = [];
     let received = 0;
@@ -123,7 +121,7 @@ test(
   { timeout: 15000 },
   async (t) => {
     const hostClock = fixedRidHostClock(t);
-    const store = new ZLinkInMemoryProviderLocationStore();
+    const store = createEmptyInMemoryLocationStoreForTesting();
     const mesh = `first-${randomUUID()}`;
     const apps = [];
     const { root } = require('protobufjs').parse(
@@ -211,7 +209,7 @@ for (const phase of ['initialization', 'handler', 'paused', 'during-read']) {
     { timeout: 15000 },
     async (t) => {
       const hostClock = fixedRidHostClock(t);
-      const store = new ZLinkInMemoryProviderLocationStore();
+      const store = createEmptyInMemoryLocationStoreForTesting();
       const mesh = 'first-' + randomUUID();
       const apps = [];
       let handled = 0;
