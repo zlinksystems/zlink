@@ -681,6 +681,139 @@ final class ZLinkSameTargetActivationTest {
         }
     }
 
+    @Test
+    void terminalsWaitForFailureDeliveryAndCompleteEvenWhenDeliveryThrows() throws Exception {
+        var ready = new CompletableFuture<Void>();
+        var application = new HoldableExecutor();
+        var registry =
+                new ZLinkJavaInstanceSpotRegistry(new ZLinkStateLane(Runnable::run), application);
+        registry.register(
+                "room",
+                (id, generation) -> backendSpot(generation),
+                new ReadPhaseHandler(ready) {});
+        try {
+            var read = CompletableFuture.<ZLinkAuthorityReadResult>completedFuture(null);
+            var delivered = new java.util.concurrent.atomic.AtomicInteger();
+            var first =
+                    registry.activate(
+                                    "spot",
+                                    "room",
+                                    Long.MAX_VALUE,
+                                    () -> read,
+                                    ignored -> CompletableFuture.completedFuture(route()),
+                                    (spot, admission) -> {
+                                        admission.complete(null);
+                                        return CompletableFuture.completedFuture(null);
+                                    },
+                                    0L,
+                                    true,
+                                    null,
+                                    null,
+                                    failure -> {
+                                        delivered.incrementAndGet();
+                                        throw new IllegalStateException("delivery failed");
+                                    })
+                            .toCompletableFuture();
+            application.hold();
+            ready.completeExceptionally(new IllegalStateException("init failed"));
+            var terminals = registry.terminals().toCompletableFuture();
+            assertFalse(
+                    terminals.isDone(),
+                    "terminals must wait until failure delivery finishes on application executor");
+            assertEquals(0, delivered.get());
+
+            application.release();
+            assertThrows(
+                    java.util.concurrent.ExecutionException.class,
+                    () -> first.get(3, TimeUnit.SECONDS));
+            terminals.get(3, TimeUnit.SECONDS);
+            assertEquals(1, delivered.get());
+            assertEquals(Set.of(), registry.activations.keySet());
+        } finally {
+            application.release();
+            registry.closeAll();
+        }
+    }
+
+    @Test
+    void onAdmittedRunsAfterFirstReadForLeaderAndJoinedWaiters() throws Exception {
+        var ready = new CompletableFuture<Void>();
+        var registry =
+                new ZLinkJavaInstanceSpotRegistry(new ZLinkStateLane(Runnable::run), Runnable::run);
+        registry.register(
+                "room",
+                (id, generation) -> backendSpot(generation),
+                new ReadPhaseHandler(ready) {});
+        try {
+            var read = new CompletableFuture<ZLinkAuthorityReadResult>();
+            var admitted = new ArrayList<Integer>();
+            var first =
+                    registry.activate(
+                                    "spot",
+                                    "room",
+                                    Long.MAX_VALUE,
+                                    () -> read,
+                                    ignored -> CompletableFuture.completedFuture(route()),
+                                    (spot, admission) -> {
+                                        admission.complete(null);
+                                        return CompletableFuture.completedFuture(null);
+                                    },
+                                    0L,
+                                    true,
+                                    null,
+                                    () -> admitted.add(1),
+                                    null)
+                            .toCompletableFuture();
+            var duringRead =
+                    registry.activate(
+                                    "spot",
+                                    "room",
+                                    Long.MAX_VALUE,
+                                    () -> read,
+                                    ignored -> CompletableFuture.completedFuture(route()),
+                                    (spot, admission) -> {
+                                        admission.complete(null);
+                                        return CompletableFuture.completedFuture(null);
+                                    },
+                                    0L,
+                                    true,
+                                    null,
+                                    () -> admitted.add(2),
+                                    null)
+                            .toCompletableFuture();
+            assertEquals(List.of(), admitted, "unanswered read must not admit waiters");
+
+            read.complete(null);
+            assertEquals(List.of(1, 2), admitted);
+
+            var afterRead =
+                    registry.activate(
+                                    "spot",
+                                    "room",
+                                    Long.MAX_VALUE,
+                                    () -> read,
+                                    ignored -> CompletableFuture.completedFuture(route()),
+                                    (spot, admission) -> {
+                                        admission.complete(null);
+                                        return CompletableFuture.completedFuture(null);
+                                    },
+                                    0L,
+                                    true,
+                                    null,
+                                    () -> admitted.add(3),
+                                    null)
+                            .toCompletableFuture();
+            assertEquals(List.of(1, 2, 3), admitted);
+
+            ready.complete(null);
+            first.get(3, TimeUnit.SECONDS);
+            duringRead.get(3, TimeUnit.SECONDS);
+            afterRead.get(3, TimeUnit.SECONDS);
+        } finally {
+            registry.closeAll();
+        }
+    }
+
     private abstract static class ReadPhaseHandler
             implements ZLinkInternalMeshNode.InstanceSpotActivationHandler {
         private final CompletionStage<Void> ready;

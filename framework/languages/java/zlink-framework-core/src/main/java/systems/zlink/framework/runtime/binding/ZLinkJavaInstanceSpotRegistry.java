@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -119,6 +120,30 @@ final class ZLinkJavaInstanceSpotRegistry {
             long deadlineUnixMs,
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
                     enqueueFirst,
+            Consumer<Throwable> onFailure) {
+        Objects.requireNonNull(spotId, "spotId");
+        Objects.requireNonNull(route, "route");
+        return activate(
+                spotId,
+                requestedType,
+                deadlineUnixMs,
+                () -> CompletableFuture.completedFuture(null),
+                ignored -> CompletableFuture.completedFuture(route),
+                enqueueFirst,
+                0L,
+                true,
+                null,
+                null,
+                onFailure);
+    }
+
+    CompletionStage<Activation> activate(
+            String spotId,
+            String requestedType,
+            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+            long deadlineUnixMs,
+            BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
+                    enqueueFirst,
             long payloadBytes) {
         return activate(
                 spotId, requestedType, route, deadlineUnixMs, enqueueFirst, payloadBytes, true);
@@ -208,9 +233,40 @@ final class ZLinkJavaInstanceSpotRegistry {
             long payloadBytes,
             boolean request,
             systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived received) {
+        return activate(
+                spotId,
+                requestedType,
+                deadlineUnixMs,
+                read,
+                reserve,
+                enqueueFirst,
+                payloadBytes,
+                request,
+                received,
+                null,
+                null);
+    }
+
+    CompletionStage<Activation> activate(
+            String spotId,
+            String requestedType,
+            long deadlineUnixMs,
+            Supplier<CompletionStage<ZLinkAuthorityReadResult>> read,
+            Function<
+                            ZLinkAuthorityReadResult,
+                            CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence>>
+                    reserve,
+            BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
+                    enqueueFirst,
+            long payloadBytes,
+            boolean request,
+            systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived received,
+            Runnable onAdmitted,
+            Consumer<Throwable> onFailure) {
         Objects.requireNonNull(spotId, "spotId");
         String selected = selectType(spotId, requestedType);
         ActivationOperation candidate = new ActivationOperation();
+        candidate.onAdmitted = onAdmitted;
         var claim =
                 ingressLane.awaitResult(
                         () -> {
@@ -243,9 +299,12 @@ final class ZLinkJavaInstanceSpotRegistry {
                                     return new Claim(previous, current, true, false);
                                 }
                             }
-                            boolean duringRead =
-                                    current != null && current.leader.stopBehindRead != null;
-                            if (duringRead) current.next = candidate;
+                            boolean duringRead;
+                            synchronized (candidate.leader) {
+                                duringRead =
+                                        current != null && current.leader.stopBehindRead != null;
+                                if (duringRead) current.next = candidate;
+                            }
                             activations.put(spotId, candidate);
                             return new Claim(previous, current, false, duringRead);
                         });
@@ -255,6 +314,9 @@ final class ZLinkJavaInstanceSpotRegistry {
         }
         var previous = claim.previous();
         var current = claim.current();
+        if (current != null && !claim.duringRead()) {
+            admitOperation(candidate);
+        }
         if (current == null || !current.isDone()) {
             // The activation retains the message, so its permit goes back
             // (04-application-job-queue-and-backpressure §3).
@@ -274,6 +336,15 @@ final class ZLinkJavaInstanceSpotRegistry {
                         claim.duringRead(),
                         payloadBytes,
                         request);
+        if (onFailure != null) {
+            result =
+                    result.whenComplete(
+                            (activation, activationFailure) -> {
+                                if (activationFailure != null) {
+                                    onFailure.accept(activationFailure);
+                                }
+                            });
+        }
         // Host stop waits for these terminals, so a restarted activation still follows the one it
         // replaced.
         CompletableFuture.allOf(
@@ -288,6 +359,12 @@ final class ZLinkJavaInstanceSpotRegistry {
                             candidate.terminal.complete(null);
                         });
         return result;
+    }
+
+    private static void admitOperation(ActivationOperation operation) {
+        var onAdmitted = operation.onAdmitted;
+        operation.onAdmitted = null;
+        if (onAdmitted != null) onAdmitted.run();
     }
 
     private CompletionStage<Activation> activateRegistered(
@@ -441,8 +518,17 @@ final class ZLinkJavaInstanceSpotRegistry {
             read.get()
                     .thenApply(
                             authority -> {
-                                candidate.stopBehindRead = null;
-                                candidate.next = null;
+                                ActivationOperation waiters;
+                                synchronized (candidate) {
+                                    candidate.stopBehindRead = null;
+                                    waiters = candidate;
+                                }
+                                for (var op = waiters; op != null; ) {
+                                    var next = op.next;
+                                    op.next = null;
+                                    admitOperation(op);
+                                    op = next;
+                                }
                                 return authority;
                             })
                     .thenCompose(
@@ -727,6 +813,7 @@ final class ZLinkJavaInstanceSpotRegistry {
         private volatile CompletableFuture<Void> stopBehindRead;
         // The operation that joined behind this one during the read. The ingressLane links it.
         private volatile ActivationOperation next;
+        private volatile Runnable onAdmitted;
         private volatile boolean readFailed;
         final CompletableFuture<Void> terminal = new CompletableFuture<>();
 

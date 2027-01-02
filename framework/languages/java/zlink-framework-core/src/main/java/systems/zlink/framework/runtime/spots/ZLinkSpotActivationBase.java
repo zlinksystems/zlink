@@ -161,7 +161,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
 
     final CompletionStage<Void> initializeRelocatedSpot(
             Supplier<CompletionStage<Void>> initialize) {
-        return host.awaitRelocationInitialization(initialize)
+        return host.awaitActivationInitialization(initialize)
                 .handle(
                         (ignored, failure) -> {
                             handleRelocationInitializationFailure(

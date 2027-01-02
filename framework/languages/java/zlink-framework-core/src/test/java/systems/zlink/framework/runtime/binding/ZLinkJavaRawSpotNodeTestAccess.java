@@ -70,4 +70,9 @@ public final class ZLinkJavaRawSpotNodeTestAccess {
                     target) {
         node.clearStagedRelocationSpotForward(source, target);
     }
+
+    public static void beforeInstanceActivationFailureReply(
+            ZLinkInternalSpotNode node, Runnable callback) {
+        ((ZLinkJavaRawSpotNode) node).beforeInstanceActivationFailureReplyForTest = callback;
+    }
 }
