@@ -4416,6 +4416,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     opentelemetry-cpp::metrics
     nlohmann_json::nlohmann_json)
   add_zlink_framework_test(
+    test_cpp_framework_single_process_contract
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_single_process_contract.cpp
+    "framework-integration;framework-contract;stream;stream-session"
+    contract)
+  target_link_libraries(test_cpp_framework_single_process_contract PRIVATE zlink::stream_connector)
+  add_zlink_framework_test(
     test_cpp_framework_same_node_duplicate_bind
     tests/Zlink.Framework.UnitTests/test_cpp_framework_same_node_duplicate_bind.cpp
     "framework-integration;framework-contract;stream;stream-session"
