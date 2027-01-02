@@ -45,10 +45,102 @@ store_location_resolvers_t::store_location_resolvers_t (
 {
 }
 
+store_location_resolvers_t::~store_location_resolvers_t ()
+{
+    std::vector<std::shared_ptr<spot_in_flight_read_t>> pending;
+    _lane
+      .run ([&] {
+          for (auto &[key, state] : _spot_in_flight) {
+              (void) key;
+              for (auto &entry : state.active) {
+                  if (entry)
+                      pending.push_back (std::move (entry));
+              }
+          }
+          _spot_in_flight.clear ();
+      })
+      .get ();
+    for (auto &entry : pending) {
+        if (entry && entry->completion) {
+            entry->completion->complete (
+              result_t<spot_in_flight_outcome_t>::success (spot_in_flight_outcome_t{
+                false, std::nullopt,
+                result_t<std::optional<spot_address_t>>::failure (
+                  framework_error_kind_t::shutting_down, "location resolver is shutting down")}));
+        }
+    }
+}
+
+void store_location_resolvers_t::detach_spot_in_flight_owned (std::string_view spot_id,
+                                                              bool mark_superseded)
+{
+    const auto it = _spot_in_flight.find (spot_id);
+    if (it == _spot_in_flight.end ())
+        return;
+    it->second.joinable.reset ();
+    if (mark_superseded) {
+        for (auto &entry : it->second.active) {
+            if (entry)
+                entry->superseded = true;
+        }
+    }
+    if (it->second.active.empty ())
+        _spot_in_flight.erase (it);
+}
+
+void store_location_resolvers_t::detach_spot_in_flight_on_observation_owned (
+  std::string_view spot_id, const std::optional<std::string> &version)
+{
+    const auto it = _spot_in_flight.find (spot_id);
+    if (it == _spot_in_flight.end ())
+        return;
+    if (!version) {
+        it->second.joinable.reset ();
+        for (auto &entry : it->second.active) {
+            if (entry)
+                entry->superseded = true;
+        }
+        return;
+    }
+    for (auto &entry : it->second.active) {
+        if (!entry)
+            continue;
+        if (!entry->observed_version) {
+            entry->observed_version = *version;
+            entry->externally_observed = true;
+        } else if (!route_cache_policy_t::store_versions_equal (*entry->observed_version,
+                                                                *version)) {
+            entry->superseded = true;
+            if (it->second.joinable == entry)
+                it->second.joinable.reset ();
+        }
+    }
+}
+
+void store_location_resolvers_t::finish_spot_in_flight_owned (
+  const std::shared_ptr<spot_in_flight_read_t> &entry)
+{
+    if (!entry)
+        return;
+    const auto it = _spot_in_flight.find (entry->spot_id);
+    if (it == _spot_in_flight.end ())
+        return;
+    if (it->second.joinable == entry)
+        it->second.joinable.reset ();
+    auto &active = it->second.active;
+    active.erase (std::remove (active.begin (), active.end (), entry), active.end ());
+    if (active.empty () && !it->second.joinable)
+        _spot_in_flight.erase (it);
+}
 
 void store_location_resolvers_t::invalidate_spot_address (std::string_view spot_id)
 {
-    _lane.run ([&] { _spot_routes.erase (spot_id); }).get ();
+    _lane
+      .run ([&] {
+          _spot_routes.erase (spot_id);
+          detach_spot_in_flight_owned (spot_id, true);
+      })
+      .get ();
 }
 
 bool store_location_resolvers_t::invalidate_spot_address_if_matches (std::string_view spot_id,
@@ -56,7 +148,7 @@ bool store_location_resolvers_t::invalidate_spot_address_if_matches (std::string
 {
     return _lane
       .run ([&] {
-          return _spot_routes.erase_if_matches (spot_id, [&] (const auto &entry) {
+          const bool erased = _spot_routes.erase_if_matches (spot_id, [&] (const auto &entry) {
               const auto &cached = entry.value;
               return cached.spot_id == spot_id && cached.node_rid == expected.node_rid
                      && cached.node_generation == expected.node_generation
@@ -66,6 +158,9 @@ bool store_location_resolvers_t::invalidate_spot_address_if_matches (std::string
                          || cached.owner.owner_id == expected.owner.owner_id)
                      && cached.owner.lease_generation == expected.owner.lease_generation;
           });
+          if (erased)
+              detach_spot_in_flight_owned (spot_id, true);
+          return erased;
       })
       .get ();
 }
@@ -82,6 +177,7 @@ void store_location_resolvers_t::observe_authority_version (
       .run ([&] {
           (void) _spot_routes.observe_version (
             identity->object_id, current_recovery_generation_owned (), version, read_sequence);
+          detach_spot_in_flight_on_observation_owned (identity->object_id, version);
       })
       .get ();
 }
@@ -135,6 +231,17 @@ void store_location_resolvers_t::invalidate_routes_after_recovery_owned ()
     _spot_routes.clear ();
     _actor_routes.clear ();
     ++_store_recovery_generation;
+    for (auto it = _spot_in_flight.begin (); it != _spot_in_flight.end ();) {
+        it->second.joinable.reset ();
+        for (auto &entry : it->second.active) {
+            if (entry)
+                entry->superseded = true;
+        }
+        if (it->second.active.empty ())
+            it = _spot_in_flight.erase (it);
+        else
+            ++it;
+    }
 }
 
 } // namespace zlink::framework::runtime
