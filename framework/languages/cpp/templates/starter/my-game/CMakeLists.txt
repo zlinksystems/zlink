@@ -10,11 +10,11 @@ add_library(MyGame.Shared INTERFACE)
 target_include_directories(MyGame.Shared INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(MyGame.Shared INTERFACE cxx_std_20)
 target_link_libraries(MyGame.Shared INTERFACE Boost::headers nlohmann_json::nlohmann_json Threads::Threads)
-add_executable(my-game-session server/session/main.cpp)
-target_link_libraries(my-game-session PRIVATE MyGame.Shared zlink::framework zlink::framework_locations_etcd)
+add_executable(my-game-server server/main.cpp)
+target_link_libraries(my-game-server PRIVATE MyGame.Shared zlink::framework zlink::framework_locations_etcd)
 add_executable(my-game-e2e e2e/main.cpp)
 target_link_libraries(my-game-e2e PRIVATE MyGame.Shared zlink::stream_connector)
-foreach(target my-game-session my-game-e2e)
+foreach(target my-game-server my-game-e2e)
   set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   if(MSVC)
     target_compile_options(${target} PRIVATE /utf-8 /W4 /bigobj)
@@ -25,12 +25,12 @@ endforeach()
 if(WIN32)
   add_custom_target(MyGame_runtime_dlls
     COMMAND "${CMAKE_COMMAND}" -E make_directory
-      "$<TARGET_FILE_DIR:my-game-session>"
+      "$<TARGET_FILE_DIR:my-game-server>"
     COMMAND "${CMAKE_COMMAND}" -E
-      "$<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:my-game-session>$<TARGET_RUNTIME_DLLS:my-game-e2e>>,copy_if_different,true>"
-      $<TARGET_RUNTIME_DLLS:my-game-session>
-      $<TARGET_RUNTIME_DLLS:my-game-e2e> "$<TARGET_FILE_DIR:my-game-session>"
+      "$<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:my-game-server>$<TARGET_RUNTIME_DLLS:my-game-e2e>>,copy_if_different,true>"
+      $<TARGET_RUNTIME_DLLS:my-game-server>
+      $<TARGET_RUNTIME_DLLS:my-game-e2e> "$<TARGET_FILE_DIR:my-game-server>"
     COMMAND_EXPAND_LISTS VERBATIM)
-  add_dependencies(my-game-session MyGame_runtime_dlls)
+  add_dependencies(my-game-server MyGame_runtime_dlls)
   add_dependencies(my-game-e2e MyGame_runtime_dlls)
 endif()

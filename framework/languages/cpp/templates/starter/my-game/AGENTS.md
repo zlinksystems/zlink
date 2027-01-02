@@ -25,7 +25,7 @@ Every server process in this project is a stateful ZLink node. Before writing co
 
 Details: [Responsibilities of Play and API Nodes](https://docs.zlink.systems/cpp/guide/server/03-concepts/#10-stateful-game-nodes-and-the-http-lobby)
 
-This C++20 starter provides one Session node, Location server hosting, diagnostics, stdin control, and a connection e2e runner. It has no game state or game packets. [README](README.md) owns build, run, and deployment instructions.
+This C++20 starter provides one executable with four layouts, diagnostics, stdin control, and a connection e2e runner. It has no game state or game packets. [README](README.md) owns build, run, and deployment instructions.
 
 ## New game projects
 
@@ -35,15 +35,15 @@ This template is a reference. To build a new game, create a new project and desi
 
 Run one scenario with `./run-e2e.sh --scenario connect`. Close the connection only after receiving the reply to the last request. The server may miss a send that is immediately followed by close.
 
-Use `./run-server.sh` in Bash or `.\run-server.cmd` on Windows to build and start the Location server and the nodes. The foreground process prints the client address and stops its children on Ctrl+C. In another terminal, use `./run-e2e.sh` or `.\run-e2e.cmd` to attach through `.logs/server.json` or start an isolated Docker run. The runner reports which scenarios require isolation. Each run writes node stdout, stderr, Framework message-flow and failure details under `.logs/run-<id>/`. See [README](README.md) for prerequisites and options.
+Use `./run-server.sh` in Bash or `.\run-server.cmd` on Windows to build and start single with an in-memory store. The foreground process prints the client address and stops its children on Ctrl+C. In another terminal, use `./run-e2e.sh` or `.\run-e2e.cmd` to attach through `.logs/server.json` or start an isolated Docker run. The runner reports which scenarios require isolation. Each run writes node stdout, stderr, Framework message-flow and failure details under `.logs/run-<id>/`. See [README](README.md) for prerequisites and options.
 
 ## Node responsibilities
 
 | Module | Responsibility and extension point |
 | --- | --- |
-| `server/session/main.cpp` | Register STREAM and the mesh listener; add registrations when introducing application objects |
+| `server/main.cpp` | Register STREAM and the mesh listener; add registrations when introducing application objects |
 | `server/session/session.hpp` | Connection callbacks; add authentication and application packet handling |
-| `server/shared/` | Settings (`config.hpp`), hosting and stdin control (`hosting.hpp`), names, limits, and the single `Control` marker definition (`contracts.hpp`) |
+| `server/shared/` | Hosting and stdin control (`hosting.hpp`), names, limits, and the single `Control` marker definition (`contracts.hpp`) |
 | `e2e/scenarios.hpp` | Observable scenarios; add new scenario IDs to `scenario_order` and the descriptor together |
 | `e2e/client.hpp` | Public STREAM connector wrapper; add typed listeners and sends for new packets |
 | `e2e/world.hpp` | Start nodes, capture logs, and clean up owned resources; `close()` collects cleanup failures |
@@ -104,7 +104,7 @@ Each fact has one state owner. When gameplay is added, replies inside an Actor h
 
 Run the README commands from this directory. For debugger attachment, use `--local` or `-Local` and attach the debugger to the `my-game-session` process that the runner starts from `build/bin`. The `connect` scenario owns the current smoke check; add gameplay scenarios without replacing it. Preserve received-result assertions and check failure exit codes as well as success.
 
-Use OS-assigned ports, LocationNamespace values set to the server namespace (zlink by default), and unique Compose projects. Clean up only resources created by the run. A cleanup error or an intermittent failure is a failure; preserve the first logs before another run.
+Use OS-assigned ports, and unique Compose projects. Clean up only resources created by the run. A cleanup error or an intermittent failure is a failure; preserve the first logs before another run.
 
 Each run owns one `World`. `World::close()` stops the nodes and removes the run's containers and Compose project, collecting every failure; `main` reports the scenario exception first and cleanup errors afterward, and returns exit 1 for either kind of failure.
 
