@@ -508,7 +508,9 @@ void mesh_node_host_service_t::stop () noexcept
     std::optional<std::chrono::steady_clock::time_point> shutdown_deadline;
     {
         std::lock_guard lock (_dispatch_gate_mutex);
-        if (!_linger_disabled)
+        if (_linger_disabled)
+            shutdown_deadline = std::chrono::steady_clock::now ();
+        else
             shutdown_deadline = _shutdown_deadline;
     }
     for (auto &node : _nodes) {
