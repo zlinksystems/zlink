@@ -1103,8 +1103,8 @@ public sealed partial class RelocationRuntimeTests
         var store = new RecordingAuthorityStore { ReadFailuresRemaining = 1 };
         store.Seed(participant.AuthorityKey, snapshot);
         using var services = new ServiceCollection().BuildServiceProvider();
-        var registration = new ZLinkFrameworkRegistration();
-        registration.Locations.Options.PollingInterval = TimeSpan.FromMilliseconds(10);
+        var clock = new ControllableTimeProvider();
+        var registration = new ZLinkFrameworkRegistration { TimeProvider = clock };
         var target = new ZLinkSpotRetireTargetRuntime(services, null!, registration);
         var sourcePublication = new ZLinkAggregateRelocationPublished(
             new ZLinkAggregateFence(stage.Envelope.AggregateId, 1),
@@ -1112,9 +1112,11 @@ public sealed partial class RelocationRuntimeTests
         );
         var owner = new ZLinkLocationOwnerToken(snapshot.OwnerId, snapshot.OwnerLeaseGeneration);
 
-        Assert.Equal(
-            stage.TargetAuthorityOwnerGeneration,
-            await target.ReconcilePublishedAuthorityAsync(
+        using var stop = new CancellationTokenSource();
+        var interval = TimeSpan.FromMilliseconds(10);
+        var scheduled = clock.WaitForNextTimerAsync(interval);
+        var settlement = target
+            .ReconcilePublishedAuthorityAsync(
                 store,
                 new ZLinkSpotRetireReservation(
                     null!,
@@ -1125,10 +1127,23 @@ public sealed partial class RelocationRuntimeTests
                 ),
                 sourcePublication,
                 stage.TargetAttemptGeneration,
-                DateTimeOffset.UtcNow.AddMinutes(1),
-                CancellationToken.None
+                clock.GetUtcNow().AddMinutes(1),
+                stop.Token
             )
-        );
+            .AsTask();
+        try
+        {
+            await scheduled.WaitAsync(TimeSpan.FromSeconds(3));
+            clock.Advance(interval);
+            Assert.Equal(
+                stage.TargetAuthorityOwnerGeneration,
+                await settlement.WaitAsync(TimeSpan.FromSeconds(3))
+            );
+        }
+        finally
+        {
+            stop.Cancel();
+        }
         Assert.Equal(2, store.Events.Count);
     }
 

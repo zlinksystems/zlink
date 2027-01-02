@@ -703,6 +703,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         );
         var precommit = new ZLinkStandaloneActorRelocationPrecommitCoordinator(authorityStore);
         var clock = sourceMembership?.Clock ?? TimeProvider.System;
+        var interval = new ZLinkSourceSettlementInterval(pollingInterval);
         TimeSpan? missingObservedAt = null;
         ulong submittedGeneration = 0;
         var sourcePreserved = false;
@@ -814,11 +815,11 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         if (preserved is not null)
                             return new(ZLinkSourceSettlement.SourcePreserved, preserved);
                     }
-                    await Task.Delay(pollingInterval, stopDeadline).ConfigureAwait(false);
+                    await Task.Delay(interval.Next(), clock, stopDeadline).ConfigureAwait(false);
                     continue;
                 }
                 Task? wake = null;
-                var wait = pollingInterval;
+                TimeSpan wait;
                 if (missingObservedAt is { } missingAt)
                 {
                     if (sourceMembership is not { } membership)
@@ -856,23 +857,28 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     if (wait <= TimeSpan.Zero)
                         continue;
                 }
-                else if (submitBoundary is not null)
+                else
                 {
-                    var route = observeRoute();
-                    if (
-                        route.ReadyGeneration != 0
-                        && route.SelectedGeneration != submittedGeneration
-                    )
+                    if (submitBoundary is not null)
                     {
-                        submittedGeneration = route.ReadyGeneration;
-                        await submitBoundary(attempt.Token).ConfigureAwait(false);
+                        var route = observeRoute();
+                        if (
+                            route.ReadyGeneration != 0
+                            && route.SelectedGeneration != submittedGeneration
+                        )
+                        {
+                            submittedGeneration = route.ReadyGeneration;
+                            await submitBoundary(attempt.Token).ConfigureAwait(false);
+                            interval.Reset();
+                        }
+                        wake = route.Changed;
                     }
-                    wake = route.Changed;
+                    wait = interval.Next();
                 }
 
                 var poll = Task.Delay(
                     wait,
-                    missingObservedAt is null ? TimeProvider.System : clock,
+                    clock,
                     missingObservedAt is null ? attempt.Token : stopDeadline
                 );
                 await Task.WhenAny(poll, wake ?? poll).ConfigureAwait(false);
