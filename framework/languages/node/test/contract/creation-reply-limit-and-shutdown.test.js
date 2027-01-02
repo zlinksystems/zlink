@@ -1,6 +1,7 @@
 'use strict';
 
 require('reflect-metadata');
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -38,9 +39,6 @@ const {
   internalFrameworkErrorKind
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
 const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
@@ -118,7 +116,7 @@ function makeSpotRecord(spotId, stableType, operation, overrides = {}) {
 }
 
 async function createRepoFixture(opts = {}) {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   let terminalPuts = 0;
   const origWrite = provider.write.bind(provider);
   const countingProvider = Object.create(provider);
@@ -878,7 +876,7 @@ test('User Spot reply encoding failure returns SpotMoving when the reservation e
   assert.equal(discarded, 1);
 });
 
-// ---- Real host tests (NestJS + ZLinkInMemoryProviderLocationStore) ----
+// ---- Real host tests (NestJS + createEmptyInMemoryLocationStoreForTesting) ----
 
 class TestActor {
   constructor(context) {
@@ -892,7 +890,7 @@ class TestActorFactory {
 }
 
 function createCountingProvider() {
-  const inner = new ZLinkInMemoryProviderLocationStore();
+  const inner = createEmptyInMemoryLocationStoreForTesting();
   let terminalPuts = 0;
   const wrapped = {
     read: (key, signal) => inner.read(key, signal),
@@ -1079,7 +1077,7 @@ for (const kind of ['actor', 'spot']) {
         Injectable({ scope: Scope.TRANSIENT })(OpenSpot);
         Injectable({ scope: Scope.TRANSIENT })(TestActorFactory);
 
-        const provider = new ZLinkInMemoryProviderLocationStore();
+        const provider = createEmptyInMemoryLocationStoreForTesting();
         const beforeWrite = scenario === 'before-write';
         if (beforeWrite) {
           const write = provider.write.bind(provider);

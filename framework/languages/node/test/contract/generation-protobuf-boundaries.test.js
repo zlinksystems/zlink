@@ -1,3 +1,4 @@
+const { ZLinkInMemoryLocationStore } = require('../../packages/framework/dist');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const zlink = require('@zlink-systems/zlink');
@@ -24,7 +25,7 @@ test('Public User Spot creation exposes its generation as bigint', async (t) => 
     }
   }
   Injectable({ scope: Scope.TRANSIENT })(GenerationSpot);
-  const builder = nestjs.zlinkFramework().options({ locations: { useInMemoryStores: true } });
+  const builder = nestjs.zlinkFramework().options({ locations: { storeInstance: new ZLinkInMemoryLocationStore() } });
   builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
   builder
     .addRouteMesh('generation-boundary-public')

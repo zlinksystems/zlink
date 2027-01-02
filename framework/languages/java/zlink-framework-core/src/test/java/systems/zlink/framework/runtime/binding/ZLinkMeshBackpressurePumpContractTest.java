@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.eventing.PollEventFlags;
@@ -20,7 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Contract test for RouteMesh poller POLLIN suppression while waiting for a host permit. */
+/** Socket interests while the receive owner suppresses and restores reads. */
 final class ZLinkMeshBackpressurePumpContractTest {
     @Test
     void signalBetweenWaitingCheckAndManagementWaitWakesImmediately() {
@@ -43,8 +45,9 @@ final class ZLinkMeshBackpressurePumpContractTest {
         }
     }
 
-    @Test
-    void pollerSuppressesPollinWhileWaitingAndRestoresOnWake() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void suppressingReadsPreservesTheRouterAndDealerInterests(boolean router) {
         AtomicInteger modifyCalls = new AtomicInteger();
         AtomicReference<PollEventFlags[]> lastFlags = new AtomicReference<>();
         Poller fakePoller =
@@ -113,12 +116,14 @@ final class ZLinkMeshBackpressurePumpContractTest {
                 };
 
         try (var context = Zlink.createContext();
-                var router = context.createRouterSocket()) {
+                var socket = router ? context.createRouterSocket() : context.createDealerSocket()) {
             try (var receivePoller =
                     new ZLinkJavaSocketReceivePoller(
-                            router, true, true, () -> fakePoller, () -> null)) {
+                            socket, true, router, true, () -> fakePoller, () -> null)) {
                 receivePoller.ensureRegistered();
                 assertTrue(Arrays.asList(lastFlags.get()).contains(PollEventFlags.POLLIN));
+                assertEquals(
+                        router, Arrays.asList(lastFlags.get()).contains(PollEventFlags.POLLOUT));
                 assertEquals(0, modifyCalls.get());
 
                 // Suppress POLLIN while waiting for permit; keep completions/routes/connections.
@@ -127,8 +132,8 @@ final class ZLinkMeshBackpressurePumpContractTest {
                 var suppressed = Arrays.asList(lastFlags.get());
                 assertFalse(suppressed.contains(PollEventFlags.POLLIN));
                 assertTrue(suppressed.contains(PollEventFlags.POLLCOMPLETION));
-                assertTrue(suppressed.contains(PollEventFlags.POLLOUT));
-                assertTrue(suppressed.contains(PollEventFlags.POLLROUTE));
+                assertEquals(router, suppressed.contains(PollEventFlags.POLLOUT));
+                assertEquals(router, suppressed.contains(PollEventFlags.POLLROUTE));
                 assertTrue(suppressed.contains(PollEventFlags.POLLCONNECT));
 
                 // Redundant call does not invoke poller.modify again.
@@ -139,6 +144,8 @@ final class ZLinkMeshBackpressurePumpContractTest {
                 receivePoller.setReadableEnabled(true);
                 assertEquals(2, modifyCalls.get());
                 assertTrue(Arrays.asList(lastFlags.get()).contains(PollEventFlags.POLLIN));
+                assertEquals(
+                        router, Arrays.asList(lastFlags.get()).contains(PollEventFlags.POLLOUT));
             }
         }
     }

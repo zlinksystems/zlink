@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { actorAuthorityPayload } = require('./helpers/location-aggregate-fixture');
@@ -9,10 +10,7 @@ const {
 } = require('./helpers/location-aggregate-actor-fixture');
 const { RoutingId } = require('@zlink-systems/zlink');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
-const {
-  ZLinkInMemoryProviderLocationStore,
-  ZLinkLocationStoreRepository
-} = require('../../packages/framework/dist/internal');
+const { ZLinkLocationStoreRepository } = require('../../packages/framework/dist/internal');
 const {
   encodeServiceUserSpotAuthorityPayload
 } = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
@@ -65,7 +63,7 @@ test('a corrupt Spot authority payload surfaces DataLost and leaves the Store ro
     ownerNodeRid: String(nodeRid),
     ownerNodeGeneration: 1n
   });
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const repository = new ZLinkLocationStoreRepository(provider);
   const row = {
     recordVersion: 1,
@@ -208,7 +206,7 @@ test('a corrupt Spot authority payload surfaces DataLost and leaves the Store ro
 
 
 test('authority scan skips a damaged aggregate participant and returns healthy IDs across pages', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const repository = new ZLinkLocationStoreRepository(provider);
   const aggregateId = '11020304-0506-0708-090a-0b0c0d0e0f10';
   const damagedId = 'a-damaged';
@@ -284,7 +282,7 @@ test('authority scan skips a damaged aggregate participant and returns healthy I
 
 for (const operation of ['list', 'owner cleanup']) {
   test(`Q01 authority ${operation} isolates an empty identity in the Store key`, async (t) => {
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const repository = new ZLinkLocationStoreRepository(provider);
     const { allocation } = await registerAggregateActorNode(
       repository,
@@ -329,7 +327,7 @@ for (const operation of ['list', 'owner cleanup']) {
 }
 
 test('an obsolete .NET authority marker reports DataLost and retains the row', async () => {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const repository = new ZLinkLocationStoreRepository(store);
   const authority = 'authority\0actor\0dotnet';
   const sourceTarget = {

@@ -285,10 +285,7 @@ function createCountingSpotHarness({ existingSpotId, hasRemoteTarget = true } = 
 
   const manager = new ZLinkPublicSpotManager({
     local: {
-      beginUserSpotPublication() {},
-      publishUserSpot() {},
-      abortUserSpotPublication() {},
-      async getOrCreateWithAuthority() {
+      beginUserSpotCreation() {
         counts.factoryCalls += 1;
         throw new Error('factory must not run');
       },

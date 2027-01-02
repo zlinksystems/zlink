@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 if (process.env.ZLINK_BOUND_CLOSE_FLOW_FILE) {
   const fs = require('node:fs');
   const { logs } = require('@opentelemetry/api-logs');
@@ -55,7 +56,7 @@ for (const [remote, join, hold] of [
         : `Actor handler disconnect closes client connection (remote=${remote}, join=${join})`,
       { timeout: 20000 },
       async (t) => {
-        const provider = new framework.ZLinkInMemoryProviderLocationStore();
+        const provider = createEmptyInMemoryLocationStoreForTesting();
         const apps = [];
         t.after(async () => {
           for (const app of apps.reverse()) await app.close();

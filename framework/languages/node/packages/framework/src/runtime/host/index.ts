@@ -3360,6 +3360,11 @@ export class ZLinkFrameworkRuntimeHost
       }
     };
     const coordinator = (this.userSpotCoordinator = new ZLinkUserSpotCreationCoordinator({
+      reportCleanupError: (error) =>
+        this.runtimeOrPreStartErrorSink.reportRuntimeTaskException(
+          'User Spot creation cleanup',
+          error
+        ),
       store: locationStore,
       leaseTracker,
       shutdownSignal: () => this.executionState?.abortController.signal,
@@ -3476,6 +3481,7 @@ export class ZLinkFrameworkRuntimeHost
         node.registerUserSpotOperationHandler({
           create: (record, appPayload, signal) =>
             runTargetCreationAdmission(this.admission, 'User Spot create', async () => {
+              const creation = local.beginUserSpotCreation(meshName, record.spotId as never);
               const coordinated = await coordinator.handleRemoteCreate(
                 { ...record, meshName },
                 appPayload.payload,
@@ -3492,39 +3498,19 @@ export class ZLinkFrameworkRuntimeHost
                     requestPayload,
                     this.options.registration.messageSerializers
                   );
-                  local.beginUserSpotPublication(meshName, record.spotId as never);
-                  try {
-                    const result = await local.getOrCreateWithAuthority(
-                      meshName,
-                      selected.implementation as never,
-                      record.spotId as never,
-                      request,
-                      {
-                        stableType: record.stableType,
-                        objectGeneration: authority.objectGeneration,
-                        authorityOwnerGeneration: authority.authorityOwnerGeneration
-                      },
-                      createSignal
-                    );
-                    return {
-                      ...result,
-                      publication: {
-                        publish: () => local.publishUserSpot(meshName, record.spotId as never),
-                        abort: () =>
-                          local.abortUserSpotPublication(meshName, record.spotId as never)
-                      }
-                    };
-                  } catch (error) {
-                    await local.abortUserSpotPublication(
-                      meshName,
-                      record.spotId as never,
-                      createSignal
-                    );
-                    throw error;
-                  }
+                  return creation.materialize(
+                    selected.implementation as never,
+                    request,
+                    {
+                      stableType: record.stableType,
+                      objectGeneration: authority.objectGeneration,
+                      authorityOwnerGeneration: authority.authorityOwnerGeneration
+                    },
+                    createSignal
+                  );
                 },
                 async (cleanupSignal) => {
-                  await local.close(meshName, record.spotId as never, cleanupSignal);
+                  await creation.discard(cleanupSignal);
                 },
                 signal
               );
@@ -4663,11 +4649,7 @@ export function hasUnsupportedManualTopology(registration: ZLinkFrameworkRegistr
     ) {
       return true;
     }
-    if (
-      channel.publisher !== undefined &&
-      !registration.locations.useInMemoryStores &&
-      registration.locations.storeInstance === undefined
-    ) {
+    if (channel.publisher !== undefined && registration.locations.storeInstance === undefined) {
       return true;
     }
   }
@@ -4720,9 +4702,7 @@ function sessionBindingIdentity(value: {
 }
 
 function hasConfiguredLocationStore(registration: ZLinkFrameworkRegistration): boolean {
-  return (
-    registration.locations.useInMemoryStores || registration.locations.storeInstance !== undefined
-  );
+  return registration.locations.storeInstance !== undefined;
 }
 
 export function hasExactPeerReadiness(
