@@ -16,7 +16,7 @@ public sealed class AdmissionQueueConnectorMeshTests
             is { } path
             ? new TestHostMessageFlowListener(Path.Combine(path, "admission-connector-mesh.flow"))
             : null;
-        var location = new ZLinkInMemoryProviderLocationStore();
+        var location = new ZLinkInMemoryLocationStore();
         var probe = new AdmissionQueueMeshTests.HandlerProbe();
         using var server = AdmissionQueueMeshTests.CreateHost(location, probe, true);
         using var client = AdmissionQueueMeshTests.CreateHost(location, probe, false);

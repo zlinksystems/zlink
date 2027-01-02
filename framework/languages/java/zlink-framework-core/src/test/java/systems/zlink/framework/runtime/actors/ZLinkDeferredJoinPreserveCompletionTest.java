@@ -27,7 +27,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkSourcePreservedException;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.*;
 
 import java.io.IOException;
@@ -71,7 +71,7 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
         var evidence = new Observations();
         var clock = new JoinClock();
         observations = evidence;
-        var shared = new ZLinkInMemoryLocationStore();
+        var shared = new ZLinkInMemoryLocationRepository();
         var store = new PreserveFirstStore(shared);
         try (var source = start(options(SOURCE, store.sourceStore, null, false), clock)) {
             awaitReady(source);
@@ -263,7 +263,7 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
         var evidence = new Observations();
         var clock = new JoinClock();
         observations = evidence;
-        var shared = new ZLinkInMemoryLocationStore();
+        var shared = new ZLinkInMemoryLocationRepository();
         var store = new PreserveFirstStore(shared);
         store.holdPreserveApplied = true;
         try (var source = start(options(SOURCE, store.sourceStore, null, false), clock)) {
@@ -373,7 +373,7 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
     void expiredJoinReportsFailureOnlyWhileActorIsLive(boolean discardFirst) throws Exception {
         var evidence = new Observations();
         observations = evidence;
-        var shared = new ZLinkInMemoryLocationStore();
+        var shared = new ZLinkInMemoryLocationRepository();
         try (var source =
                 ZLinkFrameworkRuntimeTestAccess.start(options(SOURCE, shared, null, false))) {
             awaitReady(source);
@@ -420,7 +420,7 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
     void relayedCompletionNotifiesSourceOnlyWhenPreserveConfirmed() throws Exception {
         var evidence = new Observations();
         observations = evidence;
-        var shared = new ZLinkInMemoryLocationStore();
+        var shared = new ZLinkInMemoryLocationRepository();
         try (var source =
                 ZLinkFrameworkRuntimeTestAccess.start(options(SOURCE, shared, null, false))) {
             awaitReady(source);

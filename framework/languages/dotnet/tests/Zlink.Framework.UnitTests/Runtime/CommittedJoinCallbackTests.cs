@@ -138,7 +138,7 @@ public sealed class CommittedJoinCallbackTests
     )
     {
         var probe = new JoinProbe { RoomJoined = Joined.Leave, JoinTimeout = Limit };
-        var stores = new ZLinkInMemoryProviderLocationStore();
+        var stores = new ZLinkInMemoryLocationStore();
         using var source = BuildHost(probe, "source", stores, registerRoom: false);
         await source.StartAsync();
         probe.Observe(source);
@@ -232,7 +232,7 @@ public sealed class CommittedJoinCallbackTests
     )
     {
         var probe = new JoinProbe { RoomJoined = Joined.Leave, JoinTimeout = Limit };
-        var gatedStore = new GatedWriteLocationStore(new ZLinkInMemoryProviderLocationStore());
+        var gatedStore = new GatedWriteLocationStore(new ZLinkInMemoryLocationStore());
         using var source = BuildHost(probe, "source", gatedStore, registerRoom: false);
         await source.StartAsync();
         probe.Observe(source);
@@ -310,7 +310,7 @@ public sealed class CommittedJoinCallbackTests
     )
     {
         var probe = new JoinProbe { JoinTimeout = Limit };
-        var stores = new ZLinkInMemoryProviderLocationStore();
+        var stores = new ZLinkInMemoryLocationStore();
         using var source = BuildHost(probe, "source", stores, registerRoom: false);
         await source.StartAsync();
         probe.Observe(source);
@@ -404,7 +404,7 @@ public sealed class CommittedJoinCallbackTests
     public async Task Entry_spot_callback_does_not_change_the_committed_join_to_another_node()
     {
         var probe = new JoinProbe { EntryJoined = Joined.Throws };
-        var stores = new ZLinkInMemoryProviderLocationStore();
+        var stores = new ZLinkInMemoryLocationStore();
         using var source = BuildHost(probe, "source", stores);
         await source.StartAsync();
         probe.Observe(source);
@@ -576,7 +576,7 @@ public sealed class CommittedJoinCallbackTests
         bool? registerRoom = null
     )
     {
-        var locations = stores ?? new ZLinkInMemoryProviderLocationStore();
+        var locations = stores ?? new ZLinkInMemoryLocationStore();
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
         builder.Logging.AddProvider(probe);

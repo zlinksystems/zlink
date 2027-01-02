@@ -52,7 +52,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.spots.SpotRef;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -957,7 +957,7 @@ final class SessionRouteOrderGateIntegrationTest {
     }
 
     private static final class GateStore implements ZLinkLocationStore {
-        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
+        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationRepository();
 
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(

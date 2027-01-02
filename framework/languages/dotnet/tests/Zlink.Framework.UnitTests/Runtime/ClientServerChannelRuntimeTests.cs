@@ -40,7 +40,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     )
     {
         var probe = new ChannelTurnProbe();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var services = new ServiceCollection();
         services.AddSingleton(probe);
         services.AddScoped<ChannelTurnScope>();
@@ -243,7 +243,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     )]
     private static async Task RequestAndStopClientsAsync()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var server = CreateAutomaticServer(store, string.Empty);
         var serverHost = server
             .GetServices<IHostedService>()
@@ -3417,7 +3417,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [Fact]
     public async Task RetiringServerTargetProjectsDraining()
     {
-        var locationProvider = new ZLinkInMemoryProviderLocationStore();
+        var locationProvider = new ZLinkInMemoryLocationStore();
         await using var provider = CreateAutomaticClientAndServer(locationProvider, "local");
         var locationRuntime = provider.GetRequiredService<ZLinkLocationRuntime>();
         var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
@@ -3572,7 +3572,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [Fact]
     public async Task AutomaticClient_UsesDedicatedDescriptorAndActualBoundEndpoint()
     {
-        var locationProvider = new ZLinkInMemoryProviderLocationStore();
+        var locationProvider = new ZLinkInMemoryLocationStore();
         var store = new ZLinkProviderLocationRepository(locationProvider);
         await using var server = CreateAutomaticServer(locationProvider, "only");
         await using var client = CreateAutomaticClient(locationProvider);
@@ -3681,7 +3681,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [Fact]
     public async Task WildcardBindWithoutAdvertiseHost_PublishesListenerStatusEndpoint()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var services = new ServiceCollection();
         services.AddSingleton<EchoProbe>();
         services.AddSingleton(new ServerIdentity("wildcard"));
@@ -3728,7 +3728,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [Fact]
     public async Task AutoConnectHost_PublishesDescriptorAfterDegradedStartupClaimsLease()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var failing = new SwitchableWriteFailureLocationStore(inner) { FailWrites = true };
         var services = new ServiceCollection();
         services.AddSingleton<EchoProbe>();
@@ -3794,7 +3794,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         bool secondWeightArrivesLate
     )
     {
-        var locationProvider = new ZLinkInMemoryProviderLocationStore();
+        var locationProvider = new ZLinkInMemoryLocationStore();
         var store = new ZLinkProviderLocationRepository(locationProvider);
         await using var first = CreateAutomaticServer(locationProvider, "first", weight: 100);
         await using var second = CreateAutomaticServer(
@@ -3916,7 +3916,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [Fact]
     public async Task AutomaticClient_RetainsZeroWeightConnectionUntilFinalReplyThenRemovesIntent()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
         var probe = new BlockingRequestProbe();
         await using var server = CreateAutomaticBlockingServer(store, probe, "draining");
@@ -4010,7 +4010,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [Fact]
     public async Task AutomaticClient_LocalAliasDoesNotDisconnectRemoteZeroWeightFinalReply()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
         var probe = new BlockingRequestProbe();
         await using var local = CreateAutomaticClientAndServer(store, "local", weight: 0);
@@ -4120,8 +4120,8 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [Fact]
     public async Task AutomaticClient_RemovingManualEndpointDoesNotDisconnectDrainingAutomaticEndpoint()
     {
-        var automaticStore = new ZLinkInMemoryProviderLocationStore();
-        var manualStore = new ZLinkInMemoryProviderLocationStore();
+        var automaticStore = new ZLinkInMemoryLocationStore();
+        var manualStore = new ZLinkInMemoryLocationStore();
         var automaticRepository = new ZLinkProviderLocationRepository(automaticStore);
         var manualRepository = new ZLinkProviderLocationRepository(manualStore);
         var probe = new BlockingRequestProbe();
@@ -4273,7 +4273,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [Fact]
     public async Task AutomaticClient_AppliesOwnerLeaseTtlAfterStoreRecoveryBeforeRemovingMissingEndpoint()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(inner);
         var store = new SwitchableScanFailureLocationStore(inner);
         var time = new ControllableTimeProvider();
@@ -4457,7 +4457,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [Fact]
     public async Task AutomaticClient_DisconnectsRemovedPositiveWeightEndpointAndRoutesToRemainingServer()
     {
-        var locationStore = new ZLinkInMemoryProviderLocationStore();
+        var locationStore = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(locationStore);
         await using var removed = CreateAutomaticServer(locationStore, "removed");
         await using var remaining = CreateAutomaticServer(locationStore, "remaining");
@@ -4556,7 +4556,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [Fact]
     public async Task AutomaticClient_DoesNotReconnectAfterRemovedZeroWeightConnectionEnds()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
         await using var server = CreateAutomaticServer(store, "ended");
         await using var client = CreateAutomaticClient(store, TimeSpan.FromMilliseconds(10));
@@ -4649,7 +4649,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [Fact]
     public async Task ManualAndAutomaticIntents_ShareAdmittedServerIdentity()
     {
-        var locationProvider = new ZLinkInMemoryProviderLocationStore();
+        var locationProvider = new ZLinkInMemoryLocationStore();
         var store = new ZLinkProviderLocationRepository(locationProvider);
         await using var server = CreateAutomaticServer(locationProvider, "shared");
         await using var client = CreateAutomaticClient(locationProvider);
@@ -4709,7 +4709,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [Fact]
     public async Task ServerRestart_ReusesRidAndPublishesNewLifecycleIntent()
     {
-        var locationProvider = new ZLinkInMemoryProviderLocationStore();
+        var locationProvider = new ZLinkInMemoryLocationStore();
         var store = new ZLinkProviderLocationRepository(locationProvider);
         await using var server = CreateAutomaticServer(locationProvider, "restart");
         await using var client = CreateAutomaticClient(
@@ -4980,7 +4980,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 "same-process-server.flow"
             )
         );
-        var locationProvider = new ZLinkInMemoryProviderLocationStore();
+        var locationProvider = new ZLinkInMemoryLocationStore();
         await using var local = CreateAutomaticClientAndServer(locationProvider, "local");
         await using var remote = CreateAutomaticServer(locationProvider, "remote");
         var providers = new[] { local, remote };
@@ -5202,9 +5202,59 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Fact]
+    public async Task AutomaticClient_DrainingDescriptorBeforeAnyMonitorEvent_ReportsDefaultPeerWeight()
+    {
+        var serverRid = RoutingId.From("srv-draining-unobserved");
+        var endpoint = "tcp://127.0.0.1:1";
+
+        await using var clientContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        var errors = new ZLinkRuntimeErrorSink();
+        using var stop = new CancellationTokenSource();
+        var taskRunner = new ZLinkRuntimeTaskRunner(errors, stop.Token);
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            clientContext,
+            new ZLinkSocketConfig(),
+            stop.Token,
+            errors,
+            taskRunner
+        );
+
+        var draining = new ZLinkClientServerServerDescriptor(
+            "work",
+            serverRid,
+            1UL,
+            1UL,
+            endpoint,
+            0,
+            ZLinkFrameworkRuntimeState.Draining,
+            string.Empty,
+            "owner-local",
+            1L,
+            default
+        );
+        await client.ReplaceAutomaticAsync([draining]);
+
+        var drainingSnapshot = Assert.Single(client.SnapshotConnections());
+        Assert.Equal(ZLinkClientServerServerState.Draining, drainingSnapshot.State);
+        Assert.Equal(100, drainingSnapshot.Weight);
+
+        var servingZeroWeight = draining with
+        {
+            DescriptorRevision = 2UL,
+            State = ZLinkFrameworkRuntimeState.Serving,
+        };
+        await client.ReplaceAutomaticAsync([servingZeroWeight]);
+
+        var servingSnapshot = Assert.Single(client.SnapshotConnections());
+        Assert.Equal(100, servingSnapshot.Weight);
+    }
+
+    [Fact]
     public async Task AutomaticClient_ExcludesSameProcessZeroWeightServer()
     {
-        var locationProvider = new ZLinkInMemoryProviderLocationStore();
+        var locationProvider = new ZLinkInMemoryLocationStore();
         var store = new ZLinkProviderLocationRepository(locationProvider);
         await using var local = CreateAutomaticClientAndServer(
             locationProvider,
@@ -5274,7 +5324,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         router.SetRoutingId(serverRid);
         router.Bind("tcp://127.0.0.1:0");
         var endpoint = router.Options.LastEndpoint;
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         if (automatic)
         {
             var repository = new ZLinkProviderLocationRepository(store);

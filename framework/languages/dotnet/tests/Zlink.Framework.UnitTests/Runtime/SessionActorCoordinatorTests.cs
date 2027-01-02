@@ -2266,7 +2266,7 @@ public sealed partial class SessionActorCoordinatorTests
     )
     {
         var loggerFactory = new SessionRouteLoggerFactory();
-        var locationStore = new BlockingReadLocationStore(new ZLinkInMemoryProviderLocationStore());
+        var locationStore = new BlockingReadLocationStore(new ZLinkInMemoryLocationStore());
         var runtime = CreateRuntime(loggerFactory: loggerFactory, locationStore: locationStore);
         var store = runtime.Registration.Locations.ResolveStore()!;
         var targetNode = RoutingId.From("actor-node-canonical-target");

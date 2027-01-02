@@ -30,7 +30,7 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueu
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics.Metric;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.streams.ManualScheduledExecutor;
 import systems.zlink.framework.runtime.streams.ZLinkStreamActorControl;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
@@ -331,7 +331,7 @@ final class StreamPermitLivenessTest {
     @Test
     void hostStreamTimesOutAfterPermitWaitAndResumedReceive() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.configureInboundDispatch().setMaxQueuedApplicationJobs(1);
         options.addStreamNode("gateway")
                 .bind("tcp://127.0.0.1:0")

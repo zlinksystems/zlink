@@ -22,7 +22,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -148,7 +148,7 @@ final class ZLinkDeferredJoinShutdownTest {
         joinEntered = new CompletableFuture<>();
         releaseJoin = new CompletableFuture<>();
         completions = new CopyOnWriteArrayList<>();
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var source = ZLinkFrameworkRuntimeTestAccess.start(sourceOptions(store))) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(source)
                     .toCompletableFuture()
@@ -205,7 +205,7 @@ final class ZLinkDeferredJoinShutdownTest {
         joinEntered = new CompletableFuture<>();
         releaseJoin = new CompletableFuture<>();
         completions = new CopyOnWriteArrayList<>();
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var source = ZLinkFrameworkRuntimeTestAccess.start(sourceOptions(store))) {
             source.actorManager().getOrCreate(ACTOR, "player").submit().toCompletableFuture().get();
             try (var target = ZLinkFrameworkRuntimeTestAccess.start(targetOptions(store, source));
@@ -238,7 +238,8 @@ final class ZLinkDeferredJoinShutdownTest {
         }
     }
 
-    private static DefaultZLinkFrameworkOptions sourceOptions(ZLinkInMemoryLocationStore store) {
+    private static DefaultZLinkFrameworkOptions sourceOptions(
+            ZLinkInMemoryLocationRepository store) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         var objects =
@@ -257,7 +258,7 @@ final class ZLinkDeferredJoinShutdownTest {
     }
 
     private static DefaultZLinkFrameworkOptions targetOptions(
-            ZLinkInMemoryLocationStore store, ZLinkFrameworkRuntime peer) {
+            ZLinkInMemoryLocationRepository store, ZLinkFrameworkRuntime peer) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         var node =

@@ -12,13 +12,13 @@ public sealed class InMemoryLocationStoreTests
 
     [Fact]
     public Task ProviderScanReturnsKeysInUtf8ByteOrder() =>
-        ProviderSpiContract.VerifyScanKeyOrderAsync(new ZLinkInMemoryProviderLocationStore());
+        ProviderSpiContract.VerifyScanKeyOrderAsync(new ZLinkInMemoryLocationStore());
 
     [Fact]
     public async Task ScanPagesKeepTheSnapshotClockAndExpiredItems()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var prefix = "spi.snapshot-clock/" + Guid.NewGuid().ToString("N") + "/";
         var first = new ZLinkStoreKey(prefix + "a");
         var second = new ZLinkStoreKey(prefix + "b");
@@ -364,7 +364,7 @@ public sealed class InMemoryLocationStoreTests
     public async Task Authority_Does_Not_Silently_Replace_An_Expired_Owner()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         await store.ClaimLiveOwnerAsync(OwnerA, LeaseTtl);
         await store.ClaimLiveOwnerAsync(OwnerB, TimeSpan.FromMinutes(5));
 
@@ -554,7 +554,7 @@ public sealed class InMemoryLocationStoreTests
     public async Task OwnerLease_Claim_And_Renew_Use_Store_Clock()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var ttl = TimeSpan.FromSeconds(42);
         var expectedStoreNow = time.GetUtcNow();
 
@@ -630,12 +630,12 @@ public sealed class InMemoryLocationStoreTests
     }
 
     private static async Task<(
-        ZLinkInMemoryLocationStore Store,
+        ZLinkInMemoryLocationRepository Store,
         ManualTimeProvider Time
     )> CreateStoreWithLiveOwnersAsync(params string[] owners)
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         foreach (var owner in owners)
             await store.ClaimLiveOwnerAsync(owner, LeaseTtl);
 
@@ -1096,4 +1096,17 @@ internal sealed class ManualTimeProvider : TimeProvider
     {
         _timestamp += delta.Ticks;
     }
+}
+
+/// <summary>
+/// Test-only adapter that advances a Store's monotonic clock from an outer TimeProvider's UTC
+/// clock, allowing tests to advance host monotonic time independently of Store time.
+/// </summary>
+internal sealed class StoreWallClockTimeProvider(TimeProvider inner) : TimeProvider
+{
+    public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+
+    public override long GetTimestamp() => inner.GetUtcNow().UtcTicks;
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 }

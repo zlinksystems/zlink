@@ -50,7 +50,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.spots.SpotRef;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -107,7 +107,7 @@ final class ZLinkSpotCloseConformanceTest {
             failureClosing = new CompletableFuture<>();
             failureRelease = CompletableFuture.completedFuture(null);
             String spotId = "route-close-" + UUID.randomUUID();
-            FaultStore store = new FaultStore(new ZLinkInMemoryLocationStore(), spotId);
+            FaultStore store = new FaultStore(new ZLinkInMemoryLocationRepository(), spotId);
             try (var source = startReady(routeCacheOptions(store, "source-" + spotId, !remote))) {
                 assertRouteCacheListenerBound(source);
                 source.actorManager()
@@ -181,7 +181,7 @@ final class ZLinkSpotCloseConformanceTest {
             failureClosing = new CompletableFuture<>();
             failureRelease = new CompletableFuture<>();
             String spotId = "route-race-" + UUID.randomUUID();
-            FaultStore store = new FaultStore(new ZLinkInMemoryLocationStore(), spotId);
+            FaultStore store = new FaultStore(new ZLinkInMemoryLocationRepository(), spotId);
             try (var host = startReady(routeCacheOptions(store, spotId, true))) {
                 assertRouteCacheListenerBound(host);
                 var spot =
@@ -314,7 +314,7 @@ final class ZLinkSpotCloseConformanceTest {
             throws Exception {
         resetStatics();
         String spotId = "join-failure-" + UUID.randomUUID();
-        FaultStore store = new FaultStore(new ZLinkInMemoryLocationStore(), spotId);
+        FaultStore store = new FaultStore(new ZLinkInMemoryLocationRepository(), spotId);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         var node = options.addRouteMesh("close-mesh");
@@ -554,7 +554,7 @@ final class ZLinkSpotCloseConformanceTest {
         resetStatics();
         String spotId = "version-close-" + UUID.randomUUID();
         var options = new DefaultZLinkFrameworkOptions();
-        var original = (ZLinkLocationRepository) new ZLinkInMemoryLocationStore();
+        var original = (ZLinkLocationRepository) new ZLinkInMemoryLocationRepository();
         options.addLocationStore((ZLinkLocationStore) original);
         options.addRouteMesh("close-mesh")
                 .listen("inproc://" + spotId)
@@ -740,8 +740,8 @@ final class ZLinkSpotCloseConformanceTest {
         closeEmptySpot(
                 find,
                 asyncRead
-                        ? new AsyncStore(new ZLinkInMemoryLocationStore())
-                        : new ZLinkInMemoryLocationStore());
+                        ? new AsyncStore(new ZLinkInMemoryLocationRepository())
+                        : new ZLinkInMemoryLocationRepository());
     }
 
     static void closeEmptySpot(boolean find, ZLinkLocationStore store) throws Exception {
@@ -788,7 +788,7 @@ final class ZLinkSpotCloseConformanceTest {
             throws Exception {
         resetStatics();
         String spotId = "close-race-" + UUID.randomUUID();
-        FaultStore store = new FaultStore(new ZLinkInMemoryLocationStore(), spotId);
+        FaultStore store = new FaultStore(new ZLinkInMemoryLocationRepository(), spotId);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         var node = options.addRouteMesh("close-mesh");
@@ -825,7 +825,7 @@ final class ZLinkSpotCloseConformanceTest {
         String spotId = "deadline-" + UUID.randomUUID();
         var options = new DefaultZLinkFrameworkOptions();
         options.setDefaultRequestTimeout(Duration.ofSeconds(7));
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("close-mesh")
                 .listen("inproc://" + spotId)
                 .setRoutingId(RoutingId.from(spotId))
@@ -851,7 +851,7 @@ final class ZLinkSpotCloseConformanceTest {
         resetStatics();
         handlerBlock = new CompletableFuture<>();
         String spotId = "draining-" + UUID.randomUUID();
-        FaultStore store = new FaultStore(new ZLinkInMemoryLocationStore(), spotId);
+        FaultStore store = new FaultStore(new ZLinkInMemoryLocationRepository(), spotId);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         var node = options.addRouteMesh("close-mesh");
@@ -899,7 +899,7 @@ final class ZLinkSpotCloseConformanceTest {
         handlerBlock = new CompletableFuture<>();
         String spotId = "draining-error-" + UUID.randomUUID();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var node = options.addRouteMesh("close-mesh");
         node.listen("inproc://spot-close-" + UUID.randomUUID())
                 .setRoutingId(RoutingId.from("spot-close-" + UUID.randomUUID()));
@@ -1022,7 +1022,7 @@ final class ZLinkSpotCloseConformanceTest {
                                                 .contains(key),
                                         "unknown given " + key));
         String spotId = "close-" + UUID.randomUUID();
-        FaultStore store = new FaultStore(new ZLinkInMemoryLocationStore(), spotId);
+        FaultStore store = new FaultStore(new ZLinkInMemoryLocationRepository(), spotId);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         String meshName = "close-mesh";

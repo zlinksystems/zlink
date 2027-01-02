@@ -7,6 +7,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.etcd.EtcdTestServer;
 import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 
@@ -154,7 +155,7 @@ class ZLinkLocationStoreCounterTest {
     }
 
     private static Provider newProvider(boolean etcd) throws Exception {
-        if (!etcd) return new Provider(new ZLinkInMemoryProviderLocationStore(), () -> {});
+        if (!etcd) return new Provider(new ZLinkInMemoryLocationStore(), () -> {});
         var server = EtcdTestServer.running();
         var store = new ZLinkEtcdLocationStore(server.options());
         return new Provider(

@@ -43,7 +43,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFix
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
@@ -94,7 +94,7 @@ final class ZLinkRelocationSettlementFixture {
 
         final RoutingId sourceRid = RoutingId.from("source-node");
         final RoutingId targetRid = RoutingId.from("target-node");
-        final ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        final ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         final AtomicInteger commits = new AtomicInteger();
         final AtomicBoolean connected = new AtomicBoolean(true);
         final java.util.concurrent.atomic.AtomicLong routeGeneration =
@@ -482,7 +482,7 @@ final class ZLinkRelocationSettlementFixture {
 
         ZLinkFrameworkRuntime startTargetHost() throws Exception {
             var options = new DefaultZLinkFrameworkOptions();
-            options.addLocationStore(new ZLinkInMemoryLocationStore());
+            options.addLocationStore(new ZLinkInMemoryLocationRepository());
             var mesh =
                     options.addRouteMesh("shutdown-target")
                             .listen("inproc://shutdown-target-" + UUID.randomUUID());

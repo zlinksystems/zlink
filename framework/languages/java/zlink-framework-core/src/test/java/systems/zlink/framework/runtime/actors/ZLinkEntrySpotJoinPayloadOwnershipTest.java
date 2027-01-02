@@ -24,7 +24,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.spots.SpotHandle;
@@ -67,7 +67,7 @@ final class ZLinkEntrySpotJoinPayloadOwnershipTest {
             throws Exception {
         PLAYER_CONTEXT.set(null);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var node = options.addRouteMesh("entry-join");
         node.listen("inproc://entry-join-" + UUID.randomUUID())
                 .setRoutingId(RoutingId.from("entry-join-" + UUID.randomUUID()));
@@ -214,7 +214,7 @@ final class ZLinkEntrySpotJoinPayloadOwnershipTest {
         PLAYER_CONTEXT.set(null);
         resolvedRoom = null;
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         options.addLocationStore(store);
         var node = options.addRouteMesh("entry-join");
         node.listen("inproc://resolved-join-" + UUID.randomUUID())

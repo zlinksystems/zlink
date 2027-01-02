@@ -17,7 +17,7 @@ import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.*;
 
 import java.time.Duration;
@@ -49,7 +49,7 @@ final class ZLinkDeferredPerActorJoinSealTest {
             throws Exception {
         var evidence = new Observations();
         observations = evidence;
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var source =
                 ZLinkFrameworkRuntimeTestAccess.start(options(SOURCE, store, null, true))) {
             evidence.source = source;
@@ -108,7 +108,7 @@ final class ZLinkDeferredPerActorJoinSealTest {
     void samePerActorSpotHandlerMovesTwoActorsWithoutMixingSealHandles() throws Exception {
         var evidence = new Observations();
         observations = evidence;
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         try (var source =
                 ZLinkFrameworkRuntimeTestAccess.start(options(SOURCE, store, null, true))) {
             evidence.source = source;

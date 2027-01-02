@@ -10,10 +10,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task OwnerTokenReleaseWaitSharesAcrossRowsAndSeparatesGenerations(bool inMemory)
     {
         var time = new ManualTimeProvider();
-        var provider = new ZLinkInMemoryProviderLocationStore(time);
+        var provider = new ZLinkInMemoryLocationStore(time);
         IZLinkLocationRepository CreateRepository() =>
             inMemory
-                ? new ZLinkInMemoryLocationStore(time)
+                ? new ZLinkInMemoryLocationRepository(time)
                 : new ZLinkProviderLocationRepository(provider, time);
 
         async Task<ZLinkMeshNodeDescriptor> Publish(

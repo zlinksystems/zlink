@@ -363,7 +363,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
             Func<ZLinkSpotActorJoinResult>? onJoin = null
         )
         {
-            var provider = new ZLinkInMemoryProviderLocationStore();
+            var provider = new ZLinkInMemoryLocationStore();
             var store = new ZLinkProviderLocationRepository(provider);
             var registration = new ZLinkFrameworkRegistration
             {

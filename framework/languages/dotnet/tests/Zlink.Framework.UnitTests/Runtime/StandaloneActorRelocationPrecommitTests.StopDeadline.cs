@@ -9,7 +9,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Target_disposal_follows_host_relocation_section_fourteen()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(inner);
         var prepared = await new ZLinkStandaloneActorRelocationPrecommitCoordinator(
             inner
@@ -130,7 +130,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Source_settlement_stops_calling_the_Store_at_the_stop_deadline()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(inner);
         var store = new UndecidedPreserveStore(inner);
         using var restoreDeadline = new CancellationTokenSource();
@@ -171,7 +171,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Preserve_failure_after_the_stop_deadline_ends_the_settlement()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(inner);
         using var restoreDeadline = new CancellationTokenSource();
         using var stopDeadline = new CancellationTokenSource();
@@ -203,7 +203,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Authority_read_completing_at_stop_does_not_submit_Preserve()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(inner);
         using var stopDeadline = new CancellationTokenSource();
         var store = new StopThenFailPreserveStore(inner, stopDeadline, stopAfterRead: true);
@@ -236,7 +236,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     {
         using var stopDeadline = new CancellationTokenSource();
         var provider = new StopDuringPreserveProvider(
-            new ZLinkInMemoryProviderLocationStore(),
+            new ZLinkInMemoryLocationStore(),
             stopDeadline,
             stopAfterRead
         );
@@ -270,7 +270,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         using var attempt = new CancellationTokenSource();
         using var stopDeadline = new CancellationTokenSource();
         var provider = new StopDuringPreserveProvider(
-            new ZLinkInMemoryProviderLocationStore(),
+            new ZLinkInMemoryLocationStore(),
             stopDeadline,
             stopAfterRead: 1
         );
@@ -347,7 +347,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Preserve_success_arriving_at_stop_does_not_restart_settlement()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(inner);
         using var stopDeadline = new CancellationTokenSource();
         var store = new StopThenFailPreserveStore(inner, stopDeadline, preserveSucceeds: true);

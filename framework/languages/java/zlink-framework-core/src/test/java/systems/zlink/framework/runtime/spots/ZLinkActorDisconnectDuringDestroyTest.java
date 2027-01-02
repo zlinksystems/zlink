@@ -35,7 +35,7 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMutation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
@@ -238,7 +238,7 @@ final class ZLinkActorDisconnectDuringDestroyTest {
         final ZLinkActorDisconnectIngressTest.Entry entry;
 
         Host() throws Exception {
-            var locations = new ZLinkInMemoryLocationStore();
+            var locations = new ZLinkInMemoryLocationRepository();
             var repository = holdClosing(new ZLinkProviderLocationRepository(locations));
             var options = new DefaultZLinkFrameworkOptions();
             options.addLocationStore(locations);

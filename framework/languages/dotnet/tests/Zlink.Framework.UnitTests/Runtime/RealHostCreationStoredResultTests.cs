@@ -31,7 +31,7 @@ public sealed class RealHostCreationStoredResultTests
     {
         var suffix = Guid.NewGuid().ToString("N");
         var actorId = $"actor-lookup-{suffix}";
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var targetStore = new TerminalDisconnectStore(rawStore);
         var sourceStore = new TerminalReadCountStore(rawStore);
         await using var harness = await TwoNodeHarness.StartAsync(targetStore, sourceStore);
@@ -90,7 +90,7 @@ public sealed class RealHostCreationStoredResultTests
     {
         var suffix = Guid.NewGuid().ToString("N");
         var spotId = $"spot-lookup-{suffix}";
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var targetStore = new TerminalDisconnectStore(rawStore);
         var sourceStore = new TerminalReadCountStore(rawStore);
         await using var harness = await TwoNodeHarness.StartAsync(targetStore, sourceStore);
@@ -148,7 +148,7 @@ public sealed class RealHostCreationStoredResultTests
     [Fact]
     public async Task LocalUserSpotCreationRespectsCallerDeadlineAndPreservesApplicationException()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         await using var harness = await TwoNodeHarness.StartAsync(rawStore, rawStore);
         var spots = harness.TargetProvider.GetRequiredService<IZLinkSpotManager>();
 
@@ -207,7 +207,7 @@ public sealed class RealHostCreationStoredResultTests
     [Fact]
     public async Task ConcurrentRemoteCreationsAllowSecondCallerAfterFirstRejects()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         await using var harness = await TwoNodeHarness.StartAsync(rawStore, rawStore);
         var actors = harness.SourceProvider.GetRequiredService<IZLinkActorManager>();
         var spots = harness.SourceProvider.GetRequiredService<IZLinkSpotManager>();
@@ -288,7 +288,7 @@ public sealed class RealHostCreationStoredResultTests
     [Fact]
     public async Task ResentRemoteCreationWithSameOperationIdReEntersAfterTransientConflict()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         await using var harness = await TwoNodeHarness.StartAsync(rawStore, rawStore);
         var repository = harness.TargetProvider.GetRequiredService<IZLinkLocationRepository>();
         LookupEntrySpot.Reset(true);
@@ -485,7 +485,7 @@ public sealed class RealHostCreationStoredResultTests
     [Fact]
     public async Task ClosedAdmissionRejectsRemoteCreationBeforeReserve()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
         await using var harness = await TwoNodeHarness.StartAsync(targetStore, rawStore);
         var repository = new ZLinkProviderLocationRepository(rawStore);
@@ -588,7 +588,7 @@ public sealed class RealHostCreationStoredResultTests
     [Fact]
     public async Task RelocationWaitsForInFlightRemoteActorCreationAndRejectsNextBeforeReserve()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
         await using var harness = await RelocatableTwoServerHarness.StartAsync(
             targetStore,
@@ -780,7 +780,7 @@ public sealed class RealHostCreationStoredResultTests
     [Fact]
     public async Task RelocationWaitsForInFlightRemoteUserSpotCreationAndRejectsNextBeforeReserve()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
         await using var harness = await RelocatableTwoServerHarness.StartAsync(
             targetStore,
@@ -972,7 +972,7 @@ public sealed class RealHostCreationStoredResultTests
     [Fact]
     public async Task ActorCreationReleasesActivationAfterWriteFailure()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
         await using var harness = await TwoNodeHarness.StartAsync(targetStore, rawStore);
         var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
@@ -1037,7 +1037,7 @@ public sealed class RealHostCreationStoredResultTests
         bool local
     )
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
         await using var harness = await TwoNodeHarness.StartAsync(targetStore, rawStore);
         var repository = new ZLinkProviderLocationRepository(rawStore);
@@ -1179,7 +1179,7 @@ public sealed class RealHostCreationStoredResultTests
         bool local
     )
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
         await using var harness = await TwoNodeHarness.StartAsync(targetStore, rawStore);
         var repository = new ZLinkProviderLocationRepository(rawStore);
@@ -1306,7 +1306,7 @@ public sealed class RealHostCreationStoredResultTests
     [Fact]
     public async Task RelocationWaitsForDetachedActorCreatedCommitAfterCallerDeadline()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
         var deadline = TimeSpan.FromMilliseconds(500);
         var targetClock = new CreationDeadlineClock(deadline);
@@ -1427,7 +1427,7 @@ public sealed class RealHostCreationStoredResultTests
     [Fact]
     public async Task LocalActorCreationDoesNotHoldShutdownDrainAfterCommit()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var harness = await TwoNodeHarness.StartAsync(store, store);
         LookupEntrySpot.Reset(true);
         var runtimeNode = harness.TargetRuntime.GetSpotNodeRuntime(Mesh);
@@ -1472,7 +1472,7 @@ public sealed class RealHostCreationStoredResultTests
     [Fact]
     public async Task LocalUserSpotCreationDoesNotHoldShutdownDrainAfterCommit()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var harness = await TwoNodeHarness.StartAsync(store, store);
         LookupUserSpot.Reset(true);
         var runtimeNode = harness.TargetRuntime.GetSpotNodeRuntime(Mesh);
@@ -1518,7 +1518,7 @@ public sealed class RealHostCreationStoredResultTests
     [Fact]
     public async Task RelocationWaitsForDetachedUserSpotCreatedCommitAfterCallerDeadline()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
         var deadline = TimeSpan.FromSeconds(3);
         var targetClock = new CreationDeadlineClock(deadline);
@@ -1637,7 +1637,7 @@ public sealed class RealHostCreationStoredResultTests
     [Fact]
     public async Task AcceptedActorCreationCompletesDuringShutdownAfterReadyWriteResumes()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
         await using var harness = await RelocatableTwoServerHarness.StartAsync(
             targetStore,
@@ -1743,7 +1743,7 @@ public sealed class RealHostCreationStoredResultTests
     [InlineData(true, true)]
     public async Task ShutdownSettlesCreationAfterCallerDeadline(bool userSpot, bool expireDrain)
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
         await using var harness = await RelocatableTwoServerHarness.StartAsync(
             targetStore,
@@ -1861,7 +1861,7 @@ public sealed class RealHostCreationStoredResultTests
     [Fact]
     public async Task ForceStopCancelsAnInFlightActorCreation()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
         await using var harness = await RelocatableTwoServerHarness.StartAsync(
             targetStore,
@@ -1927,7 +1927,7 @@ public sealed class RealHostCreationStoredResultTests
     [Fact]
     public async Task AcceptedUserSpotCreationCompletesDuringShutdownAfterReadyWriteResumes()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
         await using var harness = await RelocatableTwoServerHarness.StartAsync(
             targetStore,
@@ -2032,7 +2032,7 @@ public sealed class RealHostCreationStoredResultTests
     [InlineData(false)]
     public async Task ActorCreationCompletesDuringShutdownAfterCallbackResumes(bool accept)
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
         await using var harness = await RelocatableTwoServerHarness.StartAsync(
             targetStore,
@@ -2131,7 +2131,7 @@ public sealed class RealHostCreationStoredResultTests
     [InlineData(false)]
     public async Task UserSpotCreationCompletesDuringShutdownAfterCallbackResumes(bool accept)
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
         await using var harness = await RelocatableTwoServerHarness.StartAsync(
             targetStore,
@@ -2229,7 +2229,7 @@ public sealed class RealHostCreationStoredResultTests
     [Fact]
     public async Task DuplicateCreationRepliesKeepTheirIngressLeasesThroughDrain()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         await using var harness = await RelocatableTwoServerHarness.StartAsync(rawStore, rawStore);
         var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
         var targetStatus = harness.TargetRuntime.GetSpotNodeRuntime(Mesh).Node.MeshStatus();
@@ -2346,7 +2346,7 @@ public sealed class RealHostCreationStoredResultTests
     [Fact]
     public async Task DuplicateUserSpotRepliesKeepTheirIngressLeasesThroughDrain()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         await using var harness = await RelocatableTwoServerHarness.StartAsync(rawStore, rawStore);
         var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
         var targetStatus = harness.TargetRuntime.GetSpotNodeRuntime(Mesh).Node.MeshStatus();

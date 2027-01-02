@@ -40,7 +40,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         };
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
-        var locations = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var locations = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
@@ -175,7 +175,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",

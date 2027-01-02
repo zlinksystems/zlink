@@ -13,7 +13,7 @@ import systems.zlink.framework.monitoring.ZLinkPeerState;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.streams.ZLinkSession;
 import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkSessionDispatchContext;
@@ -56,7 +56,7 @@ final class AdmissionQueueGlobalLimitIntegrationTest {
         peak.set(0);
         completed.set(0);
         String suffix = Long.toUnsignedString(System.nanoTime(), 36);
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var optionsA = nodeOptions(store, "queue-a-" + suffix, true);
         var optionsB = nodeOptions(store, "queue-b-" + suffix, false);
 
@@ -163,7 +163,7 @@ final class AdmissionQueueGlobalLimitIntegrationTest {
     }
 
     private static DefaultZLinkFrameworkOptions nodeOptions(
-            ZLinkInMemoryLocationStore store, String rid, boolean first) {
+            ZLinkInMemoryLocationRepository store, String rid, boolean first) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.configureLocations().setPollingInterval(Duration.ofMillis(20));

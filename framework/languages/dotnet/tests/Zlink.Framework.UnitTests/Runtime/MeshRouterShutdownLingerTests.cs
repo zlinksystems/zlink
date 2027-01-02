@@ -146,7 +146,7 @@ public sealed class MeshRouterShutdownLingerTests
     [Fact]
     public async Task Second_spot_node_init_failure_clears_linger_for_first_and_failed_nodes()
     {
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         var conflictRid = RoutingId.From("conflict-node");
 
         var ownerBuilder = Host.CreateApplicationBuilder();
@@ -242,7 +242,7 @@ public sealed class MeshRouterShutdownLingerTests
     public async Task Auto_connect_reconciler_skips_disconnect_when_sealed_and_disconnects_on_peer_removal()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
         await runtime.RenewOwnerLeaseOnceAsync();

@@ -105,7 +105,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
         trace.ReleaseSourceLeave.SetResult();
-        var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var store = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var leaseReadGate = new OwnerLeaseReadGateStore(store);
         var targetCommits = 0;
         if (expireDuringRestore || holdAdmissionLane)

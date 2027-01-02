@@ -42,7 +42,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireRuntime.RelocationBlockedException;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -862,7 +862,7 @@ final class ZLinkRelocationPreflightWorkloadTest {
 
         Hosts(Duration defaultRequestTimeout, UnaryOperator<ZLinkInternalMeshNode> decorateSource)
                 throws Exception {
-            var locations = new ZLinkInMemoryLocationStore();
+            var locations = new ZLinkInMemoryLocationRepository();
             repository = new ZLinkProviderLocationRepository(locations);
             sourceStore = new HeldStore(locations);
             targetStore = new HeldStore(locations);
@@ -1291,7 +1291,7 @@ final class ZLinkRelocationPreflightWorkloadTest {
     static final class HeldStore implements ZLinkLocationStore {
         private static final String COORDINATOR =
                 "systems.zlink.framework.runtime.actors.ZLinkActorLocationCoordinator";
-        private final ZLinkInMemoryLocationStore delegate;
+        private final ZLinkInMemoryLocationRepository delegate;
         final AtomicReference<HeldCall> held = new AtomicReference<>();
         final AtomicReference<HeldCall> heldWrite = new AtomicReference<>();
         volatile Consumer<ZLinkStoreWriteRequest> onWrite;
@@ -1307,7 +1307,7 @@ final class ZLinkRelocationPreflightWorkloadTest {
         /** Completes when a write leaves the source descriptor in {@code Relocating}. */
         final CompletableFuture<Void> relocatingPublished = new CompletableFuture<>();
 
-        HeldStore(ZLinkInMemoryLocationStore delegate) {
+        HeldStore(ZLinkInMemoryLocationRepository delegate) {
             this.delegate = delegate;
         }
 

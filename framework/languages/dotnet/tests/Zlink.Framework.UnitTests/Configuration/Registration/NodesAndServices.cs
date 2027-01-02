@@ -17,7 +17,7 @@ public sealed class NodesAndServicesTests : RegistrationValidationSupport
     [Fact]
     public async Task HostStartup_RoutingIdConflict_FailsStartAsync()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         IHost CreateHost()
         {
             var builder = Host.CreateApplicationBuilder();
@@ -1246,7 +1246,7 @@ public sealed class NodesAndServicesTests : RegistrationValidationSupport
     public async Task AddZLinkFramework_AddLocationStores_ResolvesEveryStoreRoleToOneInstance()
     {
         var services = new ServiceCollection();
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
 
         services.AddZLinkFramework(options =>
         {
@@ -1370,7 +1370,7 @@ public sealed class NodesAndServicesTests : RegistrationValidationSupport
             inMemory.AddZLinkFramework(options =>
             {
                 options.UseTestLocationStore();
-                options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+                options.AddLocationStore(new ZLinkInMemoryLocationStore());
             })
         );
         Assert.Contains("AddLocationStore", inMemoryConflict.Message, StringComparison.Ordinal);
@@ -1576,7 +1576,7 @@ public sealed class NodesAndServicesTests : RegistrationValidationSupport
 
     private class TrackedLocationStoreProxy : DispatchProxy
     {
-        private readonly ZLinkInMemoryProviderLocationStore _inner = new();
+        private readonly ZLinkInMemoryLocationStore _inner = new();
 
         public int DisposeCount { get; private set; }
 

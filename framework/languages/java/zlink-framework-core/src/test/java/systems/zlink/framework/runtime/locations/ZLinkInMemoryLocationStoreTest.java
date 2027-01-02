@@ -80,7 +80,7 @@ class ZLinkInMemoryLocationStoreTest {
 
     @Test
     void oneMiBCreationRequestAuthorityIsStoredAndCommitted() throws Exception {
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -166,7 +166,7 @@ class ZLinkInMemoryLocationStoreTest {
 
     @Test
     void forceStop2646ReplacementLeasePreservesOldGeneration() throws Exception {
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -231,7 +231,7 @@ class ZLinkInMemoryLocationStoreTest {
 
     @Test
     void forceStop2646SweepMatchesOwnerAndPreservesDescriptors() throws Exception {
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -473,8 +473,8 @@ class ZLinkInMemoryLocationStoreTest {
 
     @Test
     void fanoutPublisherUsesDedicatedLifecycleAndOwnerFences() throws Exception {
-        ZLinkInMemoryLocationStore store =
-                new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        ZLinkInMemoryLocationRepository store =
+                new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         ZLinkLocationOwnerToken owner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -528,8 +528,8 @@ class ZLinkInMemoryLocationStoreTest {
         // ZLinkFanoutPublisherDescriptor/ZLinkMeshNodeDescriptor normalize
         // in their compact constructors, so this holds independent of the
         // in-memory store.
-        ZLinkInMemoryLocationStore store =
-                new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        ZLinkInMemoryLocationRepository store =
+                new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         ZLinkLocationOwnerToken owner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -587,8 +587,8 @@ class ZLinkInMemoryLocationStoreTest {
 
     @Test
     void ownerLeaseUsesExactTokenForReadRenewAndRelease() throws Exception {
-        ZLinkInMemoryLocationStore store =
-                new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        ZLinkInMemoryLocationRepository store =
+                new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var claimed =
                 assertInstanceOf(
                         ZLinkOwnerLeaseClaimed.class,
@@ -636,8 +636,8 @@ class ZLinkInMemoryLocationStoreTest {
 
     @Test
     void meshNodeRenewFencesImmutableFieldsAndProjectsAuthorityCapacity() throws Exception {
-        ZLinkInMemoryLocationStore store =
-                new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        ZLinkInMemoryLocationRepository store =
+                new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -711,8 +711,8 @@ class ZLinkInMemoryLocationStoreTest {
 
     @Test
     void descriptorRemovalIsFencedWhenEntrySpotIdsMatch() throws Exception {
-        ZLinkInMemoryLocationStore store =
-                new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        ZLinkInMemoryLocationRepository store =
+                new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         ZLinkLocationOwnerToken firstOwner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -917,7 +917,7 @@ class ZLinkInMemoryLocationStoreTest {
             names = {"NEW_CLAIM", "RENEW"})
     void repeatedMeshNodeWriteDoesNotMutateDescriptor(ZLinkLocationWriteIntent intent)
             throws Exception {
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -997,7 +997,7 @@ class ZLinkInMemoryLocationStoreTest {
     @CsvSource({"NEW_CLAIM,true", "NEW_CLAIM,false", "RENEW,true", "RENEW,false"})
     void repeatedMeshNodeWriteRejectsChangedEntrySpotOrActivationConcurrency(
             ZLinkLocationWriteIntent intent, boolean changeEntrySpot) throws Exception {
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -1064,8 +1064,8 @@ class ZLinkInMemoryLocationStoreTest {
 
     @Test
     void meshNodeChangeStampTracksOnlyStoredMutations() throws Exception {
-        ZLinkInMemoryLocationStore store =
-                new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        ZLinkInMemoryLocationRepository store =
+                new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -1159,8 +1159,8 @@ class ZLinkInMemoryLocationStoreTest {
 
     @Test
     void newClaimRejectsWhenExistingOwnerLeaseIsLive() throws Exception {
-        ZLinkInMemoryLocationStore store =
-                new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        ZLinkInMemoryLocationRepository store =
+                new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var ownerA =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -1198,7 +1198,7 @@ class ZLinkInMemoryLocationStoreTest {
     void fixedRidClaimWaitsAfterTheOldLeaseIsObservedInvalid() throws Exception {
         var monotonicNanos = new AtomicLong();
         var store =
-                new ZLinkInMemoryLocationStore(
+                new ZLinkInMemoryLocationRepository(
                         new ZLinkMonotonicClock(NOW, monotonicNanos::get),
                         monotonicNanos::get,
                         RELEASE_WAIT);
@@ -1273,7 +1273,7 @@ class ZLinkInMemoryLocationStoreTest {
     @Test
     void fixedRidClaimDoesNotWaitAfterNormalRemovalLeavesDescriptorMissing() throws Exception {
         var store =
-                new ZLinkInMemoryLocationStore(
+                new ZLinkInMemoryLocationRepository(
                         Clock.fixed(NOW, ZoneOffset.UTC), () -> 0L, RELEASE_WAIT);
         var oldOwner = claimOwner(store, "fixed-rid-clean-old");
         assertEquals(
@@ -1294,8 +1294,8 @@ class ZLinkInMemoryLocationStoreTest {
                 claimFixedRid(store, meshNodeDescriptor(nextOwner, 2, "tcp://127.0.0.1:6001")));
     }
 
-    private static ZLinkLocationOwnerToken claimOwner(ZLinkInMemoryLocationStore store, String id)
-            throws Exception {
+    private static ZLinkLocationOwnerToken claimOwner(
+            ZLinkInMemoryLocationRepository store, String id) throws Exception {
         return assertInstanceOf(
                         ZLinkOwnerLeaseClaimed.class,
                         store.claimOwnerLease(id, Duration.ofMinutes(1))
@@ -1305,7 +1305,8 @@ class ZLinkInMemoryLocationStoreTest {
     }
 
     private static ZLinkLocationWriteStatus claimFixedRid(
-            ZLinkInMemoryLocationStore store, ZLinkMeshNodeDescriptor descriptor) throws Exception {
+            ZLinkInMemoryLocationRepository store, ZLinkMeshNodeDescriptor descriptor)
+            throws Exception {
         return store.updateMeshNode(
                         descriptor,
                         systems.zlink.framework.runtime.internal.locations
@@ -1319,7 +1320,7 @@ class ZLinkInMemoryLocationStoreTest {
     void readyAuthorityRecreationWaitsAndReservationReleaseDoesNotWait() throws Exception {
         var monotonicNanos = new AtomicLong();
         var store =
-                new ZLinkInMemoryLocationStore(
+                new ZLinkInMemoryLocationRepository(
                         new ZLinkMonotonicClock(NOW, monotonicNanos::get),
                         monotonicNanos::get,
                         RELEASE_WAIT);
@@ -1470,7 +1471,7 @@ class ZLinkInMemoryLocationStoreTest {
     @ParameterizedTest
     @EnumSource(CreationRequestExit.class)
     void rejectAndAbortDeleteTheCreationRequestRecord(CreationRequestExit exit) throws Exception {
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner = claimOwnerWithDescriptor(store, "exit-owner", 1, "tcp://127.0.0.1:6203");
         var operation = new ZLinkCreationOperationIdentity(NODE_A, 7, 1, 2);
         String key = ZLinkAuthorityKeyCodec.actor("creation-exit");
@@ -1527,7 +1528,7 @@ class ZLinkInMemoryLocationStoreTest {
     @Test
     void staleReclaimDeletesTheCreationRequestRecord() throws Exception {
         var store =
-                new ZLinkInMemoryLocationStore(
+                new ZLinkInMemoryLocationRepository(
                         Clock.fixed(NOW, ZoneOffset.UTC),
                         new AtomicLong()::get,
                         Duration.ofNanos(1));
@@ -1556,7 +1557,7 @@ class ZLinkInMemoryLocationStoreTest {
 
     @Test
     void ownerRemovalDeletesTheCreationRequestRecord() throws Exception {
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var owner = claimOwnerWithDescriptor(store, "removal-owner", 1, "tcp://127.0.0.1:6202");
         String key = ZLinkAuthorityKeyCodec.actor("owner-removal");
         assertInstanceOf(
@@ -1575,7 +1576,7 @@ class ZLinkInMemoryLocationStoreTest {
             ZLinkLocationOwnerToken token, ZLinkMeshNodeDescriptor descriptor) {}
 
     private static ClaimedOwner claimOwnerWithDescriptor(
-            ZLinkInMemoryLocationStore store, String ownerId, int ridByte, String endpoint)
+            ZLinkInMemoryLocationRepository store, String ownerId, int ridByte, String endpoint)
             throws Exception {
         var token =
                 assertInstanceOf(
@@ -1648,8 +1649,8 @@ class ZLinkInMemoryLocationStoreTest {
 
     @Test
     void releasedOwnerLeaseAllowsNewClaimWithNewLifecycle() throws Exception {
-        ZLinkInMemoryLocationStore store =
-                new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        ZLinkInMemoryLocationRepository store =
+                new ZLinkInMemoryLocationRepository(Clock.fixed(NOW, ZoneOffset.UTC));
         var ownerA =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -1788,7 +1789,7 @@ class ZLinkInMemoryLocationStoreTest {
                         1);
     }
 
-    private static ZLinkMeshNodeDescriptor onlyMeshNode(ZLinkInMemoryLocationStore store)
+    private static ZLinkMeshNodeDescriptor onlyMeshNode(ZLinkInMemoryLocationRepository store)
             throws Exception {
         return store.listMeshNodes("mesh", ZLinkPageRequest.firstPage())
                 .toCompletableFuture()
