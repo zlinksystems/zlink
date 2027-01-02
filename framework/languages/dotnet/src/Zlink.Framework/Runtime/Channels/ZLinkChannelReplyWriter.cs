@@ -101,4 +101,49 @@ internal static class ZLinkChannelReplyWriter
             Metadata = ZLinkErrorOriginWire.FrameworkOriginMetadata(),
         };
     }
+
+    internal static ZLinkEnvelopeHeaderWrite CreateReplyHeaderWrite(
+        ZLinkMessageKind kind,
+        string channelName,
+        in ZLinkDispatchHeader request,
+        ZLinkEnvelopeHeader? prepared = null
+    )
+    {
+        if (prepared is not null)
+            return new ZLinkEnvelopeHeaderWrite
+            {
+                Kind = prepared.Kind,
+                ChannelName = channelName,
+                MessageName = prepared.MessageName,
+                ContentType = prepared.ContentType,
+                CorrelationId = request.CorrelationId,
+                Encoding = prepared.Encoding,
+            };
+        return new ZLinkEnvelopeHeaderWrite
+        {
+            Kind = kind,
+            ChannelName = channelName,
+            MessageName = kind == ZLinkMessageKind.Response ? string.Empty : request.MessageName,
+            ContentType = ZLinkEnvelopeCodec.DefaultContentType,
+            CorrelationId = request.CorrelationId,
+        };
+    }
+
+    internal static ZLinkEnvelopeHeaderWrite CreateErrorHeaderWrite(
+        string channelName,
+        in ZLinkDispatchHeader request,
+        Exception exception,
+        bool forceFrameworkOrigin = false
+    ) =>
+        new()
+        {
+            Kind = ZLinkMessageKind.Error,
+            ChannelName = channelName,
+            MessageName = request.MessageName,
+            ContentType = ZLinkEnvelopeCodec.DefaultContentType,
+            CorrelationId = request.CorrelationId,
+            ErrorCode = ZLinkErrorWireNames.NameOf(exception),
+            ErrorMessage = ZLinkErrorWireNames.MessageOf(exception),
+            Metadata = ZLinkErrorOriginWire.ErrorReplyMetadata(exception, forceFrameworkOrigin),
+        };
 }

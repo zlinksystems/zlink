@@ -10,6 +10,164 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
     TimeProvider? timeProvider = null
 )
 {
+    internal async Task DispatchAsync<TState>(
+        string channelName,
+        ZLinkMultipartPayloadView parts,
+        ZLinkDispatchHeader header,
+        TState replyState,
+        Func<TState, ZLinkEnvelopeHeaderWrite, object?, Type?, ValueTask> reply,
+        Func<TState, ZLinkEnvelopeHeaderWrite, ValueTask> replyError,
+        CancellationToken cancellationToken,
+        ZLinkMessageMetadata? metadata = null,
+        RoutingId? sourceNodeRid = null,
+        DateTimeOffset? receivedAt = null,
+        string? serverRid = null,
+        Func<TState, ZLinkWaitingReply?>? waitingReply = null
+    )
+    {
+        var scope = new ZLinkDispatchFlowScope(
+            sourceNodeRid is null
+                ? ZLinkDispatchErrorSurface.Channel
+                : ZLinkDispatchErrorSurface.RouteMeshChannel,
+            dispatchErrors.Flow.CaptureEnabled,
+            ZLinkDispatchMessageKind.Request,
+            header.MessageName,
+            channelName,
+            header.ContentType,
+            header.CorrelationId,
+            serverRid: serverRid
+        );
+        if (
+            !handlerRegistry.TryGetRequest(
+                channelName,
+                resolveMappedGroups(channelName),
+                header.MessageName,
+                out var endpoint
+            ) || endpoint is null
+        )
+        {
+            var error = new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.NotFound,
+                $"No request handler is registered for '{channelName}:{header.MessageName}'."
+            )
+            {
+                Origin = ZLinkErrorOrigin.Framework,
+            };
+            scope.HandlerMissing(dispatchErrors, ZLinkDispatchErrorAction.ReplyError, error);
+            await replyError(
+                    replyState,
+                    ZLinkChannelReplyWriter.CreateErrorHeaderWrite(channelName, in header, error)
+                )
+                .ConfigureAwait(false);
+            TraceReplied(scope, replyState, waitingReply);
+            return;
+        }
+
+        if (
+            !scope.TryDecode(
+                parts,
+                endpoint.MessageType,
+                header.ContentType,
+                codecs,
+                dispatchErrors,
+                ZLinkDispatchErrorAction.ReplyError,
+                Zlink.Framework.Runtime.Diagnostics.ZLinkTraceFormat.MessageKindKey(
+                    ZLinkDispatchMessageKind.Request
+                ),
+                out var message,
+                out var decodeError
+            )
+        )
+        {
+            await replyError(
+                    replyState,
+                    ZLinkChannelReplyWriter.CreateErrorHeaderWrite(
+                        channelName,
+                        in header,
+                        decodeError!
+                    )
+                )
+                .ConfigureAwait(false);
+            TraceReplied(scope, replyState, waitingReply);
+            return;
+        }
+
+        var rawMessage = message as Message;
+        try
+        {
+            IZLinkMessageContext context = sourceNodeRid is { } source
+                ? new ZLinkRouteMessageContext(
+                    meshName,
+                    channelName,
+                    source,
+                    header.MessageName,
+                    header.ContentType,
+                    metadata,
+                    header.CorrelationId,
+                    receivedAt,
+                    timeProvider: timeProvider
+                )
+                : new ZLinkMessageContext(
+                    meshName,
+                    channelName,
+                    header.MessageName,
+                    header.ContentType,
+                    metadata,
+                    header.CorrelationId,
+                    receivedAt,
+                    timeProvider: timeProvider
+                );
+            try
+            {
+                var dispatch = await dispatcher
+                    .DispatchAsync(
+                        endpoint,
+                        message,
+                        context,
+                        ZLinkHandlerDispatchKind.ChannelRequest,
+                        cancellationToken,
+                        serverRid: serverRid
+                    )
+                    .ConfigureAwait(false);
+                if (!dispatch.HandlerInvoked)
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.Rejected,
+                        $"A handler filter rejected '{channelName}:{header.MessageName}'."
+                    )
+                    {
+                        Origin = ZLinkErrorOrigin.Framework,
+                    };
+                await reply(
+                        replyState,
+                        ZLinkChannelReplyWriter.CreateReplyHeaderWrite(
+                            ZLinkMessageKind.Response,
+                            channelName,
+                            in header,
+                            endpoint.ReplyHeader
+                        ),
+                        dispatch.Value,
+                        endpoint.ReplyType
+                    )
+                    .ConfigureAwait(false);
+                TraceReplied(scope, replyState, waitingReply);
+            }
+            catch (Exception ex)
+            {
+                await replyError(
+                        replyState,
+                        ZLinkChannelReplyWriter.CreateErrorHeaderWrite(channelName, in header, ex)
+                    )
+                    .ConfigureAwait(false);
+                scope.DispatchFailure(dispatchErrors, ZLinkDispatchErrorAction.ReplyError, ex);
+                TraceReplied(scope, replyState, waitingReply);
+            }
+        }
+        finally
+        {
+            rawMessage?.Dispose();
+        }
+    }
+
     public async Task DispatchAsync<TState>(
         string channelName,
         ZLinkMultipartPayloadView parts,
