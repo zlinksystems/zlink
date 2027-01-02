@@ -660,13 +660,24 @@ final class ZLinkCanonicalRelocationStateMachine
             Instant preserveAt,
             Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline,
             ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt) {
+        return settleAuthority(targetNodeRid, fence, preserveAt, onStopDeadline, receipt, false);
+    }
+
+    @Override
+    public CompletionStage<AuthoritySettlement> settleAuthority(
+            RoutingId targetNodeRid,
+            ZLinkSpotRetireControl.Fence fence,
+            Instant preserveAt,
+            Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline,
+            ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt,
+            boolean preserveImmediately) {
         Objects.requireNonNull(preserveAt, "preserveAt");
         Fence key = Fence.from(fence);
         SourceAttempt attempt = requireSource(key, targetNodeRid);
         if (openSourceQuiescenceWindows.incrementAndGet() == 1) {
             sourceQuiescenceChanged.run();
         }
-        SettleRun run = new SettleRun(preserveAt, onStopDeadline, receipt);
+        SettleRun run = new SettleRun(preserveAt, onStopDeadline, receipt, preserveImmediately);
         boolean admitted = inStateLane(() -> !sourceSettlementClosed && settleRuns.add(run));
         if (!admitted) {
             releaseSourceQuiescenceWindow();
@@ -789,13 +800,16 @@ final class ZLinkCanonicalRelocationStateMachine
                 () -> stopDeadlineReached() || result.isCompletedExceptionally();
         final Instant restoreDeadline;
         final ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt;
+        final boolean preserveImmediately;
 
         SettleRun(
                 Instant restoreDeadline,
                 Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline,
-                ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt) {
+                ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt,
+                boolean preserveImmediately) {
             this.restoreDeadline = restoreDeadline;
             this.receipt = receipt;
+            this.preserveImmediately = preserveImmediately;
             terminal =
                     onStopDeadline == null
                             ? result
@@ -819,9 +833,11 @@ final class ZLinkCanonicalRelocationStateMachine
         if (result.isDone() || settlementStopped(run)) return;
         var prepare = attempt.prepare();
         String key = primary(attempt.request().participants()).authorityKey();
-        // Host relocation §14 starts Preserve when shutdown seals admission.
+        // Host relocation §14 starts Preserve when shutdown seals admission;
+        // relocation flow §9 starts Preserve immediately before cutover when PREPARE has no reply.
         boolean fence =
-                shutdownAdmissionSealed.getAsBoolean()
+                run.preserveImmediately
+                        || shutdownAdmissionSealed.getAsBoolean()
                         || !sourceClock.instant().isBefore(run.restoreDeadline);
         CompletionStage<Optional<AuthoritySettlement>> step =
                 locations

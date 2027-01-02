@@ -592,6 +592,12 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                                                         .invokeDefault(proxy, method, arguments);
                                             if (method.getName().equals("settle"))
                                                 return settlement;
+                                            if (method.getName().equals("settleAuthority"))
+                                                return settlement.thenApply(
+                                                        outcome ->
+                                                                new ZLinkRelocationTransitionClient
+                                                                        .AuthoritySettlement(
+                                                                        outcome, null));
                                             if (method.getName().equals("publish"))
                                                 settlement.complete(
                                                         ZLinkRelocationTransitionClient.Settlement
@@ -615,11 +621,15 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                                                         () ->
                                                                 CompletableFuture.failedFuture(
                                                                         new IllegalStateException(
-                                                                                "first committed cleanup failure")),
+                                                                                "first committed"
+                                                                                        + " cleanup"
+                                                                                        + " failure")),
                                                         () ->
                                                                 CompletableFuture.failedFuture(
                                                                         new IllegalStateException(
-                                                                                "second committed cleanup failure")),
+                                                                                "second committed"
+                                                                                        + " cleanup"
+                                                                                        + " failure")),
                                                         () ->
                                                                 prepared.cleanupLocal(
                                                                                 Instant.now()
@@ -653,7 +663,8 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                     assertThrows(
                             CompletionException.class,
                             () -> prepared.discardInitialAfterCommit().toCompletableFuture().join(),
-                            "discardInitialAfterCommit must already have run after cleanup failure");
+                            "discardInitialAfterCommit must already have run after cleanup"
+                                    + " failure");
                 } finally {
                     logger.removeHandler(diagnostics);
                 }

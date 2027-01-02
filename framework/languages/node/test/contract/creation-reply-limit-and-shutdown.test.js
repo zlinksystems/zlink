@@ -2,7 +2,6 @@
 
 require('reflect-metadata');
 const assert = require('node:assert/strict');
-const net = require('node:net');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Injectable, Module, Scope } = require('@nestjs/common');
@@ -231,14 +230,6 @@ function makeTargetHost(ownerRef, stateRef, shutdownController) {
       for (const cb of [...listeners]) cb();
     }
   };
-}
-
-async function freePort() {
-  const listener = net.createServer();
-  await new Promise((resolve) => listener.listen(0, '127.0.0.1', resolve));
-  const { port } = listener.address();
-  await new Promise((resolve) => listener.close(resolve));
-  return port;
 }
 
 async function waitForMeshReady(runtime, meshName, timeoutMs = 10_000) {
@@ -941,10 +932,9 @@ async function createRealHost({ store, configure }) {
   const builder = nestjs.zlinkFramework();
   builder.addLocationStore(store);
   builder.configureLocations().pollingIntervalMs(20);
-  const port = await freePort();
   const mesh = builder
     .addRouteMesh(MESH)
-    .listen(`tcp://127.0.0.1:${port}`)
+    .listen('tcp://127.0.0.1:0')
     .setRoutingIdPrefix('node-host');
   const providers = [];
   configure(builder, mesh, providers);

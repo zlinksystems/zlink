@@ -573,7 +573,7 @@ does not wait for its original deadline or remaining rounds; it becomes a visit 
 one index rotation from completion (the default index is 256 slots of 1 ms, one rotation 256 ms). If the
 visit cannot finish within the time budget, the cursor is kept and the next management turn continues it.
 No owner turn or separate queue is created per completion only to clean the index. The dispatcher slot is
-kept until the callback returns, and after that a reference left in the index holds no caller
+kept until just before the result is handed to the caller. After the callback returns, a reference left in the index holds no caller
 continuation, result payload, or cancellation callback. An implementation that removes the entry from the
 index immediately also satisfies this rule.
 
@@ -657,6 +657,8 @@ are never merged
 
 The dispatcher does not create a thread per callback, and shutdown drains every accepted
 callback.
+
+**Completing host shutdown means the results of all accepted calls have been decided, not that the application code receiving those results has returned.** Because that code may close the host, waiting for it to return would make shutdown wait on itself. A synchronous call to close the host from inside a completion callback does not hang: it either finishes shutdown or fails immediately in languages that do not allow closing in that context. Where a language-specific document specifies waiting until the callback returns, that contract applies.
 
 An exception from one callback does not stop
 later callbacks from running.
@@ -845,6 +847,8 @@ Binding cancellation observations reference
 - Verify resubmission after acceptance and disconnection against the boundary in [§5](#5-backpressure-and-error-classification).
 - A result completed by cancellation, timeout, or shutdown is distinguished by a dedicated
   type or value, not by the error message string.
+- Closing the host synchronously from inside a completion callback either completes shutdown
+  or fails immediately, without hanging.
 
 ---
 

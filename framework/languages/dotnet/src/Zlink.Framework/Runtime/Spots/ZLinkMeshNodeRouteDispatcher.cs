@@ -529,12 +529,12 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                         .DispatchAsync(
                             channelName,
                             requestView,
-                            header,
+                            ZLinkDispatchHeader.From(header),
                             (Self: this, received, cancellationToken),
                             static (s, replyHeader, reply, replyType) =>
                                 s.Self.SubmitEnvelopeAsync(
                                     s.received,
-                                    replyHeader,
+                                    in replyHeader,
                                     reply,
                                     replyType,
                                     s.cancellationToken
@@ -542,7 +542,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                             static (s, errorHeader) =>
                                 s.Self.SubmitEnvelopeAsync(
                                     s.received,
-                                    errorHeader,
+                                    in errorHeader,
                                     null,
                                     null,
                                     s.cancellationToken
@@ -638,8 +638,21 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
         CancellationToken cancellationToken
     )
     {
-        SubmitEnvelopeUnreserved(received, header, body, bodyType);
+        var write = ZLinkEnvelopeHeaderWrite.From(header);
+        SubmitEnvelopeUnreserved(received, in write, body, bodyType);
         await ValueTask.CompletedTask;
+    }
+
+    private ValueTask SubmitEnvelopeAsync(
+        ZLinkBackendRouteReceived received,
+        in ZLinkEnvelopeHeaderWrite header,
+        object? body,
+        Type? bodyType,
+        CancellationToken cancellationToken
+    )
+    {
+        SubmitEnvelopeUnreserved(received, in header, body, bodyType);
+        return ValueTask.CompletedTask;
     }
 
     private void SubmitEnvelopeUnreserved(
@@ -649,15 +662,37 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
         Type? bodyType
     )
     {
+        var write = ZLinkEnvelopeHeaderWrite.From(header);
+        SubmitEnvelopeUnreserved(received, in write, body, bodyType);
+    }
+
+    private void SubmitEnvelopeUnreserved(
+        ZLinkBackendRouteReceived received,
+        in ZLinkEnvelopeHeaderWrite header,
+        object? body,
+        Type? bodyType
+    )
+    {
         ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
-        if (EncodeAndSubmit(received, header, body, bodyType) is { } failure)
+        if (EncodeAndSubmit(received, in header, body, bodyType) is { } failure)
             ExceptionDispatchInfo.Throw(failure);
+    }
+
+    private Exception? EncodeAndSubmit(
+        ZLinkBackendRouteReceived received,
+        ZLinkEnvelopeHeader header,
+        object? body,
+        Type? bodyType
+    )
+    {
+        var write = ZLinkEnvelopeHeaderWrite.From(header);
+        return EncodeAndSubmit(received, in write, body, bodyType);
     }
 
     // Returns the failure to encode; a failure to submit is thrown.
     private Exception? EncodeAndSubmit(
         ZLinkBackendRouteReceived received,
-        ZLinkEnvelopeHeader header,
+        in ZLinkEnvelopeHeaderWrite header,
         object? body,
         Type? bodyType
     )
@@ -670,7 +705,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
             try
             {
                 record = ZLinkEnvelopeCodec.WriteMultipart(
-                    header,
+                    in header,
                     body,
                     bodyType,
                     _codecs,
@@ -690,7 +725,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
         IReadOnlyList<Message> replyParts;
         try
         {
-            replyParts = ZLinkEnvelopeCodec.EncodeParts(header, body, bodyType, _codecs);
+            replyParts = ZLinkEnvelopeCodec.EncodeParts(in header, body, bodyType, _codecs);
         }
         catch (Exception ex)
         {

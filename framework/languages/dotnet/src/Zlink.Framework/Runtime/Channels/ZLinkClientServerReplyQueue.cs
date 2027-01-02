@@ -106,23 +106,53 @@ internal sealed class ZLinkClientServerReplyRouter : IZLinkClientServerReplyRout
 /// Where a reply goes, and what answers the same request with an error. A value, so a reply
 /// that Core takes at once leaves nothing behind.
 /// </summary>
-internal readonly struct ZLinkClientServerReplyRequest(
-    RoutingId routingId,
-    ReplyToken? replyToken,
-    ulong routeGeneration,
-    ZLinkEnvelopeHeader header,
-    DateTimeOffset? receivedAt = null,
-    long receivedTimestamp = 0
-)
+internal readonly struct ZLinkClientServerReplyRequest
 {
-    internal RoutingId RoutingId { get; } = routingId;
-    internal ReplyToken? ReplyToken { get; } = replyToken;
-    internal ulong RouteGeneration { get; } = routeGeneration;
-    internal ZLinkEnvelopeHeader Header { get; } = header;
-    internal DateTimeOffset? ReceivedAt { get; } = receivedAt;
+    internal ZLinkClientServerReplyRequest(
+        RoutingId routingId,
+        ReplyToken? replyToken,
+        ulong routeGeneration,
+        ZLinkEnvelopeHeader header,
+        DateTimeOffset? receivedAt = null,
+        long receivedTimestamp = 0
+    )
+    {
+        RoutingId = routingId;
+        ReplyToken = replyToken;
+        RouteGeneration = routeGeneration;
+        Header = header;
+        DispatchHeader = ZLinkDispatchHeader.From(header);
+        ReceivedAt = receivedAt;
+        ReceivedTimestamp = receivedTimestamp;
+    }
+
+    internal ZLinkClientServerReplyRequest(
+        RoutingId routingId,
+        ReplyToken? replyToken,
+        ulong routeGeneration,
+        in ZLinkDispatchHeader dispatchHeader,
+        DateTimeOffset? receivedAt = null,
+        long receivedTimestamp = 0
+    )
+    {
+        RoutingId = routingId;
+        ReplyToken = replyToken;
+        RouteGeneration = routeGeneration;
+        Header = null;
+        DispatchHeader = dispatchHeader;
+        ReceivedAt = receivedAt;
+        ReceivedTimestamp = receivedTimestamp;
+    }
+
+    internal RoutingId RoutingId { get; }
+    internal ReplyToken? ReplyToken { get; }
+    internal ulong RouteGeneration { get; }
+    internal ZLinkEnvelopeHeader? Header { get; }
+    internal ZLinkDispatchHeader DispatchHeader { get; }
+    internal DateTimeOffset? ReceivedAt { get; }
 
     /// <summary>Monotonic time of the same moment as <see cref="ReceivedAt"/>.</summary>
-    internal long ReceivedTimestamp { get; } = receivedTimestamp;
+    internal long ReceivedTimestamp { get; }
 }
 
 /// <summary>A reply whose end the queue decides after the submit returned.</summary>
@@ -809,7 +839,7 @@ internal sealed class ZLinkClientServerReplyQueue
     // A reply without an answer would leave its token in Core until the connection ends.
     private void Replace(ZLinkWaitingReply reply, ZLinkFrameworkException error)
     {
-        var header = reply.Request.Header;
+        var header = reply.Request.DispatchHeader;
         Message replacement;
         using (
             ZLinkFlowContext.Enter(
@@ -820,17 +850,20 @@ internal sealed class ZLinkClientServerReplyQueue
                 createIfAbsent: false
             )
         )
+        {
+            var errorHeader = ZLinkChannelReplyWriter.CreateErrorHeaderWrite(
+                _channelName,
+                in header,
+                error,
+                forceFrameworkOrigin: true
+            );
             replacement = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
-                ZLinkChannelReplyWriter.CreateErrorHeader(
-                    _channelName,
-                    header,
-                    error,
-                    forceFrameworkOrigin: true
-                ),
+                in errorHeader,
                 null,
                 null,
                 _codecs
             );
+        }
         reply.Message?.Dispose();
         reply.Message = replacement;
         reply.Replaced = true;
@@ -879,7 +912,7 @@ internal sealed class ZLinkClientServerReplyQueue
         reply.Recorded = true;
         if (_dispatchErrors is not { Enabled: true })
             return;
-        var header = reply.Request.Header;
+        var header = reply.Request.DispatchHeader;
         (outcome ??= new Outcome()).Records.Add(
             new ZLinkDispatchFailure(
                 ZLinkDispatchErrorSurface.Channel,
@@ -988,9 +1021,9 @@ internal sealed class ZLinkClientServerReplyQueue
         if (request.ReceivedAt is not { } receivedAt)
             return long.MaxValue;
         DateTimeOffset deadline;
-        if (request.Header.Deadline is { } known)
+        if (request.DispatchHeader.Deadline is { } known)
             deadline = known;
-        else if (!TryParseDeadline(request.Header.DeadlineText, out deadline))
+        else if (!TryParseDeadline(request.DispatchHeader.DeadlineText, out deadline))
             return long.MaxValue;
         var remaining = deadline - receivedAt;
         if (remaining <= TimeSpan.Zero)
