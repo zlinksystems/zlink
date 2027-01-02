@@ -947,6 +947,53 @@ spot_node_runtime_t::closed_before_relocation (const actor_ref_t &actor,
     co_return accepted &&accepted.value ();
 }
 
+void spot_node_runtime_t::begin_relocation_discard_tracking () const
+{
+    _state->lane.run_sync ([state = _state] {
+        if (state->relocation_discard_tracking_depth == 0)
+            state->relocation_discarded_actors.clear ();
+        ++state->relocation_discard_tracking_depth;
+    });
+}
+
+void spot_node_runtime_t::end_relocation_discard_tracking () const
+{
+    _state->lane.run_sync ([state = _state] {
+        if (state->relocation_discard_tracking_depth == 0)
+            return;
+        --state->relocation_discard_tracking_depth;
+        if (state->relocation_discard_tracking_depth == 0)
+            state->relocation_discarded_actors.clear ();
+    });
+}
+
+task_t<bool> spot_node_runtime_t::discarded_for_relocation (const actor_ref_t &actor) const
+{
+    co_return co_await _state->lane.run_task (
+      [state = _state, key = actor_key (actor), generation = actor.object_generation ()] {
+          if (state->relocation_discarded_actors.contains ({key, generation}))
+              return true;
+          const auto cleanup = state->actor_cleanups.find (key);
+          return cleanup != state->actor_cleanups.end ()
+                 && cleanup->second.generation == generation
+                 && cleanup->second.execution_discarded;
+      });
+}
+
+task_t<bool> spot_node_runtime_t::has_discarded_for_relocation () const
+{
+    co_return co_await _state->lane.run_task (
+      [state = _state] { return !state->relocation_discarded_actors.empty (); });
+}
+
+bool spot_node_runtime_t::relocation_discard_tracking_active () const
+{
+    bool active = false;
+    _state->lane.run_sync (
+      [state = _state, &active] { active = state->relocation_discard_tracking_depth > 0; });
+    return active;
+}
+
 task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::read_relocation_units () const
 {
     const auto state = _state;

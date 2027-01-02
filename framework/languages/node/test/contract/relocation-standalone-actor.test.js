@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { readRelocationStream } = require('./helpers/relocation-stream');
 const { goldenPath } = require('../../scripts/wire-paths');
 const assert = require('node:assert/strict');
@@ -7,10 +8,7 @@ const golden = require(goldenPath('aggregate-storage-v1.json'));
 const {
   ZLinkAggregateInventoryStore
 } = require('../../packages/framework/dist/runtime/locations/aggregate-inventory-store');
-const {
-  PROVIDER_STORAGE_NAMESPACE_PREFIX,
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+const { PROVIDER_STORAGE_NAMESPACE_PREFIX } = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
@@ -23,7 +21,7 @@ const {
 
 const {
   ZLinkLocationStoreRepository,
-  ZLinkInMemoryLocationStore,
+  ZLinkInMemoryLocationRepository,
   ZLinkLocationWriteIntent,
   ZLinkLocationWriteStatus,
   ZLinkFrameworkInternalErrorKind,
@@ -279,7 +277,12 @@ async function standaloneActorFixture({
   const sourcePayload = Buffer.from(expected.sourceAuthorityPayloadHex, 'hex');
   const leaseTtl = 60_000;
   let now = Date.now();
-  const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(now));
+  // Compare targets using the same source Store versions in both fixtures.
+  let sequence = 0;
+  const provider = createEmptyInMemoryLocationStoreForTesting(
+    () => new Date(now),
+    () => ({ value: String(++sequence) })
+  );
   const inventoryAccesses = [];
   const inventoryPrefix = PROVIDER_STORAGE_NAMESPACE_PREFIX + 'aggregate-inventory:';
   const read = provider.read.bind(provider);
@@ -297,7 +300,7 @@ async function standaloneActorFixture({
   const repository =
     backend === 'provider'
       ? new ZLinkLocationStoreRepository(provider)
-      : new ZLinkInMemoryLocationStore(() => new Date(now));
+      : new ZLinkInMemoryLocationRepository(() => new Date(now));
   const meshName = input.source.meshName;
   const actorId = input.actorId;
   const key = encodeAuthorityKey('actor', actorId);
@@ -357,6 +360,7 @@ async function standaloneActorFixture({
   assert.equal(sourceDigest(input.expectedStoreVersion), expected.digestSha256);
 
   const sender = new ZLinkHostServiceRelocationRuntime({
+    currentOwner: () => source.owner,
     registration: {
       spotNodes: new Map([
         [

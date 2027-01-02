@@ -7,6 +7,7 @@ internal enum ZLinkRelocationEligibility
     Move = 0,
     PendingClosing = 1,
     Skip = 2,
+    Discarded = 3,
 }
 
 internal readonly record struct ZLinkRelocationDecision(

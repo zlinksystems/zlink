@@ -5,7 +5,7 @@ import {
   type ZLinkLocationStore,
   type ZLinkStoreCondition
 } from '../../contracts';
-import { storeKey } from './in-memory-provider-location-store';
+import { storeKey } from './provider-store-helpers';
 
 /** The durable Store ID of one Location Store namespace (Location Store §8.1). */
 const STORE_ID_KEY = storeKey('store-id');

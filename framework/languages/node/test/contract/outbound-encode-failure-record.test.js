@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const test = require('node:test');
@@ -231,7 +232,7 @@ async function startHost(t) {
 
   const builder = nestjs
     .zlinkFramework()
-    .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore())
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting())
     ;
   builder.configureLocations().pollingIntervalMs(20);
   builder.configureDispatch().messageFlow('normal');

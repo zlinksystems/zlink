@@ -21,7 +21,7 @@ test('fanout publishers use dedicated SUB sockets and isolate readiness, protoco
         publishHandlers: [{ packetName: 'event', handler: { handle() {} } }]
       }
     },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const subscribers = [];
   const monitorHandlers = new Map();
@@ -151,7 +151,7 @@ test('fanout publisher sends the exact reserved beacon every five seconds and pu
     channels: {
       events: { routingId: 'publisher', publisher: { bind: 'tcp://127.0.0.1:9501' } }
     },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const published = [];
   const publisher = {
@@ -199,7 +199,7 @@ test('fanout publisher sends the exact reserved beacon every five seconds and pu
 });
 
 test('fanout publisher descriptor defaults a wildcard bind to loopback with the actual port', async (t) => {
-  const store = new internal.ZLinkInMemoryLocationStore();
+  const store = new internal.ZLinkInMemoryLocationRepository();
   const stores = locationStores(store);
   const locationRuntime = new internal.ZLinkLocationRuntime({
     stores,
@@ -213,7 +213,7 @@ test('fanout publisher descriptor defaults a wildcard bind to loopback with the 
     channels: {
       events: { routingId: 'publisher', publisher: {} }
     },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const publisher = {
     nativeInstance: {},
@@ -256,7 +256,7 @@ test('fanout publisher descriptor defaults a wildcard bind to loopback with the 
 });
 
 test('automatic fanout reconciles dedicated descriptors by publisher RID and lifecycle', async (t) => {
-  const store = new internal.ZLinkInMemoryLocationStore();
+  const store = new internal.ZLinkInMemoryLocationRepository();
   const stores = locationStores(store);
   const local = new internal.ZLinkLocationRuntime({
     stores,
@@ -279,7 +279,7 @@ test('automatic fanout reconciles dedicated descriptors by publisher RID and lif
         publishHandlers: [{ packetName: 'event', handler: { handle() {} } }]
       }
     },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const subscribers = [];
   const sockets = new ZLinkChannelSocketRegistry(
@@ -419,7 +419,7 @@ test('automatic fanout reconciles dedicated descriptors by publisher RID and lif
 });
 
 test('automatic fanout ignores stale termination callbacks and never reopens a removed target', async (t) => {
-  const store = new internal.ZLinkInMemoryLocationStore();
+  const store = new internal.ZLinkInMemoryLocationRepository();
   const stores = locationStores(store);
   const local = new internal.ZLinkLocationRuntime({
     stores,
@@ -438,7 +438,7 @@ test('automatic fanout ignores stale termination callbacks and never reopens a r
         publishHandlers: [{ packetName: 'event', handler: { handle() {} } }]
       }
     },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const attempts = [];
   const closed = [];
@@ -598,7 +598,7 @@ function fanoutDescriptor(owner) {
 
 for (const failingResource of ['receiver', 'socket', 'both']) {
   test(`automatic fanout stop preserves ${failingResource} cleanup failures and closes its socket`, async (t) => {
-    const store = new internal.ZLinkInMemoryLocationStore();
+    const store = new internal.ZLinkInMemoryLocationRepository();
     const stores = locationStores(store);
     const local = new internal.ZLinkLocationRuntime({ stores, ownerId: 'fanout-cleanup-client' });
     await local.start('cleanup-client-node');
@@ -612,7 +612,7 @@ for (const failingResource of ['receiver', 'socket', 'both']) {
           publishHandlers: [{ packetName: 'event', handler: { handle() {} } }]
         }
       },
-      locations: { useInMemoryStores: true }
+      locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
     });
     const receiverFailure = new Error('receiver cleanup failed');
     const socketFailure = new Error('socket cleanup failed');
@@ -666,7 +666,7 @@ for (const failingResource of ['receiver', 'socket', 'both']) {
 }
 
 test('automatic fanout stop attempts every local publisher removal after a store failure', async (t) => {
-  const store = new internal.ZLinkInMemoryLocationStore();
+  const store = new internal.ZLinkInMemoryLocationRepository();
   const stores = locationStores(store);
   const local = new internal.ZLinkLocationRuntime({ stores, ownerId: 'fanout-publisher-cleanup' });
   await local.start('publisher-cleanup-node');
@@ -675,7 +675,7 @@ test('automatic fanout stop attempts every local publisher removal after a store
       first: { routingId: 'first-publisher', publisher: {} },
       second: { routingId: 'second-publisher', publisher: {} }
     },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const runtime = new ZLinkFanoutLocationRuntime(
     registration,
@@ -724,7 +724,7 @@ test('automatic fanout stop attempts every local publisher removal after a store
 });
 
 async function fanoutDiscoveryFixture(t, onOpen = () => {}) {
-  const store = new internal.ZLinkInMemoryLocationStore();
+  const store = new internal.ZLinkInMemoryLocationRepository();
   const provider = locationStores(store);
   const local = new internal.ZLinkLocationRuntime({ stores: provider, ownerId: 'client-owner' });
   await local.start('client-host');
@@ -738,7 +738,7 @@ async function fanoutDiscoveryFixture(t, onOpen = () => {}) {
         publishHandlers: [{ packetName: 'event', handler: { handle() {} } }]
       }
     },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const calls = [];
   const sockets = {
@@ -858,7 +858,7 @@ test('fanout closes an unregistered socket when opening triggers stop', async (t
 });
 
 async function delayedPublisher(t, { renew = false, options } = {}) {
-  const store = new internal.ZLinkInMemoryLocationStore();
+  const store = new internal.ZLinkInMemoryLocationRepository();
   const stores = locationStores(store);
   const local = new internal.ZLinkLocationRuntime({
     stores,
@@ -868,7 +868,7 @@ async function delayedPublisher(t, { renew = false, options } = {}) {
   await local.start('publisher-node');
   const registration = internal.createFrameworkRegistration({
     channels: { events: { routingId: 'events-publisher', publisher: {} } },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   let endpoint = 'tcp://127.0.0.1:45101';
   const runtime = new ZLinkFanoutLocationRuntime(

@@ -1,15 +1,10 @@
 'use strict';
 // Location runtime §7.1: nothing is submitted after the deadline of the operation. The creation of
 // an Actor and of a User Spot uses the same Store call.
+const { EmptyLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {
-  ZLinkInMemoryLocationStore,
-  ZLinkInMemoryProviderLocationStore,
-  ZLinkLocationStoreRepository,
-  ZLinkLocationWriteIntent,
-  ZLinkLocationWriteStatus
-} = require('../../packages/framework/dist/internal');
+const { ZLinkInMemoryLocationRepository, ZLinkLocationStoreRepository, ZLinkLocationWriteIntent, ZLinkLocationWriteStatus } = require('../../packages/framework/dist/internal');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
 const {
   encodeAuthorityKey
@@ -36,7 +31,7 @@ const requests = {
 };
 
 /** Holds the reads of the target node from `hold` on and counts the writes after it. */
-class HeldStore extends ZLinkInMemoryProviderLocationStore {
+class HeldStore extends EmptyLocationStoreForTesting {
   writes = 0;
   reading = deferred();
   answer = undefined;
@@ -90,7 +85,7 @@ for (const kind of ['actor', 'user_spot'])
       const rows = new HeldStore();
       const store = provider
         ? new ZLinkLocationStoreRepository(rows)
-        : new ZLinkInMemoryLocationStore();
+        : new ZLinkInMemoryLocationRepository();
       const request = requests[kind](await targetOf(store));
       let submitted = 0;
       const reserve = (deadline) =>

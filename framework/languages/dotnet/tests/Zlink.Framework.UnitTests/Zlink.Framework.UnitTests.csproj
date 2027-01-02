@@ -403,6 +403,7 @@
         <EmbeddedResource Include="../../../node/test/contract/fixtures/actor-saved-work-dotnet.hex" LogicalName="actor-saved-work-dotnet.hex"/>
         <EmbeddedResource Include="../../../node/test/contract/fixtures/actor-saved-work-cpp.hex" LogicalName="actor-saved-work-cpp.hex"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.OwnerTokenReleaseWait.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.OwnerCleanupBatch.cs"/>
         <Compile Include="Runtime/MessageFlowTracerTests.cs"/>
         <Compile Include="Runtime/MessageFlowDeliveryTests.cs"/>
         <Compile Include="Runtime/FrameworkDiagnosticLogTests.cs"/>
@@ -511,6 +512,7 @@
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.cs"/>
         <Compile Include="Runtime/RelocationLifecycleConformanceTests.cs"/>
         <Compile Include="Runtime/RelocationClosingRaceTests.cs"/>
+        <Compile Include="Runtime/RelocationDiscardedObjectTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.ActorJoinPreparationExpiry.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.CapturedActorRequest.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.SourceContext.cs"/>
@@ -570,6 +572,8 @@
         <Compile Include="Runtime/SingleProcessContractTests.cs"/>
         <Compile Include="../Common/FrameworkGlobalUsings.cs" Link="GlobalUsings.cs"/>
         <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
+        <Compile Include="Runtime/TestPortReservationTests.cs"/>
+        <Compile Include="../Common/TestPortReservation.cs" Link="Common/TestPortReservation.cs"/>
         <Compile Include="../Common/TestRepeat.cs" Link="Common/TestRepeat.cs"/>
         <Compile Include="../../scripts/PublicContractSnapshot.cs" Link="Runtime/PublicContractSnapshot.cs"/>
     </ItemGroup>

@@ -399,9 +399,11 @@ internal sealed class ZlinkStreamConnectorLifecycle(
                         // The attempts are spent: the state settles at Disconnected and
                         // the registered disconnect handlers run (spec §6). A configuration
                         // with unlimited attempts never reaches this point.
-                        await TransitionToDisconnectedAsync(lastError, CancellationToken.None)
-                            .ConfigureAwait(false);
-                        StartDisconnectNotification(ZlinkStreamCloseReason.TransportError);
+                        if (
+                            await TransitionToDisconnectedAsync(lastError, CancellationToken.None)
+                                .ConfigureAwait(false)
+                        )
+                            StartDisconnectNotification(ZlinkStreamCloseReason.TransportError);
                         throw new ZlinkStreamException(lastError);
                     }
 
@@ -709,7 +711,7 @@ internal sealed class ZlinkStreamConnectorLifecycle(
         }
     }
 
-    private async ValueTask TransitionToDisconnectedAsync(
+    private async ValueTask<bool> TransitionToDisconnectedAsync(
         ZlinkStreamError error,
         CancellationToken cancellationToken
     )
@@ -718,7 +720,7 @@ internal sealed class ZlinkStreamConnectorLifecycle(
         lock (_gate)
         {
             if (_state == ZlinkStreamConnectionState.Closed)
-                return;
+                return false;
 
             // A first connect that never reached Connected still leaves a reason behind,
             // so callers can tell how the attempt ended (stream-connector spec §6.2).
@@ -729,6 +731,7 @@ internal sealed class ZlinkStreamConnectorLifecycle(
         }
 
         await NotifyStateChangedAsync(change, cancellationToken).ConfigureAwait(false);
+        return change is not null;
     }
 
     private LifecycleSnapshot DetachLocked(ZlinkStreamError pendingError)

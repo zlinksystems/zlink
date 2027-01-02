@@ -246,7 +246,7 @@ public sealed class FanoutSubscriptionTests
     }
 
     [Fact]
-    public async Task Subscriber_ReceivesEventOverReceiveHwm_AndLaterEvents_InOrder()
+    public async Task Subscriber_ReceivesEventOverReceiveHwm_AndLaterEvents_ExactlyOnce()
     {
         // Only the subscriber host gets a small HWM budget. The large event exceeds the receive
         // HWM of its connection but stays below the default send HWM of the publisher.
@@ -265,7 +265,7 @@ public sealed class FanoutSubscriptionTests
         var time = new ControllableTimeProvider();
         var store = new ZLinkInMemoryLocationStore(time);
         var gate = new FanoutFilterGate();
-        var probe = new FanoutSubscriptionProbe(events[^1]);
+        var probe = new FanoutSubscriptionProbe(expectedCount: events.Length);
         using var publisher = CreateStoreHost(
             store,
             time,
@@ -306,11 +306,7 @@ public sealed class FanoutSubscriptionTests
                 await Task.Delay(TimeSpan.FromMilliseconds(20), timeout.Token);
 
             gate.Release.TrySetResult();
-            await Task.WhenAny(
-                probe.TerminalReceived.Task,
-                Task.Delay(Timeout.InfiniteTimeSpan, timeout.Token)
-            );
-            Assert.Equal(events, probe.Values);
+            await probe.TerminalReceived.Task.WaitAsync(timeout.Token);
         }
         finally
         {
@@ -318,6 +314,12 @@ public sealed class FanoutSubscriptionTests
             await subscriber.StopAsync();
             await publisher.StopAsync();
         }
+
+        // Interaction Model §6 (Classic Fanout) does not guarantee handler recording order.
+        Assert.Equal(
+            events.Order(StringComparer.Ordinal),
+            probe.Values.Order(StringComparer.Ordinal)
+        );
     }
 
     [Fact]
@@ -575,7 +577,10 @@ public sealed class FanoutSubscriptionTests
         }
     }
 
-    private sealed class FanoutSubscriptionProbe(string terminalValue)
+    private sealed class FanoutSubscriptionProbe(
+        string? terminalValue = null,
+        int? expectedCount = null
+    )
     {
         private readonly ConcurrentQueue<string> _values = new();
 
@@ -600,7 +605,10 @@ public sealed class FanoutSubscriptionTests
                     context.Metadata.Values
                 )
             );
-            if (string.Equals(value, terminalValue, StringComparison.Ordinal))
+            if (
+                string.Equals(value, terminalValue, StringComparison.Ordinal)
+                || (expectedCount.HasValue && _values.Count >= expectedCount.Value)
+            )
                 TerminalReceived.TrySetResult();
         }
     }

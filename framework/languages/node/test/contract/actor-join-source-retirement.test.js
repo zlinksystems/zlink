@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { aggregateDescriptor } = require('./helpers/location-aggregate-fixture');
 const { relocationInventoryStore } = require('./fixtures/relocation-authority-store');
 const assert = require('node:assert/strict');
@@ -13,7 +14,9 @@ const {
   ReadyDomain,
   ReceiveKind
 } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
-const { encodeServiceRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const {
+  encodeServiceRecord
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const relocationControlIngress = require('./helpers/relocation-control-ingress');
 const {
   messageFlowDelivery
@@ -81,7 +84,7 @@ for (const notification of ['delayed', 'lost', 'early-v12']) {
     const authorityKey = encodeAuthorityKey('actor', sourceRef.actorId);
     let committedOwnerGeneration = previousOwnerGeneration + 1n;
     if (early) {
-      const store = new framework.ZLinkInMemoryProviderLocationStore();
+      const store = createEmptyInMemoryLocationStoreForTesting();
       const repository = new framework.ZLinkLocationStoreRepository(store);
       const seed = await store.write({
         conditions: [],
@@ -227,6 +230,10 @@ for (const notification of ['delayed', 'lost', 'early-v12']) {
       ? { ...sourceAuthority, authorityOwnerGeneration: previousOwnerGeneration - 2n }
       : sourceAuthority;
     const runtime = new ZLinkHostServiceRelocationRuntime({
+      currentOwner: () => ({
+        ownerId: sourceAuthority.ownerId,
+        leaseGeneration: sourceAuthority.ownerLeaseGeneration
+      }),
       registration: {
         spotNodes: new Map([
           ['play', { actorFactoryRegistrations: { player: { relocation: { kind: 'recreate' } } } }]
@@ -294,13 +301,16 @@ for (const notification of ['delayed', 'lost', 'early-v12']) {
         previousMembershipSpotObjectGeneration: value.previousMembership.spot.objectGeneration,
         currentAuthorityOwnerGeneration: value.currentAuthorityOwnerGeneration
       });
-      return runtime.tryHandleControl('play', relocationControlIngress({
-        domain: ReadyDomain.Infrastructure,
-        kind: ReceiveKind.NodeSend,
-        sourceNodeRid: sender,
-        sourceNodeGeneration: senderGeneration,
-        parts: [{ data: () => frame }]
-      }));
+      return runtime.tryHandleControl(
+        'play',
+        relocationControlIngress({
+          domain: ReadyDomain.Infrastructure,
+          kind: ReceiveKind.NodeSend,
+          sourceNodeRid: sender,
+          sourceNodeGeneration: senderGeneration,
+          parts: [{ data: () => frame }]
+        })
+      );
     };
     const telemetry = t.mock.method(messageFlowDelivery(), 'submit');
     const unmatched = () => {

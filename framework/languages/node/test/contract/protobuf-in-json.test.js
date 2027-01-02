@@ -1,3 +1,4 @@
+const { ZLinkInMemoryLocationStore } = require('../../packages/framework/dist');
 require('reflect-metadata');
 
 const assert = require('node:assert/strict');
@@ -369,7 +370,7 @@ test(
     Injectable({ scope: Scope.TRANSIENT })(Subscription);
     Injectable({ scope: Scope.TRANSIENT })(Room);
     const builder = nestjs.zlinkFramework().options({
-      locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
+      locations: { storeInstance: new ZLinkInMemoryLocationStore(), options: { ownerLeaseFencingMarginMs: 1_100 } }
     });
     const mesh = builder
       .addRouteMesh('protobuf-multicast')

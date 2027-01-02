@@ -1,3 +1,4 @@
+import { createEmptyInMemoryLocationStoreForTesting } from '../contract/fixtures/m6c-location-store';
 import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import {
   decodeServiceWireFields,
@@ -5,10 +6,7 @@ import {
 } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { goldenPath } from '../../scripts/wire-paths';
 import { zlinkRuntimeDefaultLocationOptions } from '../../packages/framework/src/contracts/Locations/Options';
-import {
-  ZLinkInMemoryProviderLocationStore,
-  storeKey
-} from '../../packages/framework/src/runtime/locations/in-memory-provider-location-store';
+import { storeKey } from '../../packages/framework/src/runtime/locations/provider-store-helpers';
 import { RelocationReplyStore } from '../../packages/framework/src/runtime/locations/relocation-reply-store';
 import {
   ZLinkMessageFlowDelivery,
@@ -62,7 +60,7 @@ import type {
   ZLinkAuthoritySnapshot,
   ZLinkLocationOwnerToken
 } from '../../packages/framework/src/runtime/locations/internal-location-contracts';
-import { ZLinkInMemoryLocationStore } from '../../packages/framework/src/runtime/locations/in-memory-location-store';
+import { ZLinkInMemoryLocationRepository } from '../../packages/framework/src/runtime/locations/in-memory-location-store';
 import {
   standaloneActorInventoryDigest,
   ZLinkAggregateInventoryStore
@@ -1346,7 +1344,7 @@ test('target-only CAS rejects sealed source bytes on a row with the target owner
 });
 
 test('target CAS propagates public Store invalid key during reconciliation', async () => {
-  const store = new ZLinkInMemoryLocationStore();
+  const store = new ZLinkInMemoryLocationRepository();
   const runtime = new ZLinkHostServiceRelocationRuntime({
     requests: fixtureRequestRuntime(),
     locationStore: () => store
@@ -1484,6 +1482,7 @@ test('host relocation reports units settled on both sides as an authority error,
     }));
     const runtime = new ZLinkHostServiceRelocationRuntime({
       requests: fixtureRequestRuntime(),
+      currentOwner: () => coordinator,
       spotManager: () => ({ relocationActivations: () => [] }),
       actorManager: () => ({
         snapshotStates: () => actorStates,
@@ -1572,6 +1571,7 @@ function createHostRelocationBatchHarness() {
   const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
   const runtime = new ZLinkHostServiceRelocationRuntime({
     requests: fixtureRequestRuntime(),
+    currentOwner: () => coordinator,
     registration: {
       spotNodes: new Map([
         [
@@ -3309,7 +3309,7 @@ test('standalone Actor inventory matches the .NET canonical UTF-8 golden', () =>
 
 test('singleton Spot inventory matches the shared canonical root', () => {
   const golden = require(goldenPath('canonical-wire-regressions-v1.json')).E;
-  const inventory = new ZLinkAggregateInventoryStore(new ZLinkInMemoryProviderLocationStore());
+  const inventory = new ZLinkAggregateInventoryStore(createEmptyInMemoryLocationStoreForTesting());
   const digest = inventory.plan({
     aggregateId: { value: '01234567-89ab-cdef-0123-456789abcdef' } as never,
     aggregateGeneration: 1n,
@@ -3331,7 +3331,7 @@ test('singleton Spot inventory store writes the shared canonical root record', a
   // Golden E through the production inventory writer: a single-participant
   // Spot still stores its root record, and that record is the golden root.
   const golden = require(goldenPath('canonical-wire-regressions-v1.json')).E;
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const aggregateId = '01234567-89ab-cdef-0123-456789abcdef';
   const digest = await new ZLinkAggregateInventoryStore(provider).store({
     aggregateId: { value: aggregateId } as never,
@@ -5476,7 +5476,7 @@ function actorJoinLocationStore(
   events: string[],
   options: Pick<ActorJoinHarnessOptions, 'missingInventory' | 'corruptInventoryDigest'> = {}
 ) {
-  const inventory = new ZLinkAggregateInventoryStore(new ZLinkInMemoryProviderLocationStore());
+  const inventory = new ZLinkAggregateInventoryStore(createEmptyInMemoryLocationStoreForTesting());
   let inventoryWrites = 0;
   let inventoryReads = 0;
   let aggregatePrepares = 0;
@@ -5516,7 +5516,7 @@ function actorJoinLocationStore(
         Record<string, unknown> | undefined
     );
   }
-  const replyProvider = new ZLinkInMemoryProviderLocationStore();
+  const replyProvider = createEmptyInMemoryLocationStoreForTesting();
   const writerCondition = (writer: ZLinkLocationOwnerToken) => ({
     kind: 'value' as const,
     key: storeKey(`fixture-writer:${writer.ownerId}`),

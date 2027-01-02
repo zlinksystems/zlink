@@ -1,13 +1,11 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const nest = require('../../packages/nestjs/dist');
 const { ZLinkPeerState } = require('../../packages/framework/dist');
-const {
-  createFrameworkRegistration,
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/internal');
+const { createFrameworkRegistration } = require('../../packages/framework/dist/internal');
 const {
   DEFAULT_REQUEST_TIMEOUT_MS
 } = require('../../packages/framework/dist/contracts/Configuration/Registration');
@@ -84,7 +82,7 @@ test('registration alone supplies the default request timeout', () => {
 });
 
 test('first Actor request without a timeout waits for the peer route and gets its reply', async (t) => {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   await start(t, store, 'owner');
   const caller = await start(t, store, 'caller');
   for await (const { status } of caller.get(nest.ZLINK_ROUTE_MESH_RUNTIME).observe(mesh, 64)) {

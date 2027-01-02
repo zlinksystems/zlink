@@ -3808,6 +3808,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   zlink_framework_cpp_add_test_program(test_cpp_framework_opaque_store_providers
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_location_records.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_owner_lease_fences.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_owner_cleanup_batch.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_ended_authority_reclaim.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_creation_terminal.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_opaque_store_authority_reservation.cpp
@@ -4080,7 +4081,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_reincarnate_conformance.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_callback_publication.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_operation_id.cpp
-      tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_context_close_join.cpp)
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_context_close_join.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_discarded_object.cpp)
     target_compile_features(test_cpp_framework_spot_close_conformance PRIVATE cxx_std_20)
     target_link_zlink_test_harness(test_cpp_framework_spot_close_conformance)
     target_use_zlink_gtest_main(test_cpp_framework_spot_close_conformance)

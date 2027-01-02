@@ -635,6 +635,7 @@ internal sealed class ZLinkActorOperationTarget(
         }
         catch (Exception error)
             when (error is not OperationCanceledException
+                && error is not ZLinkTargetReservation.OutcomeUnconfirmedException
                 && error is not ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.DataLost }
             )
         {
@@ -864,6 +865,7 @@ internal sealed class ZLinkActorOperationTarget(
         }
         catch (Exception error)
             when (error is not OperationCanceledException
+                && error is not ZLinkTargetReservation.OutcomeUnconfirmedException
                 && error is not ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.DataLost }
             )
         {
