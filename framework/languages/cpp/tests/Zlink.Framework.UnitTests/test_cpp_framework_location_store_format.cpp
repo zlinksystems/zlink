@@ -59,7 +59,7 @@ class startup_store_t final : public location_store_t
           key.value == format_key.value
           && marker_reads.fetch_add (1) < static_cast<unsigned> (startup_count)
           && first_marker_reads;
-        auto result = co_await store.read (std::move (key));
+        auto result = co_await store->read (std::move (key));
         if (first_marker_read)
             first_marker_reads->arrive_and_wait ();
         co_return result;
@@ -68,7 +68,7 @@ class startup_store_t final : public location_store_t
     task_t<store_scan_result_t> scan (store_scan_request_t request) override
     {
         ++scan_calls;
-        return store.scan (std::move (request));
+        return store->scan (std::move (request));
     }
 
     task_t<store_write_result_t> write (store_write_request_t request) override
@@ -84,13 +84,13 @@ class startup_store_t final : public location_store_t
         for (const auto &mutation : request.mutations) {
             if (const auto *put = std::get_if<store_put_t> (&mutation);
                 put && put->key.value.starts_with (std::string ("owner-lease") + '\0')) {
-                const auto marker = co_await store.read (format_key);
+                const auto marker = co_await store->read (format_key);
                 if (std::holds_alternative<store_missing_t> (marker))
                     ++writes_before_marker;
             }
         }
         const bool creates_store_id = puts (request, store_id_key);
-        auto result = co_await store.write (std::move (request));
+        auto result = co_await store->write (std::move (request));
         if (creates_store_id && lose_store_id_reply)
             throw framework_exception_t (framework_error_kind_t::unavailable, "lost response");
         co_return result;
@@ -107,7 +107,7 @@ class startup_store_t final : public location_store_t
     std::map<std::string, std::vector<std::byte>> rows ()
     {
         std::map<std::string, std::vector<std::byte>> result;
-        const auto scanned = store.scan ({"", std::nullopt}).result ().value ();
+        const auto scanned = store->scan ({"", std::nullopt}).result ().value ();
         const auto &page = std::get<store_scan_page_t> (scanned);
         EXPECT_FALSE (page.next_cursor);
         for (const auto &item : page.items)
@@ -115,19 +115,13 @@ class startup_store_t final : public location_store_t
         return result;
     }
 
-    // The Store came back empty, as after a loss of its data.
-    void empty ()
-    {
-        store_write_request_t remove;
-        for (const auto &[key, value] : rows ())
-            remove.mutations.push_back (store_delete_t{{key}});
-        (void) store.write (std::move (remove)).result ().value ();
-    }
+    // Simulate losing the entire store, including its immutable generation floor.
+    void empty () { store = new_empty_store (); }
 
     void seed (std::string key, std::string_view value)
     {
         EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (
-          store.write ({{}, {store_put_t{{std::move (key)}, bytes (value), std::nullopt}}})
+          store->write ({{}, {store_put_t{{std::move (key)}, bytes (value), std::nullopt}}})
             .result ()
             .value ()));
     }
@@ -142,7 +136,7 @@ class startup_store_t final : public location_store_t
 
     std::optional<std::string> value (store_key_t key)
     {
-        const auto result = store.read (std::move (key)).result ().value ();
+        const auto result = store->read (std::move (key)).result ().value ();
         if (const auto *found = std::get_if<store_found_t> (&result))
             return std::string (reinterpret_cast<const char *> (found->value.bytes.data ()),
                                 found->value.bytes.size ());
@@ -155,7 +149,12 @@ class startup_store_t final : public location_store_t
       on_write;
     std::function<void (const store_key_t &)> on_read;
     std::atomic<bool> unreachable{false};
-    in_memory_location_store_t store;
+    // The shared startup vectors describe a store before provider initialization.
+    static std::unique_ptr<in_memory_location_store_t> new_empty_store ()
+    {
+        return zlink::framework::detail::in_memory_location_store_access_t::create_empty ();
+    }
+    std::unique_ptr<in_memory_location_store_t> store = new_empty_store ();
     std::barrier<> *first_marker_reads = nullptr;
     int startup_count = 0;
     std::atomic<unsigned> marker_reads{0};
@@ -389,7 +388,7 @@ TEST (LocationStoreId, FormatInitializationStopsInAChangedStore)
                   store_put_t{store_id_key, bytes (other_store_id ()), std::nullopt});
             else
                 change.mutations.push_back (store_delete_t{store_id_key});
-            (void) co_await store.store.write (std::move (change));
+            (void) co_await store.store->write (std::move (change));
             replaced = store.rows ();
         };
         provider_location_repository_t repository (store);
@@ -510,7 +509,7 @@ void write_before (startup_store_t &store, const json_t &row, const store_key_t 
         other_host.mutations.push_back (store_put_t{{row.at ("key").get<std::string> ()},
                                                     bytes (row.at ("value").get<std::string> ()),
                                                     std::nullopt});
-        (void) co_await store.store.write (std::move (other_host));
+        (void) co_await store.store->write (std::move (other_host));
     };
 }
 
@@ -678,7 +677,7 @@ TEST (LocationStoreFormat, FormatWriteReconcilesLostReply)
             if (++attempts > 1)
                 throw std::logic_error ("unexpected second write");
             if (applied) {
-                const auto result = co_await store.store.write (request);
+                const auto result = co_await store.store->write (request);
                 EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (result));
             }
             throw framework_exception_t (framework_error_kind_t::unavailable, "lost reply");

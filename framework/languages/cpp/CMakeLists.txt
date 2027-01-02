@@ -286,6 +286,7 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/mesh/service_mailbox.cpp
   framework/src/runtime/mesh/service_topology_registry.cpp
   framework/src/runtime/locations/relocation_completion_store.cpp
+  framework/src/runtime/locations/in_memory_location_store_provider.cpp
   framework/src/runtime/locations/location_store_format.cpp
   framework/src/runtime/locations/execution_right.cpp
   framework/src/runtime/locations/peer_owner_tracker.cpp

@@ -262,21 +262,14 @@ class reject_next_authority_capacity_write_store_t final : public location_store
     std::size_t rejected_capacity_mutations = 0;
 };
 
-TEST (CppFrameworkOpaqueLocationStore, AbortedReservationCanBeReservedAgainThroughProvider)
+void prepare_retry_actor (provider_location_repository_t &repository,
+                          mesh_node_descriptor_t &descriptor,
+                          object_reserve_request_t &request)
 {
-    in_memory_location_store_t provider;
-    ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
-      provider
-        .write ({{}, {store_put_t{{"zlink:v12:generation-floor"}, bytes ("17"), std::nullopt}}})
-        .result ()
-        .value ()));
-    provider_location_repository_t repository (provider);
-    repository.configure_release_wait (std::chrono::milliseconds::zero ());
     const auto claim = repository.claim_owner_lease ("owner-retry", 30s).result ().value ();
     const auto *claimed = std::get_if<owner_lease_claimed_t> (&claim);
     ASSERT_NE (claimed, nullptr);
 
-    mesh_node_descriptor_t descriptor;
     descriptor.mesh_name = "retry";
     descriptor.rid = zlink::routing_id_t::from (std::string{"node-retry"});
     descriptor.lifecycle_generation = 1;
@@ -295,12 +288,45 @@ TEST (CppFrameworkOpaqueLocationStore, AbortedReservationCanBeReservedAgainThrou
                  .status,
                location_write_status_t::stored);
 
-    object_reserve_request_t request;
     request.key = {placement_object_kind_t::actor, "actor-retry"};
     request.intent.stable_type = "player";
     request.target = {"retry", node_rid_t::from_string ("node-retry"), 1, claimed->token};
     request.creating_payload = bytes ("creating");
     request.capacity_bundle.actor_slots = 1;
+}
+
+TEST (CppFrameworkOpaqueLocationStore, LaterStoreIssuesHigherGenerationForTheSameActor)
+{
+    std::uint64_t previous = 0;
+    for (const auto start : {1700000000000ms, 1700000000100ms}) {
+        auto store = zlink::framework::detail::in_memory_location_store_access_t::create (
+          [start] { return std::chrono::system_clock::time_point{start}; },
+          [] { return std::chrono::steady_clock::time_point{}; });
+        provider_location_repository_t repository (*store);
+        repository.configure_release_wait (0ms);
+        mesh_node_descriptor_t descriptor;
+        object_reserve_request_t request;
+        ASSERT_NO_FATAL_FAILURE (prepare_retry_actor (repository, descriptor, request));
+        const auto result = repository.reserve (request).result ().value ();
+        const auto *reserved = std::get_if<object_reserved_t> (&result);
+        ASSERT_NE (reserved, nullptr);
+        EXPECT_EQ (reserved->fence.object_generation, static_cast<std::uint64_t> (start.count ()));
+        EXPECT_GT (reserved->fence.object_generation, previous);
+        previous = reserved->fence.object_generation;
+    }
+}
+
+TEST (CppFrameworkOpaqueLocationStore, AbortedReservationCanBeReservedAgainThroughProvider)
+{
+    auto seeded = zlink::framework::detail::in_memory_location_store_access_t::create (
+      [] { return std::chrono::system_clock::time_point{17ms}; },
+      [] { return std::chrono::steady_clock::time_point{}; });
+    auto &provider = *seeded;
+    provider_location_repository_t repository (provider);
+    repository.configure_release_wait (std::chrono::milliseconds::zero ());
+    mesh_node_descriptor_t descriptor;
+    object_reserve_request_t request;
+    ASSERT_NO_FATAL_FAILURE (prepare_retry_actor (repository, descriptor, request));
 
     const auto first = repository.reserve (request).result ().value ();
     const auto *first_reservation = std::get_if<object_reserved_t> (&first);
