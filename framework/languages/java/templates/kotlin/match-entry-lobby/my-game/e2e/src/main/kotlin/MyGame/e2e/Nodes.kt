@@ -1,8 +1,10 @@
 package MyGame.e2e
 
 import MyGame.*
+import com.fasterxml.jackson.databind.JsonNode
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -10,102 +12,111 @@ import java.util.concurrent.TimeUnit
 // One live room exhausts a match host during the update scenario.
 private const val RUN_ROOM_CAPACITY = 1
 
-private const val DOCKER_CLEANUP_SECONDS = 120L
+private data class NodeSpec(val layout: String, val env: Map<String, String>)
 
 private class Node(
     val id: String,
-    module: String,
-    config: Path,
+    layout: String,
+    env: Map<String, String>,
     root: Path,
-    logs: Path,
+    private val logs: Path,
     private val foreground: Boolean,
 ) {
     private val output = LinkedBlockingQueue<String>()
-    private val process =
-        DockerRuntime.process(
-                foregroundJavaPrefix(foreground) +
-                    listOf(
-                        Path.of(
-                                System.getProperty("java.home"),
-                                "bin",
-                                if (isWindows()) "java.exe" else "java",
-                            )
-                            .toString(),
-                        "--enable-native-access=ALL-UNNAMED",
-                        "-Dstdout.encoding=UTF-8",
-                        "-Dstderr.encoding=UTF-8",
-                        "-DMyGame.flowTarget=System.out",
-                        "-DMyGame.flowPrefix=FLOW ",
-                    ) +
-                    foregroundJavaFlags(foreground) +
-                    listOf(
-                        "-cp",
-                        (root.resolve("server/$module/build/install/$module/lib").toString() +
-                            "/*"),
-                        "MyGame.$module.ProgramKt",
-                        config.toString(),
-                    ),
-                config,
-            )
-            .directory(root.toFile())
-            .redirectError(logs.resolve("$id-stderr.log").toFile())
-            .start()
-    private val input = process.outputWriter()
+    private val process: Process
 
-    private val stdout = captureNodeOutput(id, process, logs, foreground, output)
+    init {
+        val command =
+            foregroundJavaPrefix(foreground) +
+                listOf(
+                    Path.of(
+                            System.getProperty("java.home"),
+                            "bin",
+                            if (isWindows()) "java.exe" else "java",
+                        )
+                        .toString(),
+                    "--enable-native-access=ALL-UNNAMED",
+                    "-Dstdout.encoding=UTF-8",
+                    "-Dstderr.encoding=UTF-8",
+                    "-DMyGame.flowTarget=System.out",
+                ) +
+                foregroundJavaFlags(foreground) +
+                listOf(
+                    "-cp",
+                    root.resolve("server/app/build/install/app/lib").toString() + "/*",
+                    "MyGame.server.ProgramKt",
+                    layout,
+                )
+        val builder =
+            ProcessBuilder(command)
+                .directory(root.toFile())
+                .redirectError(logs.resolve("$id-stderr.log").toFile())
+        builder.environment().putAll(env)
+        process = builder.start()
+        captureNodeOutput(id, process, logs, foreground, output)
+    }
+
+    private val input = process.outputWriter()
 
     fun waitFor(prefix: String): String {
         val expires =
             System.nanoTime() +
-                (if (prefix == Control.SAFE_TO_SHUTDOWN) Control.SAFE_DEADLINE.toNanos()
-                else TimeUnit.SECONDS.toNanos(Control.PROCESS_SECONDS))
+                if (prefix == Control.SAFE_TO_SHUTDOWN) Control.SAFE_DEADLINE.toNanos()
+                else TimeUnit.SECONDS.toNanos(Control.PROCESS_SECONDS)
         while (true) {
-            val line =
-                output.poll((expires - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)
-                    ?: error("$id timed out waiting for $prefix; inspect node stderr")
-            if (line.startsWith(Control.PROCESS_EXIT)) error("$id exited before $prefix: $line")
+            val line = output.poll(maxOf(0L, expires - System.nanoTime()), TimeUnit.NANOSECONDS)
+            checkNotNull(line) {
+                "$id timed out waiting for $prefix; inspect ${logs.resolve("$id-stderr.log")}"
+            }
+            check(!line.startsWith(Control.PROCESS_EXIT)) {
+                "$id exited before $prefix: $line; inspect ${logs.resolve("$id-stderr.log")}"
+            }
             if (line.startsWith(prefix)) return line
         }
     }
 
-    fun command(command: String) {
-        input.write(command + "\n")
+    fun command(value: String) {
+        input.write(value)
+        input.newLine()
         input.flush()
     }
 
     fun stop() {
-        check(process.isAlive) { "$id exited unexpectedly: ${process.exitValue()}" }
-        if (foreground) println("[$id] Stopping")
+        check(process.isAlive) { "$id exited unexpectedly" }
         command(Control.SHUTDOWN)
-        val stopped = waitFor(Control.STOPPED)
-        if (DockerRuntime.enabled) {
-            check(stopped == Control.STOPPED) { "$id shutdown failed: $stopped" }
-            if (!process.waitFor(DOCKER_CLEANUP_SECONDS, TimeUnit.SECONDS)) {
-                System.err.println("infra cleanup delay: $id ${DOCKER_CLEANUP_SECONDS}s")
-                process.destroyForcibly().waitFor()
-                return
-            }
-        } else if (!process.waitFor(Control.PROCESS_SECONDS, TimeUnit.SECONDS)) {
-            DockerRuntime.threadDump(process)
+        waitFor(Control.STOPPED)
+        if (!process.waitFor(Control.PROCESS_SECONDS, TimeUnit.SECONDS)) {
+            dumpThreads()
             error("$id failed to exit; thread dump is in $id-stdout.log")
         }
-        stdout.join()
         check(process.exitValue() == 0) { "$id shutdown exit: ${process.exitValue()}" }
         if (foreground) println("[$id] Stopped")
     }
 
     fun cleanup() {
-        withCleanup(
-            cleanup = {
-                if (process.isAlive) {
-                    process.destroyForcibly()
-                    process.waitFor()
-                }
-                stdout.join()
-            }
-        ) {
+        try {
             stop()
+        } finally {
+            if (process.isAlive) {
+                process.destroyForcibly()
+                process.waitFor(Control.PROCESS_SECONDS, TimeUnit.SECONDS)
+            }
         }
+    }
+
+    private fun dumpThreads() {
+        val jcmd =
+            Path.of(System.getProperty("java.home"), "bin", if (isWindows()) "jcmd.exe" else "jcmd")
+        if (!Files.isExecutable(jcmd)) return
+        try {
+            ProcessBuilder(jcmd.toString(), process.pid().toString(), "Thread.print")
+                .redirectOutput(
+                    ProcessBuilder.Redirect.appendTo(logs.resolve("$id-stdout.log").toFile())
+                )
+                .redirectErrorStream(true)
+                .start()
+                .waitFor(Control.THREAD_DUMP_SECONDS, TimeUnit.SECONDS)
+        } catch (_: Exception) {}
     }
 }
 
@@ -120,11 +131,9 @@ class Nodes(
     val logs: Path =
         (logDirectory ?: root.resolve(".logs/run-$runId")).also { Files.createDirectories(it) }
     private val project = "my-game-$runId"
-    private val nodes = mutableMapOf<String, Node>()
-    private val configs = mutableMapOf<String, Path>()
-    private val roles = mutableMapOf<String, String>()
+    private val nodes = linkedMapOf<String, Node>()
+    private val specs = mutableMapOf<String, NodeSpec>()
     private var composeStarted = false
-    private var location: DockerRuntime.LocationServer? = null
     var endpoint: String = ""
         private set
 
@@ -149,17 +158,14 @@ class Nodes(
         Files.writeString(
             logs.resolve("compose.log"),
             output,
-            java.nio.file.StandardOpenOption.CREATE,
-            java.nio.file.StandardOpenOption.APPEND,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.APPEND,
         )
         check(process.waitFor() == 0) { "Compose failed: $output" }
         return output.trim()
     }
 
     private fun startLocation(): String {
-        if (DockerRuntime.enabled) {
-            return DockerRuntime.startLocation().also { location = it }.endpoint
-        }
         if (foreground) println("[Location server] Starting")
         composeStarted = true
         compose(
@@ -168,67 +174,81 @@ class Nodes(
             "--wait",
             "--wait-timeout",
             Control.HOST_DEADLINE.toSeconds().toString(),
+            "location",
         )
         if (foreground) println("[Location server] Ready")
         return "http://" + compose("port", "location", "2379")
     }
 
     private fun stopLocation() {
-        val server = location
-        location = null
-        server?.stop(logs.resolve("location.log"))
         if (composeStarted) {
             composeStarted = false
-            compose("down", "--volumes", "--remove-orphans")
-            if (foreground) println("[Location server] Stopped")
+            try {
+                Files.writeString(logs.resolve("location.log"), compose("logs", "--no-color"))
+            } finally {
+                compose("down", "--volumes", "--remove-orphans")
+                if (foreground) println("[Location server] Stopped")
+            }
         }
     }
 
     fun start() {
-        val locationEndpoint = startLocation()
-        val structure = Json.mapper.readTree(root.resolve("zlink.structure.json").toFile())
-        val applicationRoles = setOf("match", "session")
-        val applicationNodes =
-            structure["nodes"]
-                .filter { it["role"].asText() in applicationRoles }
-                .map { node ->
-                    node["role"].asText() to
-                        Json.mapper.readValue(
-                            root.resolve(node["config"].asText()).toFile(),
-                            NodeConfig::class.java,
-                        )
-                }
-                // Bootstrap completes before another placement candidate starts.
-                .sortedWith(compareBy({ it.first == "session" }, { !it.second.bootstrap }))
-        for ((role, source) in applicationNodes) {
-            val id = source.id
-            val config =
-                source.copy(
-                    locationEndpoint = locationEndpoint,
-                    roomCapacity = if (foreground) source.roomCapacity else RUN_ROOM_CAPACITY,
-                )
-            val path = logs.resolve("$id.json")
-            Json.mapper.writeValue(path.toFile(), config)
-            configs[id] = path
-            roles[id] = role
-            val ready = startNode(id)
-            if (role == "session") endpoint = ready["streamEndpoint"].asText()
-        }
+        specs["single"] =
+            NodeSpec("single", mapOf("NODE_ID" to "single", "STREAM_BIND" to "ws://127.0.0.1:0"))
+        val ready = startNode("single")
+        endpoint = ready["streamEndpoint"].asText()
     }
 
-    private fun startNode(id: String): com.fasterxml.jackson.databind.JsonNode {
+    fun startMulti() {
+        val locationEndpoint = startLocation()
+        specs["matchA"] =
+            NodeSpec(
+                "match",
+                mapOf(
+                    "NODE_ID" to "matchA",
+                    "HOST_IP" to "127.0.0.1",
+                    "MESH_PORT" to "0",
+                    "ETCD_ENDPOINT" to locationEndpoint,
+                    "ROOM_CAPACITY" to RUN_ROOM_CAPACITY.toString(),
+                    "BOOTSTRAP_MATCHMAKING" to "true",
+                ),
+            )
+        specs["matchB"] =
+            NodeSpec(
+                "match",
+                mapOf(
+                    "NODE_ID" to "matchB",
+                    "HOST_IP" to "127.0.0.1",
+                    "MESH_PORT" to "0",
+                    "ETCD_ENDPOINT" to locationEndpoint,
+                    "ROOM_CAPACITY" to RUN_ROOM_CAPACITY.toString(),
+                    "BOOTSTRAP_MATCHMAKING" to "false",
+                ),
+            )
+        specs["session"] =
+            NodeSpec(
+                "session",
+                mapOf(
+                    "NODE_ID" to "session",
+                    "HOST_IP" to "127.0.0.1",
+                    "MESH_PORT" to "0",
+                    "ETCD_ENDPOINT" to locationEndpoint,
+                    "STREAM_BIND" to "ws://127.0.0.1:0",
+                ),
+            )
+        // Bootstrap completes before another placement candidate starts.
+        startNode("matchA")
+        startNode("matchB")
+        val ready = startNode("session")
+        endpoint = ready["streamEndpoint"].asText()
+    }
+
+    private fun startNode(id: String): JsonNode {
         if (foreground) println("[$id] Starting")
+        val spec = requireNotNull(specs[id]) { "Unknown node: $id" }
         val generationLogs =
             logs.resolve("$id-${UUID.randomUUID()}").also { Files.createDirectories(it) }
-        val node =
-            Node(
-                id,
-                requireNotNull(roles[id]),
-                requireNotNull(configs[id]),
-                root,
-                generationLogs,
-                foreground,
-            )
+        val node = Node(id, spec.layout, spec.env, root, generationLogs, foreground)
         nodes[id] = node
         return Json.mapper.readTree(node.waitFor(Control.READY).removePrefix(Control.READY))
     }
@@ -242,7 +262,9 @@ class Nodes(
     }
 
     fun replace(id: String) {
-        requireNotNull(nodes[id]).stop()
+        requireNotNull(nodes.remove(id)).cleanup()
+        val previous = requireNotNull(specs[id])
+        specs[id] = previous.copy(env = previous.env + ("BOOTSTRAP_MATCHMAKING" to "false"))
         startNode(id)
     }
 

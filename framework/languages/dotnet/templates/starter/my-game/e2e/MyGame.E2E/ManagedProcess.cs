@@ -22,7 +22,8 @@ internal sealed class ManagedProcess : IAsyncDisposable
         IEnumerable<string> arguments,
         string logDirectory,
         string name,
-        bool foreground = false
+        bool foreground = false,
+        IReadOnlyDictionary<string, string>? environment = null
     )
     {
         this.outcome = outcome;
@@ -39,6 +40,9 @@ internal sealed class ManagedProcess : IAsyncDisposable
         };
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
+        if (environment is not null)
+            foreach (var (key, value) in environment)
+                start.Environment[key] = value;
         process =
             Process.Start(start) ?? throw new InvalidOperationException($"Could not start {name}.");
         try

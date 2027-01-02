@@ -10,8 +10,6 @@ import java.util.*;
 public final class Structure {
     private Structure() {}
 
-    private record Edge(String from, String to, String label, String semantic) {}
-
     static void require(boolean value, String message) {
         if (!value) throw new IllegalStateException(message);
     }
@@ -32,24 +30,6 @@ public final class Structure {
         return result;
     }
 
-    private static void unique(List<?> values) {
-        require(new HashSet<>(values).size() == values.size(), "Duplicate identity: " + values);
-    }
-
-    private static Path configPath(Path root, String value) throws Exception {
-        var path = Path.of(value);
-        require(
-                !path.isAbsolute() && !value.contains("\\") && !value.matches("^[A-Za-z]:.*"),
-                "Invalid relative path: " + value);
-        var resolved = root.resolve(path).normalize();
-        require(
-                resolved.startsWith(root)
-                        && Files.isRegularFile(resolved)
-                        && resolved.toRealPath().startsWith(root.toRealPath()),
-                "Configuration escapes root: " + value);
-        return resolved;
-    }
-
     public static void check(Path root) throws Exception {
         var s = Json.MAPPER.readTree(root.resolve("zlink.structure.json").toFile());
         require(
@@ -68,134 +48,44 @@ public final class Structure {
                         .equals(Names.SCENARIOS),
                 "Scenario list differs from runner");
         var commands = run.path("commands");
-        var keys = new HashSet<String>();
-        commands.fieldNames().forEachRemaining(keys::add);
-        require(keys.equals(Set.of("sh", "powershell")), "Invalid command shells");
-        for (var shell : keys) {
-            var values = array(commands, shell);
+        var shells = new HashSet<String>();
+        commands.fieldNames().forEachRemaining(shells::add);
+        require(shells.equals(Set.of("sh", "powershell")), "Invalid command shells");
+        for (var shell : shells)
             require(
-                    !values.isEmpty()
-                            && values.stream()
+                    !array(commands, shell).isEmpty()
+                            && array(commands, shell).stream()
                                     .allMatch(v -> v.isTextual() && !v.asText().isBlank()),
                     "Invalid commands");
-        }
-        var nodes = array(s, "nodes");
-        var ids = nodes.stream().map(n -> text(n, "id")).toList();
-        unique(ids);
-        var roles = new HashMap<String, String>();
-        for (var node : nodes) {
+        var ids = new HashSet<String>();
+        for (var node : array(s, "nodes")) {
             var id = text(node, "id");
-            var role = text(node, "role");
+            require(ids.add(id), "Duplicate node ID: " + id);
+            text(node, "role");
             text(node, "title");
-            roles.put(id, role);
-            require(node.has("config"), "Missing config");
-            if (role.equals("external"))
-                require(node.path("config").isNull(), "External config must be null");
-            else {
-                var file = configPath(root, text(node, "config"));
-                if (!role.equals("location-store"))
-                    require(
-                            Json.MAPPER.readTree(file.toFile()).path("id").asText().equals(id),
-                            "Configuration Id mismatch: " + file);
-            }
         }
-        var channels = array(s, "channels");
-        unique(channels.stream().map(c -> List.of(text(c, "name"), owner(c, roles))).toList());
-        require(channels.isEmpty(), "Server registers no channels");
-        var spots = array(s, "spots");
-        unique(spots.stream().map(p -> text(p, "id")).toList());
-        var logical = new ArrayList<String>();
-        boolean dynamic = false;
-        var matchmakingOwners = new HashSet<String>();
-        var bootstraps = new HashSet<String>();
-        for (var spot : spots) {
-            require(
-                    roles.get(owner(spot, roles)).equals("match"),
-                    "Match Spot owner must be a play node (match)");
-            switch (text(spot, "kind")) {
-                case "entry" ->
-                        require(
-                                spot.path("type").isNull()
-                                        && !spot.has("logicalId")
-                                        && !spot.has("dynamic"),
-                                "Invalid Entry Spot declaration");
-                case "user" -> {
-                    require(
-                            Set.of(Names.ROOM, Names.MATCHMAKING).contains(text(spot, "type")),
-                            "Unregistered stable type");
-                    if (text(spot, "type").equals(Names.MATCHMAKING)) {
-                        require(
-                                !spot.path("dynamic").asBoolean()
-                                        && text(spot, "logicalId").equals(Names.MATCHMAKING_ID),
-                                "Invalid fixed Matchmaking identity");
-                        matchmakingOwners.add(owner(spot, roles));
-                    }
-                    if (spot.has("dynamic"))
-                        require(spot.path("dynamic").isBoolean(), "Invalid dynamic flag");
-                    if (spot.path("dynamic").asBoolean()) {
-                        require(!spot.has("logicalId"), "Dynamic Spot declares logicalId");
-                        dynamic |= text(spot, "type").equals(Names.ROOM);
-                    } else logical.add(text(spot, "logicalId"));
-                }
-                default -> throw new IllegalStateException("Unregistered Spot kind");
-            }
-        }
-        unique(logical);
-        for (var node : nodes) {
-            if (roles.get(text(node, "id")).equals("match")) {
-                var config =
-                        Json.MAPPER.readValue(
-                                configPath(root, text(node, "config")).toFile(), NodeConfig.class);
-                require(config.roomCapacity() > 0, "Positive room capacity required");
-                if (config.bootstrap()) bootstraps.add(config.id());
-            }
+        require(ids.contains("server"), "A server node must be declared");
+        require(array(s, "channels").isEmpty(), "No application channels are registered");
+        var spotIds = new HashSet<String>();
+        var spotTypes = new HashSet<String>();
+        for (var spot : array(s, "spots")) {
+            var id = text(spot, "id");
+            require(spotIds.add(id), "Duplicate spot ID: " + id);
+            var kind = text(spot, "kind");
+            require(Set.of("entry", "user").contains(kind), "Invalid spot kind: " + kind);
+            require(ids.contains(text(spot, "owner")), "Unknown spot owner");
+            if (kind.equals("user")) spotTypes.add(text(spot, "type"));
         }
         require(
-                !matchmakingOwners.isEmpty() && bootstraps.equals(matchmakingOwners),
-                "Bootstrap differs from fixed Matchmaking owner");
-        require(dynamic, "Missing dynamic Room family");
-        for (var node : nodes)
-            if (roles.get(text(node, "id")).equals("match"))
-                require(
-                        spots.stream()
-                                        .filter(
-                                                p ->
-                                                        p.path("owner")
-                                                                        .asText()
-                                                                        .equals(text(node, "id"))
-                                                                && p.path("kind")
-                                                                        .asText()
-                                                                        .equals("entry"))
-                                        .count()
-                                == 1,
-                        "play node (match) lacks Entry Spot");
-        var declaredEdges = new HashSet<Edge>();
+                spotTypes.equals(Set.of(Names.MATCHMAKING, Names.ROOM)),
+                "Spot types differ from server");
         for (var edge : array(s, "edges")) {
             require(
                     ids.contains(text(edge, "from")) && ids.contains(text(edge, "to")),
                     "Unknown edge endpoint");
-            declaredEdges.add(
-                    new Edge(
-                            text(edge, "from"),
-                            text(edge, "to"),
-                            text(edge, "label"),
-                            edge.has("semantic") ? text(edge, "semantic") : ""));
+            text(edge, "label");
+            if (edge.has("semantic")) text(edge, "semantic");
         }
-        for (var required :
-                Set.of(
-                        new Edge("players", "session", "STREAM", ""),
-                        new Edge("session", "matchA", "relay", ""),
-                        new Edge("matchA", "location", "Location / lease", "location-authority")))
-            require(declaredEdges.contains(required), "Missing required edge: " + required);
         System.out.println("Structure: valid");
-    }
-
-    private static String owner(JsonNode node, Map<String, String> roles) {
-        var id = text(node, "owner");
-        require(
-                roles.containsKey(id)
-                        && !Set.of("external", "location-store").contains(roles.get(id)),
-                "Invalid owner: " + id);
-        return id;
     }
 }

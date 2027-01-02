@@ -1713,22 +1713,26 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         new CompletableFuture<>(),
                         new AtomicBoolean(),
                         new AtomicBoolean(),
+                        new AtomicBoolean(),
                         System.nanoTime());
         if (!activeRelocation.compareAndSet(null, candidate)) {
             return relocate(options);
         }
-        if (activeTermination.get() != null) candidate.cancellation().complete(null);
-        if (runtimeState.get() != ZLinkFrameworkRuntimeState.SERVING
-                || activeTermination.get() != null) {
-            ZLinkFrameworkRuntimeState currentState = runtimeState.get();
+        if (activeTermination.get() != null || closeGate.closing()) {
+            cancelRelocationForShutdown(candidate);
+        }
+        boolean stoppedBeforeStart = relocationCancelledByStop(candidate);
+        ZLinkFrameworkRuntimeState currentState = runtimeState.get();
+        if (currentState != ZLinkFrameworkRuntimeState.SERVING || stoppedBeforeStart) {
+            boolean cancelled = stoppedBeforeStart || relocationCancelledByStop(candidate);
             completeRelocation(
                     candidate,
                     blockedRelocation(
                             options.mode(),
                             effectiveTargetVersion,
-                            activeTermination.get() == null
-                                    ? ZLinkFrameworkRelocationReason.RUNTIME_NOT_READY
-                                    : ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED),
+                            cancelled
+                                    ? ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED
+                                    : ZLinkFrameworkRelocationReason.RUNTIME_NOT_READY),
                     currentState);
             return independentRelocationWaiter(completion);
         }
@@ -1739,9 +1743,13 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         ? ZLinkFrameworkRelocationReason.OPERATION_IN_PROGRESS
                         : validateRelocationTopology();
         if (topology != ZLinkFrameworkRelocationReason.NONE) {
+            ZLinkFrameworkRelocationReason reason =
+                    relocationCancelledByStop(candidate)
+                            ? ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED
+                            : topology;
             completeRelocation(
                     candidate,
-                    blockedRelocation(options.mode(), effectiveTargetVersion, topology),
+                    blockedRelocation(options.mode(), effectiveTargetVersion, reason),
                     ZLinkFrameworkRuntimeState.SERVING);
             return independentRelocationWaiter(completion);
         }
@@ -1751,32 +1759,38 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         relocation.whenComplete(
                 (ignored, relocationFailure) -> {
                     Throwable relocationCause = unwrapCompletionFailure(relocationFailure);
-                    ZLinkFrameworkRelocationReason failureReason =
-                            relocationReason(relocationCause, ZLinkFrameworkRelocationReason.NONE);
-                    boolean stoppedByClose =
-                            activeTermination.get() != null || relocationCancelledByDirectClose();
-                    ZLinkFrameworkRelocationResult result =
-                            relocationFailure == null && !stoppedByClose
-                                    ? new ZLinkFrameworkRelocationResult(
-                                            options.mode(),
-                                            effectiveTargetVersion,
-                                            ZLinkFrameworkRelocationOutcome.RELOCATED,
-                                            ZLinkFrameworkRelocationReason.NONE)
-                                    : blockedRelocation(
-                                            options.mode(), effectiveTargetVersion, failureReason);
+                    boolean stoppedByClose = relocationCancelledByStop(candidate);
+                    ZLinkFrameworkRelocationResult result;
+                    ZLinkFrameworkRuntimeState nextState;
+                    if (relocationFailure == null && !stoppedByClose) {
+                        result =
+                                new ZLinkFrameworkRelocationResult(
+                                        options.mode(),
+                                        effectiveTargetVersion,
+                                        ZLinkFrameworkRelocationOutcome.RELOCATED,
+                                        ZLinkFrameworkRelocationReason.NONE);
+                        nextState = ZLinkFrameworkRuntimeState.RELOCATED;
+                    } else {
+                        ZLinkFrameworkRelocationReason failureReason =
+                                relocationReason(
+                                        stoppedByClose,
+                                        relocationCause,
+                                        ZLinkFrameworkRelocationReason.NONE);
+                        result =
+                                blockedRelocation(
+                                        options.mode(), effectiveTargetVersion, failureReason);
+                        nextState =
+                                !stoppedByClose
+                                                && relocationCause
+                                                        instanceof RelocationAuthorityErrorException
+                                        ? ZLinkFrameworkRuntimeState.ERROR
+                                        : ZLinkFrameworkRuntimeState.SERVING;
+                    }
                     //  Settled unit authority decides the host state
                     //  (spec 30 §13): every unit on the target is
                     //  Relocated, a split or an expired source lease is
                     //  Error, every unit on the source is Serving.
-                    completeRelocation(
-                            candidate,
-                            result,
-                            result.outcome() == ZLinkFrameworkRelocationOutcome.RELOCATED
-                                    ? ZLinkFrameworkRuntimeState.RELOCATED
-                                    : relocationCause instanceof RelocationAuthorityErrorException
-                                                    && !stoppedByClose
-                                            ? ZLinkFrameworkRuntimeState.ERROR
-                                            : ZLinkFrameworkRuntimeState.SERVING);
+                    completeRelocation(candidate, result, nextState);
                 });
         return independentRelocationWaiter(completion);
     }
@@ -1803,7 +1817,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             ZLinkFrameworkRelocationMode mode,
             long targetVersion,
             RelocationOperation operation) {
-        if (activeTermination.get() != null) {
+        if (relocationCancelledByStop(operation)) {
             return CompletableFuture.failedFuture(
                     new systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireRuntime
                             .RelocationBlockedException(
@@ -1842,7 +1856,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                 .thenCompose(ignored -> publishRelocating(operation))
                         : spotRetire.relocateAll(
                                 deadline,
-                                () -> activeTermination.get() != null,
+                                () -> relocationCancelledByStop(operation),
                                 mode,
                                 targetVersion,
                                 targetPreflight,
@@ -1866,13 +1880,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                     boolean relocating;
                     synchronized (relocationPlacement) {
                         relocating = runtimeState.get() == ZLinkFrameworkRuntimeState.RELOCATING;
-                        if (!relocating && activeTermination.get() == null) {
+                        if (!relocating && !relocationCancelledByStop(operation)) {
                             openRelocationPlacement();
                         }
                     }
                     if (relocating
-                            && activeTermination.get() == null
-                            && !relocationCancelledByDirectClose()
+                            && !relocationCancelledByStop(operation)
                             && !(cause instanceof RelocationAuthorityErrorException)) {
                         // Spec 30 §13: source admission stays closed until every attempted
                         // descriptor confirms Serving. This cleanup follows the operation's
@@ -1894,8 +1907,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         return withinRelocationDeadline(restoration, rollbackDeadline)
                                 .<CompletionStage<Void>>handle(
                                         (ignored, rollbackFailure) -> {
-                                            if (activeTermination.get() != null
-                                                    || relocationCancelledByDirectClose()) {
+                                            if (relocationCancelledByStop(operation)) {
                                                 return CompletableFuture.failedFuture(
                                                         new RelocationBlockedException(
                                                                 ZLinkFrameworkRelocationReason
@@ -1941,7 +1953,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             && !relocating
                             && !operation.published().get()
                             && cause instanceof TimeoutException
-                            && activeTermination.get() == null) {
+                            && !relocationCancelledByStop(operation)) {
                         return CompletableFuture.failedFuture(
                                 new RelocationBlockedException(
                                         ZLinkFrameworkRelocationReason.TARGET_UNAVAILABLE,
@@ -1956,7 +1968,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                             blocked
                             && blocked.reason() == ZLinkFrameworkRelocationReason.TARGET_UNAVAILABLE
                             && Instant.now().isBefore(deadline)
-                            && activeTermination.get() == null) {
+                            && !relocationCancelledByStop(operation)) {
                         return CompletableFuture.runAsync(
                                         () -> {},
                                         ZLinkExecutionSubmission.delayedExecutor(
@@ -1992,7 +2004,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
 
     private void openRelocationPlacement() {
         synchronized (relocationPlacement) {
-            if (activeTermination.get() != null) return;
+            if (activeTermination.get() != null || closeGate.closing()) return;
             if (spots() != null) spots().cancelRelocation();
             if (actors() != null) actors().cancelRelocation();
         }
@@ -2124,13 +2136,27 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         return spotRetire != null && spotRetire.hasCancelledBoundary();
     }
 
+    private static void cancelRelocationForShutdown(RelocationOperation operation) {
+        if (operation == null) return;
+        operation.shutdownCancelled().set(true);
+        operation.cancellation().complete(null);
+    }
+
+    private boolean relocationCancelledByStop(RelocationOperation operation) {
+        return activeTermination.get() != null
+                || operation.shutdownCancelled().get()
+                || relocationCancelledByDirectClose();
+    }
+
     private ZLinkFrameworkRelocationReason relocationReason(
-            Throwable failure, ZLinkFrameworkRelocationReason successReason) {
+            boolean stoppedByClose,
+            Throwable failure,
+            ZLinkFrameworkRelocationReason successReason) {
         if (failure != null) {
             Logger.getLogger(ZLinkFrameworkRuntime.class.getName())
                     .log(java.util.logging.Level.WARNING, "Host relocation failed", failure);
         }
-        if (activeTermination.get() != null || relocationCancelledByDirectClose()) {
+        if (stoppedByClose) {
             return ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED;
         }
         if (failure == null) {
@@ -2182,7 +2208,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             ZLinkRuntimeMetrics.wire(result.reason())));
         }
         lastRelocationResult.set(result);
-        if (state == ZLinkFrameworkRuntimeState.SERVING && activeTermination.get() == null) {
+        if (state == ZLinkFrameworkRuntimeState.SERVING && !relocationCancelledByStop(operation)) {
             openRelocationPlacement();
         }
         publishRelocationState(state);
@@ -2195,6 +2221,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             long effectiveTargetVersion,
             CompletableFuture<ZLinkFrameworkRelocationResult> completion,
             CompletableFuture<Void> cancellation,
+            AtomicBoolean shutdownCancelled,
             AtomicBoolean published,
             AtomicBoolean rollingBack,
             long startedNanos) {
@@ -2202,6 +2229,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             Objects.requireNonNull(mode, "mode");
             Objects.requireNonNull(completion, "completion");
             Objects.requireNonNull(cancellation, "cancellation");
+            Objects.requireNonNull(shutdownCancelled, "shutdownCancelled");
             Objects.requireNonNull(published, "published");
             Objects.requireNonNull(rollingBack, "rollingBack");
         }
@@ -2763,6 +2791,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 () -> {
                     var directDeadline =
                             hostStop.startDirectClose(directCloseBudget, closeGate.closed());
+                    cancelRelocationForShutdown(activeRelocation.get());
                     CompletionStage<Void> cancelledBoundaries =
                             directDeadline != null && spotRetire != null
                                     ? spotRetire
@@ -3030,8 +3059,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 new AtomicReference<CompletionStage<Void>>(CompletableFuture.completedFuture(null));
         return List.of(
                 () -> {
-                    RelocationOperation interrupted = activeRelocation.get();
-                    if (interrupted != null) interrupted.cancellation().complete(null);
+                    cancelRelocationForShutdown(activeRelocation.get());
                     // The forced stop also ends source settlements with this deadline.
                     if (spotRetire != null) spotRetire.onStopDeadline(hostStop.deadline());
                     if (locationRuntime != null) locationRuntime.cancelStartup();
