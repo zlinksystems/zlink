@@ -12,7 +12,6 @@
 #include <future>
 #include <limits>
 #include <memory>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -346,7 +345,7 @@ TEST (InMemoryLocationStoreSpec, FailedWriteWithOverflowingRetentionDoesNotParti
                         std::chrono::milliseconds{std::numeric_limits<std::int64_t>::max ()}}}})
         .result ()
         .value (),
-      std::overflow_error);
+      framework_exception_t);
 
     const auto unchanged = std::get<store_found_t> (store.read (existing).result ().value ()).value;
     EXPECT_EQ (unchanged.version.value, version.value);

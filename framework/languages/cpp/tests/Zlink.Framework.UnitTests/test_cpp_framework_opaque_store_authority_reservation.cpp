@@ -404,16 +404,23 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsAuthorityLifecyc
     const auto reserved = repository.reserve (request).result ().value ();
     const auto *reservation = std::get_if<object_reserved_t> (&reserved);
     ASSERT_NE (reservation, nullptr);
-    // Missing canonical counter rows bootstrap at issue 1 and are stored as
-    // bare next-to-issue decimals in the same reserve batch.
+    const auto floor_read = provider.read ({"zlink:v12:generation-floor"}).result ().value ();
+    ASSERT_TRUE (std::holds_alternative<store_found_t> (floor_read));
+    const auto &floor_bytes = std::get<store_found_t> (floor_read).value.bytes;
+    const auto generation_floor = std::stoull (
+      std::string (reinterpret_cast<const char *> (floor_bytes.data ()), floor_bytes.size ()));
+    EXPECT_EQ (reservation->fence.object_generation, generation_floor);
+    EXPECT_EQ (reservation->fence.authority_owner_generation, generation_floor);
+    // Missing canonical counter rows bootstrap at the Store's generation floor and
+    // are stored as bare next-to-issue decimals in the same reserve batch.
     EXPECT_EQ (std::get<store_found_t> (
                  provider.read (generation_key ("actor", "actor-1")).result ().value ())
                  .value.bytes,
-               bytes ("2"));
+               bytes (std::to_string (generation_floor + 1)));
     EXPECT_EQ (std::get<store_found_t> (
                  provider.read (generation_key ("actor", "actor-1", true)).result ().value ())
                  .value.bytes,
-               bytes ("2"));
+               bytes (std::to_string (generation_floor + 1)));
     // store_version is the provider's own opaque per-key version
     // (checklist C-4d), not a per-record counter reset to "1" -- assert it
     // round-trips to a live re-read instead of pinning a literal that
@@ -535,11 +542,11 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsAuthorityLifecyc
     EXPECT_EQ (std::get<store_found_t> (
                  provider.read (generation_key ("actor", "actor-1", true)).result ().value ())
                  .value.bytes,
-               bytes ("4"));
+               bytes (std::to_string (generation_floor + 3)));
     EXPECT_EQ (std::get<store_found_t> (
                  provider.read (generation_key ("spot", "spot-1", true)).result ().value ())
                  .value.bytes,
-               bytes ("3"));
+               bytes (std::to_string (generation_floor + 2)));
     const auto aggregated_actor = reopened.read_authority (actor_key).result ().value ();
     ASSERT_TRUE (std::holds_alternative<authority_snapshot_t> (aggregated_actor));
     EXPECT_EQ (std::get<authority_snapshot_t> (aggregated_actor).payload,

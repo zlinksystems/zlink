@@ -206,17 +206,15 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
                     };
         }
         if (observesConnections && ownsCompletionQueue) {
+            // Dealer admissions resume through POLLCOMPLETION, even when reads are disabled.
             return includeReadable
                     ? new PollEventFlags[] {
                         PollEventFlags.POLLIN,
-                        PollEventFlags.POLLOUT,
                         PollEventFlags.POLLCOMPLETION,
                         PollEventFlags.POLLCONNECT
                     }
                     : new PollEventFlags[] {
-                        PollEventFlags.POLLOUT,
-                        PollEventFlags.POLLCOMPLETION,
-                        PollEventFlags.POLLCONNECT
+                        PollEventFlags.POLLCOMPLETION, PollEventFlags.POLLCONNECT
                     };
         }
         if (ownsCompletionQueue && !sendReadyEnabled) {

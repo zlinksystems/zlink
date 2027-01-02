@@ -1,4 +1,5 @@
 import {
+  allocateRecordBuffer,
   encodeRecordFromHead,
   encodeTransientRecordFromHead,
   extractRecordBuffer,
@@ -949,6 +950,45 @@ function writeChannelOutput(
   // data() is application code that can send again, so it runs before the shared header and
   // writer are used.
   const recordPayload = isRecord ? (isMessage(payload) ? payload.data() : payload) : undefined;
+  if (
+    isRecord &&
+    sortedMetadata.length === 0 &&
+    errorCode == null &&
+    errorMessage == null &&
+    source == null &&
+    topic === null &&
+    recordPayload instanceof Uint8Array &&
+    (correlationId === null || (correlationId.length > 0 && correlationId.length < 128)) &&
+    (deadline === null || (deadline.length > 0 && deadline.length < 128)) &&
+    (flowId === undefined || (flowId.length > 0 && flowId.length < 128 && isAsciiString(flowId)))
+  ) {
+    const prefixBytes = prefix.bytes;
+    const headLength =
+      prefixBytes.length +
+      (correlationId !== null ? 2 + correlationId.length : 0) +
+      (deadline !== null ? 2 + deadline.length : 0) +
+      (flowId !== undefined ? 2 + flowId.length : 0) +
+      (flowOrigin !== undefined ? 2 : 0);
+    const out = allocateRecordBuffer(
+      RECORD_PREFIX_BYTES + headLength + recordPayload.byteLength,
+      forService === 'record-buffer'
+    );
+    out[0] = RecordKind.Channel;
+    out.writeUInt32BE(headLength, 1);
+    let pos = RECORD_PREFIX_BYTES;
+    prefixBytes.copy(out, pos);
+    pos += prefixBytes.length;
+    if (correlationId !== null) pos = writeAsciiProtoField(out, pos, 42, correlationId);
+    if (deadline !== null) pos = writeAsciiProtoField(out, pos, 50, deadline);
+    if (flowId !== undefined) pos = writeAsciiProtoField(out, pos, 74, flowId);
+    if (flowOrigin !== undefined) {
+      out[pos++] = 80;
+      out[pos++] = encodeFlowOrigin(flowOrigin);
+    }
+    if (Buffer.isBuffer(recordPayload)) recordPayload.copy(out, pos);
+    else out.set(recordPayload, pos);
+    return forService === 'record-buffer' ? out : ([out] as readonly MessageLike[]);
+  }
   const header = OUTBOUND_CHANNEL_HEADER;
   header.correlationId = correlationId;
   header.deadline = deadline;
@@ -1397,4 +1437,21 @@ function requireDecodedNullableString(value: unknown, fieldName: string): string
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isAsciiString(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) >= 0x80) return false;
+  }
+  return true;
+}
+
+function writeAsciiProtoField(out: Buffer, pos: number, tag: number, value: string): number {
+  const len = value.length;
+  out[pos++] = tag;
+  out[pos++] = len;
+  for (let i = 0; i < len; i++) {
+    out[pos++] = value.charCodeAt(i);
+  }
+  return pos;
 }

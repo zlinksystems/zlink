@@ -176,7 +176,7 @@ const LOCATION_ID = '11111111111111111111111111111111111111111111111111111111111
 const LOCATION_ID_2 = '2222222222222222222222222222222222222222222222222222222222222222';
 const REDIS_ID = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 
-function dockerDeclarations(scope) {
+function dockerDeclarations() {
   function declaration(start, end) {
     const begin = source.indexOf(start);
     assert.ok(begin >= 0, `Missing declaration start: ${start}`);
@@ -194,13 +194,7 @@ function dockerDeclarations(scope) {
     declaration('function command(', 'async function cleanup()'),
     declaration('async function cleanup()', 'function printLogs()')
   ];
-  const provided = new Set(Object.keys(scope));
-  const constants = [
-    'const dockerCommandTimeoutMs = 10_000;',
-    'const processExitPollIntervalMs = 50;',
-    'const sampleProcessShutdownGracePeriodMs = 30_000;'
-  ].filter((line) => !provided.has(line.split(/\s+/)[1]));
-  return [...constants, ...functions];
+  return [declaration('const containerSetupSeconds', 'let locationContainer;'), ...functions];
 }
 
 function containerRunner(options = {}) {
@@ -291,7 +285,7 @@ function containerRunner(options = {}) {
     Set,
     String
   });
-  vm.runInContext(dockerDeclarations(scope).join('\n'), scope);
+  vm.runInContext(dockerDeclarations().join('\n'), scope);
   return {
     calls,
     stdout,
@@ -403,7 +397,11 @@ test('(a) lost docker create with timed out rm keeps resolved id for final clean
       throw new Error(`Unexpected docker call: ${args.join(' ')}`);
     }
   });
-  await assert.rejects(runtime.startLocation(), /ETIMEDOUT/);
+  await assert.rejects(runtime.startLocation(), (error) => {
+    assert.match(error.message, /^Container create did not finish within \d+ seconds/);
+    assert.equal(error.cause?.code, 'ETIMEDOUT');
+    return true;
+  });
   assert.equal(runtime.state().locationContainer, LOCATION_ID);
   assert.ok(runtime.stderr.some((line) => line.includes('permission denied')));
   await runtime.cleanup();

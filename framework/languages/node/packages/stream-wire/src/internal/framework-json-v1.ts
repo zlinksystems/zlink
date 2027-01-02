@@ -328,6 +328,10 @@ function frameworkJsonV1Value(source: unknown, item: unknown, policy: JsonValueP
 
 const DEFAULT_PARSE_OPTIONS = Object.freeze({});
 
+const COMPACT_LENGTH_UNKNOWN = -1;
+// Synchronous counter populated by minCompactLength when it visits the whole tree.
+let lastCompactKeyCount = 0;
+
 export function parseFrameworkJsonV1(
   text: string,
   options: FrameworkJsonParseOptions = DEFAULT_PARSE_OPTIONS,
@@ -338,8 +342,9 @@ export function parseFrameworkJsonV1(
   if (text.charCodeAt(0) === 0xfeff) {
     throw new SyntaxError('framework-json-v1 does not allow a UTF-8 BOM.');
   }
+  let fastParsed: unknown;
+  let fastOk = false;
   if (
-    schema === undefined &&
     reviver === undefined &&
     typeof text === 'string' &&
     options.onDuplicateProperty === undefined &&
@@ -347,28 +352,50 @@ export function parseFrameworkJsonV1(
   ) {
     try {
       const value: unknown = JSON.parse(text);
-      const firstColon = text.indexOf(':');
-      if (firstColon === -1) {
-        if (countParsedKeys(value, options.rejectPropertyName) === 0) {
-          return value;
-        }
-      } else if (text.indexOf('\\') === -1) {
-        // Without escapes, every ':' in valid JSON is either a member separator or
-        // verbatim inside a string. Any duplicate drops at least one key and never
-        // increases surviving string colons, so equality proves no duplicates exist.
-        if (
-          countParsedColons(value, options.rejectPropertyName === isPrototypeKey) ===
-          countColons(text, firstColon)
-        ) {
-          return value;
-        }
-      } else {
-        const keyCount = countJsonKeys(text);
-        // A duplicate, even an escaped alias, removes at least one key from the
-        // parsed tree. Non-finite numbers and rejected property names return
-        // -Infinity so they fall back to the wire-order scanner below.
-        if (countParsedKeys(value, options.rejectPropertyName) === keyCount) {
-          return value;
+      const checkProto = options.rejectPropertyName === isPrototypeKey;
+      // Every surviving JSON token consumes at least its compact unescaped length in text.
+      // Matching text.length proves zero duplicates, zero escapes, zero forbidden keys, and
+      // finite numbers without re-scanning text or any string contents.
+      lastCompactKeyCount = 0;
+      const compactLen = minCompactLength(value, checkProto);
+      if (compactLen === text.length) {
+        fastParsed = value;
+        fastOk = true;
+      } else if (compactLen !== Number.NEGATIVE_INFINITY) {
+        const firstColon = text.indexOf(':');
+        if (firstColon === -1) {
+          const parsedKeys =
+            compactLen >= 0
+              ? lastCompactKeyCount
+              : countParsedKeys(value, options.rejectPropertyName);
+          if (parsedKeys === 0) {
+            fastParsed = value;
+            fastOk = true;
+          }
+        } else {
+          const firstEscape = text.indexOf('\\');
+          if (firstEscape === -1) {
+            // Without escapes, every ':' in valid JSON is either a member separator or
+            // verbatim inside a string. Any duplicate drops at least one key and never
+            // increases surviving string colons, so equality proves no duplicates exist.
+            if (countParsedColons(value, checkProto) === countColons(text, firstColon)) {
+              fastParsed = value;
+              fastOk = true;
+            }
+          } else {
+            const keyCount = countJsonKeys(text, firstEscape);
+            // A duplicate, even an escaped alias, removes at least one key from the
+            // parsed tree. Non-finite numbers and rejected property names return
+            // -Infinity so they fall back to the wire-order scanner below.
+            const parsedKeys =
+              compactLen >= 0
+                ? lastCompactKeyCount
+                : countParsedKeys(value, options.rejectPropertyName);
+            if (parsedKeys === keyCount) {
+              fastParsed = value;
+              fastOk = true;
+            }
+          }
         }
       }
     } catch (error) {
@@ -381,9 +408,121 @@ export function parseFrameworkJsonV1(
     }
     // Replay malformed or ambiguous input in wire order so the earliest failure wins.
   }
+  if (fastOk) {
+    return schema === undefined
+      ? fastParsed
+      : visitJsonWireValue(fastParsed, schema, '$', decodeBytes, true);
+  }
   new JsonPropertyScanner(text, options).scan(schema);
   const parsed = JSON.parse(text, reviver);
-  return schema === undefined ? parsed : visitJsonWireValue(parsed, schema, '$', decodeBytes);
+  return schema === undefined
+    ? parsed
+    : visitJsonWireValue(parsed, schema, '$', decodeBytes, reviver === undefined);
+}
+
+function minCompactNumberLength(value: number): number {
+  if (!Number.isFinite(value)) return Number.NEGATIVE_INFINITY;
+  if (Number.isInteger(value)) {
+    if (value >= 0) {
+      if (value < 10) return 1;
+      if (value < 100) return 2;
+      if (value < 1000) return 3;
+      if (value < 1_000_000_000 && value % 10 !== 0) {
+        if (value < 10_000) return 4;
+        if (value < 100_000) return 5;
+        if (value < 1_000_000) return 6;
+        if (value < 10_000_000) return 7;
+        if (value < 100_000_000) return 8;
+        return 9;
+      }
+      return COMPACT_LENGTH_UNKNOWN;
+    }
+    if (value > -10) return 2;
+    if (value > -100) return 3;
+    if (value > -1000) return 4;
+    if (value > -1_000_000_000 && value % 10 !== 0) {
+      if (value > -10_000) return 5;
+      if (value > -100_000) return 6;
+      if (value > -1_000_000) return 7;
+      if (value > -10_000_000) return 8;
+      if (value > -100_000_000) return 9;
+      return 10;
+    }
+  }
+  return COMPACT_LENGTH_UNKNOWN;
+}
+
+function minCompactLength(value: unknown, checkProto: boolean): number {
+  if (value === null) return 4;
+  const type = typeof value;
+  if (type === 'string') return (value as string).length + 2;
+  if (type === 'number') return minCompactNumberLength(value as number);
+  if (type === 'boolean') return value === true ? 4 : 5;
+  if (type !== 'object') return COMPACT_LENGTH_UNKNOWN;
+  if (Array.isArray(value)) {
+    const len = value.length;
+    if (len === 0) return 2;
+    let total = len + 1;
+    for (let i = 0; i < len; i++) {
+      const item = value[i];
+      if (item === null) {
+        total += 4;
+      } else {
+        const itemType = typeof item;
+        if (itemType === 'string') {
+          total += (item as string).length + 2;
+        } else if (itemType === 'number') {
+          const n = minCompactNumberLength(item as number);
+          if (n < 0) return n;
+          total += n;
+        } else if (itemType === 'boolean') {
+          total += item === true ? 4 : 5;
+        } else if (itemType === 'object') {
+          const sub = minCompactLength(item, checkProto);
+          if (sub < 0) return sub;
+          total += sub;
+        } else {
+          return COMPACT_LENGTH_UNKNOWN;
+        }
+      }
+    }
+    return total;
+  }
+  const record = value as Record<string, unknown>;
+  let total = 2;
+  let count = 0;
+  for (const name in record) {
+    if (!hasOwn.call(record, name)) continue;
+    if (checkProto && (name === '__proto__' || name === 'prototype' || name === 'constructor')) {
+      return Number.NEGATIVE_INFINITY;
+    }
+    count++;
+    lastCompactKeyCount++;
+    total += name.length + 3;
+    const item = record[name];
+    if (item === null) {
+      total += 4;
+    } else {
+      const itemType = typeof item;
+      if (itemType === 'string') {
+        total += (item as string).length + 2;
+      } else if (itemType === 'number') {
+        const n = minCompactNumberLength(item as number);
+        if (n < 0) return n;
+        total += n;
+      } else if (itemType === 'boolean') {
+        total += item === true ? 4 : 5;
+      } else if (itemType === 'object') {
+        const sub = minCompactLength(item, checkProto);
+        if (sub < 0) return sub;
+        total += sub;
+      } else {
+        return COMPACT_LENGTH_UNKNOWN;
+      }
+    }
+  }
+  if (count > 1) total += count - 1;
+  return total;
 }
 
 function countColons(text: string, startIndex: number): number {
@@ -448,9 +587,8 @@ function countParsedColons(value: unknown, checkProto: boolean): number {
   return count;
 }
 
-function countJsonKeys(text: string): number {
-  if (text.indexOf(':') === -1) return 0;
-  let nextEscape = text.indexOf('\\');
+function countJsonKeys(text: string, firstEscape: number): number {
+  let nextEscape = firstEscape;
   const len = text.length;
   let keys = 0;
   let pos = text.indexOf('"');
@@ -520,17 +658,27 @@ const INT32_MIN = -2_147_483_648;
 const INT32_MAX = 2_147_483_647;
 const UINT32_MAX = 4_294_967_295;
 
-function validateJsonWireValue(value: unknown, schema: JsonWireSchema, path: string): unknown {
+function formatWirePath(path: string, segment?: string | number): string {
+  if (segment === undefined) return path;
+  return typeof segment === 'number' ? `${path}[${segment}]` : `${path}.${segment}`;
+}
+
+function validateJsonWireValue(
+  value: unknown,
+  schema: JsonWireSchema,
+  path: string,
+  segment?: string | number
+): unknown {
   switch (schema.type) {
     case 'boolean':
-      if (typeof value !== 'boolean') schemaFailure(path, 'a boolean');
+      if (typeof value !== 'boolean') schemaFailure(formatWirePath(path, segment), 'a boolean');
       return value;
     case 'string':
-      if (typeof value !== 'string') schemaFailure(path, 'a string');
+      if (typeof value !== 'string') schemaFailure(formatWirePath(path, segment), 'a string');
       return value;
     case 'number':
       if (typeof value !== 'number' || !Number.isFinite(value))
-        schemaFailure(path, 'a finite number');
+        schemaFailure(formatWirePath(path, segment), 'a finite number');
       return value;
     case 'int32':
       if (
@@ -538,37 +686,37 @@ function validateJsonWireValue(value: unknown, schema: JsonWireSchema, path: str
         (value as number) < INT32_MIN ||
         (value as number) > INT32_MAX
       ) {
-        schemaFailure(path, 'an int32 JSON number');
+        schemaFailure(formatWirePath(path, segment), 'an int32 JSON number');
       }
       return value;
     case 'uint32':
       if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > UINT32_MAX) {
-        schemaFailure(path, 'a uint32 JSON number');
+        schemaFailure(formatWirePath(path, segment), 'a uint32 JSON number');
       }
       return value;
     case 'int64':
-      return validateDecimalInteger(value, path, true);
+      return validateDecimalInteger(value, formatWirePath(path, segment), true);
     case 'uint64':
-      return validateDecimalInteger(value, path, false);
+      return validateDecimalInteger(value, formatWirePath(path, segment), false);
     case 'bytes': {
       if (typeof value !== 'string' || !BASE64_PATTERN.test(value)) {
-        schemaFailure(path, 'padded RFC 4648 base64');
+        schemaFailure(formatWirePath(path, segment), 'padded RFC 4648 base64');
       }
       if (!hasCanonicalBase64Padding(value as string))
-        schemaFailure(path, 'canonical padded RFC 4648 base64');
+        schemaFailure(formatWirePath(path, segment), 'canonical padded RFC 4648 base64');
       return value;
     }
     case 'enum':
       if (typeof value !== 'string' || !schema.names.includes(value)) {
-        schemaFailure(path, `one of ${schema.names.join(', ')}`);
+        schemaFailure(formatWirePath(path, segment), `one of ${schema.names.join(', ')}`);
       }
       return value;
     case 'array':
-      if (!Array.isArray(value)) schemaFailure(path, 'an array');
+      if (!Array.isArray(value)) schemaFailure(formatWirePath(path, segment), 'an array');
       return value;
     case 'record':
     case 'object':
-      if (!isJsonObject(value)) schemaFailure(path, 'an object');
+      if (!isJsonObject(value)) schemaFailure(formatWirePath(path, segment), 'an object');
       return value;
   }
 }
@@ -577,12 +725,16 @@ function visitJsonWireValue(
   value: unknown,
   schema: ZLinkJsonSchema,
   path: string,
-  decodeBytes?: (value: string) => Uint8Array
+  decodeBytes?: (value: string) => Uint8Array,
+  inPlace = false,
+  segment?: string | number
 ): unknown {
   if (schema.type === 'nullable') {
-    return value === null ? null : visitJsonWireValue(value, schema.value, path, decodeBytes);
+    return value === null
+      ? null
+      : visitJsonWireValue(value, schema.value, path, decodeBytes, inPlace, segment);
   }
-  const validated = validateJsonWireValue(value, schema, path);
+  const validated = validateJsonWireValue(value, schema, path, segment);
   switch (schema.type) {
     case 'bytes':
       // The selected decoder returns fresh storage owned by this value.
@@ -590,45 +742,139 @@ function visitJsonWireValue(
     case 'int64':
     case 'uint64':
       return decodeBytes === undefined ? value : validated;
-    case 'array':
-      return (value as unknown[]).map((item, index) =>
-        visitJsonWireValue(item, schema.items, `${path}[${index}]`, decodeBytes)
-      );
+    case 'array': {
+      const items = value as unknown[];
+      const currentPath = formatWirePath(path, segment);
+      if (inPlace) {
+        for (let index = 0; index < items.length; index++) {
+          const item = items[index];
+          const visited = visitJsonWireValue(
+            item,
+            schema.items,
+            currentPath,
+            decodeBytes,
+            true,
+            index
+          );
+          if (visited !== item) items[index] = visited;
+        }
+        return items;
+      }
+      const result = new Array<unknown>(items.length);
+      for (let index = 0; index < items.length; index++) {
+        result[index] = visitJsonWireValue(
+          items[index],
+          schema.items,
+          currentPath,
+          decodeBytes,
+          false,
+          index
+        );
+      }
+      return result;
+    }
     case 'record': {
+      const input = value as Record<string, unknown>;
+      const currentPath = formatWirePath(path, segment);
+      // Preserve copy-assignment semantics when an own __proto__ key is present.
+      if (inPlace && !hasOwn.call(input, '__proto__')) {
+        for (const name in input) {
+          if (!hasOwn.call(input, name)) continue;
+          const item = input[name];
+          const visited = visitJsonWireValue(
+            item,
+            schema.values,
+            currentPath,
+            decodeBytes,
+            true,
+            name
+          );
+          if (visited !== item) input[name] = visited;
+        }
+        return input;
+      }
       const result: Record<string, unknown> = {};
-      for (const [name, item] of Object.entries(value as Record<string, unknown>)) {
-        result[name] = visitJsonWireValue(item, schema.values, `${path}.${name}`, decodeBytes);
+      for (const name in input) {
+        if (!hasOwn.call(input, name)) continue;
+        result[name] = visitJsonWireValue(
+          input[name],
+          schema.values,
+          currentPath,
+          decodeBytes,
+          false,
+          name
+        );
       }
       return result;
     }
     case 'object': {
       const input = value as Record<string, unknown>;
+      const currentPath = formatWirePath(path, segment);
       const properties = schema.properties;
       const required = schema.required;
       for (let index = 0; index < required.length; index++) {
         const name = required[index]!;
-        if (!Object.prototype.hasOwnProperty.call(input, name)) {
-          throw requiredPropertyError(path, name);
+        if (!hasOwn.call(input, name)) {
+          throw requiredPropertyError(currentPath, name);
         }
       }
+      // Preserve copy-assignment semantics when an own __proto__ key is present.
+      if (inPlace && !hasOwn.call(input, '__proto__')) {
+        let result: Record<string, unknown> | undefined;
+        for (const name in input) {
+          if (!hasOwn.call(input, name)) continue;
+          const hasPropertySchema = hasOwn.call(properties, name);
+          const propertySchema: unknown = hasPropertySchema ? properties[name] : undefined;
+          if (!hasPropertySchema || propertySchema === undefined) {
+            if (schema.additionalProperties === false) {
+              throw additionalPropertyError(`${currentPath}.${name}`);
+            }
+            if (result === undefined) {
+              result = {};
+              for (const prev in input) {
+                if (prev === name) break;
+                if (hasOwn.call(input, prev) && hasOwn.call(properties, prev)) {
+                  result[prev] = input[prev];
+                }
+              }
+            }
+            continue;
+          }
+          const orig = input[name];
+          const visited = visitJsonWireValue(
+            orig,
+            propertySchema as ZLinkJsonSchema,
+            currentPath,
+            decodeBytes,
+            true,
+            name
+          );
+          if (result !== undefined) {
+            result[name] = visited;
+          } else if (visited !== orig) {
+            input[name] = visited;
+          }
+        }
+        return result ?? input;
+      }
       const result: Record<string, unknown> = {};
-      const entries = Object.entries(input);
-      for (let index = 0; index < entries.length; index++) {
-        const entry = entries[index]!;
-        const name = entry[0];
-        const hasPropertySchema = Object.prototype.hasOwnProperty.call(properties, name);
+      for (const name in input) {
+        if (!hasOwn.call(input, name)) continue;
+        const hasPropertySchema = hasOwn.call(properties, name);
         const propertySchema: unknown = hasPropertySchema ? properties[name] : undefined;
         if (!hasPropertySchema || propertySchema === undefined) {
           if (schema.additionalProperties === false) {
-            throw additionalPropertyError(`${path}.${name}`);
+            throw additionalPropertyError(`${currentPath}.${name}`);
           }
           continue;
         }
         result[name] = visitJsonWireValue(
-          entry[1],
+          input[name],
           propertySchema as ZLinkJsonSchema,
-          `${path}.${name}`,
-          decodeBytes
+          currentPath,
+          decodeBytes,
+          false,
+          name
         );
       }
       return result;
@@ -913,7 +1159,15 @@ export interface FrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array = Uint8Ar
 
 interface Utf8WriteState<TBuffer extends Uint8Array> {
   buf: TBuffer;
+  words: Int32Array | undefined;
   pos: number;
+  ancestors: object[];
+}
+
+function makeWordsView(buf: Uint8Array): Int32Array | undefined {
+  return (buf.byteOffset & 3) === 0
+    ? new Int32Array(buf.buffer, buf.byteOffset, buf.byteLength >>> 2)
+    : undefined;
 }
 
 /** @internal Creates a single-pass UTF-8 encoder that writes framework-json-v1 bytes directly. */
@@ -935,7 +1189,13 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
 
   const policy: JsonValuePolicy = { encodeBytes, protobufTypes };
   const stringify = createFrameworkJsonV1Stringifier(encodeBytes, primitiveBrands, protobufTypes);
-  let sharedScratch = utf8.allocUnsafe(UTF8_SCRATCH_INITIAL_BYTES);
+  const initialScratch = utf8.allocUnsafe(UTF8_SCRATCH_INITIAL_BYTES);
+  const sharedState: Utf8WriteState<TBuffer> = {
+    buf: initialScratch,
+    words: makeWordsView(initialScratch),
+    pos: 0,
+    ancestors: []
+  };
   let scratchBusy = false;
 
   function frameworkJsonV1Replacer(
@@ -956,6 +1216,7 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
     const grown = utf8.allocUnsafe(nextLength);
     utf8.copy(state.buf, grown, 0, 0, state.pos);
     state.buf = grown;
+    state.words = makeWordsView(grown);
   }
 
   function writeRawStringUtf8(state: Utf8WriteState<TBuffer>, text: string): void {
@@ -966,7 +1227,7 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
 
   function writeAscii(state: Utf8WriteState<TBuffer>, text: string): void {
     const len = text.length;
-    ensure(state, len);
+    if (state.pos + len > state.buf.length) ensure(state, len);
     const buf = state.buf;
     let pos = state.pos;
     for (let i = 0; i < len; i++) {
@@ -975,17 +1236,85 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
     state.pos = pos;
   }
 
+  function writeTrue(state: Utf8WriteState<TBuffer>): void {
+    if (state.pos + 4 > state.buf.length) ensure(state, 4);
+    const buf = state.buf;
+    let pos = state.pos;
+    buf[pos++] = 0x74;
+    buf[pos++] = 0x72;
+    buf[pos++] = 0x75;
+    buf[pos++] = 0x65;
+    state.pos = pos;
+  }
+
+  function writeFalse(state: Utf8WriteState<TBuffer>): void {
+    if (state.pos + 5 > state.buf.length) ensure(state, 5);
+    const buf = state.buf;
+    let pos = state.pos;
+    buf[pos++] = 0x66;
+    buf[pos++] = 0x61;
+    buf[pos++] = 0x6c;
+    buf[pos++] = 0x73;
+    buf[pos++] = 0x65;
+    state.pos = pos;
+  }
+
+  function writeNull(state: Utf8WriteState<TBuffer>): void {
+    if (state.pos + 4 > state.buf.length) ensure(state, 4);
+    const buf = state.buf;
+    let pos = state.pos;
+    buf[pos++] = 0x6e;
+    buf[pos++] = 0x75;
+    buf[pos++] = 0x6c;
+    buf[pos++] = 0x6c;
+    state.pos = pos;
+  }
+
+  // Only valid when every byte in buf[start..end) is guaranteed to be 0x00..0x7F.
+  function isCleanAsciiBytes(
+    buf: Uint8Array,
+    words: Int32Array | undefined,
+    start: number,
+    end: number
+  ): boolean {
+    if (words === undefined || end - start < 16) {
+      for (let i = start; i < end; i++) {
+        if (asciiEscapeTable[buf[i]!] !== 0) return false;
+      }
+      return true;
+    }
+    let i = start;
+    const alignedStart = (start + 3) & ~3;
+    for (; i < alignedStart; i++) {
+      if (asciiEscapeTable[buf[i]!] !== 0) return false;
+    }
+    let wi = i >>> 2;
+    const wEnd = end >>> 2;
+    let bad = 0;
+    for (; wi < wEnd; wi++) {
+      const w = words[wi]!;
+      const q = w ^ 0x22222222;
+      const s = w ^ 0x5c5c5c5c;
+      bad |= (w - 0x20202020) | (q - 0x01010101) | (s - 0x01010101);
+    }
+    if ((bad & 0x80808080) !== 0) return false;
+    for (i = wEnd << 2; i < end; i++) {
+      if (asciiEscapeTable[buf[i]!] !== 0) return false;
+    }
+    return true;
+  }
+
   function writeJsonStringUtf8(state: Utf8WriteState<TBuffer>, value: string): void {
     const len = value.length;
     if (len < 48) {
-      ensure(state, len + 2);
+      if (state.pos + len + 2 > state.buf.length) ensure(state, len + 2);
       const buf = state.buf;
       const start = state.pos;
       let pos = start;
       buf[pos++] = 0x22;
       for (let i = 0; i < len; i++) {
         const ch = value.charCodeAt(i);
-        if (ch >= 0x20 && ch < 0x80 && ch !== 0x22 && ch !== 0x5c) {
+        if (ch < 0x80 && asciiEscapeTable[ch] === 0) {
           buf[pos++] = ch;
         } else {
           state.pos = start;
@@ -1000,20 +1329,13 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
     const start = state.pos;
     if (len > UTF8_DIRECT_SPECULATIVE_LIMIT) {
       if (utf8.byteLengthUtf8(value) === len) {
-        ensure(state, len + 2);
+        if (state.pos + len + 2 > state.buf.length) ensure(state, len + 2);
         const buf = state.buf;
         const contentStart = start + 1;
         buf[start] = 0x22;
         utf8.writeUtf8(buf, value, contentStart, len);
         const end = contentStart + len;
-        let clean = true;
-        for (let i = contentStart; i < end; i++) {
-          if (asciiEscapeTable[buf[i]!] !== 0) {
-            clean = false;
-            break;
-          }
-        }
-        if (clean) {
+        if (isCleanAsciiBytes(buf, state.words, contentStart, end)) {
           buf[end] = 0x22;
           state.pos = end + 1;
           return;
@@ -1023,7 +1345,7 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
       writeRawStringUtf8(state, JSON.stringify(value));
       return;
     }
-    ensure(state, len * 3 + 2);
+    if (state.pos + len * 3 + 2 > state.buf.length) ensure(state, len * 3 + 2);
     const buf = state.buf;
     const contentStart = start + 1;
     buf[start] = 0x22;
@@ -1032,14 +1354,7 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
       // UTF-8 writes 1 byte per code unit iff every code unit is 0x00..0x7F
       // (no non-ASCII characters and no lone surrogates).
       const end = contentStart + len;
-      let clean = true;
-      for (let i = contentStart; i < end; i++) {
-        if (asciiEscapeTable[buf[i]!] !== 0) {
-          clean = false;
-          break;
-        }
-      }
-      if (clean) {
+      if (isCleanAsciiBytes(buf, state.words, contentStart, end)) {
         buf[end] = 0x22;
         state.pos = end + 1;
         return;
@@ -1047,6 +1362,42 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
     }
     state.pos = start;
     writeRawStringUtf8(state, JSON.stringify(value));
+  }
+
+  function writeJsonKeyUtf8(state: Utf8WriteState<TBuffer>, key: string, withComma: boolean): void {
+    const len = key.length;
+    if (len < 48) {
+      if (state.pos + len + 4 > state.buf.length) ensure(state, len + 4);
+      const buf = state.buf;
+      const start = state.pos;
+      let pos = start;
+      if (withComma) buf[pos++] = 0x2c;
+      const quoteStart = pos;
+      buf[pos++] = 0x22;
+      for (let i = 0; i < len; i++) {
+        const ch = key.charCodeAt(i);
+        if (ch < 0x80 && asciiEscapeTable[ch] === 0) {
+          buf[pos++] = ch;
+        } else {
+          state.pos = quoteStart;
+          writeRawStringUtf8(state, JSON.stringify(key));
+          if (state.pos + 1 > state.buf.length) ensure(state, 1);
+          state.buf[state.pos++] = 0x3a;
+          return;
+        }
+      }
+      buf[pos++] = 0x22;
+      buf[pos++] = 0x3a;
+      state.pos = pos;
+      return;
+    }
+    if (withComma) {
+      if (state.pos + 1 > state.buf.length) ensure(state, 1);
+      state.buf[state.pos++] = 0x2c;
+    }
+    writeJsonStringUtf8(state, key);
+    if (state.pos + 1 > state.buf.length) ensure(state, 1);
+    state.buf[state.pos++] = 0x3a;
   }
 
   function writeProjectedValueUtf8(
@@ -1068,11 +1419,12 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
       return true;
     }
     if (type === 'boolean') {
-      writeAscii(state, value === true ? 'true' : 'false');
+      if (value === true) writeTrue(state);
+      else writeFalse(state);
       return true;
     }
     if (value === null) {
-      writeAscii(state, 'null');
+      writeNull(state);
       return true;
     }
     if (type === 'bigint') {
@@ -1081,7 +1433,7 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
         throw new RangeError('framework-json-v1 64-bit integer is outside the supported range.');
       }
       const digits = big.toString(10);
-      ensure(state, digits.length + 2);
+      if (state.pos + digits.length + 2 > state.buf.length) ensure(state, digits.length + 2);
       const buf = state.buf;
       let pos = state.pos;
       buf[pos++] = 0x22;
@@ -1140,11 +1492,11 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
       }
       ancestors.push(obj);
       const len = obj.length;
-      ensure(state, 1);
+      if (state.pos + 1 > state.buf.length) ensure(state, 1);
       state.buf[state.pos++] = 0x5b;
       for (let i = 0; i < len; i++) {
         if (i > 0) {
-          ensure(state, 1);
+          if (state.pos + 1 > state.buf.length) ensure(state, 1);
           state.buf[state.pos++] = 0x2c;
         }
         const item: unknown = obj[i];
@@ -1157,15 +1509,16 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
         } else if (t === 'string') {
           writeJsonStringUtf8(state, item as string);
         } else if (t === 'boolean') {
-          writeAscii(state, item === true ? 'true' : 'false');
+          if (item === true) writeTrue(state);
+          else writeFalse(state);
         } else if (item === null || t === 'undefined' || t === 'symbol') {
-          writeAscii(state, 'null');
+          writeNull(state);
         } else if (!writeProjectedValueUtf8(state, item, '' + i, ancestors)) {
-          writeAscii(state, 'null');
+          writeNull(state);
         }
       }
       ancestors.pop();
-      ensure(state, 1);
+      if (state.pos + 1 > state.buf.length) ensure(state, 1);
       state.buf[state.pos++] = 0x5d;
       return true;
     }
@@ -1184,7 +1537,7 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
     const keys = Object.keys(obj);
     ancestors.push(obj);
     const record = obj as Record<string, unknown>;
-    ensure(state, 1);
+    if (state.pos + 1 > state.buf.length) ensure(state, 1);
     state.buf[state.pos++] = 0x7b;
     let first = true;
     for (let i = 0; i < keys.length; i++) {
@@ -1193,57 +1546,28 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
       const t = typeof item;
       if (t === 'undefined' || t === 'symbol') continue;
       if (t === 'string') {
-        if (first) first = false;
-        else {
-          ensure(state, 1);
-          state.buf[state.pos++] = 0x2c;
-        }
-        writeJsonStringUtf8(state, k);
-        ensure(state, 1);
-        state.buf[state.pos++] = 0x3a;
+        writeJsonKeyUtf8(state, k, !first);
+        first = false;
         writeJsonStringUtf8(state, item as string);
       } else if (t === 'number') {
         if (!Number.isFinite(item)) {
           throw new TypeError('framework-json-v1 only accepts finite JSON numbers.');
         }
-        if (first) first = false;
-        else {
-          ensure(state, 1);
-          state.buf[state.pos++] = 0x2c;
-        }
-        writeJsonStringUtf8(state, k);
-        ensure(state, 1);
-        state.buf[state.pos++] = 0x3a;
+        writeJsonKeyUtf8(state, k, !first);
+        first = false;
         writeAscii(state, '' + (item as number));
       } else if (t === 'boolean') {
-        if (first) first = false;
-        else {
-          ensure(state, 1);
-          state.buf[state.pos++] = 0x2c;
-        }
-        writeJsonStringUtf8(state, k);
-        ensure(state, 1);
-        state.buf[state.pos++] = 0x3a;
-        writeAscii(state, item === true ? 'true' : 'false');
+        writeJsonKeyUtf8(state, k, !first);
+        first = false;
+        if (item === true) writeTrue(state);
+        else writeFalse(state);
       } else if (item === null) {
-        if (first) first = false;
-        else {
-          ensure(state, 1);
-          state.buf[state.pos++] = 0x2c;
-        }
-        writeJsonStringUtf8(state, k);
-        ensure(state, 1);
-        state.buf[state.pos++] = 0x3a;
-        writeAscii(state, 'null');
+        writeJsonKeyUtf8(state, k, !first);
+        first = false;
+        writeNull(state);
       } else {
         const mark = state.pos;
-        if (!first) {
-          ensure(state, 1);
-          state.buf[state.pos++] = 0x2c;
-        }
-        writeJsonStringUtf8(state, k);
-        ensure(state, 1);
-        state.buf[state.pos++] = 0x3a;
+        writeJsonKeyUtf8(state, k, !first);
         if (writeProjectedValueUtf8(state, item, k, ancestors)) {
           first = false;
         } else {
@@ -1252,7 +1576,7 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
       }
     }
     ancestors.pop();
-    ensure(state, 1);
+    if (state.pos + 1 > state.buf.length) ensure(state, 1);
     state.buf[state.pos++] = 0x7d;
     return true;
   }
@@ -1275,33 +1599,42 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
       writeRawStringUtf8(state, stringify(value, schema, replacer));
       return;
     }
-    if (!writeProjectedValueUtf8(state, value, '', [])) {
+    if (!writeProjectedValueUtf8(state, value, '', state.ancestors)) {
       throw new TypeError('framework-json-v1 payload is not a JSON value.');
     }
   }
 
-  function finishShared(state: Utf8WriteState<TBuffer>): void {
-    sharedScratch =
-      state.buf.length > UTF8_SCRATCH_MAX_RETAINED_BYTES
-        ? utf8.allocUnsafe(UTF8_SCRATCH_INITIAL_BYTES)
-        : state.buf;
+  function acquireState(): Utf8WriteState<TBuffer> {
+    if (!scratchBusy) {
+      scratchBusy = true;
+      sharedState.pos = 0;
+      sharedState.ancestors.length = 0;
+      return sharedState;
+    }
+    const buf = utf8.allocUnsafe(4096);
+    return { buf, words: makeWordsView(buf), pos: 0, ancestors: [] };
+  }
+
+  function releaseState(state: Utf8WriteState<TBuffer>): void {
+    if (state !== sharedState) return;
+    state.ancestors.length = 0;
+    if (state.buf.length > UTF8_SCRATCH_MAX_RETAINED_BYTES) {
+      const fresh = utf8.allocUnsafe(UTF8_SCRATCH_INITIAL_BYTES);
+      state.buf = fresh;
+      state.words = makeWordsView(fresh);
+    }
     scratchBusy = false;
   }
 
   function encode(value: unknown, schema?: ZLinkJsonSchema, replacer?: JsonReplacer): TBuffer {
-    const useShared = !scratchBusy;
-    if (useShared) scratchBusy = true;
-    const state: Utf8WriteState<TBuffer> = {
-      buf: useShared ? sharedScratch : utf8.allocUnsafe(4096),
-      pos: 0
-    };
+    const state = acquireState();
     try {
       encodeIntoState(state, value, schema, replacer);
       const owned = utf8.allocUnsafe(state.pos);
       utf8.copy(state.buf, owned, 0, 0, state.pos);
       return owned;
     } finally {
-      if (useShared) finishShared(state);
+      releaseState(state);
     }
   }
 
@@ -1310,17 +1643,12 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
     schema: ZLinkJsonSchema | undefined,
     fn: (bytes: Uint8Array) => TResult
   ): TResult {
-    const useShared = !scratchBusy;
-    if (useShared) scratchBusy = true;
-    const state: Utf8WriteState<TBuffer> = {
-      buf: useShared ? sharedScratch : utf8.allocUnsafe(4096),
-      pos: 0
-    };
+    const state = acquireState();
     try {
       encodeIntoState(state, value, schema);
       return fn(state.buf.subarray(0, state.pos));
     } finally {
-      if (useShared) finishShared(state);
+      releaseState(state);
     }
   }
 

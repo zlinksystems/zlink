@@ -31,6 +31,8 @@ import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
+import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess;
+import systems.zlink.framework.runtime.binding.ZLinkJavaRawSpotNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
@@ -38,7 +40,10 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOutcome;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationResult;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationReason;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
@@ -544,8 +549,424 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void instanceReadyRetriesEndAtShutdownOrLeaseLoss(boolean shutdown) throws Exception {
+        String id = RetainedHost.INSTANCE;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var retried = new CompletableFuture<Void>();
+            var attempts = new AtomicInteger();
+            f.calls =
+                    (ignored, method, args, call) -> {
+                        if (!method.equals("commit")) return call.get();
+                        if (attempts.incrementAndGet() == 2) retried.complete(null);
+                        return CompletableFuture.completedFuture(ZLinkObjectCommitResult.STALE);
+                    };
+            var first = f.start(id);
+            get(retried);
+            assertFalse(first.isDone());
+            if (shutdown) {
+                get(f.host.shutdown(Duration.ofSeconds(1)));
+                assertThrows(ExecutionException.class, () -> get(first));
+            } else {
+                f.replaceLease();
+                assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, first);
+                f.assertRecordRemoved(id);
+            }
+            assertEquals(0, f.state.instanceCalls.get());
+            assertFalse(f.isLocal(id));
+            assertEquals(0, f.locations.localGenerationCount());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void admittedInstanceFirstRequestDuringShutdown(boolean finishInitialization) throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var gate = f.holdNext(f.state.initializing);
+            var handler = f.holdNext(f.state.handling);
+            var first = f.start(RetainedHost.INSTANCE);
+            try {
+                get(gate.started());
+                var stopped = f.host.shutdown(Duration.ofSeconds(finishInitialization ? 10 : 1));
+                if (finishInitialization) {
+                    RetainedHost.awaitCondition(
+                            "host did not start draining",
+                            () -> f.host.status().state() == ZLinkFrameworkRuntimeState.DRAINING);
+                    gate.release().complete(null);
+                    get(CompletableFuture.anyOf(handler.started(), first));
+                    assertTrue(handler.started().isDone());
+                    assertFalse(stopped.toCompletableFuture().isDone());
+                    handler.release().complete(null);
+                    assertEquals(1, get(first).handled());
+                    assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, get(stopped).outcome());
+                } else {
+                    get(ZLinkFrameworkRuntimeTestAccess.forcedStopStarted(f.host));
+                    var result = stopped.toCompletableFuture().get(5, TimeUnit.SECONDS);
+                    assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
+                    assertEquals(
+                            ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED, result.reason());
+                    assertFalse(gate.release().isDone());
+                    assertFails(ZLinkFrameworkErrorKind.SHUTTING_DOWN, first);
+                    assertEquals(0, f.state.instanceCalls.get());
+                }
+            } finally {
+                handler.release().complete(null);
+                gate.release().complete(null);
+            }
+        }
+    }
+
     @Test
-    void aHigherInstanceGenerationWaitsForLocalRegistrationToEnd() throws Exception {
+    void directCloseRejectsInitializingInstanceFirstRequest() throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var gate = f.holdNext(f.state.initializing);
+            var first = f.start(RetainedHost.INSTANCE);
+            try {
+                get(gate.started());
+                f.host.close();
+                gate.release().complete(null);
+                assertFails(ZLinkFrameworkErrorKind.SHUTTING_DOWN, first);
+                assertEquals(0, f.state.instanceCalls.get());
+            } finally {
+                gate.release().complete(null);
+            }
+        }
+    }
+
+    @Test
+    void initializingInstanceFirstRequestReceivesShuttingDownWhenSpotRuntimeBeginsClose()
+            throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var gate = f.holdNext(f.state.initializing);
+            var first = f.start(RetainedHost.INSTANCE);
+            try {
+                get(gate.started());
+                ZLinkFrameworkRuntimeTestAccess.spots(f.host).beginClose();
+                assertFails(ZLinkFrameworkErrorKind.SHUTTING_DOWN, first);
+                assertEquals(0, f.state.instanceCalls.get());
+            } finally {
+                gate.release().complete(null);
+            }
+        }
+    }
+
+    @Test
+    void failedInstanceInitializationDuringDrainOnlyFailsTheFirstRequest() throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var gate = f.holdNext(f.state.initializing);
+            var first = f.start(RetainedHost.INSTANCE);
+            try {
+                get(gate.started());
+                var stopped = f.host.shutdown(Duration.ofSeconds(10));
+                RetainedHost.awaitCondition(
+                        "host did not start draining",
+                        () -> f.host.status().state() == ZLinkFrameworkRuntimeState.DRAINING);
+                gate.release()
+                        .completeExceptionally(new IllegalStateException("initialization failed"));
+                assertFails(ZLinkFrameworkErrorKind.INTERNAL_FAILURE, first);
+                assertEquals(0, f.state.instanceCalls.get());
+                assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, get(stopped).outcome());
+            } finally {
+                gate.release().complete(null);
+            }
+        }
+    }
+
+    @Test
+    void delayedInstanceFailureReplyDuringDrainStillReachesSameHostCaller() throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var initGate = f.holdNext(f.state.initializing);
+            var replyGate = new HeldAnswer();
+            ZLinkJavaRawSpotNodeTestAccess.beforeInstanceActivationFailureReply(
+                    f.node().spotNode(),
+                    () -> {
+                        if (replyGate.started().complete(null)) replyGate.release().join();
+                    });
+            var first = f.start(RetainedHost.INSTANCE);
+            try {
+                get(initGate.started());
+                var stopped = f.host.shutdown(Duration.ofSeconds(10));
+                RetainedHost.awaitCondition(
+                        "host did not start draining",
+                        () -> f.host.status().state() == ZLinkFrameworkRuntimeState.DRAINING);
+                initGate.release()
+                        .completeExceptionally(new IllegalStateException("initialization failed"));
+                get(replyGate.started());
+                var barrier =
+                        ZLinkFrameworkRuntimeTestAccess.spots(f.host)
+                                .awaitDrainBarrier()
+                                .toCompletableFuture();
+                assertFalse(
+                        barrier.isDone(),
+                        "drain barrier must wait until the failed activation reply is sent");
+                assertFalse(stopped.toCompletableFuture().isDone());
+                assertFalse(first.isDone());
+                replyGate.release().complete(null);
+                assertFails(ZLinkFrameworkErrorKind.INTERNAL_FAILURE, first);
+                assertEquals(0, f.state.instanceCalls.get());
+                assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, get(stopped).outcome());
+            } finally {
+                ZLinkJavaRawSpotNodeTestAccess.beforeInstanceActivationFailureReply(
+                        f.node().spotNode(), null);
+                initGate.release().complete(null);
+                replyGate.release().complete(null);
+            }
+        }
+    }
+
+    @Test
+    void delayedInstanceFailureReplyDuringDrainStillReachesRemoteCaller() throws Exception {
+        try (var f = new OutageHost(false)) {
+            var initialized = new CompletableFuture<Void>();
+            f.observers.instanceInitialization = initialized;
+            var replyGate = new HeldAnswer();
+            var targetSpotNode =
+                    ZLinkSpotRuntimeTestAccess.routeMeshNodesByName(
+                                    ZLinkFrameworkRuntimeTestAccess.spots(f.host))
+                            .get(OUTAGE_MESH)
+                            .spotNode();
+            ZLinkJavaRawSpotNodeTestAccess.beforeInstanceActivationFailureReply(
+                    targetSpotNode,
+                    () -> {
+                        if (replyGate.started().complete(null)) replyGate.release().join();
+                    });
+            try (var client = startClient(f)) {
+                awaitTargetPeer(client);
+                var first = requestInstance(client, "drain-fail-remote");
+                get(f.observers.instanceInitializing);
+                var stopped = f.host.shutdown(Duration.ofSeconds(10));
+                RetainedHost.awaitCondition(
+                        "host did not start draining",
+                        () -> f.host.status().state() == ZLinkFrameworkRuntimeState.DRAINING);
+                initialized.completeExceptionally(
+                        new IllegalStateException("initialization failed"));
+                get(replyGate.started());
+                var barrier =
+                        ZLinkFrameworkRuntimeTestAccess.spots(f.host)
+                                .awaitDrainBarrier()
+                                .toCompletableFuture();
+                assertFalse(
+                        barrier.isDone(),
+                        "drain barrier must wait until the failed activation reply is sent");
+                assertFalse(stopped.toCompletableFuture().isDone());
+                replyGate.release().complete(null);
+                var rejection = assertThrows(ExecutionException.class, () -> get(first));
+                assertEquals(
+                        ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
+                        assertInstanceOf(ZLinkFrameworkException.class, rejection.getCause())
+                                .kind());
+                assertEquals(0, f.observers.instanceCalls.get());
+                assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, get(stopped).outcome());
+            } finally {
+                ZLinkJavaRawSpotNodeTestAccess.beforeInstanceActivationFailureReply(
+                        targetSpotNode, null);
+                initialized.complete(null);
+                replyGate.release().complete(null);
+            }
+        }
+    }
+
+    @Test
+    void delayedSameHostInstanceSuccessReplyDuringDrainStillCompletes() throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var replyGate = new HeldAnswer();
+            ZLinkJavaRawMeshNodeTestAccess.delayLocalInstanceReply(
+                    f.node(),
+                    () -> {
+                        replyGate.started().complete(null);
+                        return replyGate.release();
+                    });
+            var first = f.start(RetainedHost.INSTANCE);
+            try {
+                get(replyGate.started());
+                // The Spot turn has already finished; only caller delivery remains.
+                get(ZLinkFrameworkRuntimeTestAccess.spots(f.host).awaitDrainBarrier());
+                var stopped = f.host.shutdown(Duration.ofSeconds(10));
+                RetainedHost.awaitCondition(
+                        "host did not start draining",
+                        () -> f.host.status().state() == ZLinkFrameworkRuntimeState.DRAINING);
+                assertFalse(
+                        f.node().awaitSentRequests().toCompletableFuture().isDone(),
+                        "same-host admitted request must stay counted until its reply reaches the caller");
+                assertFalse(stopped.toCompletableFuture().isDone());
+                assertFalse(first.isDone());
+                replyGate.release().complete(null);
+                assertEquals(1, get(first).handled());
+                assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, get(stopped).outcome());
+            } finally {
+                ZLinkJavaRawMeshNodeTestAccess.delayLocalInstanceReply(f.node(), null);
+                replyGate.release().complete(null);
+            }
+        }
+    }
+
+    @Test
+    void sameHostRequestBehindUnansweredFirstReadDoesNotWaitForShutdownDeadline() throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var readGate = new HeldAnswer();
+            var reads = new AtomicInteger();
+            String key = RetainedHost.key(RetainedHost.INSTANCE);
+            f.calls =
+                    (ignored, method, arguments, call) -> {
+                        if (method.equals("read")
+                                && key.equals(arguments[0])
+                                && reads.incrementAndGet() == 2) {
+                            readGate.started().complete(null);
+                            return readGate.release().thenCompose(done -> call.get());
+                        }
+                        return call.get();
+                    };
+            var first = f.start(RetainedHost.INSTANCE);
+            try {
+                get(readGate.started());
+                assertTrue(
+                        f.node().awaitSentRequests().toCompletableFuture().isDone(),
+                        "same-host request behind an unanswered first read must not count as sent");
+                var stopped = f.host.shutdown(Duration.ofSeconds(30));
+                assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, get(stopped).outcome());
+                assertFalse(readGate.release().isDone());
+                assertFails(ZLinkFrameworkErrorKind.SHUTTING_DOWN, first);
+            } finally {
+                readGate.release().complete(null);
+            }
+        }
+    }
+
+    @Test
+    void delayedSameHostReplyEndsAtShutdownDeadlineAndDirectCloseReturnsShuttingDown()
+            throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var replyGate = new HeldAnswer();
+            ZLinkJavaRawMeshNodeTestAccess.delayLocalInstanceReply(
+                    f.node(),
+                    () -> {
+                        replyGate.started().complete(null);
+                        return replyGate.release();
+                    });
+            var first = f.start(RetainedHost.INSTANCE);
+            try {
+                get(replyGate.started());
+                get(ZLinkFrameworkRuntimeTestAccess.spots(f.host).awaitDrainBarrier());
+                var stopped = f.host.shutdown(Duration.ofMillis(200));
+                assertEquals(
+                        ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, get(stopped).outcome());
+                assertFalse(replyGate.release().isDone());
+                assertFails(ZLinkFrameworkErrorKind.SHUTTING_DOWN, first);
+            } finally {
+                ZLinkJavaRawMeshNodeTestAccess.delayLocalInstanceReply(f.node(), null);
+                replyGate.release().complete(null);
+            }
+        }
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var replyGate = new HeldAnswer();
+            ZLinkJavaRawMeshNodeTestAccess.delayLocalInstanceReply(
+                    f.node(),
+                    () -> {
+                        replyGate.started().complete(null);
+                        return replyGate.release();
+                    });
+            var first = f.start(RetainedHost.INSTANCE);
+            try {
+                get(replyGate.started());
+                get(ZLinkFrameworkRuntimeTestAccess.spots(f.host).awaitDrainBarrier());
+                f.host.close();
+                assertFalse(replyGate.release().isDone());
+                assertFails(ZLinkFrameworkErrorKind.SHUTTING_DOWN, first);
+            } finally {
+                ZLinkJavaRawMeshNodeTestAccess.delayLocalInstanceReply(f.node(), null);
+                replyGate.release().complete(null);
+            }
+        }
+    }
+
+    @Test
+    void drainingAllowsAnAdmittedInstanceToConfirmReady() throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var gate = new HeldAnswer();
+            var ready = new CompletableFuture<Object>();
+            f.calls =
+                    (ignored, method, args, call) -> {
+                        if (!method.equals("commit")) return call.get();
+                        gate.started().complete(null);
+                        return gate.release()
+                                .thenCompose(done -> call.get())
+                                .whenComplete(
+                                        (value, failure) -> {
+                                            if (failure == null) ready.complete(value);
+                                            else ready.completeExceptionally(failure);
+                                        });
+                    };
+            var first = f.start(RetainedHost.INSTANCE);
+            try {
+                get(gate.started());
+                var stopped = f.host.shutdown(Duration.ofSeconds(10));
+                RetainedHost.awaitCondition(
+                        "host did not start draining",
+                        () -> f.host.status().state() == ZLinkFrameworkRuntimeState.DRAINING);
+                assertFalse(stopped.toCompletableFuture().isDone());
+                gate.release().complete(null);
+                assertEquals(ZLinkObjectCommitResult.COMMITTED, get(ready));
+                get(stopped);
+                assertTrue(first.isDone());
+            } finally {
+                gate.release().complete(null);
+            }
+        }
+    }
+
+    @Test
+    void shutdownEndsInstanceSettlementBeforeTheReadyAnswerArrives() throws Exception {
+        String id = RetainedHost.INSTANCE;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var answer = f.holdReadyAnswer(id);
+            var first = f.start(id);
+            try {
+                get(answer.started());
+                var closed = f.host.shutdown(Duration.ofSeconds(1));
+                get(closed);
+                assertFalse(answer.release().isDone());
+                assertEquals(0, f.locations.localGenerationCount());
+                assertThrows(ExecutionException.class, () -> get(first));
+                assertEquals(0, f.state.instanceCalls.get());
+                assertFalse(f.isLocal(id));
+            } finally {
+                answer.release().complete(null);
+            }
+        }
+    }
+
+    @Test
+    void anInstanceReservationWaitsForLocalPublicationToEnd() throws Exception {
+        String id = RetainedHost.INSTANCE;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var held = f.holdReservation();
+            var next = f.start(id);
+            var publishing = new CompletableFuture<Void>();
+            try {
+                get(held.started());
+                // Keep the local registration slot independently of the commit reply.
+                var previous = f.locations.startCreation();
+                var registered = previous.publishSpot(f.pendingReservation, () -> publishing);
+                previous.tracked();
+                held.release().complete(null);
+                RetainedHost.awaitCondition(
+                        "Instance did not wait for local publication",
+                        () -> next.isDone() || f.locations.hasLocalWaiter(RetainedHost.key(id)));
+                assertFalse(next.isDone());
+                assertEquals(0, f.state.instanceStarts.get());
+                publishing.complete(null);
+                get(registered);
+                assertEquals(1, get(next).handled());
+            } finally {
+                publishing.complete(null);
+                held.release().complete(null);
+            }
+        }
+    }
+
+    @Test
+    void aLateInstanceReadyAnswerCannotReplaceAHigherGeneration() throws Exception {
         String id = RetainedHost.INSTANCE;
         try (var f = new RetainedHost("source", null, RetainedHost.store())) {
             var registration = f.holdReadyAnswer(id);
@@ -559,15 +980,17 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                 var reserved = f.holdReservation();
                 var next = f.start(id);
                 get(reserved.started());
-                assertTrue(f.authorityOf(id).objectGeneration() > old.objectGeneration());
-                reserved.release().complete(null);
-                RetainedHost.awaitCondition(
-                        "the new Instance Spot did not wait",
-                        () -> next.isDone() || f.locations.hasLocalWaiter(RetainedHost.key(id)));
-                assertFalse(next.isDone());
+                var newer = f.authorityOf(id);
+                assertTrue(newer.objectGeneration() > old.objectGeneration());
                 registration.release().complete(null);
+                assertEquals(newer.storeVersion(), f.authorityOf(id).storeVersion());
+                assertEquals(newer.pendingCreation(), f.authorityOf(id).pendingCreation());
+                assertFalse(f.isLocal(id));
+                reserved.release().complete(null);
                 assertEquals(1, get(next).handled());
-                // The reply and removal are independent continuations of the same release.
+                assertEquals(newer.objectGeneration(), f.authorityOf(id).objectGeneration());
+                assertTrue(f.isLocal(id));
+                // The reply and removal can complete independently.
                 RetainedHost.awaitCondition(
                         "the preceding local generation remained after release",
                         () -> f.locations.localGenerationCount() == 0);
@@ -1769,8 +2192,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
      * Another host reads a Ready that its owner cannot confirm yet because the owner's commit reply
      * and subsequent reads of that key fail. While unconfirmed, a message from another host to that
      * User Spot or Actor fails once; once the owner's reads recover, the owner confirms the Ready,
-     * opens the object locally, keeps it across renewal, and handles the next message. For an
-     * Instance Spot, there is no creation terminal record, so another host starts it again.
+     * opens the object locally, keeps it across renewal, and handles the next message. An Instance
+     * Spot keeps its first request until Ready is confirmed.
      */
     @ParameterizedTest
     @ValueSource(strings = {RetainedHost.ROOM, RetainedHost.INSTANCE, RetainedHost.LOBBY_ACTOR})
@@ -1780,35 +2203,46 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             owner.loseReadyAnswers(id);
             CompletionStage<?> created =
                     id.equals(RetainedHost.INSTANCE) ? owner.start(id) : owner.submitCreate(id);
-            if (id.equals(RetainedHost.INSTANCE)) {
-                assertThrows(ExecutionException.class, () -> get(created));
-                owner.calls = RetainedHost.PASS;
-            } else {
-                RetainedHost.awaitCondition(
-                        () -> "Ready was not written to the Store: " + owner.describe(id),
-                        () ->
-                                owner.provider
-                                                        .read(RetainedHost.key(id), () -> false)
-                                                        .toCompletableFuture()
-                                                        .join()
-                                                instanceof ZLinkAuthoritySnapshot snap
-                                        && snap.steadyReady());
-                assertFalse(created.toCompletableFuture().isDone());
-            }
+            RetainedHost.awaitCondition(
+                    () -> "Ready was not written to the Store: " + owner.describe(id),
+                    () ->
+                            owner.provider
+                                                    .read(RetainedHost.key(id), () -> false)
+                                                    .toCompletableFuture()
+                                                    .join()
+                                            instanceof ZLinkAuthoritySnapshot snap
+                                    && snap.steadyReady());
+            assertFalse(created.toCompletableFuture().isDone());
             assertTrue(owner.authorityOf(id).steadyReady());
             if (id.equals(RetainedHost.ROOM) || id.equals(RetainedHost.INSTANCE)) {
                 assertFalse(owner.isLocal(id));
             }
             try (var other = new RetainedHost("target", owner.endpoint(), backing)) {
                 for (var host : java.util.List.of(owner, other)) host.awaitPeer();
-                var asked = other.start(id, CompletableFuture.completedFuture(null));
                 if (id.equals(RetainedHost.INSTANCE)) {
-                    Reply first = get(asked);
+                    long generation = owner.authorityOf(id).objectGeneration();
+                    var remote =
+                            other.host
+                                    .route()
+                                    .requestToSpot(id, new RetainedProbe())
+                                    .instanceSpot("instance")
+                                    .inMesh(OUTAGE_MESH)
+                                    .timeout(Duration.ofSeconds(2))
+                                    .submit(String.class);
+                    assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, remote);
+                    assertEquals(0, owner.state.instanceCalls.get());
+                    assertEquals(0, other.state.instanceCalls.get());
+                    owner.calls = RetainedHost.PASS;
+                    Reply first = (Reply) get(created);
                     assertEquals(1, first.handled());
                     assertTrue(get(owner.locations.renewOwnerLeaseOnce()));
                     assertEquals(first.next(), other.probe(id));
+                    assertEquals(generation, owner.authorityOf(id).objectGeneration());
+                    assertEquals(1, owner.state.instanceStarts.get());
+                    assertEquals(0, other.state.instanceStarts.get());
                     return;
                 }
+                var asked = other.start(id, CompletableFuture.completedFuture(null));
                 assertFails(
                         id.equals(RetainedHost.ROOM)
                                 ? ZLinkFrameworkErrorKind.UNAVAILABLE
@@ -2191,7 +2625,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         private final java.util.concurrent.atomic.AtomicReference<Throwable> outageFailure =
                 new java.util.concurrent.atomic.AtomicReference<>();
         private HeldAnswer heldAnswer;
-        private volatile ZLinkObjectReservation pendingRoom;
+        private volatile ZLinkObjectReservation pendingReservation;
         private volatile String observedAbortKey;
         private volatile CompletableFuture<Void> observedAbort;
         final ZLinkLocationRepository provider;
@@ -2489,7 +2923,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                         return answer.thenApply(
                                         result -> {
                                             if (result instanceof ZLinkObjectReserved accepted)
-                                                pendingRoom = accepted.reservation();
+                                                pendingReservation = accepted.reservation();
                                             return (Object) result;
                                         })
                                 .thenCompose(
@@ -2899,6 +3333,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         final java.util.concurrent.atomic.AtomicReference<HeldAnswer> timerHandling =
                 new java.util.concurrent.atomic.AtomicReference<>();
         volatile boolean enableRoomTimer;
+        final AtomicInteger instanceStarts = new AtomicInteger();
+        final AtomicInteger instanceCalls = new AtomicInteger();
         volatile boolean enableInstanceTimer;
         final java.util.concurrent.atomic.AtomicReference<HeldAnswer> joining =
                 new java.util.concurrent.atomic.AtomicReference<>();
@@ -3125,6 +3561,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
         @Override
         public CompletionStage<Void> onInitialize() {
+            state.instanceStarts.incrementAndGet();
             if (state.enableInstanceTimer) {
                 return context.addTimer(
                                 "instance-tick",
@@ -3265,6 +3702,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                     AutoCloseable {
         @Override
         public CompletionStage<String> handle(RetainedInstance spot, RetainedProbe request) {
+            state.instanceCalls.incrementAndGet();
             return state.handle(spot);
         }
 
