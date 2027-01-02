@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 
 namespace zlink::framework::runtime::messaging
 {
@@ -63,6 +64,29 @@ inline std::chrono::steady_clock::time_point request_deadline_from_unix_ms (std:
     if (remaining >= available)
         return clock_t::time_point::max ();
     return now + std::chrono::duration_cast<clock_t::duration> (milliseconds_t{remaining});
+}
+
+inline std::optional<std::chrono::steady_clock::time_point> capture_wire_request_deadline (
+  std::optional<std::uint64_t> deadline_unix_ms,
+  std::chrono::system_clock::time_point received_utc = std::chrono::system_clock::now (),
+  std::chrono::steady_clock::time_point received_steady = std::chrono::steady_clock::now ())
+{
+    if (!deadline_unix_ms || *deadline_unix_ms == 0
+        || *deadline_unix_ms
+             > static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ()))
+        return std::nullopt;
+    const auto received_utc_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds> (received_utc.time_since_epoch ())
+        .count ();
+    const auto remaining_ms = static_cast<std::int64_t> (*deadline_unix_ms) - received_utc_ms;
+    if (remaining_ms <= 0)
+        return std::nullopt;
+    const auto max_remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
+                                 std::chrono::steady_clock::time_point::max () - received_steady)
+                                 .count ();
+    if (remaining_ms >= max_remaining)
+        return std::chrono::steady_clock::time_point::max ();
+    return received_steady + std::chrono::milliseconds (remaining_ms);
 }
 
 } // namespace zlink::framework::runtime::messaging
