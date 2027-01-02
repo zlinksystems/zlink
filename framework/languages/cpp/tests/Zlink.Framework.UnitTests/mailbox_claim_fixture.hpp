@@ -10,6 +10,7 @@ struct mailbox_claim_t
 {
     std::shared_ptr<runtime::mesh::service_mailbox_claim_t> claim;
     std::vector<runtime::mesh::service_mailbox_record_t> originals;
+    std::unique_ptr<runtime::mesh::service_mailbox_record_node_t> independent_node;
     std::vector<runtime::mesh::service_mailbox_record_t *> records;
     std::string owner;
     std::size_t claimed_messages = 0;
@@ -22,6 +23,13 @@ struct mailbox_claim_t
 
     void take_ordinary (const std::shared_ptr<runtime::mesh::service_mailbox_claim_t> &value)
     {
+        owner = value->owner;
+        claimed_messages = value->claimed_messages;
+        claimed_bytes = value->claimed_bytes;
+        const auto kind = runtime::mesh::service_mailbox_t::application_owner_kind (value->owner);
+        if (kind == runtime::host::owner_kind_t::node
+            || kind == runtime::host::owner_kind_t::channel)
+            return;
         originals.reserve (value->claimed_messages);
         records.reserve (value->claimed_messages);
         for (const auto &slot : value->records) {
@@ -29,9 +37,14 @@ struct mailbox_claim_t
             slot->application.reset ();
             records.push_back (&originals.back ());
         }
-        owner = value->owner;
-        claimed_messages = value->claimed_messages;
-        claimed_bytes = value->claimed_bytes;
+    }
+
+    void attach_independent ()
+    {
+        if (independent_node) {
+            records.clear ();
+            records.push_back (&independent_node->value);
+        }
     }
 };
 
@@ -41,8 +54,10 @@ inline mailbox_claim_t claim_mailbox (runtime::mesh::service_mailbox_t &mailbox,
                                       std::size_t bytes)
 {
     mailbox_claim_t result;
-    result.claim = mailbox.try_claim (domain, messages, bytes,
-                                      [&] (const auto &claim) { result.take_ordinary (claim); });
+    result.claim = mailbox.try_claim (
+      domain, messages, bytes, [&] (const auto &claim) { result.take_ordinary (claim); },
+      &result.independent_node);
+    result.attach_independent ();
     return result;
 }
 inline mailbox_claim_t claim_mailbox_owner (runtime::mesh::service_mailbox_t &mailbox,
@@ -53,7 +68,9 @@ inline mailbox_claim_t claim_mailbox_owner (runtime::mesh::service_mailbox_t &ma
 {
     mailbox_claim_t result;
     result.claim = mailbox.try_claim_owner (
-      domain, owner, messages, bytes, [&] (const auto &claim) { result.take_ordinary (claim); });
+      domain, owner, messages, bytes, [&] (const auto &claim) { result.take_ordinary (claim); },
+      &result.independent_node);
+    result.attach_independent ();
     return result;
 }
 

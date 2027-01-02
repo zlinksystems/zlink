@@ -27,6 +27,7 @@
 #include "runtime/dispatch/application_record.hpp"
 #include "runtime/dispatch/application_job_queue.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/mesh/receive_path_probe.hpp"
 #include "runtime/messaging/request_receipt.hpp"
 
 namespace zlink::framework
@@ -376,6 +377,9 @@ struct service_mailbox_record_t
     // same classifier on first consumption; application originals carry their own kind.
     mutable std::optional<protocol::service_wire_header_t> _service_header;
     mutable std::optional<host::record_kind_t> _application_kind;
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+    [[no_unique_address]] service_mailbox_record_move_probe_t _move_probe{};
+#endif
 };
 
 // Borrowed only for the duration of a reply; retaining a reply uses reply_source().
@@ -647,33 +651,44 @@ class service_mailbox_t
     // claim can see it.
     bool try_enqueue (service_mailbox_record_t &&record,
                       const std::function<void ()> &admitted = {});
+    bool try_enqueue (std::unique_ptr<service_mailbox_record_node_t> &node,
+                      const std::function<void ()> &admitted = {});
     // Same as try_enqueue for a record whose owner key travels beside it, so the queued record
     // carries no owner string that the draining thread would free.
     bool try_enqueue_for_owner (const std::string &owner,
                                 service_mailbox_record_t &&record,
                                 const std::function<void ()> &admitted = {});
-    // Batch variant of try_enqueue_for_owner for application records: allocates all list nodes
-    // outside the lock, enters the mailbox lock once for the whole batch, runs
-    // admitted(record, index) for each record under that lock, and splices the nodes in O(1).
-    // Clears records immediately once spliced into the queue, so anything left in records on
-    // return or exception is always strictly the records that were not enqueued.
+    // Node-owning variant of try_enqueue_for_owner: transfers node ownership directly into the
+    // intrusive list without moving service_mailbox_record_t. Leaves node intact on closed or throw.
+    bool try_enqueue_for_owner (const std::string &owner,
+                                std::unique_ptr<service_mailbox_record_node_t> &node,
+                                const std::function<void ()> &admitted = {});
+    // Batch variant of try_enqueue_for_owner for application records: takes pre-allocated nodes
+    // in an intrusive list, enters the mailbox lock once for the whole batch, runs
+    // admitted(record, index) for each record under that lock, and splices the nodes in O(1)
+    // only after all prepare/admitted calls succeed. On closed or intermediate failure, records
+    // retains every node in its original order; once spliced, records is immediately empty.
     bool try_enqueue_batch_for_owner (
       const std::string &owner,
-      std::vector<service_mailbox_record_t> &records,
+      service_mailbox_record_list_t &records,
       const std::function<void (service_mailbox_record_t &, std::size_t)> &admitted = {});
-    // The consumer may move ordinary originals into its batch before the claim lock
-    // is released. It must not reenter the mailbox. Relocation originals
-    // stay in their slots until their individual producer take.
+    // The consumer may move non-independent ordinary originals into its batch before the claim
+    // lock is released. Independent owners (node/channel) transfer their unlinked list node
+    // directly through independent_node without moving service_mailbox_record_t.
     using claimed_t = std::function<void (const std::shared_ptr<service_mailbox_claim_t> &)>;
-    std::shared_ptr<service_mailbox_claim_t> try_claim (service_mailbox_domain_t domain,
-                                                        std::size_t message_budget,
-                                                        std::size_t byte_budget,
-                                                        const claimed_t &claimed = {});
-    std::shared_ptr<service_mailbox_claim_t> try_claim_owner (service_mailbox_domain_t domain,
-                                                              const std::string &owner,
-                                                              std::size_t message_budget,
-                                                              std::size_t byte_budget,
-                                                              const claimed_t &claimed = {});
+    std::shared_ptr<service_mailbox_claim_t>
+    try_claim (service_mailbox_domain_t domain,
+               std::size_t message_budget,
+               std::size_t byte_budget,
+               const claimed_t &claimed = {},
+               std::unique_ptr<service_mailbox_record_node_t> *independent_node = nullptr);
+    std::shared_ptr<service_mailbox_claim_t>
+    try_claim_owner (service_mailbox_domain_t domain,
+                     const std::string &owner,
+                     std::size_t message_budget,
+                     std::size_t byte_budget,
+                     const claimed_t &claimed = {},
+                     std::unique_ptr<service_mailbox_record_node_t> *independent_node = nullptr);
     using claim_handle_t = service_mailbox_slot_t;
     // A missing source belongs to its original. Claims and cut share one lookup; the
     // existing producer mutex transfers its starter, and Store work runs outside it.
@@ -809,6 +824,7 @@ class service_mailbox_t
                         std::size_t message_budget,
                         std::size_t byte_budget,
                         const claimed_t &claimed,
+                        std::unique_ptr<service_mailbox_record_node_t> *independent_node,
                         bool queued,
                         std::unique_lock<std::mutex> &lock,
                         std::shared_ptr<service_mailbox_claim_t> fresh = nullptr);
@@ -890,10 +906,6 @@ struct service_mailbox_claim_t
     friend class service_mailbox_t;
     std::weak_ptr<service_mailbox_t::state_t> _mailbox;
     std::atomic_size_t _remaining{0};
-    // Independent claims unlink their already-transferred slot node directly into this
-    // unique_ptr under the mailbox lock so slot pointers stay valid while settlement and
-    // node deallocation run off-lock with zero extra locks or STL sentinel allocations.
-    std::unique_ptr<service_mailbox_record_node_t> _retired;
 };
 
 inline std::string service_mailbox_t::application_owner (const host::ready_record_t &owner)

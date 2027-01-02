@@ -281,13 +281,26 @@ struct application_claim_batch_t
     struct entry_t
     {
         std::optional<mesh::service_mailbox_record_t> original;
+        std::unique_ptr<mesh::service_mailbox_record_node_t> node;
         std::atomic_bool retained{false};
+
+        mesh::service_mailbox_record_t *record () noexcept
+        {
+            if (node)
+                return &node->value;
+            return original ? &*original : nullptr;
+        }
+        void reset_record () noexcept
+        {
+            node.reset ();
+            original.reset ();
+        }
     };
 
     void reset (std::size_t size)
     {
         for (auto &entry : entries) {
-            entry.original.reset ();
+            entry.reset_record ();
             entry.retained.store (false, std::memory_order_relaxed);
         }
         entries = std::span<entry_t> (storage.data (), size);
@@ -297,8 +310,11 @@ struct application_claim_batch_t
     void take_ordinary (const std::shared_ptr<mesh::service_mailbox_claim_t> &claim,
                         bool stateful) noexcept
     {
-        // These owners can enter a relocation cut even after this claim is made.
+        // Independent owners (node/channel) transfer their unlinked node directly.
         const auto kind = mesh::service_mailbox_t::application_owner_kind (claim->owner);
+        if (kind == owner_kind_t::node || kind == owner_kind_t::channel)
+            return;
+        // These owners can enter a relocation cut even after this claim is made.
         if (stateful && (kind == owner_kind_t::actor || kind == owner_kind_t::spot))
             return;
         for (std::size_t index = 0; index < claim->claimed_messages; ++index)
@@ -334,12 +350,13 @@ struct application_claim_batch_t
         // Local reply callbacks do not alias their moved application originals.
         // Raw replies retain routing storage, after source admission is consumed.
         for (auto &entry : entries) {
-            if (!entry.original)
+            auto *rec = entry.record ();
+            if (!rec)
                 continue;
-            if (entry.original->application)
-                entry.original.reset ();
+            if (rec->application)
+                entry.reset_record ();
             else
-                entry.original->source_original.reset ();
+                rec->source_original.reset ();
         }
         dispatch = {};
         rejected = {};
@@ -1142,14 +1159,18 @@ task_t<std::size_t> public_host_runtime_t::dispatch_ready_impl (
 
         while (accept_application_receive && !application_dispatch_started && standalone) {
             std::shared_ptr<application_claim_batch_t> batch;
+            std::unique_ptr<mesh::service_mailbox_record_node_t> independent_node;
             auto claim = _transport->mailbox ().try_claim (
               mesh::service_mailbox_domain_t::application, 1, dispatch_limits::receive_batch_bytes,
               [&] (const auto &claimed) {
                   batch = acquire_application_claim_batch (claimed->claimed_messages);
                   batch->take_ordinary (claimed, static_cast<bool> (_stateful_dispatch));
-              });
+              },
+              &independent_node);
             if (!claim)
                 break;
+            if (independent_node)
+                batch->entries[0].node = std::move (independent_node);
             batch->claim = std::move (claim);
             batch->dispatch = dispatch;
             auto result = dispatch_application_claim (batch);
@@ -1944,7 +1965,7 @@ public_host_runtime_t::dispatch_application_claim (
             // container storage on some standard libraries (MSVC std::map).
             using step_t = std::variant<std::monostate, mesh::service_mailbox_record_t, kept_t>;
             auto step =
-              entry.original
+              entry.record ()
                 ? step_t ()
                 : _transport->mailbox ().take_unless (
                     slot,
@@ -2106,9 +2127,9 @@ public_host_runtime_t::dispatch_application_claim (
             }
             if (auto *taken = std::get_if<mesh::service_mailbox_record_t> (&step))
                 entry.original.emplace (std::move (*taken));
-            if (!entry.original)
+            if (!entry.record ())
                 continue;
-            auto &mailbox_record = *entry.original;
+            auto &mailbox_record = *entry.record ();
             release_mailbox_reservation = std::exchange (mailbox_record.transferred, {});
             const host::mailbox_callback_t retain_mailbox_reservation (
               std::shared_ptr<std::atomic_bool> (batch, &entry.retained));
@@ -2306,7 +2327,7 @@ void public_host_runtime_t::fail_application_claim (
     auto &entry = batch->entries[index];
     const auto take_original = [&] {
         // A detached push already owns its record when finish() retires the claim.
-        if (!entry.original) {
+        if (!entry.record ()) {
             const mesh::service_mailbox_t::claim_handle_t slot{batch->claim, index};
             entry.original = _transport->mailbox ().take (slot);
         }
@@ -2323,7 +2344,7 @@ void public_host_runtime_t::fail_application_claim (
     catch (const framework_exception_t &error) {
         take_original ();
         const auto failure = messaging::request_failure_mapper_t{}.target_failure_reply (error);
-        if (failure && entry.original && !entry.retained.load (std::memory_order_acquire))
+        if (failure && entry.record () && !entry.retained.load (std::memory_order_acquire))
             rejection = *failure;
         else
             rejection = std::current_exception ();
@@ -2339,9 +2360,9 @@ void public_host_runtime_t::fail_application_claim (
             rejection = *failure;
     }
     take_original ();
-    if (!entry.original)
+    if (!entry.record ())
         return;
-    auto &mailbox_record = *entry.original;
+    auto &mailbox_record = *entry.record ();
     handler_entry_t terminal (std::exchange (mailbox_record.before_application_handler, {}),
                               mailbox_record.application_permit
                                 ? std::move (*mailbox_record.application_permit)
@@ -2398,12 +2419,15 @@ public_host_runtime_t::dispatch_application_owner (
     };
     try {
         // Account the accepted claim even if its consumer storage cannot be allocated.
+        std::unique_ptr<mesh::service_mailbox_record_node_t> independent_node;
         auto claim = _transport->mailbox ().try_claim_owner (
           mesh::service_mailbox_domain_t::application, owner,
           dispatch_limits::receive_batch_messages, dispatch_limits::receive_batch_bytes,
-          std::ref (transfer));
+          std::ref (transfer), &independent_node);
         if (!claim)
             return false;
+        if (independent_node)
+            batch->entries[0].node = std::move (independent_node);
         auto result = dispatch_application_claim (batch);
         if (std::holds_alternative<std::size_t> (result)) {
             recycle_application_claim_batch (batch);

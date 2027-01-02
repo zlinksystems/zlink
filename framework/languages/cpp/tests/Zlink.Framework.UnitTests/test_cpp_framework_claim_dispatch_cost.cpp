@@ -311,16 +311,13 @@ bool verify_cost (host::public_host_runtime_t &target, bool channel, bool owning
     // The original moves once, inside the claim, exactly as the dispatcher takes it;
     // a record move allocates on some standard libraries (MSVC std::map).
     const auto claim_cost = tests::measure_allocations ([&] {
-        std::optional<mesh::service_mailbox_record_t> original;
-        auto claim = mailbox.try_claim_owner (
-          domain, claim_owner (channel), 1, runtime::dispatch_limits::receive_batch_bytes,
-          [&] (const auto &claim) {
-              original.emplace (std::move (*claim->records.front ()));
-              claim->records.front ()->application.reset ();
-          });
+        std::unique_ptr<mesh::service_mailbox_record_node_t> node;
+        auto claim =
+          mailbox.try_claim_owner (domain, claim_owner (channel), 1,
+                                   runtime::dispatch_limits::receive_batch_bytes, {}, &node);
         require (static_cast<bool> (claim), "baseline claim failed");
-        require (original.has_value (), "baseline original transfer failed");
-        require (original->transferred (), "baseline release failed");
+        require (static_cast<bool> (node), "baseline original transfer failed");
+        require (node->value.transferred (), "baseline release failed");
     });
 
     // Measure the steady path after an idle worker has acquired its reusable buffer.
@@ -410,16 +407,12 @@ void verify_batch_record_cost (host::public_host_runtime_t &target)
                 require (dispatch (target, callback), "batch cost dispatch failed");
             else {
                 for (std::size_t i = 0; i != size; ++i) {
-                    std::optional<mesh::service_mailbox_record_t> original;
+                    std::unique_ptr<mesh::service_mailbox_record_node_t> node;
                     auto claim = mailbox.try_claim_owner (
-                      domain, owner, 1, runtime::dispatch_limits::receive_batch_bytes,
-                      [&] (const auto &claim) {
-                          original.emplace (std::move (*claim->records.front ()));
-                          claim->records.front ()->application.reset ();
-                      });
+                      domain, owner, 1, runtime::dispatch_limits::receive_batch_bytes, {}, &node);
                     require (claim && claim->claimed_messages == 1, "batch cost claim failed");
-                    require (original.has_value (), "batch baseline take failed");
-                    original->transferred ();
+                    require (static_cast<bool> (node), "batch baseline take failed");
+                    node->value.transferred ();
                 }
             }
         });
@@ -464,18 +457,16 @@ void verify_original_transfer (host::public_host_runtime_t &target)
     auto &mailbox = target.transport ().mailbox ();
     enqueue (mailbox);
     enqueue (mailbox);
-    std::optional<mesh::service_mailbox_record_t> first;
+    std::unique_ptr<mesh::service_mailbox_record_node_t> first;
     auto claim = mailbox.try_claim_owner (
-      domain, owner, 2, runtime::dispatch_limits::receive_batch_bytes,
-      [&] (const auto &claim) { first.emplace (std::move (*claim->records.front ())); });
+      domain, owner, 2, runtime::dispatch_limits::receive_batch_bytes, {}, &first);
     require (claim && claim->claimed_messages == 1, "transfer fixture claim failed");
-    require (first && !claim->records[0]->application && !mailbox.take ({claim, 0}),
-             "local original remained present after transfer");
+    require (first && !mailbox.take ({claim, 0}), "local original remained present after transfer");
     auto cut = mailbox.cut_owners ({owner}, [] (const auto &) { return true; }, [] {});
     require (cut && cut->size () == 1 && cut->front ().size () == 1,
              "relocation cut included an already transferred original");
     require (!cut->front ().front ().transferred, "unclaimed cut minted claim credit");
-    require (first->transferred (), "transferred original lost claim credit");
+    require (first->value.transferred (), "transferred original lost claim credit");
     require (mailbox.pending_messages (domain) == 0, "transferred originals lost claim credit");
 }
 
@@ -524,19 +515,15 @@ void measure_permit_ownership_cost ()
                 require (mailbox.try_enqueue (std::move (record)), "cost publication failed");
             }
             for (std::size_t i = 0; i < count; ++i) {
-                std::optional<mesh::service_mailbox_record_t> original;
+                std::unique_ptr<mesh::service_mailbox_record_node_t> node;
                 auto claim = mailbox.try_claim_owner (
-                  domain, owner, count, runtime::dispatch_limits::receive_batch_bytes,
-                  [&] (const auto &claim) {
-                      original.emplace (std::move (*claim->records.front ()));
-                      claim->records.front ()->application.reset ();
-                  });
-                require (claim && claim->claimed_messages == 1, "cost claim failed");
-                auto &permit = admitted ? original->application_permit : external[i];
+                  domain, owner, count, runtime::dispatch_limits::receive_batch_bytes, {}, &node);
+                require (claim && claim->claimed_messages == 1 && node, "cost claim failed");
+                auto &permit = admitted ? node->value.application_permit : external[i];
                 runtime::application_dispatch_terminal_owner_t terminal ({}, {}, {},
                                                                          std::move (*permit));
                 terminal.enter_handler ();
-                original->transferred ();
+                node->value.transferred ();
             }
         });
     };
@@ -562,13 +549,10 @@ void verify_inline_permit (bool bulk_release, bool enter_handler = true)
     record.application_permit.emplace (std::move (*permit));
     record.application_permit->mark_queued (0);
     require (mailbox.try_enqueue (std::move (record)), "inline permit publication failed");
-    std::optional<mesh::service_mailbox_record_t> original;
-    auto claim = mailbox.try_claim_owner (
-      domain, owner, 1, runtime::dispatch_limits::receive_batch_bytes, [&] (const auto &claim) {
-          original.emplace (std::move (*claim->records.front ()));
-          claim->records.front ()->application.reset ();
-      });
-    require (original && original->application_permit && *original->application_permit,
+    std::unique_ptr<mesh::service_mailbox_record_node_t> node;
+    auto claim = mailbox.try_claim_owner (domain, owner, 1,
+                                          runtime::dispatch_limits::receive_batch_bytes, {}, &node);
+    require (node && node->value.application_permit && *node->value.application_permit,
              "claim did not preserve inline permit ownership");
     std::size_t delivered = 0;
     auto waiter = jobs.wait_for_supply (
@@ -583,11 +567,11 @@ void verify_inline_permit (bool bulk_release, bool enter_handler = true)
     if (bulk_release)
         require (mailbox.release (*claim), "bulk terminal did not settle claim");
     else
-        require (original->transferred (), "individual terminal did not settle claim");
+        require (node->value.transferred (), "individual terminal did not settle claim");
     runtime::application_dispatch_terminal_owner_t terminal (
-      {}, {}, {}, std::move (*original->application_permit));
-    original->transferred = {};
-    original.reset ();
+      {}, {}, {}, std::move (*node->value.application_permit));
+    node->value.transferred = {};
+    node.reset ();
     std::weak_ptr<mesh::service_mailbox_claim_t> lifetime = claim;
     claim.reset ();
     require (lifetime.expired (), "late handler fixture retained the claim");

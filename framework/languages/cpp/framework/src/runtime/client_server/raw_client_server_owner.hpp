@@ -86,7 +86,7 @@ enum class client_server_pump_result_t
 // so admission is the one acceptance point.
 struct received_application_record_t
 {
-    mesh::service_mailbox_record_t record;
+    std::unique_ptr<mesh::service_mailbox_record_node_t> node;
     std::shared_ptr<application_job_queue_t::permit_t> permit;
     std::size_t payload_bytes = 0;
 };

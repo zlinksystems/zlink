@@ -240,23 +240,20 @@ void verify_already_sent_request_completes_during_draining ()
               .value ());
     assert (admitted->task ().result_for (2s).has_value ());
 
-    std::optional<mesh::service_mailbox_record_t> original;
+    std::unique_ptr<mesh::service_mailbox_record_node_t> original_node;
     std::shared_ptr<mesh::service_mailbox_claim_t> claim;
     wait_until (
       [&] {
           if (!claim)
-              claim = target.mailbox ().try_claim (
-                mesh::service_mailbox_domain_t::application, 1, 4096, [&] (const auto &claimed) {
-                    original.emplace (std::move (*claimed->records.front ()));
-                    claimed->records.front ()->application.reset ();
-                });
+              claim = target.mailbox ().try_claim (mesh::service_mailbox_domain_t::application, 1,
+                                                   4096, {}, &original_node);
           return static_cast<bool> (claim);
       },
       [&] {
           pump_node (source);
           pump_node (target);
       });
-    assert (claim && claim->records.size () == 1u && original);
+    assert (claim && claim->records.size () == 1u && original_node);
 
     // Entering Draining after socket submission must keep waiting for the reply.
     source.publish_draining ().result ().value ();
@@ -265,7 +262,7 @@ void verify_already_sent_request_completes_during_draining ()
 
     const protocol::application_payload_t reply_payload{
       "EchoReply", "application/json", {std::uint8_t{'o'}, std::uint8_t{'k'}}};
-    assert (target.reply (*original, reply_payload));
+    assert (target.reply (original_node->value, reply_payload));
     assert (target.mailbox ().release (*claim));
     wait_until ([&] { return recorded->count.load (std::memory_order_acquire) >= 1; },
                 [&] {

@@ -39,17 +39,13 @@ inline bool same_owner_drain_observation (const std::string &owner, publication_
         if (!mailbox.begin_application_drain (key))
             return;
         for (;;) {
-            std::optional<mesh::service_mailbox_record_t> original;
-            auto claim =
-              mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, key, count,
-                                       65536, [&] (const auto &claim) {
-                                           single = single && claim->claimed_messages == 1;
-                                           original.emplace (std::move (*claim->records.front ()));
-                                           claim->records.front ()->application.reset ();
-                                       });
+            std::unique_ptr<mesh::service_mailbox_record_node_t> node;
+            auto claim = mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, key,
+                                                  count, 65536, {}, &node);
             if (!claim)
                 break;
-            const auto id = std::stoul (original->parts ().front ().to_string ());
+            single = single && claim->claimed_messages == 1 && static_cast<bool> (node);
+            const auto id = std::stoul (node->value.parts ().front ().to_string ());
             auto enter = [&, id] {
                 ++seen[id];
                 ++delivered;
@@ -59,7 +55,7 @@ inline bool same_owner_drain_observation (const std::string &owner, publication_
                 operations_ok = executor.try_submit_internal (enter) && operations_ok;
             } else
                 enter ();
-            operations_ok = original->transferred () && operations_ok;
+            operations_ok = node->value.transferred () && operations_ok;
         }
         mailbox.end_application_drain (key);
     };

@@ -300,7 +300,7 @@ TEST_F (ReceiveRecord, CountsAndOriginalTokenAcrossOneRotation)
     for (std::size_t index = 0; index != 3; ++index) {
         auto claim = take ();
         ASSERT_EQ (claim->claimed_messages, 1u);
-        owned_records[index].emplace (std::move (claim.originals.front ()));
+        owned_records[index].emplace (std::move ((*claim.records.front ())));
         auto &record = owned_records[index];
         ASSERT_TRUE (record);
         const auto &original = observation.originals[index];
@@ -367,9 +367,9 @@ TEST_F (ReceiveRecord, CallerWrapperDestructionKeepsQueuedNativeStorage)
     }
     auto claim = take ();
     if (fault () == "drop")
-        claim.originals.front ().replace_parts ({});
+        (*claim.records.front ()).replace_parts ({});
     auto record =
-      std::optional<mesh::service_mailbox_record_t> (std::move (claim.originals.front ()));
+      std::optional<mesh::service_mailbox_record_t> (std::move ((*claim.records.front ())));
     ASSERT_TRUE (record);
     ASSERT_EQ (record->parts ().size (), 2u);
     EXPECT_EQ (record->parts ().back ().data (), original_body);
@@ -391,7 +391,7 @@ TEST_F (ReceiveRecord, ImmediateReplyBorrowsMetadataWithoutEntryAllocationsOrCop
     ASSERT_EQ (target.receive_next (turn, now ()), mesh::raw_mesh_pump_result_t::application);
     auto claim = take ();
     auto record =
-      std::optional<mesh::service_mailbox_record_t> (std::move (claim.originals.front ()));
+      std::optional<mesh::service_mailbox_record_t> (std::move ((*claim.records.front ())));
     ASSERT_TRUE (record);
     ASSERT_TRUE (record->routing_id ());
     ASSERT_TRUE (record->reply_token ());
@@ -435,7 +435,7 @@ TEST_F (ReceiveRecord, ReplySourceRetainsOnlyTargetWithoutPartCopies)
     ASSERT_EQ (target.receive_next (turn, now ()), mesh::raw_mesh_pump_result_t::application);
     auto claim = take ();
     auto record =
-      std::optional<mesh::service_mailbox_record_t> (std::move (claim.originals.front ()));
+      std::optional<mesh::service_mailbox_record_t> (std::move ((*claim.records.front ())));
     ASSERT_TRUE (record);
     ASSERT_EQ (record->parts ().size (), 2u);
     ASSERT_FALSE (record->source_routing_id.empty ());
@@ -485,7 +485,7 @@ TEST_F (ReceiveRecord, EmptyLogicalSourceKeepsNativeContextButRejectsReplies)
     ASSERT_EQ (target.receive_next (turn, now ()), mesh::raw_mesh_pump_result_t::application);
     auto claim = take ();
     auto record =
-      std::optional<mesh::service_mailbox_record_t> (std::move (claim.originals.front ()));
+      std::optional<mesh::service_mailbox_record_t> (std::move ((*claim.records.front ())));
     ASSERT_TRUE (record);
     ASSERT_TRUE (record->routing_id ());
     ASSERT_TRUE (record->reply_token ());
@@ -529,7 +529,7 @@ TEST_F (ReceiveRecord, LocalReplyDecisionsUseLogicalIdentityDespiteDifferentNati
     ASSERT_EQ (target.receive_next (turn, now ()), mesh::raw_mesh_pump_result_t::application);
     auto claim = take ();
     auto record =
-      std::optional<mesh::service_mailbox_record_t> (std::move (claim.originals.front ()));
+      std::optional<mesh::service_mailbox_record_t> (std::move ((*claim.records.front ())));
     ASSERT_TRUE (record);
     ASSERT_TRUE (record->routing_id ());
     const auto correlation = record->correlation;
@@ -671,7 +671,7 @@ TEST_F (ReceiveRecord, ReplyCompletionUsesTheOriginalRequestContext)
     const auto turn = target.begin_receive_turn ();
     ASSERT_EQ (target.receive_next (turn, now ()), mesh::raw_mesh_pump_result_t::application);
     auto claim = take ();
-    const auto &request = claim.originals.front ();
+    const auto &request = (*claim.records.front ());
     ASSERT_EQ (request.service_header ().kind, wire::service_command_t::kNodeRequest);
     ASSERT_TRUE (request.correlation);
     const auto correlation = *request.correlation;
@@ -721,7 +721,7 @@ TEST_F (ReceiveRecord, CloseDuringRotationKeepsLeaseAndRejectsLaterReply)
     ASSERT_EQ (target.receive_next (turn, now ()), mesh::raw_mesh_pump_result_t::application);
     auto claim = take ();
     auto record =
-      std::optional<mesh::service_mailbox_record_t> (std::move (claim.originals.front ()));
+      std::optional<mesh::service_mailbox_record_t> (std::move ((*claim.records.front ())));
     ASSERT_TRUE (record);
     const auto token = record->reply_token ();
     const auto generation = record->route_generation ();
