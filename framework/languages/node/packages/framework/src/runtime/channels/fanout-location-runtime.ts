@@ -47,6 +47,7 @@ export class ZLinkFanoutLocationRuntime {
     }
   >();
   private readonly targets = new Map<string, FanoutTarget>();
+  private generation = 0;
   private controller?: AbortController;
   private timer?: ReturnType<typeof scheduleDeadline>;
 
@@ -72,15 +73,17 @@ export class ZLinkFanoutLocationRuntime {
   }
 
   async start(signal?: AbortSignal): Promise<void> {
-    if (await this.lane.run(() => this.controller !== undefined)) return;
-    await this.publishLocalPublishers(signal);
-    await this.reconcileSubscribers(signal);
+    const generation = this.generation;
+    if (this.controller !== undefined) return;
+    await this.publishLocalPublishers(generation, signal);
+    if (generation !== this.generation) return;
+    await this.reconcileSubscribers(generation, signal);
     const started = await this.lane.run(() => {
-      if (this.controller !== undefined) return false;
+      if (generation !== this.generation || this.controller !== undefined) return false;
       this.controller = new AbortController();
       return true;
     });
-    if (!started) return;
+    if (!started || generation !== this.generation) return;
     this.schedule();
   }
 
@@ -88,12 +91,14 @@ export class ZLinkFanoutLocationRuntime {
     await this.tickCore(signal);
   }
 
-  private async tickCore(signal?: AbortSignal): Promise<void> {
-    await this.publishLocalPublishers(signal);
-    await this.reconcileSubscribers(signal);
+  private async tickCore(signal?: AbortSignal, generation = this.generation): Promise<void> {
+    await this.publishLocalPublishers(generation, signal);
+    if (generation !== this.generation) return;
+    await this.reconcileSubscribers(generation, signal);
   }
 
   async stop(signal?: AbortSignal): Promise<void> {
+    this.generation++;
     const timer = await this.lane.run(() => {
       this.controller?.abort();
       this.controller = undefined;
@@ -180,9 +185,10 @@ export class ZLinkFanoutLocationRuntime {
     }
   }
 
-  private async publishLocalPublishers(signal?: AbortSignal): Promise<void> {
+  private async publishLocalPublishers(generation: number, signal?: AbortSignal): Promise<void> {
     const owner = this.requireOwnerToken();
     for (const [channelName, channel] of this.registration.channels) {
+      if (generation !== this.generation) return;
       if (channel.publisher === undefined) continue;
       // Opening the publisher binds it and fixes its advertised endpoint.
       this.sockets.publisher(channelName);
@@ -192,7 +198,7 @@ export class ZLinkFanoutLocationRuntime {
           `Fanout publisher '${channelName}' did not report a bound endpoint.`
         );
       }
-      const current = await this.lane.run(() => this.localDescriptors.get(channelName));
+      const current = this.localDescriptors.get(channelName);
       if (current !== undefined) {
         const result = await this.locationRuntime.writeDescriptor(
           (writeSignal) =>
@@ -204,17 +210,20 @@ export class ZLinkFanoutLocationRuntime {
             `Fanout publisher '${channelName}' descriptor renewal was fenced.`
           );
         }
-        await this.lane.run(() =>
-          this.localDescriptors.set(channelName, {
-            ...current,
-            updatedAt: result.updatedAt
-          })
+        await this.lane.run(
+          () =>
+            generation === this.generation &&
+            this.localDescriptors.set(channelName, {
+              ...current,
+              updatedAt: result.updatedAt
+            })
         );
         continue;
       }
       const generatedLifecycle =
         BigInt(`0x${randomUUID().replaceAll('-', '').slice(0, 16)}`) & 0x7fff_ffff_ffff_ffffn;
       const identity = await this.lane.run(() => {
+        if (generation !== this.generation) return undefined;
         const currentIdentity = this.publisherIdentities.get(channelName);
         if (currentIdentity !== undefined) return currentIdentity;
         const created = {
@@ -225,6 +234,7 @@ export class ZLinkFanoutLocationRuntime {
         this.publisherIdentities.set(channelName, created);
         return created;
       });
+      if (identity === undefined || generation !== this.generation) return;
       const descriptor: ZLinkFanoutPublisherDescriptor = {
         channelName,
         publisherRid: identity.publisherRid,
@@ -251,28 +261,38 @@ export class ZLinkFanoutLocationRuntime {
           `Fanout publisher '${channelName}' descriptor claim failed with '${result.status}'.`
         );
       }
-      await this.lane.run(() =>
-        this.localDescriptors.set(channelName, {
-          ...descriptor,
-          updatedAt: result.updatedAt
-        })
+      await this.lane.run(
+        () =>
+          generation === this.generation &&
+          this.localDescriptors.set(channelName, {
+            ...descriptor,
+            updatedAt: result.updatedAt
+          })
       );
     }
   }
 
-  private async reconcileSubscribers(signal?: AbortSignal): Promise<void> {
+  private async reconcileSubscribers(generation: number, signal?: AbortSignal): Promise<void> {
     for (const channelName of this.registration.channels.keys()) {
+      if (generation !== this.generation) return;
       if (!this.isAutomaticSubscriber(channelName)) continue;
       const previous = this.topologyTargets(channelName)!;
       const rows = await this.listLivePublishers(channelName, signal);
+      if (generation !== this.generation) return;
       const desired = new Map(rows.map((row) => [fanoutConnectionId(row), row]));
       for (const [connectionId, descriptor] of desired) {
-        let current = await this.lane.run(() => this.targets.get(connectionId));
-        if (current === undefined) {
-          const created = { descriptor };
-          current = created;
-          await this.lane.run(() => this.targets.set(connectionId, created));
-        } else if (descriptor.descriptorRevision < current.descriptor.descriptorRevision) {
+        if (generation !== this.generation) return;
+        const current = await this.lane.run(() => {
+          if (generation !== this.generation) return undefined;
+          const existing = this.targets.get(connectionId);
+          if (existing !== undefined) return existing;
+          const created: FanoutTarget = { descriptor };
+          this.targets.set(connectionId, created);
+          return created;
+        });
+        if (generation !== this.generation || current === undefined) return;
+        if (this.targets.get(connectionId) !== current) continue;
+        if (descriptor.descriptorRevision < current.descriptor.descriptorRevision) {
           continue;
         } else if (descriptor.descriptorRevision === current.descriptor.descriptorRevision) {
           if (!sameFanoutDescriptor(descriptor, current.descriptor)) {
@@ -283,22 +303,28 @@ export class ZLinkFanoutLocationRuntime {
           await this.removeTarget(connectionId, current);
           continue;
         } else {
-          const target = current;
           await this.lane.run(() => {
-            if (this.targets.get(connectionId) === target) target.descriptor = descriptor;
+            if (generation === this.generation && this.targets.get(connectionId) === current) {
+              current.descriptor = descriptor;
+            }
           });
+          if (generation !== this.generation) return;
+          if (this.targets.get(connectionId) !== current) continue;
           if (current.connection?.state === 'ready') {
             this.sockets.admitFanoutPublisher(current.descriptor, connectionId);
           }
         }
         await this.reconcileConnection(connectionId, current);
       }
+      if (generation !== this.generation) return;
       const targets = await this.lane.run(() => [...this.targets]);
       for (const [connectionId, current] of targets) {
+        if (generation !== this.generation) return;
         if (current.descriptor.channelName === channelName && !desired.has(connectionId)) {
           await this.removeTarget(connectionId, current);
         }
       }
+      if (generation !== this.generation) return;
       const next = this.topologyTargets(channelName)!;
       if (
         previous.length !== next.length ||
@@ -322,6 +348,8 @@ export class ZLinkFanoutLocationRuntime {
   }
 
   private async openConnection(connectionId: string, target: FanoutTarget): Promise<void> {
+    if (this.targets.get(connectionId) !== target) return;
+    const generation = this.generation;
     const descriptor = target.descriptor;
     let connection: ActiveFanoutConnection | undefined;
     const subscriber = this.sockets.openFanoutSubscriberConnection(
@@ -330,13 +358,21 @@ export class ZLinkFanoutLocationRuntime {
       descriptor.endpoint,
       {
         onReady: () => {
-          if (connection !== undefined && target.connection === connection) {
+          if (
+            generation === this.generation &&
+            connection !== undefined &&
+            target.connection === connection
+          ) {
             connection.state = 'ready';
             this.sockets.admitFanoutPublisher(target.descriptor, connectionId);
           }
         },
         onTerminated: () => {
-          if (connection !== undefined && target.connection === connection) {
+          if (
+            generation === this.generation &&
+            connection !== undefined &&
+            target.connection === connection
+          ) {
             this.sockets.removeFanoutPublisher(target.descriptor, connectionId);
             connection.state = 'connecting';
             const terminated = connection;
@@ -355,7 +391,16 @@ export class ZLinkFanoutLocationRuntime {
       state: 'connecting'
     };
     const opened = connection;
-    await this.lane.run(() => (target.connection = opened));
+    const installed = await this.lane.run(() => {
+      if (generation !== this.generation || this.targets.get(connectionId) !== target) return false;
+      target.connection = opened;
+      return true;
+    });
+    if (!installed) {
+      await this.sockets.closeFanoutSubscriberConnection(connectionId);
+      return;
+    }
+    if (generation !== this.generation || target.connection !== opened) return;
     connection.stopReceiver = this.onSubscriberOpened(
       descriptor.channelName,
       connectionId,
@@ -414,7 +459,7 @@ export class ZLinkFanoutLocationRuntime {
         return undefined;
       return controller;
     });
-    if (prepared === undefined) {
+    if (prepared === undefined || prepared !== this.controller) {
       return;
     }
     await this.closeConnection(target);
@@ -423,6 +468,7 @@ export class ZLinkFanoutLocationRuntime {
         () => this.controller === prepared && this.targets.get(expected.connectionId) === target
       )
     ) {
+      if (this.controller !== prepared) return;
       await this.reconcileConnection(expected.connectionId, target);
     }
   }
@@ -495,12 +541,19 @@ export class ZLinkFanoutLocationRuntime {
   }
 
   private schedule(): void {
-    if (this.controller === undefined) return;
+    const controller = this.controller;
+    const generation = this.generation;
+    if (controller === undefined || controller.signal.aborted) return;
     this.timer = scheduleDeadline(() => {
+      if (generation !== this.generation || controller.signal.aborted) return;
       this.timer = undefined;
-      void this.tickCore(this.controller?.signal)
-        .catch((error) => this.locationRuntime.reportDiscoveryFailure(error))
-        .finally(() => this.schedule());
+      void this.tickCore(controller.signal, generation)
+        .catch((error) => {
+          if (generation === this.generation) this.locationRuntime.reportDiscoveryFailure(error);
+        })
+        .finally(() => {
+          if (generation === this.generation) this.schedule();
+        });
     }, this.options.pollingIntervalMs);
     this.timer.unref();
   }

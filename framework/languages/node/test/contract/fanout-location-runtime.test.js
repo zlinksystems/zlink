@@ -722,3 +722,90 @@ test('automatic fanout stop attempts every local publisher removal after a store
     'completed removal attempts must clear the owned descriptor collection'
   );
 });
+
+async function fanoutDiscoveryFixture(t, onOpen = () => {}) {
+  const store = new internal.ZLinkInMemoryLocationStore();
+  const provider = locationStores(store);
+  const local = new internal.ZLinkLocationRuntime({ stores: provider, ownerId: 'client-owner' });
+  await local.start('client-host');
+  t.after(() => local.stop());
+  const owner = await store.claimOwnerLease('remote-owner', 30_000);
+  await store.updateFanoutPublisher(fanoutDescriptor(owner.token), 1);
+  const registration = internal.createFrameworkRegistration({
+    channels: { events: { subscriber: { manualConnections: [] }, publishHandlers: [{ packetName: 'event', handler: { handle() {} } }] } },
+    locations: { useInMemoryStores: true }
+  });
+  const calls = [];
+  const sockets = {
+    notifyFanoutTopology() {},
+    removeFanoutPublisher() {},
+    openFanoutSubscriberConnection() {
+      calls.push('open');
+      onOpen(runtime);
+      return fakeSubscriber('late');
+    },
+    async closeFanoutSubscriberConnection() { calls.push('close'); }
+  };
+  const runtime = new ZLinkFanoutLocationRuntime(
+    registration, sockets, local, provider, { pollingIntervalMs: 60_000 }, () => { calls.push('receive'); return async () => {}; }
+  );
+  t.after(() => runtime.stop());
+  return { runtime, store, calls };
+}
+
+function pauseNextListing(store) {
+  const list = store.listFanoutPublishers.bind(store);
+  const entered = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  store.listFanoutPublishers = async (...args) => {
+    store.listFanoutPublishers = list;
+    const page = await list(...args);
+    entered.resolve(page);
+    return pending.promise;
+  };
+  return { entered, pending };
+}
+
+test('fanout ignores discovery completing after stop', { timeout: 3000 }, async (t) => {
+  const { runtime, store, calls } = await fanoutDiscoveryFixture(t);
+  const { entered, pending } = pauseNextListing(store);
+  const starting = runtime.start();
+  const page = await entered.promise;
+  await runtime.stop();
+  pending.resolve(page);
+  await starting;
+  assert.deepEqual(calls, []);
+  assert.equal(runtime.timer, undefined);
+});
+
+test('fanout isolates restarted discovery from late success and failure', { timeout: 3000 }, async (t) => {
+  const { runtime, store, calls } = await fanoutDiscoveryFixture(t);
+  await runtime.start();
+  const success = pauseNextListing(store);
+  const oldTick = runtime.tick();
+  await success.entered.promise;
+  const failure = pauseNextListing(store);
+  const failedTick = runtime.tick();
+  const page = await failure.entered.promise;
+  await runtime.stop();
+  await runtime.start();
+  const timer = runtime.timer;
+  calls.length = 0;
+  success.pending.resolve({ ...page, items: [] });
+  await oldTick;
+  failure.pending.reject(new Error('old scan failed'));
+  await assert.rejects(failedTick, /old scan failed/);
+  assert.equal(runtime.timer, timer);
+  assert.deepEqual(calls, []);
+  assert.equal(runtime.topologyTargets('events').length, 1);
+});
+
+test('fanout closes an unregistered socket when opening triggers stop', async (t) => {
+  let stopping;
+  const { runtime, calls } = await fanoutDiscoveryFixture(t, (opening) => {
+    stopping = opening.stop();
+  });
+  await runtime.start();
+  await stopping;
+  assert.deepEqual(calls, ['open', 'close']);
+});

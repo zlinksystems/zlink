@@ -1456,3 +1456,73 @@ test('ClientServer admission and disconnect publish after their facts change', a
   await raw.dispose();
   await sockets.dispose();
 });
+
+async function clientDiscoveryFixture(t) {
+  const store = new internal.ZLinkInMemoryLocationStore();
+  const provider = stores(store);
+  const local = new internal.ZLinkLocationRuntime({ stores: provider, ownerId: 'client-owner' });
+  await local.start('client-host');
+  t.after(() => local.stop());
+  const owner = await store.claimOwnerLease('remote-owner', 30_000);
+  await store.updateClientServer(descriptor(owner), internal.ZLinkLocationWriteIntent.NewClaim);
+  const registration = internal.createFrameworkRegistration({
+    channels: { orders: { client: { manualConnections: [] } } },
+    locations: { useInMemoryStores: true }
+  });
+  const calls = [];
+  const sockets = automaticClientServerSockets();
+  sockets.replaceAutomaticClientServerDescriptors = () => calls.push('replace');
+  const runtime = new internal.ZLinkClientServerLocationRuntime(
+    registration, sockets, local, provider, { pollingIntervalMs: 60_000 }
+  );
+  t.after(() => runtime.stop());
+  return { runtime, store, calls };
+}
+
+function pauseNextListing(store) {
+  const list = store.listClientServers.bind(store);
+  const entered = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  store.listClientServers = async (...args) => {
+    store.listClientServers = list;
+    const page = await list(...args);
+    entered.resolve(page);
+    return pending.promise;
+  };
+  return { entered, pending };
+}
+
+test('client-server ignores discovery completing after stop', { timeout: 3000 }, async (t) => {
+  const { runtime, store, calls } = await clientDiscoveryFixture(t);
+  const { entered, pending } = pauseNextListing(store);
+  const starting = runtime.start();
+  const page = await entered.promise;
+  await runtime.stop();
+  pending.resolve(page);
+  await starting;
+  assert.deepEqual(calls, []);
+  assert.equal(runtime.timer, undefined);
+});
+
+test('client-server isolates restarted discovery from late success and failure', { timeout: 3000 }, async (t) => {
+  const { runtime, store, calls } = await clientDiscoveryFixture(t);
+  await runtime.start();
+  const success = pauseNextListing(store);
+  const oldTick = runtime.tick();
+  await success.entered.promise;
+  const failure = pauseNextListing(store);
+  const failedTick = runtime.tick();
+  const page = await failure.entered.promise;
+  await runtime.stop();
+  await runtime.start();
+  const timer = runtime.timer;
+  calls.length = 0;
+  success.pending.resolve({ ...page, items: [] });
+  await oldTick;
+  failure.pending.reject(new Error('old scan failed'));
+  await assert.rejects(failedTick, /old scan failed/);
+  assert.equal(runtime.timer, timer);
+  assert.deepEqual(calls, []);
+  assert.equal(runtime.storeUnavailable.has('orders'), false);
+  assert.equal(runtime.recoveryDeferUntilMs.has('orders'), false);
+});
