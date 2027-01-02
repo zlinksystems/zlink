@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import type { RoutingId } from '../contracts';
 
 class ZLinkOpaqueRoutingId {
@@ -55,18 +56,49 @@ export function normalizeOpaqueRoutingId(value: unknown): RoutingId {
   throw new TypeError('RoutingId must be a string or expose a string conversion.');
 }
 
+function tryPrintableUtf8Bytes(bytes: Uint8Array): string | undefined {
+  if (bytes.length === 0) return '';
+  let ascii = true;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i]!;
+    if (b < 0x20 || b >= 0x7f) {
+      ascii = false;
+      break;
+    }
+  }
+  const buf = Buffer.isBuffer(bytes)
+    ? bytes
+    : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (ascii) return buf.toString('utf8');
+  if (!isUtf8(buf)) return undefined;
+  const decoded = buf.toString('utf8');
+  return /[\u0000-\u001f\u007f-\u009f]/u.test(decoded) ? undefined : decoded;
+}
+
+export function decodeRoutingIdBytes(
+  bytes: Uint8Array,
+  fallbackText: string | (() => string)
+): RoutingId {
+  const printable = tryPrintableUtf8Bytes(bytes);
+  if (printable !== undefined) {
+    return printable;
+  }
+  const buf = Buffer.isBuffer(bytes)
+    ? bytes
+    : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const text = typeof fallbackText === 'function' ? fallbackText() : fallbackText;
+  return new ZLinkOpaqueRoutingId(text, buf.toString('hex')) as unknown as RoutingId;
+}
+
 export function decodeRoutingId(text: string, hex: unknown): RoutingId {
   if (typeof hex !== 'string') {
     return normalizeRoutingId(text);
   }
   const normalizedHex = normalizeRoutingIdHex(hex);
   const bytes = Buffer.from(normalizedHex, 'hex');
-  const decoded = bytes.toString('utf8');
-  if (
-    Buffer.from(decoded, 'utf8').toString('hex') === normalizedHex &&
-    !/[\u0000-\u001f\u007f-\u009f]/u.test(decoded)
-  ) {
-    return normalizeRoutingId(decoded);
+  const printable = tryPrintableUtf8Bytes(bytes);
+  if (printable !== undefined) {
+    return printable;
   }
   return new ZLinkOpaqueRoutingId(text, normalizedHex) as unknown as RoutingId;
 }
@@ -101,16 +133,10 @@ export function toBackendRoutingId(routingId: unknown): RoutingId {
   };
   if (typeof value.toBytes === 'function') {
     const bytes = value.toBytes.call(routingId);
-    return new ZLinkOpaqueRoutingId(
-      String(routingId),
-      Buffer.from(bytes).toString('hex')
-    ) as unknown as RoutingId;
+    return decodeRoutingIdBytes(bytes, () => String(routingId));
   }
   if (typeof value.toHex === 'function') {
-    return new ZLinkOpaqueRoutingId(
-      String(routingId),
-      normalizeRoutingIdHex(value.toHex.call(routingId))
-    ) as unknown as RoutingId;
+    return decodeRoutingId(String(routingId), value.toHex.call(routingId));
   }
 
   throw new TypeError('RoutingId must be a string or expose toBytes() or toHex().');

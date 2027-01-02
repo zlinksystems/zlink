@@ -290,10 +290,14 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     private readonly applicationPreSubmitAbortSignal?: AbortSignal
   ) {
     if (meshName.length === 0) throw new TypeError('MeshName must be non-empty.');
-    if (routingId === undefined || routingId.length === 0) {
+    if (routingId === undefined) {
       throw new TypeError('M6A raw MeshNode requires a routing id.');
     }
-    this.routingId = routingId;
+    const normalizedRoutingId = toBackendRoutingId(routingId);
+    if (typeof normalizedRoutingId === 'string' && normalizedRoutingId.length === 0) {
+      throw new TypeError('M6A raw MeshNode requires a routing id.');
+    }
+    this.routingId = normalizedRoutingId;
     this.lifecycleGeneration = createLifecycleGeneration();
     this.runtime = runtimeDependencies?.raw;
     this.stateful = runtimeDependencies?.stateful;
@@ -1114,16 +1118,16 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     else this.visitConnectionRows(firstIntent, add);
     return rows
       .sort((left, right) => {
-        const leftRid = String(left.entry.routingId);
-        const rightRid = String(right.entry.routingId);
-        const ridOrder = routingIdKey(leftRid).localeCompare(routingIdKey(rightRid));
+        const leftKey = routingIdKey(left.entry.routingId ?? '');
+        const rightKey = routingIdKey(right.entry.routingId ?? '');
+        const ridOrder = leftKey.localeCompare(rightKey);
         return ridOrder !== 0
           ? ridOrder
           : compareRouteMeshPeerOrder(
-              leftRid,
+              leftKey,
               left.source,
               left.entry.connectionIntentId,
-              rightRid,
+              rightKey,
               right.source,
               right.entry.connectionIntentId
             );
@@ -1140,7 +1144,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       const peers = this.sortedPeerEntries(true);
       for (let index = 0; index < peers.length; index++) {
         const peer = peers[index]!;
-        const rid = String(peer.routingId);
+        const rid = peer.routingId ?? '';
         if (
           !visit(
             index,
@@ -2859,7 +2863,9 @@ class RawStreamSessionService implements StreamSessionService {
     if (actorSlot === undefined) return false;
     parts[0] = streamFrameWithActorSlot(parts[0]!, actorSlot);
     try {
-      let submit = this.stream.send(target as unknown as BindingRoutingId).message(parts[0]!);
+      let submit = this.stream
+        .send(toNativeRoutingId(target) as BindingRoutingId)
+        .message(parts[0]!);
       for (let index = 1; index < parts.length; index++) {
         submit = submit.message(parts[index]!);
       }

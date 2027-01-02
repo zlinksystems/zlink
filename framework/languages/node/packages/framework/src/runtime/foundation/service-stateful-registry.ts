@@ -134,7 +134,9 @@ export class ServiceStatefulRegistry {
   constructor(
     readonly nodeRid: string,
     readonly nodeGeneration: bigint,
-    private readonly entrySpotId: string = nodeRid
+    private readonly entrySpotId: string = typeof nodeRid === 'string'
+      ? nodeRid
+      : String(nodeRid).slice(0, ZLINK_MAX_IDENTITY_TEXT_BYTES)
   ) {
     requireNodeRid(nodeRid);
     requirePositive(nodeGeneration, 'nodeGeneration');

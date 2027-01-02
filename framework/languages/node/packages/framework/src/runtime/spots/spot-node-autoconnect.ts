@@ -151,7 +151,7 @@ export function spotNodeAutoConnectCapability(
     autoConnectType: ZLinkLocationAutoConnectType.RouteMesh,
     meshName: spotNodeName,
     role: ZLinkLocationRole.Router,
-    nodeRid: String(status.routingId),
+    nodeRid: toBackendRoutingId(status.routingId),
     endpoint,
     objectRole: spotNode.objectRole ?? 'none',
     hasRouteMeshServerChannel: Object.values(spotNode.meshChannels ?? {}).some(
