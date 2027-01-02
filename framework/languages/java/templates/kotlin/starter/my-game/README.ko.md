@@ -41,6 +41,8 @@ Started layout=single store=in-memory roles=rooms,api,api-calls,players listener
 
 ## 여러 대로 실행
 
+etcd 위치 저장소를 띄운 뒤(예: `docker compose up -d location`) `HOST_IP`를 지정해 같은 실행 파일로 각 구성을 실행합니다.
+
 ```bash
 HOST_IP=127.0.0.1 ./gradlew :server:app:run --args="api"
 HOST_IP=127.0.0.1 ./gradlew :server:app:run --args="room"
