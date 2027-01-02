@@ -10,6 +10,7 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Handlers;
 using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Streams;
 using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.UnitTests;
@@ -609,13 +610,17 @@ public sealed class DispatchContextIsolationTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> ReleaseFirst { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int SyncCompletedCount;
+        public TaskCompletionSource<bool> ThirdHandlerDone { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ConcurrentQueue<(
             string Stage,
             string MessageTag,
             string? ObservedTag,
             string? FlowId,
             bool IsActive,
-            ZLinkApplicationJobOrigin? Origin
+            ZLinkApplicationJobOrigin? Origin,
+            ZLinkApplicationJobQueueInvocation.Scope? Scope
         )> Observations { get; } = new();
         public List<Task> SpawnedTasks { get; } = [];
         private readonly object _gate = new();
@@ -645,7 +650,8 @@ public sealed class DispatchContextIsolationTests
                     tagBefore,
                     flowBefore,
                     ZLinkApplicationJobQueueInvocation.IsActive,
-                    ZLinkApplicationJobQueueInvocation.CurrentOrigin
+                    ZLinkApplicationJobQueueInvocation.CurrentOrigin,
+                    ZLinkApplicationJobQueueInvocation.CurrentScope
                 )
             );
             AmbientUserTag.Value = message.Tag;
@@ -662,7 +668,8 @@ public sealed class DispatchContextIsolationTests
                             AmbientUserTag.Value,
                             ZLinkFlowContext.Current?.FlowId,
                             ZLinkApplicationJobQueueInvocation.IsActive,
-                            ZLinkApplicationJobQueueInvocation.CurrentOrigin
+                            ZLinkApplicationJobQueueInvocation.CurrentOrigin,
+                            ZLinkApplicationJobQueueInvocation.CurrentScope
                         )
                     );
                 });
@@ -678,20 +685,33 @@ public sealed class DispatchContextIsolationTests
                         AmbientUserTag.Value,
                         ZLinkFlowContext.Current?.FlowId,
                         ZLinkApplicationJobQueueInvocation.IsActive,
-                        ZLinkApplicationJobQueueInvocation.CurrentOrigin
+                        ZLinkApplicationJobQueueInvocation.CurrentOrigin,
+                        ZLinkApplicationJobQueueInvocation.CurrentScope
                     )
                 );
                 return;
             }
 
-            probe.SecondHandlerDone.TrySetResult(true);
+            if (Interlocked.Increment(ref probe.SyncCompletedCount) == 1)
+                probe.SecondHandlerDone.TrySetResult(true);
+            else
+                probe.ThirdHandlerDone.TrySetResult(true);
         }
     }
 
     private sealed record FailureControlCommand(string Mode);
 
+    private sealed record FailureControlRequest(string Mode);
+
+    private sealed record FailureControlReply(ulong PermitsInUseAtStart);
+
     private sealed class FailureControlProbe
     {
+        public ZLinkApplicationJobQueue? JobQueue { get; set; }
+        public TaskCompletionSource<ulong> CommandPermitsAtStart { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<ulong> RequestPermitsAtStart { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> AsyncThrowDone { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> CancelObserved { get; } =
@@ -700,7 +720,8 @@ public sealed class DispatchContextIsolationTests
     }
 
     private sealed class FailureControlHandler(FailureControlProbe probe)
-        : IZLinkSendHandler<FailureControlCommand>
+        : IZLinkSendHandler<FailureControlCommand>,
+            IZLinkRequestHandler<FailureControlRequest, FailureControlReply>
     {
         public async ValueTask HandleAsync(
             FailureControlCommand message,
@@ -708,6 +729,13 @@ public sealed class DispatchContextIsolationTests
             CancellationToken cancellationToken
         )
         {
+            var permitsAtStart = probe.JobQueue?.GetStatus().PermitsInUse ?? ulong.MaxValue;
+            if (message.Mode == "permit-check")
+            {
+                probe.CommandPermitsAtStart.TrySetResult(permitsAtStart);
+                return;
+            }
+
             if (message.Mode == "sync-throw")
                 throw new InvalidOperationException("sync failure");
 
@@ -724,6 +752,17 @@ public sealed class DispatchContextIsolationTests
                 probe.CancelObserved.TrySetResult(true);
                 throw new OperationCanceledException(cancellationToken);
             }
+        }
+
+        public ValueTask<FailureControlReply> HandleAsync(
+            FailureControlRequest message,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            var permitsAtStart = probe.JobQueue?.GetStatus().PermitsInUse ?? ulong.MaxValue;
+            probe.RequestPermitsAtStart.TrySetResult(permitsAtStart);
+            return ValueTask.FromResult(new FailureControlReply(permitsAtStart));
         }
     }
 
@@ -797,19 +836,23 @@ public sealed class DispatchContextIsolationTests
 
     private sealed record BoxingProbeCommand(int Value);
 
-    private sealed class BoxingProbeHandler : IZLinkSendHandler<BoxingProbeCommand>
+    private sealed class BoxingProbeState
     {
-        public CancellationToken LastToken { get; private set; }
-        public int Count { get; private set; }
+        public CancellationToken LastToken { get; set; }
+        public int Count { get; set; }
+    }
 
+    private sealed class BoxingProbeHandler(BoxingProbeState state)
+        : IZLinkSendHandler<BoxingProbeCommand>
+    {
         public ValueTask HandleAsync(
             BoxingProbeCommand message,
             IZLinkMessageContext context,
             CancellationToken cancellationToken
         )
         {
-            LastToken = cancellationToken;
-            Count += message.Value;
+            state.LastToken = cancellationToken;
+            state.Count += message.Value;
             return ValueTask.CompletedTask;
         }
     }
@@ -970,8 +1013,11 @@ public sealed class DispatchContextIsolationTests
             Enqueue("msg-1", awaitGate: true, flow1);
             await probe.FirstHandlerAtAwait.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
+            var flow3 = ZlinkStreamFlowId.Create();
             Enqueue("msg-2", awaitGate: false, flow2);
+            Enqueue("msg-3", awaitGate: false, flow3);
             await probe.SecondHandlerDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await probe.ThirdHandlerDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             probe.ReleaseFirst.TrySetResult(true);
             await Task.WhenAll(probe.SpawnedTasks).WaitAsync(TimeSpan.FromSeconds(5));
@@ -995,6 +1041,13 @@ public sealed class DispatchContextIsolationTests
         Assert.Equal(flow2, enter2.FlowId);
         Assert.True(enter2.IsActive);
         Assert.Equal(ZLinkApplicationJobOrigin.Remote, enter2.Origin);
+
+        var enter3 = Assert.Single(obs, x => x.Stage == "enter" && x.MessageTag == "msg-3");
+        Assert.Null(enter3.ObservedTag);
+        Assert.True(enter3.IsActive);
+        Assert.Equal(ZLinkApplicationJobOrigin.Remote, enter3.Origin);
+        Assert.NotNull(enter2.Scope);
+        Assert.Same(enter2.Scope, enter3.Scope);
 
         var afterAwait1 = Assert.Single(
             obs,
@@ -1026,7 +1079,12 @@ public sealed class DispatchContextIsolationTests
             options
                 .AddClientServerChannel("work")
                 .Server()
-                .AddSendHandler<FailureControlHandler, FailureControlCommand>();
+                .AddSendHandler<FailureControlHandler, FailureControlCommand>()
+                .AddRequestHandler<
+                    FailureControlHandler,
+                    FailureControlRequest,
+                    FailureControlReply
+                >();
         });
 
         await using var provider = services.BuildServiceProvider();
@@ -1166,6 +1224,80 @@ public sealed class DispatchContextIsolationTests
                     replyGate: replyGate,
                     sharedInvocationOrigin: ZLinkApplicationJobOrigin.Remote
                 );
+
+            probe.JobQueue = jobQueue;
+            // 0. Unfiltered Command and Request each release their permit BEFORE handler line 1
+            Assert.True(
+                dispatchQueue.TryEnqueue(MakeEncodedWork("permit-check"), CancellationToken.None)
+            );
+            Assert.Equal(
+                0UL,
+                await probe.CommandPermitsAtStart.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+
+            var reqBody = ZLinkEnvelopeCodec.EncodeBody(
+                new FailureControlRequest("permit-check"),
+                typeof(FailureControlRequest),
+                registration.Codecs,
+                out _
+            );
+            messagesToDispose.Add(reqBody);
+            var reqHeader = new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Request,
+                "work",
+                nameof(FailureControlRequest),
+                ZLinkEnvelopeCodec.DefaultContentType,
+                "corr-permit-check",
+                null,
+                null,
+                null,
+                null
+            );
+            var reqLease = jobQueue.CountHeld(ZLinkApplicationJobOrigin.Remote, reqBody.Size);
+            var reqReceived = storagePool.Rent();
+            var reqView = new ZLinkMultipartPayloadView(reqBody, [0, 0, 0, reqBody.Size]);
+            Assert.True(identity.TryBeginAcceptedWork());
+            using var reqCtx = Systems.Zlink.Zlink.CreateContext();
+            using var reqRouter = reqCtx.CreateRouterSocket();
+            using var reqDealer = reqCtx.CreateDealerSocket();
+            using var reqPoller = Systems.Zlink.Zlink.CreatePoller();
+            reqPoller.Add(reqDealer, PollEventFlags.PollCompletion, 1);
+            var reqEndpoint = $"inproc://permit-check-{Guid.NewGuid():N}";
+            reqRouter.Bind(reqEndpoint);
+            reqDealer.Connect(reqEndpoint);
+            using var reqProbeMsg = Message.From([1]);
+            var reqPending = reqDealer
+                .Request()
+                .Message(reqProbeMsg)
+                .Timeout(TimeSpan.FromSeconds(5))
+                .Async()
+                .Reply;
+            _ = reqPending.ContinueWith(
+                static t => _ = t.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted
+                    | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
+            Assert.True(reqRouter.Recv(reqReceived));
+            await replyGate.CloseAsync();
+            Assert.True(
+                dispatchQueue.TryEnqueue(
+                    new ZLinkChannelReceiveLoop.ClientServerDispatchWork(
+                        reqReceived,
+                        reqLease,
+                        (reqHeader, null, reqView),
+                        DateTimeOffset.UtcNow,
+                        Accepted: true,
+                        ReceivedTimestamp: 0
+                    ),
+                    CancellationToken.None
+                )
+            );
+            Assert.Equal(
+                0UL,
+                await probe.RequestPermitsAtStart.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            );
 
             Assert.True(
                 dispatchQueue.TryEnqueue(
@@ -1429,15 +1561,30 @@ public sealed class DispatchContextIsolationTests
     [Fact]
     public async Task HandlerInvocation_CancelableCancellationToken_DoesNotBox()
     {
-        var descriptor = ZLinkHandlerEndpointDescriptorFactory.CreateInterface(
-            typeof(BoxingProbeHandler),
-            typeof(IZLinkSendHandler<BoxingProbeCommand>),
-            ZLinkMessageKind.Command,
-            new HashSet<string>(StringComparer.Ordinal),
-            null,
-            null
+        var state = new BoxingProbeState();
+        var services = new ServiceCollection();
+        services.AddSingleton(state);
+        services.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .AddSendHandler<BoxingProbeHandler, BoxingProbeCommand>();
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var registration = provider.GetRequiredService<ZLinkFrameworkRegistration>();
+        registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Off);
+        var handlerRegistry = provider.GetRequiredService<ZLinkHandlerRegistry>();
+        var handlerDispatcher = provider.GetRequiredService<ZLinkHandlerDispatcher>();
+        var endpoint = handlerRegistry.GetCommand(
+            "work",
+            registration.Channels["work"].HandlerGroups,
+            nameof(BoxingProbeCommand)
         );
-        var handler = new BoxingProbeHandler();
+        Assert.NotNull(endpoint.TypedInvoker);
+
         var message = new BoxingProbeCommand(1);
         var context = new ZLinkMessageContext(
             null,
@@ -1448,31 +1595,136 @@ public sealed class DispatchContextIsolationTests
             null
         );
         using var cts = new CancellationTokenSource();
-        var token = cts.Token;
+        var cancelableToken = cts.Token;
 
-        var typedInvoker = Assert.IsType<ZLinkChannelHandlerInvoker>(descriptor.TypedInvoker);
-        for (var i = 0; i < 16; i++)
-            await ZLinkHandlerInvocationEngine.InvokeAsync(
-                handler,
-                typedInvoker,
-                message,
-                context,
-                token
+        ValueTask DispatchUncancelable() =>
+            AsVoid(
+                handlerDispatcher.DispatchAsync(
+                    endpoint,
+                    message,
+                    context,
+                    ZLinkHandlerDispatchKind.ChannelSend,
+                    CancellationToken.None
+                )
+            );
+        ValueTask DispatchCancelable() =>
+            AsVoid(
+                handlerDispatcher.DispatchAsync(
+                    endpoint,
+                    message,
+                    context,
+                    ZLinkHandlerDispatchKind.ChannelSend,
+                    cancelableToken
+                )
             );
 
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 1000; i++)
-            await ZLinkHandlerInvocationEngine.InvokeAsync(
-                handler,
-                typedInvoker,
-                message,
-                context,
-                token
-            );
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        for (var i = 0; i < 64; i++)
+        {
+            await DispatchUncancelable();
+            await DispatchCancelable();
+        }
 
-        Assert.Equal(1016, handler.Count);
-        Assert.Equal(token, handler.LastToken);
-        Assert.Equal(0L, allocated);
+        // Dispatching through ZLinkHandlerDispatcher with a cancelable token must not
+        // allocate more than CancellationToken.None (no 24-byte CancellationToken boxing).
+        var uncancelableBytes = await PerCallAllocation.MinWindowAsync(DispatchUncancelable, 500);
+        var cancelableBytes = await PerCallAllocation.MinWindowAsync(DispatchCancelable, 500);
+
+        Assert.Equal(cancelableToken, state.LastToken);
+        Assert.True(state.Count > 1000);
+        Assert.Equal(uncancelableBytes, cancelableBytes);
+
+        static async ValueTask AsVoid(ValueTask<ZLinkHandlerDispatchResult> task) =>
+            await task.ConfigureAwait(false);
+    }
+
+    [Fact]
+    public async Task SharedTurnScope_ThrowsClearErrorOnOwnerOperations_AndDoesNotFlowIntoSessionOrDetachedCallbacks()
+    {
+        using (
+            var turn = ZLinkApplicationJobQueueInvocation.EnterActiveTurn(
+                ZLinkApplicationJobOrigin.Remote
+            )
+        )
+        {
+            Assert.True(ZLinkApplicationJobQueueInvocation.IsActive);
+            var scope = ZLinkApplicationJobQueueInvocation.CurrentScope;
+            Assert.NotNull(scope);
+            Assert.Null(scope!.Owner);
+
+            var relayError = Assert.Throws<InvalidOperationException>(() => scope.EnterRelay());
+            Assert.Contains("EnterRelay", relayError.Message, StringComparison.Ordinal);
+
+            var countAgainError = Assert.Throws<InvalidOperationException>(() =>
+                ZLinkApplicationJobQueueInvocation.EnsureQueuedPermit()
+            );
+            Assert.Contains("CountAgain", countAgainError.Message, StringComparison.Ordinal);
+
+            var failureReporter = new ObservingFailureReporter(new());
+            await using var serial = new ZLinkSessionSerialExecutor(new object(), failureReporter);
+
+            // 1. Actor binding replacement path: ZLinkSessionSerialExecutor.ExecuteInfrastructure
+            var infraDone = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            Assert.True(
+                serial.ExecuteInfrastructure(() =>
+                {
+                    var active = ZLinkApplicationJobQueueInvocation.IsActive;
+                    ZLinkApplicationJobQueueInvocation.EnsureQueuedPermit();
+                    infraDone.TrySetResult(active);
+                    return ValueTask.CompletedTask;
+                })
+            );
+            Assert.False(await infraDone.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            // 2. Session terminal callback path: SuppressFlow + ZLinkSessionSerialExecutor.ExecuteFinal
+            var finalDone = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            bool postedFinal;
+            using (ExecutionContext.SuppressFlow())
+            {
+                postedFinal = serial.ExecuteFinal(() =>
+                {
+                    var active = ZLinkApplicationJobQueueInvocation.IsActive;
+                    ZLinkApplicationJobQueueInvocation.EnsureQueuedPermit();
+                    finalDone.TrySetResult(active);
+                    return ValueTask.CompletedTask;
+                });
+            }
+            Assert.True(postedFinal);
+            Assert.False(await finalDone.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            // 3. Spot / EntrySpot dispatch pump detached startup path: WithoutExecutionContextFlow + TryRunDetached
+            var runner = new ZLinkRuntimeTaskRunner(
+                failureReporter,
+                CancellationToken.None,
+                new object()
+            );
+            try
+            {
+                var detachedDone = new TaskCompletionSource<bool>(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                var started = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
+                    runner.TryRunDetached(
+                        "shared-turn-isolation-check",
+                        _ =>
+                        {
+                            var active = ZLinkApplicationJobQueueInvocation.IsActive;
+                            ZLinkApplicationJobQueueInvocation.EnsureQueuedPermit();
+                            detachedDone.TrySetResult(active);
+                            return ValueTask.CompletedTask;
+                        }
+                    )
+                );
+                Assert.True(started);
+                Assert.False(await detachedDone.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+            }
+            finally
+            {
+                await runner.StopAsync();
+            }
+        }
     }
 }

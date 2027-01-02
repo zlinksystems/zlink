@@ -627,9 +627,16 @@ internal sealed class ZLinkChannelReceiveLoop(
         {
             try
             {
-                if (dispatcher.HasFilters)
+                var hasFilters = dispatcher.HasFilters;
+                using var filteredInvocation = hasFilters
+                    ? ZLinkApplicationJobQueueInvocation.Enter(work.Admission)
+                    : null;
+                using var fallbackTurn =
+                    !hasFilters && !ZLinkApplicationJobQueueInvocation.IsActive
+                        ? ZLinkApplicationJobQueueInvocation.EnterActiveTurn(work.Admission.Origin)
+                        : default;
+                try
                 {
-                    using var invocation = ZLinkApplicationJobQueueInvocation.Enter(work.Admission);
                     await dispatcher
                         .DispatchAsync(
                             channelName,
@@ -642,38 +649,15 @@ internal sealed class ZLinkChannelReceiveLoop(
                             identity,
                             _resolvePeerAddress,
                             acceptedAtReceive: work.Accepted,
-                            receivedTimestamp: work.ReceivedTimestamp
+                            receivedTimestamp: work.ReceivedTimestamp,
+                            admission: hasFilters ? null : work.Admission
                         )
                         .ConfigureAwait(false);
                 }
-                else
+                finally
                 {
-                    using var fallbackTurn = ZLinkApplicationJobQueueInvocation.IsActive
-                        ? default
-                        : ZLinkApplicationJobQueueInvocation.EnterActiveTurn(work.Admission.Origin);
-                    try
-                    {
-                        await dispatcher
-                            .DispatchAsync(
-                                channelName,
-                                router,
-                                work.Received,
-                                replyGate,
-                                cancellationToken,
-                                work.Envelope,
-                                work.ReceivedAt,
-                                identity,
-                                _resolvePeerAddress,
-                                acceptedAtReceive: work.Accepted,
-                                receivedTimestamp: work.ReceivedTimestamp,
-                                admission: work.Admission
-                            )
-                            .ConfigureAwait(false);
-                    }
-                    finally
-                    {
+                    if (!hasFilters)
                         work.Admission.Dispose();
-                    }
                 }
             }
             finally

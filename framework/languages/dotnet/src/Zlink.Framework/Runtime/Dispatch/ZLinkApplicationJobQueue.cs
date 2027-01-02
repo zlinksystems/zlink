@@ -1782,7 +1782,7 @@ internal static class ZLinkApplicationJobQueueInvocation
     internal sealed class Scope : IDisposable
     {
         private readonly Scope? _previous;
-        internal readonly ZLinkApplicationJobQueue Owner;
+        internal readonly ZLinkApplicationJobQueue? Owner;
         internal readonly ZLinkApplicationJobOrigin Origin;
         internal readonly long PayloadBytes;
         internal ZLinkApplicationJobQueueLease? Lease;
@@ -1800,18 +1800,25 @@ internal static class ZLinkApplicationJobQueueInvocation
 
         internal Scope(ZLinkApplicationJobOrigin origin)
         {
-            Owner = null!;
+            Owner = null;
             Origin = origin;
             _disposed = 1;
         }
 
         internal void ReleaseDurablePermit() => Interlocked.Exchange(ref Lease, null)?.Dispose();
 
+        private ZLinkApplicationJobQueue RequireOwner(string operation) =>
+            Owner
+            ?? throw new InvalidOperationException(
+                $"Cannot call {operation} on a shared turn-level invocation scope without a per-message admission owner."
+            );
+
         /// <summary>
         /// Enters the job that a relay of this packet to an Actor on the same host
         /// makes. It counts as a job of the source that the packet came from.
         /// </summary>
-        internal Scope EnterRelay() => Enter(Owner.CountHeld(Origin, PayloadBytes));
+        internal Scope EnterRelay() =>
+            Enter(RequireOwner(nameof(EnterRelay)).CountHeld(Origin, PayloadBytes));
 
         /// <summary>
         /// Counts the job again after its permit was returned. Fails when the dispatch
@@ -1819,7 +1826,8 @@ internal static class ZLinkApplicationJobQueueInvocation
         /// </summary>
         internal void CountAgain()
         {
-            Interlocked.Exchange(ref Lease, Owner.CountHeld(Origin, PayloadBytes))?.Dispose();
+            var owner = RequireOwner(nameof(CountAgain));
+            Interlocked.Exchange(ref Lease, owner.CountHeld(Origin, PayloadBytes))?.Dispose();
             if (Volatile.Read(ref _disposed) == 0)
                 return;
             ReleaseDurablePermit();
