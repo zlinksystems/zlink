@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.internal.spots;
 
-import systems.zlink.framework.errors.ZLinkConfigurationException;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 
 import java.nio.charset.StandardCharsets;
 import java.util.regex.Pattern;
@@ -31,7 +32,8 @@ public final class ZLinkSpotIdValidator {
     public static String requireCallerAssignable(String spotId) {
         String valid = requireValid(spotId);
         if (FRAMEWORK_ENTRY_SPOT_ID.matcher(valid).matches()) {
-            throw new ZLinkConfigurationException(
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.INVALID_OPERATION,
                     "SpotId uses the Framework-reserved Entry Spot format");
         }
         return valid;
