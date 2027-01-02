@@ -131,7 +131,7 @@ void zlink::routing_socket_base_t::add_out_pipe (blob_t routing_id_,
       _out_pipes.ZLINK_MAP_INSERT_OR_EMPLACE (ZLINK_MOVE (routing_id_), outpipe);
     const bool ok = insert_res.second;
     zlink_assert (ok);
-    _out_pipe_index[pipe_] = insert_res.first;
+    _out_pipe_index[pipe_] = &(*insert_res.first);
     if (weight != 0)
         ++_writable_weighted_out_pipes;
 }
@@ -174,9 +174,11 @@ void zlink::routing_socket_base_t::erase_out_pipe (const pipe_t *pipe_)
 
     const out_pipe_index_t::iterator index_it = _out_pipe_index.find (const_cast<pipe_t *> (pipe_));
     if (index_it != _out_pipe_index.end ()) {
-        const out_pipes_t::iterator out_it = index_it->second;
-        if (out_it->second.pipe != NULL && out_it->second.active && out_it->second.weight > 0)
+        out_pipe_t *const out_pipe = &index_it->second->second;
+        if (out_pipe->pipe != NULL && out_pipe->active && out_pipe->weight > 0)
             --_writable_weighted_out_pipes;
+        const out_pipes_t::iterator out_it = _out_pipes.find (index_it->second->first);
+        zlink_assert (out_it != _out_pipes.end ());
         _out_pipes.erase (out_it);
         _out_pipe_index.erase (index_it);
         return;
