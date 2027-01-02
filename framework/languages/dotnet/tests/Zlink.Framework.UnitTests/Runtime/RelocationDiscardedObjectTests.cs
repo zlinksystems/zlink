@@ -21,8 +21,98 @@ public sealed class RelocationDiscardedObjectTests(ITestOutputHelper output)
     private const string ActorType = "zl252-worker";
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(15);
 
-    [Fact]
-    public async Task Case3_Control_AppDestroyClosingCasBeforeSeal_ReturnsRelocatedNone()
+    [Theory]
+    [InlineData(true, false, ZLinkFrameworkRuntimeState.Error)]
+    [InlineData(false, true, ZLinkFrameworkRuntimeState.Serving)]
+    [InlineData(false, false, ZLinkFrameworkRuntimeState.Error)]
+    public async Task MissingAuthorityDuringActorAbort(
+        bool loseLease,
+        bool discard,
+        ZLinkFrameworkRuntimeState expected
+    )
+    {
+        var actorId = $"zl454-{Guid.NewGuid():N}";
+        await using var cluster = await Cluster.StartAsync(actorId);
+        var source = cluster.Source;
+        Assert.True(source.Runtime.TryGetActorState(actorId, out var actor));
+        var owner = await source.Location.GetOwnerTokenAsync();
+        var key = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+        );
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cluster.SourceControl.BeforeAuthorityWrite = async request =>
+        {
+            if (!request.Mutations.OfType<ZLinkStoreMutation.Put>().Any(put => put.Key == key))
+                return;
+            cluster.SourceControl.BeforeAuthorityWrite = null;
+            await cluster.RawStore.WriteAsync(
+                new ZLinkStoreWriteRequest([], [new ZLinkStoreMutation.Delete(key)])
+            );
+            cluster.SourceControl.HoldRead(key, entered, release);
+            throw new InvalidOperationException("Preparing failed before publication.");
+        };
+
+        var releaseCleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pendingDiscard = Task.CompletedTask;
+        var originalCleanup = source.Location.DiscardExecutionsAsync;
+        var relocation = source.Framework.RelocateAsync(
+            new ZLinkFrameworkRelocationOptions
+            {
+                Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                Deadline = Limit,
+            }
+        ).AsTask();
+        try
+        {
+            await entered.Task.WaitAsync(Limit);
+            if (loseLease)
+            {
+                var repository = new ZLinkProviderLocationRepository(cluster.RawStore);
+                await repository.ReleaseOwnerLeaseAsync(owner);
+                _ = await source.Location.RenewOwnerLeaseOnceAsync();
+                Assert.False(source.Location.IsOwnerLeaseValid(owner));
+            }
+            else if (discard)
+            {
+                // Publish the execution fence but hold the local cleanup callback.
+                var cleanupEntered = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                source.Location.DiscardExecutionsAsync = async executions =>
+                {
+                    cleanupEntered.TrySetResult();
+                    await releaseCleanup.Task;
+                    await originalCleanup!(executions);
+                };
+                pendingDiscard = source.Location.DiscardExecutionsAndWaitAsync(
+                    new HashSet<object> { actor }
+                ).AsTask();
+                await cleanupEntered.Task.WaitAsync(Limit);
+                Assert.True(actor.IsDiscardedByExecutionRightLoss);
+                Assert.True(source.Location.IsOwnerLeaseValid(owner));
+            }
+            release.TrySetResult();
+            var result = await relocation.WaitAsync(Limit);
+            Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
+            Assert.Equal(expected, source.Framework.Status.State);
+            Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, result.Reason);
+        }
+        finally
+        {
+            release.TrySetResult();
+            source.Location.DiscardExecutionsAsync = originalCleanup;
+            releaseCleanup.TrySetResult();
+            await pendingDiscard.WaitAsync(Limit);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Case3_Control_AppDestroyClosingCasBeforeSeal_ReturnsRelocatedNone(
+        bool holdSnapshot
+    )
     {
         var actorId = $"zl252-close-{Guid.NewGuid():N}";
         await using var cluster = await Cluster.StartAsync(actorId);
@@ -36,7 +126,8 @@ public sealed class RelocationDiscardedObjectTests(ITestOutputHelper output)
                 ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
             ),
             readEntered,
-            readRelease
+            readRelease,
+            holdSnapshot: holdSnapshot
         );
 
         var relocation = cluster.Source.Framework.RelocateAsync(
@@ -447,18 +538,22 @@ public sealed class RelocationDiscardedObjectTests(ITestOutputHelper output)
     {
         private ZLinkStoreKey? _holdReadKey;
         private Func<bool>? _holdReadWhen;
+        private bool _holdSnapshot;
         private TaskCompletionSource? _readEntered;
         private TaskCompletionSource? _readRelease;
 
         internal volatile bool Unavailable;
+        internal Func<ZLinkStoreWriteRequest, Task>? BeforeAuthorityWrite;
 
         internal void HoldRead(
             ZLinkStoreKey key,
             TaskCompletionSource entered,
             TaskCompletionSource release,
-            Func<bool>? when = null
+            Func<bool>? when = null,
+            bool holdSnapshot = false
         )
         {
+            _holdSnapshot = holdSnapshot;
             _holdReadWhen = when;
             _holdReadKey = key;
             _readEntered = entered;
@@ -479,9 +574,12 @@ public sealed class RelocationDiscardedObjectTests(ITestOutputHelper output)
             if (_holdReadKey is { } held && key.Value == held.Value && (_holdReadWhen?.Invoke() ?? true))
             {
                 _holdReadKey = null;
+                var snapshot = _holdSnapshot ? await inner.ReadAsync(key, cancellationToken) : null;
                 _readEntered?.TrySetResult();
                 if (_readRelease is not null)
                     await _readRelease.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (snapshot is not null)
+                    return snapshot;
             }
 
             if (Unavailable)
@@ -490,7 +588,7 @@ public sealed class RelocationDiscardedObjectTests(ITestOutputHelper output)
             return await inner.ReadAsync(key, cancellationToken).ConfigureAwait(false);
         }
 
-        public ValueTask<ZLinkStoreWriteResult> WriteAsync(
+        public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
             ZLinkStoreWriteRequest request,
             CancellationToken cancellationToken = default
         )
@@ -498,7 +596,9 @@ public sealed class RelocationDiscardedObjectTests(ITestOutputHelper output)
             if (Unavailable)
                 throw new InvalidOperationException("Store unavailable");
 
-            return inner.WriteAsync(request, cancellationToken);
+            if (BeforeAuthorityWrite is { } beforeWrite)
+                await beforeWrite(request);
+            return await inner.WriteAsync(request, cancellationToken);
         }
 
         public ValueTask<ZLinkStoreScanResult> ScanAsync(
