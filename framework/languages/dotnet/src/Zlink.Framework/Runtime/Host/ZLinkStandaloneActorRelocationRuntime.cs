@@ -588,6 +588,20 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                             .RecordAuthorityWriteAsync(authorityKey, restored)
                             .ConfigureAwait(false);
                     }
+                    else if (authority is ZLinkAuthorityReadResult.Missing)
+                    {
+                        stopDeadline.ThrowIfCancellationRequested();
+                        // Host relocation §13: the execution fence precedes local cleanup.
+                        if (actorState.IsDiscardedByExecutionRightLoss)
+                            throw CreateDiscardedActorFailure(actorState, effectiveSourceOwner);
+                        throw new ZLinkActorRelocationFailureException(
+                            ZLinkFrameworkRelocationReason.RelocationFailed,
+                            ZLinkRelocationCommitKnowledge.NotCommitted,
+                            false,
+                            error,
+                            authorityError: true
+                        );
+                    }
                     else
                         // Nothing was written here. The Actor can still run before its capture, so
                         // this read can be older than its own membership write.
