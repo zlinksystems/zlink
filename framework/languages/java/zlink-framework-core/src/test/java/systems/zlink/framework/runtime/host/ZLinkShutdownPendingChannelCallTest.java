@@ -120,11 +120,12 @@ final class ZLinkShutdownPendingChannelCallTest {
     }
 
     private static void exercise(Place place, Call call) throws Exception {
+        var options = new DefaultZLinkFrameworkOptions();
         var current = new Probe(call);
         probe = current;
         try (var silent = new ServerSocket(0, 16, InetAddress.getLoopbackAddress());
                 var server = startServer();
-                var host = startHost(server)) {
+                var host = startHost(server, options)) {
             current.host = host;
             await(
                     ZLinkStatusAwait.matching(
@@ -142,6 +143,15 @@ final class ZLinkShutdownPendingChannelCallTest {
 
                 var result = await(host.shutdown(SHUTDOWN));
 
+                var lifetime = options.registration().locations().storeLifetime();
+                var stop = await(host.hostStop.result());
+                String diagnostics =
+                        "result="
+                                + result
+                                + ", handedOff="
+                                + lifetime.handedOff()
+                                + ", failure="
+                                + stop.failure();
                 assertShuttingDown(pending);
                 if (place != Place.STREAM
                         && (call == Call.SEND
@@ -150,12 +160,21 @@ final class ZLinkShutdownPendingChannelCallTest {
                     // ClientServer calls without a ready weighted server end during draining.
                     // Unsent mesh requests waiting on an unready peer also end without delaying
                     // shutdown (host relocation flow §14 step 3).
-                    assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, result.outcome());
-                    assertEquals(ZLinkFrameworkTerminationReason.NONE, result.reason());
-                } else {
-                    assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
                     assertEquals(
-                            ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED, result.reason());
+                            ZLinkFrameworkTerminationOutcome.STOPPED,
+                            result.outcome(),
+                            diagnostics);
+                    assertEquals(
+                            ZLinkFrameworkTerminationReason.NONE, result.reason(), diagnostics);
+                } else {
+                    assertEquals(
+                            ZLinkFrameworkTerminationOutcome.FORCE_STOPPED,
+                            result.outcome(),
+                            diagnostics);
+                    assertEquals(
+                            ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED,
+                            result.reason(),
+                            diagnostics);
                 }
                 assertEquals(call == Call.SENT_REQUEST, current.taken.isDone());
             } finally {
@@ -192,8 +211,13 @@ final class ZLinkShutdownPendingChannelCallTest {
         return ZLinkFrameworkRuntimeTestAccess.start(options);
     }
 
-    private static ZLinkFrameworkRuntime startHost(ZLinkFrameworkRuntime server) {
-        var options = new DefaultZLinkFrameworkOptions();
+    private static ZLinkFrameworkRuntime startHost(
+            ZLinkFrameworkRuntime server, DefaultZLinkFrameworkOptions options) {
+        // A discovery scan still in flight at the deadline changes the termination reason (§14).
+        options.configureLocations().setPollingInterval(Duration.ofSeconds(30));
+        options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofSeconds(30));
+        options.configureLocations().setOwnerLeaseTtl(Duration.ofSeconds(60));
+        options.configureLocations().setOwnerIsolationTimeout(Duration.ofMinutes(2));
         options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh(MESH)
                 .listen("tcp://127.0.0.1:0")

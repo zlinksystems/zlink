@@ -488,6 +488,7 @@ interface ActiveBoundSessionSubmissionReservation {
   count: number;
   releaseEmpty: () => void;
   empty: Promise<void>;
+  readonly reservations: Set<ServiceBoundSessionSubmissionReservation>;
 }
 
 export interface SessionBindingActivation {
@@ -752,10 +753,6 @@ export class ServiceStatefulRuntime {
   private readonly activeBoundSessionReservations = new Map<
     string,
     ActiveBoundSessionSubmissionReservation
-  >();
-  private readonly relocatedTerminalReservations = new Map<
-    string,
-    ServiceBoundSessionSubmissionReservation[]
   >();
   private readonly pendingSessionDeliveries = new Map<
     string,
@@ -2052,7 +2049,7 @@ export class ServiceStatefulRuntime {
       const empty = new Promise<void>((resolve) => {
         releaseEmpty = resolve;
       });
-      active = { count: 0, releaseEmpty, empty };
+      active = { count: 0, releaseEmpty, empty, reservations: new Set() };
       this.activeBoundSessionReservations.set(key, active);
       const reservation = active;
       let start!: (turn: ZLinkBoundSessionSubmissionTurn) => void;
@@ -2077,6 +2074,7 @@ export class ServiceStatefulRuntime {
       release: () => {
         if (released) return;
         released = true;
+        active!.reservations.delete(reservation);
         active!.count--;
         delivery.pendingTerminalSubmissions.count--;
         if (active!.count === 0) {
@@ -2087,25 +2085,25 @@ export class ServiceStatefulRuntime {
         }
       }
     };
-    if (hostManaged) {
-      const reservations = this.relocatedTerminalReservations.get(key) ?? [];
-      reservations.push(reservation);
-      this.relocatedTerminalReservations.set(key, reservations);
-    } else {
+    active.reservations.add(reservation);
+    if (!hostManaged) {
       void ticket.settled.finally(() => reservation.release());
     }
     return reservation;
   }
 
-  takeRelocatedTerminalReservation(operation: {
-    readonly high: bigint;
-    readonly low: bigint;
-  }): ServiceBoundSessionSubmissionReservation | undefined {
-    const key = operationKey(operation);
-    const reservations = this.relocatedTerminalReservations.get(key);
-    const reservation = reservations?.shift();
-    if (reservations?.length === 0) this.relocatedTerminalReservations.delete(key);
-    return reservation;
+  private releaseActiveBoundSessionReservations(): void {
+    for (const key of [...this.activeBoundSessionReservations.keys()]) {
+      this.releaseActiveBoundSessionReservationsForKey(key);
+    }
+  }
+
+  private releaseActiveBoundSessionReservationsForKey(key: string): void {
+    const active = this.activeBoundSessionReservations.get(key);
+    if (active === undefined) return;
+    for (const reservation of [...active.reservations]) {
+      reservation.release();
+    }
   }
 
   waitForSessionBindingEgress(request: ServiceSessionRelocationSeal): Promise<void> | undefined {
@@ -3047,6 +3045,7 @@ export class ServiceStatefulRuntime {
       for (const attempt of attempts.values()) attempt.cancel();
     }
     this.sessionOrder.close();
+    this.releaseActiveBoundSessionReservations();
     for (const request of this.boundRequests.values()) request.submitted?.settle();
     this.boundRequests.clear();
     this.forwardedBoundRequests.clear();
@@ -3068,8 +3067,12 @@ export class ServiceStatefulRuntime {
 
   cancelPendingOperations(reason: unknown): void {
     this.creationShutdown.abort(reason);
+    const pendingBoundRequests = [...this.boundRequests.entries()];
     this.operations.failAll(reason);
-    for (const request of this.boundRequests.values()) request.submitted?.settle();
+    for (const [key, request] of pendingBoundRequests) {
+      this.releaseActiveBoundSessionReservationsForKey(key);
+      request.submitted?.settle();
+    }
     this.boundRequests.clear();
     this.forwardedBoundRequests.clear();
   }
@@ -3081,7 +3084,11 @@ export class ServiceStatefulRuntime {
     }
     if (record.command === M6bServiceWireCommand.replyRelay) {
       const relay = projectMaintenanceReplyRelay(record.wire, record.parts[1]);
-      this.reserveBoundSessionSubmission(relay.operation, record, true);
+      record.boundSessionReservation = this.reserveBoundSessionSubmission(
+        relay.operation,
+        record,
+        true
+      );
       return undefined;
     }
     try {
