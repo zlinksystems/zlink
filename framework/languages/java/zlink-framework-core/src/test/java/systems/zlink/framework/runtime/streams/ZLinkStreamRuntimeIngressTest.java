@@ -150,6 +150,7 @@ final class ZLinkStreamRuntimeIngressTest {
     private static final String HEARTBEAT_PING = "$zlink.heartbeat.ping";
     private static final String HEARTBEAT_PONG = "$zlink.heartbeat.pong";
     private final List<ZLinkStreamRuntime> runtimes = new ArrayList<>();
+    private final List<CompletableFuture<Void>> heldOperations = new ArrayList<>();
     private ZLinkFrameworkRegistration lastRegistration;
 
     @ParameterizedTest
@@ -2079,6 +2080,12 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     private void closeRuntimes() {
+        // Shutdown drains accepted work, including operations deliberately held by the fixture.
+        heldOperations.forEach(
+                operation ->
+                        operation.completeExceptionally(
+                                new IllegalStateException("test fixture closed")));
+        heldOperations.clear();
         runtimes.forEach(runtime -> runtime.closeAsync().toCompletableFuture().join());
         runtimes.clear();
     }
@@ -2164,6 +2171,47 @@ final class ZLinkStreamRuntimeIngressTest {
             // A repeated monitor event must not create a second callback or closed metric.
             stream.errorHandler.handle(PEER_A, MonitorEventType.DISCONNECTED, reason, "closed");
             runtimes.getLast().closeAsync().toCompletableFuture().join();
+            assertEquals(1, session.transportErrors.size());
+            assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of("transport_error"), closeReasons);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {6, 999, -1})
+    void disconnectedMapsUnknownReasonToUnknownAndCleansUpSessionOnce(int rawReason)
+            throws Exception {
+        FakeStream stream = new FakeStream();
+        List<String> closeReasons = new CopyOnWriteArrayList<>();
+        CountDownLatch closeReasonRecorded = new CountDownLatch(1);
+        try (var ignored = installClosedMetricSink(closeReasons, closeReasonRecorded::countDown)) {
+            ZLinkStreamRuntime runtime = start(stream, 0);
+            runtimes.add(runtime);
+            stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+            TestSession session = TestSession.connected.get(5, TimeUnit.SECONDS);
+            stream.errorHandler.handle(PEER_A, MonitorEventType.DISCONNECTED, rawReason, "closed");
+            assertEquals(
+                    List.of("error:closed", "disconnected"),
+                    session.transportClosed.get(5, TimeUnit.SECONDS));
+            assertEquals(1, session.transportErrors.size());
+            ZLinkStreamError error = session.transportErrors.getFirst();
+            assertEquals(
+                    systems.zlink.framework.streams.ZLinkStreamSessionError.TRANSPORT_ERROR,
+                    error.error());
+            assertTrue(error.disconnectReason().isPresent(), "UNKNOWN=0 is present too");
+            assertEquals(
+                    systems.zlink.framework.streams.ZLinkDisconnectReason.UNKNOWN,
+                    error.disconnectReason().orElseThrow());
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (runtime.sessions.values().stream().anyMatch(m -> m.containsKey(PEER_A))) {
+                assertTrue(
+                        System.nanoTime() < deadline,
+                        "session must be unregistered after unknown disconnect reason");
+                Thread.sleep(10);
+            }
+            // A repeated monitor event must not create a second callback or closed metric.
+            stream.errorHandler.handle(PEER_A, MonitorEventType.DISCONNECTED, rawReason, "closed");
+            runtime.closeAsync().toCompletableFuture().join();
             assertEquals(1, session.transportErrors.size());
             assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("transport_error"), closeReasons);
@@ -4558,6 +4606,7 @@ final class ZLinkStreamRuntimeIngressTest {
             throws Exception {
         TestSession.replacementMode = ReplacementMode.PENDING;
         var stream = new PendingBindingStream();
+        heldOperations.add(stream.installation);
         var clock = new AtomicLong();
         var stateLane = new ZLinkStateLane();
         var fixture =
@@ -4612,6 +4661,7 @@ final class ZLinkStreamRuntimeIngressTest {
             throws Exception {
         var inFlightStarted = new CountDownLatch(1);
         var inFlightRelay = new CompletableFuture<Void>();
+        heldOperations.add(inFlightRelay);
         FakeStream stream =
                 new FakeStream() {
                     @Override
@@ -4693,6 +4743,7 @@ final class ZLinkStreamRuntimeIngressTest {
     void expiredSealClosesSessionAndDoesNotReplySealedWhenIngressFinishesLate() throws Exception {
         var inFlightStarted = new CountDownLatch(1);
         var inFlightRelay = new CompletableFuture<Void>();
+        heldOperations.add(inFlightRelay);
         FakeStream stream =
                 new FakeStream() {
                     @Override
@@ -4763,6 +4814,7 @@ final class ZLinkStreamRuntimeIngressTest {
             throws Exception {
         TestSession.replacementMode = ReplacementMode.PENDING;
         var stream = new PendingBindingStream();
+        heldOperations.add(stream.installation);
         FakeStream transport = stream;
         var clock = new AtomicLong();
         var stateLane = new ZLinkStateLane();
@@ -4885,6 +4937,7 @@ final class ZLinkStreamRuntimeIngressTest {
     void abortWithdrawsPendingSealBeforeBindingPublishes() throws Exception {
         TestSession.replacementMode = ReplacementMode.PENDING;
         var stream = new PendingBindingStream();
+        heldOperations.add(stream.installation);
         FakeStream transport = stream;
         var fixture = startReplacement(stream);
         var runtime = fixture.runtime();
@@ -4925,6 +4978,7 @@ final class ZLinkStreamRuntimeIngressTest {
     void sessionQueuesEgressUntilBindingActivationOrRetirement(String outcome) throws Exception {
         TestSession.replacementMode = ReplacementMode.PENDING;
         var stream = new PendingBindingStream();
+        heldOperations.add(stream.installation);
         FakeStream transport = stream;
         var fixture = startReplacement(stream);
         var runtime = fixture.runtime();
@@ -5044,6 +5098,7 @@ final class ZLinkStreamRuntimeIngressTest {
     void replacementAfterNewSessionPublishesClosesOnlyThePendingPeer() throws Exception {
         TestSession.replacementMode = ReplacementMode.SUCCESS;
         var stream = new PendingBindingStream();
+        heldOperations.add(stream.installation);
         FakeStream transport = stream;
         var fixture = startReplacement(stream);
         var runtime = fixture.runtime();

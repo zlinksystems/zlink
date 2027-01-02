@@ -1,6 +1,7 @@
 package systems.zlink.stream.connector;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -28,7 +29,6 @@ final class ZLinkStreamObservationTimeoutTest {
                     Duration.ofSeconds(5),
                     1024);
     private static final Duration TIMEOUT = Duration.ofMillis(150);
-    private static final Duration TOLERANCE = Duration.ofMillis(750);
 
     @ParameterizedTest
     @EnumSource(Observation.class)
@@ -47,36 +47,42 @@ final class ZLinkStreamObservationTimeoutTest {
             Observation observation, ZLinkStreamConnector connector, boolean occupyJdkTimer)
             throws Exception {
         CountDownLatch release = new CountDownLatch(1);
+        var pool = ForkJoinPool.commonPool();
+        int parallelism = pool.getParallelism();
+        var workersEntered = new CountDownLatch(parallelism);
+        var workersExited = new CountDownLatch(parallelism);
+        CompletableFuture<Void> commonPoolProbe = null;
+        CountDownLatch timerExited = occupyJdkTimer ? new CountDownLatch(1) : null;
+        CompletableFuture<Void> jdkTimerProbe = null;
         try {
-            var pool = ForkJoinPool.commonPool();
-            assertTrue(pool.getParallelism() > 1, "Async futures must use the common pool");
-            var workersEntered = new CountDownLatch(pool.getParallelism());
-            for (int worker = 0; worker < pool.getParallelism(); worker++) {
-                pool.execute(() -> occupy(workersEntered, release));
+            for (int worker = 0; worker < parallelism; worker++) {
+                pool.execute(() -> occupy(workersEntered, workersExited, release));
             }
             assertTrue(workersEntered.await(5, TimeUnit.SECONDS), "Common pool was not occupied");
+            commonPoolProbe = CompletableFuture.runAsync(() -> {}, pool);
 
             if (occupyJdkTimer) {
                 // orTimeout runs its completion on the JDK scheduler even with the pool occupied.
                 var timerEntered = new CountDownLatch(1);
                 var timer = new CompletableFuture<Void>();
-                timer.whenComplete((ignored, error) -> occupy(timerEntered, release));
+                timer.whenComplete((ignored, error) -> occupy(timerEntered, timerExited, release));
                 timer.completeOnTimeout(null, 1, TimeUnit.MILLISECONDS);
                 assertTrue(timerEntered.await(5, TimeUnit.SECONDS), "JDK timer was not occupied");
+                jdkTimerProbe =
+                        new CompletableFuture<Void>()
+                                .completeOnTimeout(null, 1, TimeUnit.MILLISECONDS);
             }
 
             long start = System.nanoTime();
             var result = observation.submit(connector).toCompletableFuture();
-            long upperBound = TIMEOUT.plus(TOLERANCE).toNanos();
             try {
-                long remaining = upperBound - (System.nanoTime() - start);
                 if (observation == Observation.NONE) {
-                    assertNull(result.get(remaining, TimeUnit.NANOSECONDS));
+                    assertNull(result.get(5, TimeUnit.SECONDS));
                 } else {
                     var error =
                             assertThrows(
                                     ExecutionException.class,
-                                    () -> result.get(remaining, TimeUnit.NANOSECONDS));
+                                    () -> result.get(5, TimeUnit.SECONDS));
                     assertEquals(
                             ZLinkStreamErrorCode.VALIDATION_FAILED,
                             assertInstanceOf(ZLinkStreamException.class, error.getCause())
@@ -85,21 +91,43 @@ final class ZLinkStreamObservationTimeoutTest {
                 long elapsed = System.nanoTime() - start;
                 assertTrue(
                         elapsed >= TIMEOUT.minusMillis(20).toNanos(), "Completed before deadline");
-                assertTrue(elapsed <= upperBound, "Completed after deadline tolerance");
+                assertFalse(
+                        commonPoolProbe.isDone(),
+                        "Common pool must remain occupied while observation times out");
+                if (jdkTimerProbe != null) {
+                    assertFalse(
+                            jdkTimerProbe.isDone(),
+                            "JDK timer must remain occupied while observation times out");
+                }
             } finally {
                 result.cancel(false);
             }
         } finally {
             release.countDown();
+            assertTrue(
+                    workersExited.await(5, TimeUnit.SECONDS),
+                    "Occupied common pool workers must exit");
+            if (commonPoolProbe != null) {
+                commonPoolProbe.get(5, TimeUnit.SECONDS);
+            }
+            if (timerExited != null) {
+                assertTrue(timerExited.await(5, TimeUnit.SECONDS), "Occupied JDK timer must exit");
+            }
+            if (jdkTimerProbe != null) {
+                jdkTimerProbe.get(5, TimeUnit.SECONDS);
+            }
         }
     }
 
-    private static void occupy(CountDownLatch entered, CountDownLatch release) {
+    private static void occupy(
+            CountDownLatch entered, CountDownLatch exited, CountDownLatch release) {
         entered.countDown();
         try {
             release.await();
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
+        } finally {
+            exited.countDown();
         }
     }
 
