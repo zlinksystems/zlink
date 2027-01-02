@@ -9,16 +9,27 @@ public final class Program {
     private Program() {}
 
     public static void main(String[] args) throws Exception {
-        boolean attach = args.length > 0 && args[0].equals("--attach");
-        if (attach) args = Arrays.copyOfRange(args, 1, args.length);
+        boolean attach = false;
+        boolean multi = false;
+        boolean checkStructure = false;
+        String scenarioArg = null;
+        for (int i = 0; i < args.length; i++) {
+            switch (args[i]) {
+                case "--attach" -> attach = true;
+                case "--multi" -> multi = true;
+                case "--check-structure" -> checkStructure = true;
+                case "--scenario" -> {
+                    Structure.require(i + 1 < args.length, "Use --scenario a,b");
+                    scenarioArg = args[++i];
+                }
+                default -> throw new IllegalArgumentException("Unknown argument: " + args[i]);
+            }
+        }
         var root = Path.of("").toAbsolutePath().normalize();
         Structure.check(root);
-        if (Arrays.equals(args, new String[] {"--check-structure"})) return;
-        Structure.require(
-                args.length == 0 || (args.length == 2 && args[0].equals("--scenario")),
-                "Use --scenario a,b");
+        if (checkStructure) return;
         var requested =
-                (args.length == 0 ? Names.SCENARIOS : List.of(args[1].split(",", -1)))
+                (scenarioArg == null ? Names.SCENARIOS : List.of(scenarioArg.split(",", -1)))
                         .stream().map(Scenario::parse).toList();
         Structure.require(
                 !requested.isEmpty() && new HashSet<>(requested).size() == requested.size(),
@@ -28,17 +39,21 @@ public final class Program {
         Structure.require(
                 !attach || state != null, "The running server stopped before e2e could attach.");
         var scenarios = new ArrayList<>(selected);
-        if (attach) {
+        if (attach || !multi) {
             for (var scenario : selected) {
                 String reason =
                         switch (scenario) {
-                            case UPDATE -> "requires draining and replacing a play node";
+                            case UPDATE ->
+                                    attach
+                                            ? "requires draining and replacing a play node"
+                                                    + " (isolated --multi required)"
+                                            : "requires draining and replacing a play node (run"
+                                                    + " with --multi)";
                             default -> null;
                         };
                 if (reason != null) {
                     scenarios.remove(scenario);
-                    System.out.printf(
-                            "Skipping %s: %s (isolated server required).%n", scenario.id(), reason);
+                    System.out.printf("Skipping %s: %s.%n", scenario.id(), reason);
                 }
             }
         }
@@ -63,6 +78,7 @@ public final class Program {
                 Runtime.getRuntime().addShutdownHook(shutdown);
                 try (nodes) {
                     if (attach) nodes.attach(state);
+                    else if (multi) nodes.startMulti();
                     else nodes.start();
                     Scenarios.run(scenario, nodes);
                 } finally {

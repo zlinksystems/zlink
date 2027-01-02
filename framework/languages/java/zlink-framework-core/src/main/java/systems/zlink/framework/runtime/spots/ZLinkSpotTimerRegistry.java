@@ -28,6 +28,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -495,12 +496,27 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
         }
 
         private void publishSchedule(SchedulePlan plan) {
-            if (plan == null) {
+            if (plan == null || disposed) {
                 return;
             }
-            ScheduledFuture<?> task =
-                    executor.schedule(
-                            () -> run(plan.attempt()), plan.delayNanos(), TimeUnit.NANOSECONDS);
+            ScheduledFuture<?> task;
+            try {
+                task =
+                        executor.schedule(
+                                () -> run(plan.attempt()), plan.delayNanos(), TimeUnit.NANOSECONDS);
+            } catch (RejectedExecutionException rejected) {
+                if (!disposed && !executor.isShutdown()) {
+                    throw rejected;
+                }
+                stateLane.runNowOrQueue(
+                        () -> {
+                            if (scheduled == plan.attempt()) {
+                                scheduled = null;
+                            }
+                            return null;
+                        });
+                return;
+            }
             stateLane
                     .runNowOrQueue(
                             () -> {

@@ -20,47 +20,58 @@ This template is a reference. To build a new game, create a new project and desi
 
 ## Prerequisites
 
-Docker with Compose v2 and Linux containers, network access to Maven Central and the Gradle Plugin Portal, and PowerShell 7 on Windows. JDK 25 is required only for local process debugging. The Gradle wrapper is included; public package versions are pinned in `build.gradle.kts`.
+Install JDK 25, and Bash on Linux or PowerShell 7 on Windows. Docker with Compose v2 is only needed for multi-server runs (`docker compose up -d location` or `./run-e2e.sh --multi`). The Gradle wrapper is included; public package versions are pinned in `build.gradle.kts`.
 
-## Build
+## Single server (no Docker)
 
-Bash:
-
-```sh
-./run-e2e.sh --build-only
-```
-
-PowerShell:
-
-```powershell
-.\run-e2e.cmd -BuildOnly
-```
-
-## Local server and e2e
-
-Run the first command from this directory to build and start the Location server and the application nodes. Run the second command from a separate terminal to connect the scenarios to that deployment. When the server is ready, `Server ready` shows the WebSocket address for game clients. Press Ctrl+C in the server terminal to stop its processes and the Location server. On Windows the `.cmd` files use PowerShell 7 (`pwsh`).
+Run the server directly with no arguments, or use the helper script:
 
 ```bash
 ./run-server.sh
-./run-e2e.sh
 ```
+
+On Windows:
 
 ```powershell
 .\run-server.cmd
-.\run-e2e.cmd
 ```
 
-With no running server, `run-e2e` creates and removes an isolated Docker deployment. The `update` scenario replaces a play node and requires an isolated run. Use `--isolated` (`-Isolated` on Windows) to force isolation while a server is running.
+Or run the installed distribution directly:
 
-The local server uses the configured Room capacity. Isolated scenarios can set a smaller capacity to verify placement and node replacement.
+```bash
+./gradlew --no-daemon installDist
+./server/app/build/install/app/bin/app
+```
 
-The server publishes its endpoints in `.logs/server.json`. Each run keeps node stdout, stderr, Framework message-flow records and failure details under `.logs/run-<id>/`. For an attached run, find the node logs under the directory printed by `run-server` and the scenario details under the directory printed by `run-e2e`. Docker build and cleanup logs are under `.logs/docker-<project>/`.
+On startup the server logs one line with the selected layout, location store kind, registered roles, and bound listener endpoints:
+
+```text
+Started layout=single store=in-memory roles=match,players listeners=my-game-arena=tcp://127.0.0.1:...,players=ws://0.0.0.0:7000
+```
+
+Passing an unknown layout name exits with an error before opening any listeners:
+
+```bash
+./server/app/build/install/app/bin/app unknown
+```
+
+## Multi-server layouts
+
+Start an etcd location store (for example `docker compose up -d location`), set `HOST_IP`, and launch each layout from the same executable:
+
+```bash
+HOST_IP=127.0.0.1 NODE_ID=matchA MESH_PORT=7101 ./server/app/build/install/app/bin/app match
+HOST_IP=127.0.0.1 NODE_ID=matchB MESH_PORT=7103 BOOTSTRAP_MATCHMAKING=false ./server/app/build/install/app/bin/app match
+HOST_IP=127.0.0.1 NODE_ID=session MESH_PORT=7102 ./server/app/build/install/app/bin/app session
+```
+
+`STREAM_BIND` (default `ws://0.0.0.0:7000`), `ETCD_ENDPOINT` (default `http://127.0.0.1:2379`), `NODE_ID` (default `<layout>`), `MESH_PORT`, `ROOM_CAPACITY`, and `BOOTSTRAP_MATCHMAKING` (default `true`) may be overridden via environment variables.
 
 ## Client connection
 
 ### Endpoint and first packet
 
-The Session client STREAM listener defaults to `ws://127.0.0.1:0` in `server/config/session.json`. Port `0` asks the OS for a free port; use the actual `streamEndpoint` in the process line `READY <json>`, which also contains `id` and `meshEndpoint`. Use the WebSocket address printed by `run-server` for browser clients.
+The `players` STREAM listener uses `STREAM_BIND`, defaulting to `ws://0.0.0.0:7000`. In e2e runs, `Nodes.kt` passes `ws://127.0.0.1:0` for an OS-assigned port and reads `streamEndpoint` from `READY <json>`, which also contains `id` and `meshEndpoint`. Use the WebSocket address printed by `run-server` for browser clients.
 
 Loopback is reachable only inside the same host/network namespace. Keep a deployment running for external clients, bind to a reachable interface and port, and expose that port from containers. The Docker e2e deployment is temporary and is removed after the run. Mesh listeners and the Location server are not game-client endpoints.
 
@@ -144,22 +155,26 @@ suspend fun connectOnce(endpoint: String, playerId: String) {
 
 ## Scenario selection and validation
 
-Docker builds a shared node image for all roles and a runner image. The pinned Eclipse Temurin JDK/JRE bases are defined by the Dockerfile ARGs. The runner uses the Docker socket to create sibling nodes sharing its network namespace, preserving loopback listeners and stdin/stdout control. Each invocation removes its containers, network and image tags; cleanup errors return exit 1. Logs remain in `.logs/`.
-
-For local process debugging, run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Local mode uses JDK 25 and runs the Location server with Compose. Scenario and structure options work in both modes.
+By default `./run-e2e.sh` runs locally in single-server mode without Docker (`hit`, `wall`, `input`, `reconnect`). Pass `--multi` (or `-Multi` on Windows) to run the full multi-server suite (including `update` relocation) against etcd (`zlink-location`).
 
 Bash:
 
 ```sh
 ./run-e2e.sh
-./run-e2e.sh --scenario hit,wall,input,reconnect,update
+./run-e2e.sh --multi
+./run-e2e.sh --build-only
+./run-e2e.sh --check-structure
+./run-e2e.sh --check-domain
 ```
 
 PowerShell:
 
 ```powershell
 .\run-e2e.cmd
-.\run-e2e.cmd -Scenario hit,wall,input,reconnect,update
+.\run-e2e.cmd -Multi
+.\run-e2e.cmd -BuildOnly
+.\run-e2e.cmd -CheckStructure
+.\run-e2e.cmd -CheckDomain
 ```
 
 | Scenario | Checks |
@@ -177,11 +192,11 @@ Message Follow is configured explicitly to 30 seconds. After `RELOCATED`, the sa
 ## Framework behavior to know
 
 - **Waiting for DB or file I/O in a handler** — An ordinary async terminal retains the turn, while `Yield` lets other handlers on the same Spot proceed. [Guide](https://docs.zlink.systems/kotlin/guide/server/32-execution-model/#io-worker-wait).
-- **Creation that misses its deadline** — `DeadlineExceeded` and caller cancellation have distinct outcomes. [Guide](https://docs.zlink.systems/kotlin/guide/server/22-actor/#creation-deadline). [server/session/src/main/kotlin/MyGame/session/Program.kt:79](server/session/src/main/kotlin/MyGame/session/Program.kt).
+- **Creation that misses its deadline** — `DeadlineExceeded` and caller cancellation have distinct outcomes. [Guide](https://docs.zlink.systems/kotlin/guide/server/22-actor/#creation-deadline). [server/app/src/main/kotlin/MyGame/session/GameSession.kt:79](server/app/src/main/kotlin/MyGame/session/GameSession.kt).
 - **Many logins at once** — Each creation for a different ID requires a Location Store round trip, so measure expected load when setting the deadline. [Guide](https://docs.zlink.systems/kotlin/guide/server/25-location/#creation-load).
-- **Sending under load** — Send waits for capacity, and the application sees the final result. [Guide](https://docs.zlink.systems/kotlin/guide/server/33-backpressure/#send-backpressure). [server/session/src/main/kotlin/MyGame/session/Program.kt:99](server/session/src/main/kotlin/MyGame/session/Program.kt).
+- **Sending under load** — Send waits for capacity, and the application sees the final result. [Guide](https://docs.zlink.systems/kotlin/guide/server/33-backpressure/#send-backpressure). [server/app/src/main/kotlin/MyGame/session/GameSession.kt:99](server/app/src/main/kotlin/MyGame/session/GameSession.kt).
 - **Duplicate login** — Without a callback, a bind from another Session is accepted; reject it in the Actor duplicate-bind callback to prevent this. [Guide](https://docs.zlink.systems/kotlin/guide/server/39-session-binding/#duplicate-session-bind). This template keeps the default (accepts the new Session).
-- **ObjectGeneration** — `ObjectGeneration` distinguishes logical incarnations of the same ID; it is not a data version or write authority. [Guide](https://docs.zlink.systems/kotlin/guide/server/34-activation-lifetime/#object-generation). [server/session/src/main/kotlin/MyGame/session/Program.kt:68](server/session/src/main/kotlin/MyGame/session/Program.kt).
+- **ObjectGeneration** — `ObjectGeneration` distinguishes logical incarnations of the same ID; it is not a data version or write authority. [Guide](https://docs.zlink.systems/kotlin/guide/server/34-activation-lifetime/#object-generation). [server/app/src/main/kotlin/MyGame/session/GameSession.kt:68](server/app/src/main/kotlin/MyGame/session/GameSession.kt).
 - **READY and Serving** — The Framework host prints `READY` after observing runtime `Serving`. [Guide](https://docs.zlink.systems/kotlin/guide/server/12-operations/#wait-for-serving). [server/shared/src/main/kotlin/MyGame/Hosting.kt:130](server/shared/src/main/kotlin/MyGame/Hosting.kt); [server/shared/src/main/kotlin/MyGame/Hosting.kt:156](server/shared/src/main/kotlin/MyGame/Hosting.kt).
 
 ## Known issues
@@ -194,7 +209,7 @@ Validated against the published Framework 0.34.2 packages.
 
 Wait for the bootstrap owner to report `READY` before starting another play node (match). Its public GetOrCreate completes while it is the only placement candidate, so the fixed Matchmaking Spot starts on its declared owner.
 
-Start the Location server, then matchA with `bootstrap: true`, matchB, and session. Each node has a separate entry point; both play nodes (match) use the match application. Set production endpoints, `locationEndpoint`, and `locationNamespace` in `server/config/`. `locationNamespace` must equal the namespace of the server, which is `zlink` unless you configure it. The e2e runner overrides `locationEndpoint` for each run, sets Room capacity to one per play node (match), and obtains the actual port-zero endpoints from `READY`. The capacity setting lets the update scenario verify that the replacement accepts a new room while the surviving host retains the relocated room.
+Start an etcd Location server (`docker compose up -d location`), then launch `matchA` (`BOOTSTRAP_MATCHMAKING=true`), `matchB` (`BOOTSTRAP_MATCHMAKING=false`), and `session` from the single `app` executable with `HOST_IP`, `NODE_ID`, `ETCD_ENDPOINT`, `MESH_PORT`, and `STREAM_BIND`. `locationNamespace` must equal the namespace of the server, which is `zlink` unless you configure it. The e2e runner overrides `locationEndpoint` for each run, sets Room capacity to one per play node (match), and obtains the actual port-zero endpoints from `READY`. The capacity setting lets the update scenario verify that the replacement accepts a new room while the surviving host retains the relocated room.
 
 For planned maintenance, send `drain` to the play node's stdin and wait for `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`. Send `shutdown`, wait for `STOPPED`, and start the replacement with the same configuration; bootstrap uses GetOrCreate and accepts the existing Matchmaking object on the surviving host. The runner performs this sequence through the public relocation API.
 
