@@ -181,6 +181,42 @@ final class ZLinkStreamLifecycleRaceTest {
     }
 
     @Test
+    void closeWhileArmingReconnectDeadlinePreventsTransportOpen() throws Exception {
+        var scheduler = new ManualScheduler();
+        var first = new ScriptedStreamTransport(null);
+        var opens = new AtomicInteger();
+        var reasons = new CopyOnWriteArrayList<ZLinkStreamCloseReason>();
+        ZLinkStreamConnector connector =
+                new DefaultZLinkStreamConnector(
+                        reconnectOptions(1),
+                        scheduler,
+                        System::nanoTime,
+                        () -> 0,
+                        () -> {
+                            opens.incrementAndGet();
+                            return CompletableFuture.completedFuture(first);
+                        });
+        connector.onDisconnected(
+                event -> {
+                    reasons.add(event.closeReason());
+                    return CompletableFuture.completedFuture(null);
+                });
+        try {
+            awaitCompletion(connector.connect().submit().toCompletableFuture());
+            int timer = scheduler.tasks().size();
+            first.deliverServerDrain();
+            scheduler.onSchedule = () -> connector.close().submit();
+            scheduler.tasks().get(timer).run();
+            awaitCompletion(connector.close().submit().toCompletableFuture());
+            assertEquals(1, opens.get());
+            assertEquals(List.of(ZLinkStreamCloseReason.SERVER_DRAIN), reasons);
+            assertEquals(ZLinkStreamConnectionState.CLOSED, connector.state());
+        } finally {
+            awaitCompletion(connector.close().submit().toCompletableFuture());
+        }
+    }
+
+    @Test
     void closeDuringExhaustedReconnectDoesNotNotifyDisconnected() throws Exception {
         assertNoPostCloseNotificationOrReschedule(1, true);
         assertNoPostCloseNotificationOrReschedule(1, false);
@@ -193,11 +229,17 @@ final class ZLinkStreamLifecycleRaceTest {
     }
 
     private static void assertNoPostCloseNotificationOrReschedule(
-            int maxReconnectAttempts, boolean failTransportOpen) throws Exception {
+            int maxReconnectAttempts, boolean cancellableOpening) throws Exception {
         var scheduler = new ManualScheduler();
         var firstTransport = new ScriptedStreamTransport(null);
         var reconnectEntered = new CompletableFuture<Void>();
-        var reconnectOpening = new CompletableFuture<ZLinkStreamTransportConnection>();
+        var reconnectOpening =
+                new CompletableFuture<ZLinkStreamTransportConnection>() {
+                    @Override
+                    public boolean cancel(boolean mayInterruptIfRunning) {
+                        return cancellableOpening && super.cancel(mayInterruptIfRunning);
+                    }
+                };
         var lateTransport = new ScriptedStreamTransport(null);
         var opens = new AtomicInteger();
 
@@ -238,8 +280,8 @@ final class ZLinkStreamLifecycleRaceTest {
             assertEquals(ZLinkStreamConnectionState.CLOSED, connector.state());
             int scheduledAfterClose = scheduler.tasks().size();
 
-            if (failTransportOpen) {
-                reconnectOpening.completeExceptionally(new IOException("reconnect failed"));
+            if (cancellableOpening) {
+                assertTrue(reconnectOpening.isCancelled());
             } else {
                 reconnectOpening.complete(lateTransport);
                 assertFalse(lateTransport.isOpen(), "late transport must be closed");
@@ -284,6 +326,8 @@ final class ZLinkStreamLifecycleRaceTest {
             implements ScheduledExecutorService {
         private final List<ManualScheduledFuture<?>> tasks = new CopyOnWriteArrayList<>();
 
+        private Runnable onSchedule;
+
         List<ManualScheduledFuture<?>> tasks() {
             return tasks;
         }
@@ -297,6 +341,11 @@ final class ZLinkStreamLifecycleRaceTest {
         public <V> ScheduledFuture<V> schedule(Callable<V> callable, long delay, TimeUnit unit) {
             var task = new ManualScheduledFuture<>(callable);
             tasks.add(task);
+            if (onSchedule != null) {
+                Runnable action = onSchedule;
+                onSchedule = null;
+                action.run();
+            }
             return task;
         }
 

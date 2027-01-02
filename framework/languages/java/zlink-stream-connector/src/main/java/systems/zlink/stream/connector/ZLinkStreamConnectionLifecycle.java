@@ -49,6 +49,7 @@ final class ZLinkStreamConnectionLifecycle {
     //  later close returns it.
     private CompletableFuture<Void> closeResult;
     private ScheduledFuture<?> reconnectTimer;
+    private CompletableFuture<ZLinkStreamTransportConnection> reconnectOpening;
 
     ZLinkStreamConnectionLifecycle(
             ZLinkStreamConnectorConfiguration configuration,
@@ -113,6 +114,7 @@ final class ZLinkStreamConnectionLifecycle {
         ZLinkStreamTransportConnection current;
         CompletableFuture<Void> result;
         CompletableFuture<Void> attempt;
+        CompletableFuture<ZLinkStreamTransportConnection> opening;
         synchronized (connectionAttemptLock) {
             if (closeResult != null) {
                 return closeResult;
@@ -123,9 +125,14 @@ final class ZLinkStreamConnectionLifecycle {
                 reconnectTimer.cancel(false);
                 reconnectTimer = null;
             }
+            opening = reconnectOpening;
+            reconnectOpening = null;
             attempt = connectionAttempt;
             connectionAttempt = null;
             stateChanged = setStateLocked(ZLinkStreamConnectionState.CLOSED);
+        }
+        if (opening != null) {
+            opening.completeExceptionally(ZLinkStreamException.disconnected("connector is closed"));
         }
         if (attempt != null) {
             attempt.completeExceptionally(ZLinkStreamException.disconnected("connector is closed"));
@@ -307,7 +314,11 @@ final class ZLinkStreamConnectionLifecycle {
     }
 
     private CompletionStage<Void> connectOnceStage() {
-        CompletableFuture<ZLinkStreamTransportConnection> attempt = new CompletableFuture<>();
+        return connectOnceStage(new CompletableFuture<>());
+    }
+
+    private CompletionStage<Void> connectOnceStage(
+            CompletableFuture<ZLinkStreamTransportConnection> attempt) {
         var deadline =
                 timeouts.schedule(
                         () ->
@@ -317,7 +328,14 @@ final class ZLinkStreamConnectionLifecycle {
                         TimeUnit.MILLISECONDS);
         attempt.whenComplete((transport, failure) -> deadline.cancel(false));
         try {
-            var opening = openTransport.get();
+            CompletionStage<? extends ZLinkStreamTransportConnection> opening;
+            synchronized (connectionAttemptLock) {
+                if (attempt.isDone() || state == ZLinkStreamConnectionState.CLOSED) {
+                    return CompletableFuture.failedFuture(
+                            ZLinkStreamException.disconnected("connector is closed"));
+                }
+                opening = openTransport.get();
+            }
             attempt.whenComplete(
                     (transport, failure) -> {
                         if (failure != null) opening.toCompletableFuture().cancel(true);
@@ -646,16 +664,22 @@ final class ZLinkStreamConnectionLifecycle {
     }
 
     private void runReconnect(int attempt, Duration base, CompletableFuture<Void> result) {
+        CompletableFuture<ZLinkStreamTransportConnection> opening;
         synchronized (connectionAttemptLock) {
             reconnectTimer = null;
+            opening = state == ZLinkStreamConnectionState.CLOSED ? null : new CompletableFuture<>();
+            reconnectOpening = opening;
         }
-        if (state == ZLinkStreamConnectionState.CLOSED) {
+        if (opening == null) {
             result.completeExceptionally(ZLinkStreamException.disconnected("connector is closed"));
             return;
         }
-        connectOnceStage()
+        connectOnceStage(opening)
                 .whenComplete(
                         (ignored, failure) -> {
+                            synchronized (connectionAttemptLock) {
+                                if (reconnectOpening == opening) reconnectOpening = null;
+                            }
                             if (failure == null) {
                                 result.complete(null);
                             } else if (reconnectAttemptsExhausted(attempt)) {
