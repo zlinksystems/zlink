@@ -16,7 +16,7 @@ internal sealed class RouterPeer(
     // Messages received but not yet handled, per worker: the Framework's default (Balanced)
     // Application job queue limit per CPU.
     private const int MessagesPerWorker = 128;
-    private static readonly TimeSpan? ReceiveForever = null;
+    private static readonly TimeSpan? WaitForever = null;
 
     // Only the receiving thread writes these, and only while no message is being handled.
     private string phase = "warmup";
@@ -58,7 +58,8 @@ internal sealed class RouterPeer(
         using var context = Zlink.CreateContext();
         Comparison.ConfigureHwm(context);
         using var socket = context.CreateRouterSocket();
-        socket.Options.ReceiveTimeout = ReceiveForever;
+        socket.Options.ReceiveTimeout = WaitForever;
+        socket.Options.SendTimeout = WaitForever;
         using var process = Process.GetCurrentProcess();
         socket.Bind("tcp://127.0.0.1:*");
         var ready = Comparison.Runtime();

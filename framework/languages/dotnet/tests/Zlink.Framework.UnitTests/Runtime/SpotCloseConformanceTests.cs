@@ -1079,10 +1079,109 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         string expectedReason
     ) => await RunAcceptedReadySendDiagnosticAsync(hostMode, sealedAdmission, expectedReason);
 
+    [Fact]
+    public async Task Accepted_Ready_send_diagnostic_ignores_delayed_dispatch_error_for_other_spot()
+    {
+        global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var options = new ZLinkDispatchOptionsModel();
+        options.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+        var blocker = new ZLinkMessageFlowTracer(
+            options,
+            new BlockingDeliveryLogger(entered, release)
+        );
+        var priorSpotId = $"prior-close-{Guid.NewGuid():N}";
+        var priorFlowPath = Path.Combine(
+            Path.GetTempPath(),
+            "zlink-close-dotnet",
+            $"prior-close-{Guid.NewGuid():N}.flow"
+        );
+        try
+        {
+            blocker.Trace(
+                new ZLinkMessageFlowEvent(
+                    ZLinkMessageFlowOutcome.Received,
+                    ZLinkDispatchErrorSurface.InstanceSpot,
+                    ZLinkDispatchMessageKind.Send,
+                    PacketName: "blocker",
+                    SpotId: priorSpotId
+                )
+            );
+            Assert.True(entered.Wait(Wait));
+            using (var priorFlow = new TestHostMessageFlowListener(priorFlowPath))
+            {
+                var priorTracer = new ZLinkMessageFlowTracer(options);
+                priorTracer.TraceDispatchError(
+                    new ZLinkDispatchFailure(
+                        ZLinkDispatchErrorSurface.InstanceSpot,
+                        ZLinkDispatchMessageKind.Request,
+                        ZLinkDispatchErrorReason.Shutdown,
+                        ZLinkDispatchErrorAction.ReplyError,
+                        "prior-close-request",
+                        SpotCloseHost.MeshName,
+                        SpotId: priorSpotId,
+                        Exception: new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.ShuttingDown,
+                            "Prior scenario dispatch error."
+                        )
+                    )
+                );
+            }
+            var observed = await RunAcceptedReadySendDiagnosticAsync(
+                "Draining",
+                sealedAdmission: false,
+                expectedReason: "shutdown",
+                onListenerAttached: listener =>
+                {
+                    release.Set();
+                    global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+                    Assert.Contains(
+                        listener.ReadLines(),
+                        line =>
+                            line.Contains("event=zlink.dispatch_error", StringComparison.Ordinal)
+                            && HasSpotId(line, priorSpotId)
+                    );
+                }
+            );
+            Assert.Equal("instance_spot", observed.Surface);
+            Assert.Equal("shutdown", observed.Reason);
+        }
+        finally
+        {
+            release.Set();
+            global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+        }
+    }
+
+    private sealed class BlockingDeliveryLogger(
+        ManualResetEventSlim entered,
+        ManualResetEventSlim release
+    ) : Microsoft.Extensions.Logging.ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            Microsoft.Extensions.Logging.LogLevel logLevel,
+            Microsoft.Extensions.Logging.EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            entered.Set();
+            release.Wait(TimeSpan.FromSeconds(10));
+        }
+    }
+
     private async Task<SendDiagnosticObservation> RunAcceptedReadySendDiagnosticAsync(
         string hostMode,
         bool sealedAdmission,
-        string expectedReason
+        string expectedReason,
+        Action<TestHostMessageFlowListener>? onListenerAttached = null
     )
     {
         var flowPath = Path.Combine(
@@ -1091,6 +1190,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             $"release-ready-send-{hostMode}-{sealedAdmission}-{Guid.NewGuid():N}.flow"
         );
         using var listener = new TestHostMessageFlowListener(flowPath);
+        onListenerAttached?.Invoke(listener);
         output.WriteLine($"Message flow file: {flowPath}");
         await using var host = await SpotCloseHost.StartAsync();
         var spotId = $"release-ready-send-{Guid.NewGuid():N}";

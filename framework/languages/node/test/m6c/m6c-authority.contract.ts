@@ -4036,21 +4036,30 @@ test('exact User Spot manager call is single-use and returns the committed SpotR
   let published = false;
   const manager = new ZLinkPublicSpotManager({
     local: {
-      async getOrCreateWithAuthority(_mesh: string, _type: typeof RoomSpot, spotId: string) {
-        assert.equal(staged, true);
-        assert.equal(published, false);
-        created++;
-        return { spotId, state: ZLinkSpotCreateState.Created };
-      },
-      beginUserSpotPublication() {
+      beginUserSpotCreation(_mesh: string, spotId: string) {
         staged = true;
-      },
-      publishUserSpot() {
-        published = true;
-        staged = false;
-      },
-      abortUserSpotPublication() {
-        staged = false;
+        const discard = () => {
+          staged = false;
+        };
+        return {
+          discard,
+          async materialize() {
+            assert.equal(staged, true);
+            assert.equal(published, false);
+            created++;
+            return {
+              spotId,
+              state: ZLinkSpotCreateState.Created,
+              publication: {
+                publish() {
+                  published = true;
+                  staged = false;
+                },
+                abort: discard
+              }
+            };
+          }
+        };
       },
       async close() {
         return true;

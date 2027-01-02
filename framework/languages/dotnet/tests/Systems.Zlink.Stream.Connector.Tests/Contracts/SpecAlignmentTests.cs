@@ -279,6 +279,7 @@ public sealed partial class StreamConnectorTests
         // The last attempt failed, so the state settles at Disconnected and the registered
         // disconnect handler runs (spec §6).
         Assert.Equal(ZlinkStreamConnectionState.Disconnected, connector.State);
+        Assert.Equal(2, Volatile.Read(ref disconnects));
         Assert.Equal(ZlinkStreamCloseReason.TransportError, final.CloseReason);
         Assert.Equal(ZlinkStreamCloseReason.TransportError, connector.CloseReason);
     }
