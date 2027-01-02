@@ -3500,7 +3500,47 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         if (replaced != null) notifyBoundSessionReplaced(replaced);
     }
 
-    private ActorSessionBinding installActorBinding(
+    /**
+     * Session-Actor binding §7: a direct bound-session Send whose 4-tuple and Actor object
+     * generation match this Actor's current binding snapshot is accepted without re-querying the
+     * sender's Location Store lease.
+     */
+    Optional<ZLinkInternalMeshNode.PeerAuthorityFence> boundSessionSendBinding(
+            ZLinkServiceM6BWireCodec.ActorMessage header,
+            RoutingId sourceRid,
+            long sourceLifecycle) {
+        if (header == null
+                || header.request()
+                || header.boundSession() == null
+                || header.messageFollowHopCount() != 0
+                || sourceRid == null
+                || sourceLifecycle == 0) {
+            return Optional.empty();
+        }
+        ZLinkBackendActorRef actor = header.target().actor();
+        BindingEntry entry = actorBindings.get(actor.actorId());
+        if (entry == null) {
+            return Optional.empty();
+        }
+        ActorSessionBinding binding = entry.binding();
+        ZLinkServiceM6BWireCodec.BoundSessionTail tail = header.boundSession();
+        if (!binding.identifies(
+                        actor, sourceRid, tail.sourceSessionRid(), tail.sourceBindingGeneration())
+                || binding.sessionOwnerNodeGeneration() != sourceLifecycle
+                || binding.sessionOwnerId() == null
+                || binding.sessionOwnerId().isEmpty()
+                || binding.sessionOwnerLeaseGeneration() <= 0) {
+            return Optional.empty();
+        }
+        return Optional.of(
+                new ZLinkInternalMeshNode.PeerAuthorityFence(
+                        binding.sessionOwnerNodeRid(),
+                        binding.sessionOwnerNodeGeneration(),
+                        binding.sessionOwnerId(),
+                        binding.sessionOwnerLeaseGeneration()));
+    }
+
+    ActorSessionBinding installActorBinding(
             ActorSessionBinding candidate, ZLinkBoundSessionSequence sequence) {
         String actorId = candidate.actor().actorId();
         BindingEntry current = actorBindings.get(actorId);

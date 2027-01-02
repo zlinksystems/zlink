@@ -223,6 +223,20 @@ A call names only the channel name. It does not name which node will receive it.
 --8<-- "framework/languages/java/tutorial/java/Client/src/main/java/systems/zlink/tutorial/client/ClientApplication.java:channel-request-call"
 ```
 
+!!! warning "Do not block threads in reply callbacks"
+
+    Non-async callbacks such as `thenApply`, `thenAccept`, or `whenComplete` attached to the
+    `CompletionStage` returned by `submit(...)` run on the Framework's completion-delivery
+    threads. If those callbacks hold a thread with `Thread.sleep`, database calls, or file
+    reads, even a few overlapping callbacks delay reply delivery for other requests. Offload
+    slow or blocking work to an application executor with `*Async(..., appExecutor)`.
+
+    ```java
+    route.requestToChannel("profile", profileReq)
+            .submit(Contracts.PlayerProfile.class)
+            .thenAcceptAsync(profile -> saveToDatabase(profile), appExecutor);
+    ```
+
 ### 3.5 What You See When You Run It
 
 With the tutorial Server and Client running as the README's Run section specifies, send these `curl` requests to the Client's HTTP surface: responses appear on `curl` stdout, and the login record appears on the Server process's stdout or in `server.log`.

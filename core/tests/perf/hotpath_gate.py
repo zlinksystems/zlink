@@ -62,7 +62,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--update-reference",
         action="store_true",
-        help="write measured values to the reference file (supervisor only)",
+        help="write measured values to the reference file (orchestrator-approved only)",
     )
     args = parser.parse_args()
     args.cells = normalize_cells(args.cells, parser)

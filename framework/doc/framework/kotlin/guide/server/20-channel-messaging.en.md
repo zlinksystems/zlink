@@ -216,6 +216,19 @@ A call names only the channel name. It does not name which node will receive it.
 --8<-- "framework/languages/java/tutorial/kotlin/Client/src/main/kotlin/systems/zlink/tutorial/client/PlayerEndpoints.kt:channel-request-call"
 ```
 
+!!! warning "Do not block threads in reply callbacks"
+
+    Non-async callbacks such as `thenApply`, `thenAccept`, or `whenComplete` attached to the
+    `CompletionStage` from `submit()` run on the Framework's completion-delivery threads. If
+    those callbacks hold a thread with `Thread.sleep`, database calls, or file reads, even a few
+    overlapping callbacks delay reply delivery for other requests. Offload blocking work to an
+    application executor (`*Async(..., appExecutor)`) or `withContext(Dispatchers.IO)`.
+
+    ```kotlin
+    val profile = route.requestToChannel<PlayerProfile>("profile", request).await()
+    withContext(Dispatchers.IO) { saveToDatabase(profile) }
+    ```
+
 ### 3.5 What You See When You Run It
 
 With the tutorial Server and Client running as the README's Run section specifies, send these `curl` requests to the Client's HTTP surface: responses appear on `curl` stdout, and the login record appears on the Server process's stdout or in `server.log`.

@@ -63,7 +63,7 @@ sequenceDiagram
 | 문서 | 다루는 것 | 층 |
 |---|---|---|
 | [01. Location runtime](01-location-runtime.ko.md) | Location Store 사용 순서, generation 체계, 언어 간 record 상호운용 | 계약 |
-| [02. Location Store](02-location-store.ko.md) | Location Store provider SPI와 generation counter | 계약 |
+| [02. Location Store](02-location-store.ko.md) | Location Store provider SPI, 한 process용 공식 메모리 provider와 generation counter | 계약 |
 | [04. Actor와 Spot relocation 전체 흐름](04-relocation-flow.ko.md) | Actor·Spot 하나를 옮기는 단일 handoff 프로토콜 — owner 전환, message 처리 순서와 실패 규칙 | 계약 + 구현 스펙 |
 | [05. Host relocation 전체 흐름](05-host-relocation-flow.ko.md) | Host `Relocate`·`Shutdown`이 여러 unit에 04의 흐름을 적용하는 host 단위 조율 | 계약 |
 | [06. 장애 대응과 failover 범위](06-failure-failover-policy.ko.md) | 장애 시 Framework가 같은 작업을 자동으로 계속하는 범위 | 계약 |
@@ -77,6 +77,7 @@ sequenceDiagram
 | Framework는 object의 현재 위치를 어떻게 찾는가 | [01. Location runtime](01-location-runtime.ko.md)의 개요 |
 | Location Store는 무엇을 책임지는가 | [01. Location runtime](01-location-runtime.ko.md)의 역할과 책임 절 |
 | Location Store를 직접 구현하려면 무엇을 보장해야 하는가 | [02. Location Store](02-location-store.ko.md) |
+| 서버가 한 process뿐이면 어떤 Location Store를 쓰는가 | [02. Location Store의 공식 메모리 provider](02-location-store.ko.md#71-공식-메모리-provider) |
 | 장애 전환 뒤에도 Location Store가 되돌아가지 않게 운영하려면 무엇을 써야 하는가 | [07. Location Store (etcd)](07-location-store-etcd.ko.md) |
 | protobuf로 옮기지 않은 저장 형식은 무엇이고 어느 문서가 소유하는가 | [09. JSON 저장 형식](09-json-storage-formats.ko.md) |
 | 같은 ID로 다시 만든 object와 owner가 바뀐 object는 어떻게 구분하는가 | [01. Location runtime](01-location-runtime.ko.md)의 재생성·owner 변경 구분 절 |
