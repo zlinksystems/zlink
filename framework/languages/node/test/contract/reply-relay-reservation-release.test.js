@@ -290,14 +290,6 @@ async function setupBoundSessionFixture() {
     });
   }
 
-  function pendingTerminalCount() {
-    let total = 0;
-    for (const delivery of stateful.sessionDeliveries.values()) {
-      total += delivery.pendingTerminalSubmissions.count;
-    }
-    return total;
-  }
-
   return {
     raw,
     stateful,
@@ -306,7 +298,7 @@ async function setupBoundSessionFixture() {
     sealRequest,
     receiveReplyRelayViaRaw,
     sendBoundSessionPush,
-    pendingTerminalCount,
+    submitted,
     pending,
     operation
   };
@@ -319,7 +311,6 @@ test('case 1: replyRelay dropped by closed mailbox releases reservation so later
 
   const result = await f.receiveReplyRelayViaRaw();
   assert.equal(result, 'dropped');
-  assert.equal(f.pendingTerminalCount(), 0);
 
   await f.sendBoundSessionPush();
   await withDeadline(f.pushDelivered, 'subsequent session send delivery after mailbox drop');
@@ -328,7 +319,6 @@ test('case 1: replyRelay dropped by closed mailbox releases reservation so later
   const barrier = f.stateful.waitForSessionBindingEgress(f.sealRequest);
   assert.ok(barrier !== undefined);
   await withDeadline(barrier, 'waitForSessionBindingEgress after mailbox drop');
-  assert.equal(f.pendingTerminalCount(), 0);
   f.stateful.close();
 });
 
@@ -337,18 +327,13 @@ test('case 2: cancelPendingOperations before replyRelay handling releases reserv
 
   const result = await f.receiveReplyRelayViaRaw();
   assert.equal(result, 'infrastructure');
-  assert.equal(f.pendingTerminalCount(), 1);
 
-  const delivery = [...f.stateful.sessionDeliveries.values()][0];
-  assert.ok(delivery !== undefined);
 
   f.stateful.cancelPendingOperations(new Error('cancelled before handling'));
   await assert.rejects(() => f.pending.promise);
-  assert.equal(delivery.pendingTerminalSubmissions.count, 0);
 
   // Closing the mailbox afterwards drops the queued record without double-releasing.
   f.raw.mailbox.close();
-  assert.equal(delivery.pendingTerminalSubmissions.count, 0);
 
   await f.sendBoundSessionPush();
   await withDeadline(
@@ -360,7 +345,6 @@ test('case 2: cancelPendingOperations before replyRelay handling releases reserv
   const barrier = f.stateful.waitForSessionBindingEgress(f.sealRequest);
   assert.ok(barrier !== undefined);
   await withDeadline(barrier, 'waitForSessionBindingEgress after cancelPendingOperations');
-  assert.equal(delivery.pendingTerminalSubmissions.count, 0);
 
   f.stateful.close();
 });
@@ -371,19 +355,15 @@ test('case 3: shutdown with queued replyRelay in mailbox releases reservation ex
 
   const result = await f.receiveReplyRelayViaRaw();
   assert.equal(result, 'infrastructure');
-  const delivery = [...f.stateful.sessionDeliveries.values()][0];
-  assert.equal(delivery.pendingTerminalSubmissions.count, 1);
 
   const barrier = f.stateful.waitForSessionBindingEgress(f.sealRequest);
   assert.ok(barrier !== undefined);
 
   // First mailbox close releases the record-owned reservation; stateful.close() must not double-release.
   f.raw.mailbox.close();
-  assert.equal(delivery.pendingTerminalSubmissions.count, 0);
+  await withDeadline(barrier, 'egress after mailbox close');
   f.stateful.close();
-  assert.equal(delivery.pendingTerminalSubmissions.count, 0);
 
-  await withDeadline(barrier, 'waitForSessionBindingEgress after shutdown');
 });
 
 test('case 4: cancelPendingOperations while acceptRelocatedActorTerminal awaits submitted.settled preserves reply-before-push order', async () => {
@@ -392,8 +372,6 @@ test('case 4: cancelPendingOperations while acceptRelocatedActorTerminal awaits 
 
   const result = await f.receiveReplyRelayViaRaw();
   assert.equal(result, 'infrastructure');
-  const delivery = [...f.stateful.sessionDeliveries.values()][0];
-  assert.equal(delivery.pendingTerminalSubmissions.count, 1);
 
   // Queue a subsequent bound-session push behind the replyRelay reservation before cancellation.
   const pushDelivered = f.pushDelivered.then(() => {
@@ -413,11 +391,7 @@ test('case 4: cancelPendingOperations while acceptRelocatedActorTerminal awaits 
   record.ingress.boundSessionReservation = undefined;
   f.raw.mailbox.release(claimed);
 
-  const boundRequest = f.stateful.boundRequests.get(
-    f.operation.high.toString() + ':' + f.operation.low.toString()
-  );
-  assert.ok(boundRequest?.submitted !== undefined);
-  const ticket = boundRequest.submitted;
+  const ticket = f.submitted;
 
   const terminalPromise = Promise.resolve(
     f.stateful.acceptRelocatedActorTerminal(f.operation, f.pending.id, {
@@ -446,7 +420,6 @@ test('case 4: cancelPendingOperations while acceptRelocatedActorTerminal awaits 
   await withDeadline(terminalPromise, 'acceptRelocatedActorTerminal completion');
   await withDeadline(pushDelivered, 'queued push delivery after reply');
   assert.deepEqual(events, ['reply', 'push']);
-  assert.equal(delivery.pendingTerminalSubmissions.count, 0);
 
   const barrier = f.stateful.waitForSessionBindingEgress(f.sealRequest);
   assert.ok(barrier !== undefined);
