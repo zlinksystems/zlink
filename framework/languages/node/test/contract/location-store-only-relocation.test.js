@@ -39,7 +39,7 @@ async function until(read, label, timeoutMs = 15_000) {
   assert.fail(label);
 }
 
-function createLocationStoreOnlyFixture(t) {
+function createLocationStoreOnlyFixture(t, options = {}) {
   const mesh = `location-store-only-${randomUUID()}`;
   const locationStore = new ZLinkInMemoryProviderLocationStore();
   const running = new Map();
@@ -84,6 +84,9 @@ function createLocationStoreOnlyFixture(t) {
       }
       onJoinedActor() {}
       onLeaveActor() {}
+      onClosing(context) {
+        return options.onRoomClosing?.(label, context);
+      }
     }
     class Room {
       constructor(context) {
@@ -422,5 +425,67 @@ test(
     const expected = { node: 'target', state: initialState };
     assert.deepEqual(await fixture.askActor('target', objectId, ''), expected);
     assert.deepEqual(await fixture.askActor('source', objectId, ''), expected);
+  }
+);
+
+test(
+  'relocated source Spot activeSpotCount is 0 before OnClosing(RelocationOut) completes',
+  { timeout },
+  async (t) => {
+    let releaseClosing;
+    const closingGate = new Promise((resolve) => {
+      releaseClosing = resolve;
+    });
+    let closingFinished = false;
+    const fixture = createLocationStoreOnlyFixture(t, {
+      onRoomClosing: async (label, context) => {
+        if (label === 'source' && context.reason === framework.ZLinkSpotCloseReason.RelocationOut) {
+          await closingGate;
+          closingFinished = true;
+        }
+      }
+    });
+    const source = await fixture.start('source');
+    const spotManager = source.host.spotManager;
+    let releaseFollow;
+    const followGate = new Promise((resolve) => {
+      releaseFollow = resolve;
+    });
+    let followEntered;
+    const followEnteredPromise = new Promise((resolve) => {
+      followEntered = resolve;
+    });
+    const handoff = spotManager.options.actorHandoffRuntime;
+    const origWhenSettled = handoff.whenMessageFollowSettled.bind(handoff);
+    handoff.whenMessageFollowSettled = async (departed) => {
+      followEntered();
+      await followGate;
+      return origWhenSettled(departed);
+    };
+
+    try {
+      await source.app
+        .get(nest.ZLINK_SPOT_MANAGER)
+        .getOrCreate(objectId, 'room')
+        .inMesh(fixture.mesh)
+        .submit();
+      assert.deepEqual(await fixture.askSpot('source', objectId, initialState), {
+        node: 'source',
+        state: initialState
+      });
+      assert.equal((await fixture.placement('source')).activeSpotCount, 1);
+
+      await fixture.start('target');
+      await fixture.awaitPeers('source', 1);
+
+      assert.equal(await fixture.relocate('source'), 'Relocated/None');
+      await followEnteredPromise;
+      assert.equal(closingFinished, false);
+
+      assert.equal((await fixture.placement('source')).activeSpotCount, 0);
+    } finally {
+      releaseFollow();
+      releaseClosing();
+    }
   }
 );

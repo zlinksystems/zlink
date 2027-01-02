@@ -162,7 +162,7 @@ test('ordinary payload, channel reply, stream and one-way channel all count pars
   const connector = require('../../packages/stream-connector/dist');
   const message = { countKeysProbe: 42 };
   const bytes = Buffer.from(JSON.stringify(message));
-  const command = channel.encodeChannelRecordBufferAtDeadline(
+  const command = Buffer.from(channel.encodeChannelRecordBufferAtDeadline(
     3,
     'orders',
     'note',
@@ -173,8 +173,8 @@ test('ordinary payload, channel reply, stream and one-way channel all count pars
     undefined,
     false,
     new Map()
-  );
-  const request = channel.encodeChannelRecordBufferAtDeadline(
+  ));
+  const request = Buffer.from(channel.encodeChannelRecordBufferAtDeadline(
     1,
     'orders',
     'note',
@@ -185,16 +185,22 @@ test('ordinary payload, channel reply, stream and one-way channel all count pars
     '1'.repeat(32),
     false,
     new Map()
-  );
+  ));
   const header = channel.decodeChannelEnvelope([], undefined, false, true, request).header;
   const reply = channel.encodeChannelReplyParts(header, message, undefined, 'record-buffer');
-  const keys = Object.keys;
-  let visits = 0;
+  const OriginalSet = Set;
+  let setAllocations = 0;
   // A value comparison alone cannot tell if a caller still takes the Set-based scanner.
-  t.mock.method(Object, 'keys', (obj) => {
-    if (obj?.countKeysProbe === 42) visits++;
-    return keys(obj);
-  });
+  t.mock.method(
+    globalThis,
+    'Set',
+    class extends OriginalSet {
+      constructor(...args) {
+        super(...args);
+        setAllocations++;
+      }
+    }
+  );
   for (const receive of [
     () => decodeFrameworkPayloadMessage(bytes),
     () => channel.decodeChannelReply([reply], undefined, undefined, 'note', true),
@@ -204,9 +210,9 @@ test('ordinary payload, channel reply, stream and one-way channel all count pars
         channel.decodeChannelEnvelope([], undefined, false, true, command)
       )
   ]) {
-    const before = visits;
+    const before = setAllocations;
     const decoded = receive();
-    assert.equal(visits, before + 1);
+    assert.equal(setAllocations, before);
     assert.deepEqual(decoded, message);
   }
 });

@@ -6106,7 +6106,8 @@ test('processed PREPARE holds real source FIFO until Store Preserve response con
       (error) =>
         error instanceof ZLinkBackendResultError && error.result === RequestResult.NotConnected
     );
-    const completion = `source:join:failed:${ZLinkFrameworkErrorKind.DeadlineExceeded}`;
+    // Relocation flow §9: pre-ready NotConnected happened before deadline expiry during Preserve.
+    const completion = `source:join:failed:${ZLinkFrameworkErrorKind.Unavailable}`;
     assert.deepEqual(
       harness.events.filter((event) => event.startsWith('source:join:')),
       [completion]

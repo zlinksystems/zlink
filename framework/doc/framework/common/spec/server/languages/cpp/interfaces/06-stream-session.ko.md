@@ -240,7 +240,7 @@ message에는 적용하지 않는다. `0`은 별도 Framework 상한을 사용�
 client는 wire error code를 받지 않고 연결 종료를 관측한다.
 
 `stream_error_t`는 provider-neutral error 종류와 설명을 공개한다. Core `DISCONNECTED`로 끝난 session의
-오류에서만 `disconnect_reason()`이 Core의 `zlink_disconnect_reason_t` 값을 담고, 그 밖에는 `std::nullopt`다
+오류에서만 `disconnect_reason()`에 값이 있고, 그 밖에는 `std::nullopt`다. Core의 `zlink_disconnect_reason_t` 값을 옮기는 규칙은 공통 스펙이 정한다
 ([STREAM session §7](../../../04-session/01-stream-session.ko.md#7-오류-경계)). Native transport error code(errno)는
 runtime 내부 진단 정보이며 public contract에 포함하지 않는다.
 

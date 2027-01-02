@@ -758,6 +758,7 @@ export type ServiceStatefulWireRecord =
     }
   | {
       readonly kind: 'actorSend' | 'actorRequest';
+      readonly deadlineUnixMs?: bigint;
       readonly correlation?: bigint;
       readonly operation: ServiceWireOperationId;
       readonly messageFollowHopCount: number;
@@ -983,6 +984,7 @@ export function encodeSpotHeader(
 }
 
 export interface ServiceActorRelay {
+  readonly deadlineUnixMs?: bigint;
   readonly operation: ServiceWireOperationId;
   readonly hopCount: number;
 }
@@ -995,9 +997,11 @@ export function encodeActorHeader(
   boundSession?: ServiceBoundSessionSource,
   operation: ServiceWireOperationId = { high: 0n, low: 1n },
   messageFollowHopCount = 0,
-  payload?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>
+  payload?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>,
+  deadlineUnixMs?: bigint
 ): Buffer {
   return encodeServiceRecord(kind, {
+    ...(kind === 'actorRequest' && deadlineUnixMs !== undefined ? { deadlineUnixMs } : {}),
     correlation,
     operation,
     messageFollowHopCount,
@@ -1478,6 +1482,7 @@ export function decodeStatefulHeader(value: ServiceWireValue): ServiceStatefulWi
       };
     case 'actorSend':
     case 'actorRequest': {
+      const deadlineUnixMs = body.deadlineUnixMs as bigint | undefined;
       const source = body.sourceActor as Omit<ServiceActorRef, 'nodeRid'> | undefined;
       const bound = body.boundSessionTail as
         | {
@@ -1489,6 +1494,7 @@ export function decodeStatefulHeader(value: ServiceWireValue): ServiceStatefulWi
       return {
         kind,
         ...(kind === 'actorRequest' ? { correlation } : {}),
+        ...(deadlineUnixMs === undefined ? {} : { deadlineUnixMs }),
         operation: operationId(body.operation),
         messageFollowHopCount: body.messageFollowHopCount as number,
         ...(source === undefined ? {} : { sourceActor: { ...source, nodeRid: '' } }),

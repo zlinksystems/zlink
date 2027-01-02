@@ -345,6 +345,10 @@ void check_case (const json &test, bool canonical, wire::pb::ServiceRecord &reco
         check_message (test, canonical,
                        {reinterpret_cast<const char *> (view.head.data ()), view.head.size ()},
                        record, context);
+        if (test.at ("name") == "actorRequest-deadline"
+            && (!record.actor_request ().has_deadline_unix_ms ()
+                || record.actor_request ().deadline_unix_ms () != 1735689600000ULL))
+            throw std::runtime_error ("Actor request deadline differs from golden");
         if (test.at ("name") == "A.relocationPrepareApplicationVersion8"
             && record.relocation_prepare ().application_version () != 8)
             throw std::runtime_error ("relocation prepare application version differs from golden");
@@ -422,7 +426,7 @@ int main (int, char **)
       {"reply-relay-v2.json", {2, 1, 0}},
       {"service-decoder-fixtures-v2.json", {3, 8, 2}},
       {"session-relocation-barrier-v2.json", {5, 3, 1}},
-      {"stateful-message-v2.json", {7, 2, 6}},
+      {"stateful-message-v2.json", {8, 3, 6}},
       {"user-spot-close-v2.json", {1, 2, 1}},
       {"user-spot-create-v2.json", {2, 6, 0}},
       {"zljr-v2.json", {2, 0, 0}}};
@@ -510,7 +514,7 @@ int main (int, char **)
         }
     }
     const std::map<std::string, std::size_t> expected{
-      {"canonical", 79},           {"validator", 67}, {"parse", 22},   {"durable-envelope", 18},
+      {"canonical", 80},           {"validator", 68}, {"parse", 22},   {"durable-envelope", 18},
       {"relocation-stream", 6},    {"runtime", 2},    {"metadata", 6}, {"wireUtf8", 4},
       {"authority-aggregate", 19}, {"dropped", 17}};
     for (const auto &[category, count] : counts)

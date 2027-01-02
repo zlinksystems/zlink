@@ -62,7 +62,8 @@ public sealed partial class LocationRuntimeTests
                 factory => factory.DisableRelocation()
             );
         });
-        await using var provider = services.BuildServiceProvider();
+        var provider = services.BuildServiceProvider();
+        await using var providerDispose = time.DisposeWithRealTimeAdvance(provider);
         var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
         var hosted = provider
             .GetServices<IHostedService>()
@@ -95,8 +96,12 @@ public sealed partial class LocationRuntimeTests
         }
         finally
         {
-            await runtime.ForceStopAsync(CancellationToken.None);
-            await provider.GetRequiredService<ZLinkLocationRuntime>().StopAsync();
+            await time.RunWithRealTimeAdvanceAsync(() =>
+                runtime.ForceStopAsync(CancellationToken.None).AsTask()
+            );
+            await time.RunWithRealTimeAdvanceAsync(() =>
+                provider.GetRequiredService<ZLinkLocationRuntime>().StopAsync().AsTask()
+            );
         }
     }
 
@@ -1110,7 +1115,8 @@ public sealed partial class LocationRuntimeTests
             ConflictClaim = true,
             HoldRead = true,
         };
-        await using var runtime = new ZLinkLocationRuntime(options, store, time);
+        var runtime = new ZLinkLocationRuntime(options, store, time);
+        await using var runtimeDispose = time.DisposeWithRealTimeAdvance(runtime);
         var budgetCreated = time.WaitForNextTimerAsync(options.OwnerLeaseRenewTimeout);
         var startup = runtime.StartAsync(RoutingId.From("conflict-read-timeout-node")).AsTask();
         try
@@ -1193,11 +1199,8 @@ public sealed partial class LocationRuntimeTests
     {
         var options = new ZLinkLocationOptions();
         var time = new ControllableTimeProvider();
-        await using var runtime = new ZLinkLocationRuntime(
-            options,
-            new ZLinkInMemoryLocationStore(time),
-            time
-        );
+        var runtime = new ZLinkLocationRuntime(options, new ZLinkInMemoryLocationStore(time), time);
+        await using var runtimeDispose = time.DisposeWithRealTimeAdvance(runtime);
         var probe = new OwnerLeaseRenewalProbe(runtime);
         runtime.OwnerLeaseRenewed += OnInitialClaim;
 

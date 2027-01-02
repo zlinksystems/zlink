@@ -49,7 +49,7 @@ installation path.
 accepts only the Core version listed with it below.
 
 ```bash
-curl -fLO https://github.com/zlinksystems/zlink/releases/download/core/v1.34.5/libzlink-linux-x64.tar.gz
+curl -fLO https://github.com/zlinksystems/zlink/releases/download/core/v1.35.0/libzlink-linux-x64.tar.gz
 curl -fLO https://github.com/zlinksystems/zlink/releases/download/cpp/v1.34.5/zlink-cpp-1.34.5.tar.gz
 tar -xzf libzlink-linux-x64.tar.gz
 tar -xzf zlink-cpp-1.34.5.tar.gz

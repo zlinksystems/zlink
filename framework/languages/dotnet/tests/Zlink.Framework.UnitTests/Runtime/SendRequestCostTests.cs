@@ -653,8 +653,40 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
                 Assert.Equal("ok:bench", r.Value);
             }
             var reqTotalAlloc = GC.GetTotalAllocatedBytes(precise: true) - totalBefore;
+
+            // Measure concurrent in-flight requests (16 in-flight at a time, 192 total) to
+            // exercise cross-thread SubmissionCancellation pooling.
+            const int batchSize = 16;
+            const int batches = 12;
+            var inflight = new Task<CostRep>[batchSize];
+            for (var i = 0; i < batchSize; i++)
+                inflight[i] = route
+                    .RequestToChannel("cost", req)
+                    .Timeout(TimeSpan.FromSeconds(5))
+                    .Async<CostRep>()
+                    .AsTask();
+            await Task.WhenAll(inflight);
+
+            var concurrentBefore = GC.GetTotalAllocatedBytes(precise: true);
+            for (var b = 0; b < batches; b++)
+            {
+                for (var i = 0; i < batchSize; i++)
+                {
+                    var call = route
+                        .RequestToChannel("cost", req)
+                        .Timeout(TimeSpan.FromSeconds(5))
+                        .Async<CostRep>();
+                    Assert.True(call.Admitted.IsCompletedSuccessfully);
+                    inflight[i] = call.AsTask();
+                }
+                var replies = await Task.WhenAll(inflight);
+                for (var i = 0; i < batchSize; i++)
+                    Assert.Equal("ok:bench", replies[i].Value);
+            }
+            var concurrentTotalAlloc = GC.GetTotalAllocatedBytes(precise: true) - concurrentBefore;
+            const int concurrentCount = batchSize * batches;
             output.WriteLine(
-                $"client-server steady-state: send {sendAlloc} B/window ({sendAlloc / 200.0:F1} B/op); request(client+server total) {reqTotalAlloc} B/200 ({reqTotalAlloc / 200.0:F1} B/op); deadlineRegistrations={transport.DeadlineRegistrationCount}"
+                $"client-server steady-state: send {sendAlloc} B/window ({sendAlloc / 200.0:F1} B/op); request-seq(client+server total) {reqTotalAlloc} B/200 ({reqTotalAlloc / 200.0:F1} B/op); request-concurrent16(client+server total) {concurrentTotalAlloc} B/{concurrentCount} ({concurrentTotalAlloc / (double)concurrentCount:F1} B/op); deadlineRegistrations={transport.DeadlineRegistrationCount}"
             );
         }
         finally

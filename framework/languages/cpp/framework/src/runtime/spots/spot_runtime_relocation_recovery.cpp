@@ -524,9 +524,10 @@ task_t<void> spot_node_runtime_t::retire_relocation_source_in (
         try {
             context = co_await self._state->lane.run_task ([&self, source] {
                 const auto found = self._state->spot_contexts_by_id.find (source.key);
-                return found == self._state->spot_contexts_by_id.end ()
-                         ? std::shared_ptr<spot_context_state_t>{}
-                         : found->second._state;
+                if (found == self._state->spot_contexts_by_id.end ())
+                    return std::shared_ptr<spot_context_state_t>{};
+                found->second._state->relocated_out = true;
+                return found->second._state;
             });
         }
         catch (...) {

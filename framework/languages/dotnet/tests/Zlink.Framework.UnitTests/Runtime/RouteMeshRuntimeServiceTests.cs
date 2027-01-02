@@ -2585,7 +2585,8 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
         var options = new ZLinkLocationOptions { PollingInterval = ttl };
         var tracker = new ZLinkOwnerLeaseTracker(leases, options, clock);
         var resolvers = new ZLinkStoreLocationResolvers(store, tracker, options: options);
-        await using var runtime = new ZLinkLocationRuntime(options, leases, clock);
+        var runtime = new ZLinkLocationRuntime(options, leases, clock);
+        await using var runtimeDispose = clock.DisposeWithRealTimeAdvance(runtime);
         var query = new ZLinkLocationRuntimeQueryService(
             options,
             store,
@@ -2778,6 +2779,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
         private readonly ZLinkLocationStoreHealth _locationHealth;
         private readonly ZLinkFrameworkHostLifecycleState _hostLifecycle;
         private readonly ZLinkRouteMeshRuntimeService _monitoring;
+        private readonly TimeProvider? _clock;
         private bool _stopped;
 
         private RuntimeFixture(
@@ -2791,7 +2793,8 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             IZLinkRouteMeshRuntimeOptions runtimeOptions,
             IZLinkRouteClient routeClient,
             RoutingId localNodeRid,
-            string listenEndpoint
+            string listenEndpoint,
+            TimeProvider? clock
         )
         {
             _provider = provider;
@@ -2800,6 +2803,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
             _locationHealth = locationHealth;
             _hostLifecycle = hostLifecycle;
             _monitoring = monitoring;
+            _clock = clock;
             Runtime = runtime;
             RuntimeOptions = runtimeOptions;
             RouteClient = routeClient;
@@ -2932,6 +2936,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
         )
         {
             var provider = services.BuildServiceProvider();
+            var clock = provider.GetRequiredService<ZLinkFrameworkRegistration>().TimeProvider;
             var hosted = provider
                 .GetServices<IHostedService>()
                 .Single(static service => service is ZLinkFrameworkHostedService);
@@ -2964,12 +2969,18 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
                             .GetMeshNodeRuntime(MeshName)
                             .Node.MeshStatus()
                             .LocalEndpoint
-                    )
+                    ),
+                    clock
                 );
             }
             catch
             {
-                await provider.DisposeAsync();
+                await ControllableTimeProvider
+                    .RunWithRealTimeAdvanceIfControllableAsync(
+                        clock,
+                        () => provider.DisposeAsync().AsTask()
+                    )
+                    .ConfigureAwait(false);
                 throw;
             }
         }
@@ -3125,11 +3136,18 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
         {
             try
             {
-                await StopAsync();
+                await ControllableTimeProvider
+                    .RunWithRealTimeAdvanceIfControllableAsync(_clock, StopAsync)
+                    .ConfigureAwait(false);
             }
             finally
             {
-                await _provider.DisposeAsync();
+                await ControllableTimeProvider
+                    .RunWithRealTimeAdvanceIfControllableAsync(
+                        _clock,
+                        () => _provider.DisposeAsync().AsTask()
+                    )
+                    .ConfigureAwait(false);
             }
         }
     }

@@ -288,7 +288,10 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                                 java.util.concurrent.TimeoutException.class, failure.getCause());
                         assertFalse(
                                 lane.steady(), "the Aborted record precedes source restoration");
-                        assertFalse(held.get().toCompletableFuture().isDone());
+                        assertTrue(
+                                lane.awaitQuiescence().toCompletableFuture().isDone(),
+                                "an undecided source keeps no accepted work");
+                        assertEquals(1, released.get(), "the held message resource is freed once");
                         assertEquals(0, runs.get());
                     } else {
                         var cause =

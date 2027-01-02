@@ -1381,6 +1381,23 @@ serial_execution_queue_t::execution_ready_at () const
                                                                : std::make_optional (at);
 }
 
+void serial_execution_queue_t::observe_reopening (
+  std::chrono::steady_clock::time_point at) const noexcept
+{
+    const auto value = at.time_since_epoch ().count ();
+    auto previous = _last_opened_at.load (std::memory_order_relaxed);
+    while (previous < value
+           && !_last_opened_at.compare_exchange_weak (previous, value, std::memory_order_relaxed)) {
+    }
+}
+
+bool serial_execution_queue_t::expired_at_reopening (
+  std::chrono::steady_clock::time_point deadline) const noexcept
+{
+    return _last_opened_at.load (std::memory_order_relaxed) >= deadline.time_since_epoch ().count ()
+           || (_spot_gate && _spot_gate->expired_at_reopening (deadline));
+}
+
 serial_execution_queue_t::execution_status_t serial_execution_queue_t::execution_status () const
 {
     const auto terminal = _closed.load (std::memory_order_acquire);
@@ -3749,6 +3766,23 @@ void serial_execution_queue_t::disconnect_actor_head (
     }
 }
 
+static bool request_expired (const serial_execution_queue_t &queue,
+                             const serial_turn_handle_impl_t &turn,
+                             const std::shared_ptr<serial_application_record_t> &record)
+{
+    return !turn.is_resume () && record && record->request_deadline
+           && queue.expired_at_reopening (*record->request_deadline);
+}
+
+static auto deadline_completion (std::function<void (result_t<void>)> complete)
+{
+    return [complete = std::move (complete)] {
+        if (complete)
+            complete (result_t<void>::failure (framework_error_kind_t::deadline_exceeded,
+                                               "Request deadline elapsed before reopening"));
+    };
+}
+
 void serial_execution_queue_t::execute_actor_head (work_item_t spot_item)
 {
     auto actor = spot_item.actor_mailbox;
@@ -3769,7 +3803,7 @@ void serial_execution_queue_t::execute_actor_head (work_item_t spot_item)
             return;
         }
         auto actor_item = std::make_shared<work_item_t> (actor->take_next_locked (lane));
-        actor_item->completion = {};
+        auto terminal_reply = std::move (actor_item->completion);
         ++actor->_active;
         actor->_active_lane = actor_item->lane;
         actor->_active_bytes = actor_item->byte_cost;
@@ -3792,9 +3826,9 @@ void serial_execution_queue_t::execute_actor_head (work_item_t spot_item)
         }
         actor_turn->link_handler (spot_turn);
         spot_turn->link_handler (actor_turn);
-        actor_item->work ([spot_complete = std::move (spot_complete),
-                           handler = std::weak_ptr<serial_turn_handle_impl_t> (spot_turn),
-                           actor_turn] (std::function<void ()> finish) mutable {
+        auto finish_turn = [spot_complete = std::move (spot_complete),
+                            handler = std::weak_ptr<serial_turn_handle_impl_t> (spot_turn),
+                            actor_turn] (std::function<void ()> finish) mutable {
             const auto spot_turn = handler.lock ();
             if (!spot_turn) {
                 (void) actor_turn->complete (std::move (finish));
@@ -3814,7 +3848,13 @@ void serial_execution_queue_t::execute_actor_head (work_item_t spot_item)
                     std::rethrow_exception (error);
             };
             spot_complete (std::move (terminal));
-        });
+        };
+        if (request_expired (*actor, *actor_turn, actor_item->application_record)) {
+            finish_turn (deadline_completion (std::move (terminal_reply)));
+            return;
+        }
+        terminal_reply = {};
+        actor_item->work (std::move (finish_turn));
         if (actor_item->turn->holds_application_while_waiting () && !actor_turn->released ()
             && !spot_turn->released ())
             (void) spot_turn->release ();
@@ -3907,7 +3947,7 @@ void serial_execution_queue_t::execute_item (work_item_t item)
             return;
         }
     }
-    item.completion = {};
+    auto terminal = std::move (item.completion);
     auto name = item.name;
     auto turn = std::move (item.turn);
     if (item.suspended_completion) {
@@ -3925,6 +3965,11 @@ void serial_execution_queue_t::execute_item (work_item_t item)
         detail::serial_turn_scope_t scope (turn);
         if (owns_shared_gate () && !item.actor_mailbox)
             turn->begin_observation ();
+        if (request_expired (*execution, *turn, item.application_record)) {
+            turn->complete_work (deadline_completion (std::move (terminal)));
+            return;
+        }
+        terminal = {};
         item.work ([weak_turn = std::weak_ptr<serial_turn_handle_impl_t> (turn)] (
                      std::function<void ()> completion) mutable {
             if (auto active = weak_turn.lock ())

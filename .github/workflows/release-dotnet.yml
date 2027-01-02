@@ -613,7 +613,16 @@ jobs:
           fi
           mkdir -p dist/network-sync-unity
           npm pack "./${package_root}" --pack-destination dist/network-sync-unity
-          tar -tzf "dist/network-sync-unity/com.zlink.network-sync-${FRAMEWORK_VERSION}.tgz"             | grep -Fx 'package/package.json'
+          tarball="dist/network-sync-unity/com.zlink.network-sync-${FRAMEWORK_VERSION}.tgz"
+          entries="$(tar -tzf "${tarball}")"
+          printf '%s\n' "${entries}" | grep -Fx 'package/package.json'
+          printf '%s\n' "${entries}" | grep -Fx 'package/LICENSE.md'
+          printf '%s\n' "${entries}" | grep -Fx 'package/Runtime/Zlink.NetworkSync.asmdef'
+          printf '%s\n' "${entries}" | grep -Fx 'package/Runtime/Zlink.NetworkSync.asmdef.meta'
+          if printf '%s\n' "${entries}" | grep -E '(^|/)(bin|obj)/|\.(dll|pdb|nupkg|snupkg|nuspec)$'; then
+            echo "com.zlink.network-sync tarball contains unexpected build artifacts" >&2
+            exit 1
+          fi
 
       - name: Add the .NET binding of this commit to the examples packages
         if: env.PUBLISH_REGISTRY != 'true'

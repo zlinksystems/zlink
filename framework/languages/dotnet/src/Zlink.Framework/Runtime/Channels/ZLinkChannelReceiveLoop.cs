@@ -80,9 +80,6 @@ internal sealed class ZLinkChannelReceiveLoop(
             var pendingBatch = new List<ClientServerDispatchWork>(
                 ZLinkReceiveBatchBudget.MaximumRecords
             );
-            var pendingLeases = new List<ZLinkApplicationJobQueueLease>(
-                ZLinkReceiveBatchBudget.MaximumRecords
-            );
             await identity.AttachRouterAsync(router).ConfigureAwait(false);
             try
             {
@@ -198,7 +195,6 @@ internal sealed class ZLinkChannelReceiveLoop(
                                     // counted by WaitForAcceptedWorkAsync, with zero extra locks
                                     // or allocations.
                                     acceptedWork = identity.TryBeginAcceptedWork();
-                                    pendingLeases.Add(admission);
                                     pendingBatch.Add(
                                         new ClientServerDispatchWork(
                                             received,
@@ -251,7 +247,6 @@ internal sealed class ZLinkChannelReceiveLoop(
                                     identity.ServerRidHex,
                                     flowCaptureEnabled,
                                     pendingBatch,
-                                    pendingLeases,
                                     cancellationToken
                                 );
                             }
@@ -276,7 +271,6 @@ internal sealed class ZLinkChannelReceiveLoop(
                             if (!batchFlushed)
                                 RejectPendingClientServerBatch(pendingBatch, dispatchContext);
                             pendingBatch.Clear();
-                            pendingLeases.Clear();
                         }
                     }
                     finally
@@ -326,7 +320,6 @@ internal sealed class ZLinkChannelReceiveLoop(
         string serverRidHex,
         bool flowCaptureEnabled,
         List<ClientServerDispatchWork> pendingBatch,
-        List<ZLinkApplicationJobQueueLease> pendingLeases,
         CancellationToken cancellationToken
     )
     {
@@ -340,7 +333,7 @@ internal sealed class ZLinkChannelReceiveLoop(
                 return;
             // Transition all reserved permits in this batch to queued before any item is
             // visible to workers or signaled.
-            applicationJobQueue.MarkQueuedBatch(pendingLeases);
+            applicationJobQueue.MarkQueuedBatch(pendingBatch, static work => work.Admission);
             if (flowCaptureEnabled)
             {
                 for (var index = 0; index < pendingBatch.Count; index++)

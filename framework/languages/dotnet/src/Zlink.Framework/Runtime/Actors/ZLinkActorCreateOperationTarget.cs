@@ -493,10 +493,10 @@ internal sealed class ZLinkActorOperationTarget(
         }
     }
 
-    private static void ThrowIfDeadlineElapsed(ActorCreateOperation operation, string phase)
+    private void ThrowIfDeadlineElapsed(ActorCreateOperation operation, string phase)
     {
         if (
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            runtime.Registration.CreationDeadlineTimeProvider.GetUtcNow().ToUnixTimeMilliseconds()
             >= checked((long)operation.DeadlineUnixMs)
         )
             throw new ZLinkFrameworkException(

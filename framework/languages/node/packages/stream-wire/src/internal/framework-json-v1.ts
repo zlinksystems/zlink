@@ -27,10 +27,19 @@ interface JsonPrimitiveBrands {
   isNumberObject(value: object): boolean;
   isStringObject(value: object): boolean;
   isBooleanObject(value: object): boolean;
+  isBoxedPrimitive?(value: unknown): boolean;
+  isProxy?(value: unknown): boolean;
 }
 
 const booleanValueOf = Boolean.prototype.valueOf;
 const apply = Reflect.apply;
+const hasOwn = Object.prototype.hasOwnProperty;
+const lookupGetter = (
+  Object.prototype as {
+    readonly __lookupGetter__?: (this: object, prop: string | number) => unknown;
+  }
+).__lookupGetter__;
+const MAX_PLAIN_JSON_DEPTH = 32;
 
 export const stringifyFrameworkJsonV1 = createFrameworkJsonV1Stringifier(encodeBase64);
 
@@ -67,7 +76,13 @@ export function createFrameworkJsonV1Stringifier(
         ? stringifyAndValidate(value, schema, policy, replacer, frameworkJsonV1Replacer)
         : stringifyWithSchema(value, schema, policy, replacer, primitiveBrands);
     }
-    return stringifyProjectedJson(value, policy, replacer, frameworkJsonV1Replacer);
+    return stringifyProjectedJson(
+      value,
+      policy,
+      replacer,
+      frameworkJsonV1Replacer,
+      primitiveBrands
+    );
   };
 }
 
@@ -75,11 +90,85 @@ function stringifyProjectedJson(
   value: unknown,
   policy: JsonValuePolicy,
   replacer: JsonReplacer | undefined,
-  defaultReplacer: (key: string, value: unknown) => unknown
+  defaultReplacer: (key: string, value: unknown) => unknown,
+  primitiveBrands?: JsonPrimitiveBrands
 ): string {
-  return replacer === undefined
-    ? JSON.stringify(value, defaultReplacer)
-    : stringifyWithReplacer(value, replacer, policy);
+  if (replacer !== undefined) {
+    return stringifyWithReplacer(value, replacer, policy);
+  }
+  if (isPlainJsonValue(value, policy, primitiveBrands, 0)) {
+    return JSON.stringify(value);
+  }
+  return JSON.stringify(value, defaultReplacer);
+}
+
+// Checks whether value can be serialized directly by native JSON.stringify
+// without a replacer. Bails out before reading any getter or Proxy trap so
+// falling back to defaultReplacer produces zero observable side effects.
+function isPlainJsonValue(
+  value: unknown,
+  policy: JsonValuePolicy,
+  primitiveBrands: JsonPrimitiveBrands | undefined,
+  depth: number
+): boolean {
+  if (depth > MAX_PLAIN_JSON_DEPTH) return false;
+  const type = typeof value;
+  if (type === 'string' || type === 'boolean') return true;
+  if (type === 'number') return Number.isFinite(value);
+  if (value === null) return true;
+  if (type !== 'object') return false;
+  if (
+    lookupGetter === undefined ||
+    primitiveBrands?.isProxy === undefined ||
+    primitiveBrands.isBoxedPrimitive === undefined
+  ) {
+    return false;
+  }
+  const obj = value as object;
+  if (primitiveBrands.isProxy(obj)) return false;
+  const proto: unknown = Object.getPrototypeOf(obj);
+  if (Array.isArray(obj)) {
+    if (proto !== Array.prototype) return false;
+    if (
+      lookupGetter.call(obj, 'toJSON') !== undefined ||
+      typeof (obj as { readonly toJSON?: unknown }).toJSON === 'function'
+    ) {
+      return false;
+    }
+    const len = obj.length;
+    for (let i = 0; i < len; i++) {
+      if (lookupGetter.call(obj, i) !== undefined) return false;
+      if (!isPlainJsonValue(obj[i], policy, primitiveBrands, depth + 1)) return false;
+    }
+    return true;
+  }
+  if (proto !== Object.prototype && proto !== null) {
+    if (
+      obj instanceof Uint8Array ||
+      obj instanceof Date ||
+      obj instanceof Map ||
+      obj instanceof Set
+    ) {
+      return false;
+    }
+    if (policy.protobufTypes.ofValue(obj) !== undefined) return false;
+  }
+  if (primitiveBrands.isBoxedPrimitive(obj)) return false;
+  if (
+    lookupGetter.call(obj, 'toJSON') !== undefined ||
+    typeof (obj as { readonly toJSON?: unknown }).toJSON === 'function'
+  ) {
+    return false;
+  }
+  const record = obj as Record<string, unknown>;
+  for (const key in record) {
+    if (!hasOwn.call(record, key)) continue;
+    if (lookupGetter.call(record, key) !== undefined) return false;
+    const item = record[key];
+    if (item === undefined || typeof item === 'function' || typeof item === 'symbol') continue;
+    if (!isPlainJsonValue(item, policy, primitiveBrands, depth + 1)) return false;
+  }
+  return true;
 }
 
 function stringifyAndValidate(
@@ -334,16 +423,13 @@ export function parseFrameworkJsonV1(
     options.onDuplicateProperty === undefined &&
     (options.rejectPropertyName === undefined || options.rejectPropertyName === isPrototypeKey)
   ) {
-    const scanner = new JsonPropertyScanner(text, options, true);
     try {
-      scanner.scan();
-      const value = JSON.parse(text);
+      const value: unknown = JSON.parse(text);
+      const keyCount = countJsonKeys(text);
       // A duplicate, even an escaped alias, removes at least one key from the
-      // parsed tree. No reviver or schema projection can add a replacement.
-      if (
-        scanner.keyCount === 0 ||
-        countParsedKeys(value, options.rejectPropertyName) === scanner.keyCount
-      ) {
+      // parsed tree. Non-finite numbers and rejected property names return
+      // -Infinity so they fall back to the wire-order scanner below.
+      if (countParsedKeys(value, options.rejectPropertyName) === keyCount) {
         return value;
       }
     } catch (error) {
@@ -361,18 +447,65 @@ export function parseFrameworkJsonV1(
   return schema === undefined ? parsed : visitJsonWireValue(parsed, schema, '$', decodeBytes);
 }
 
+function countJsonKeys(text: string): number {
+  if (text.indexOf(':') === -1) return 0;
+  let nextEscape = text.indexOf('\\');
+  const len = text.length;
+  let keys = 0;
+  let pos = text.indexOf('"');
+  while (pos !== -1) {
+    // In valid JSON, escapes appear only inside strings and nextEscape moves past each string, so pos < nextEscape always holds.
+    let end = text.indexOf('"', pos + 1);
+    if (nextEscape !== -1 && end > nextEscape) {
+      let i = nextEscape;
+      end = len;
+      while (i < len) {
+        const ch = text.charCodeAt(i++);
+        if (ch === 0x5c) i++;
+        else if (ch === 0x22) {
+          end = i - 1;
+          break;
+        }
+      }
+      nextEscape = text.indexOf('\\', end + 1);
+    }
+    let next = end + 1;
+    let code = text.charCodeAt(next);
+    if (code === 0x3a) {
+      keys++;
+    } else if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) {
+      do {
+        code = text.charCodeAt(++next);
+      } while (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d);
+      if (code === 0x3a) keys++;
+    }
+    pos = text.indexOf('"', next);
+  }
+  return keys;
+}
+
 function countParsedKeys(value: unknown, reject?: (name: string) => boolean): number {
-  if (value === null || typeof value !== 'object') return 0;
+  if (value === null) return 0;
+  const type = typeof value;
+  if (type === 'number') return Number.isFinite(value) ? 0 : Number.NEGATIVE_INFINITY;
+  if (type !== 'object') return 0;
   let count = 0;
   if (Array.isArray(value)) {
-    for (const item of value) count += countParsedKeys(item, reject);
-  } else {
-    const properties = Object.keys(value);
-    count = properties.length;
-    for (const name of properties) {
-      if (reject?.(name) === true) return Number.NEGATIVE_INFINITY;
-      count += countParsedKeys((value as Record<string, unknown>)[name], reject);
+    for (let i = 0; i < value.length; i++) {
+      const sub = countParsedKeys(value[i], reject);
+      if (sub < 0) return sub;
+      count += sub;
     }
+    return count;
+  }
+  const record = value as Record<string, unknown>;
+  for (const name in record) {
+    if (!hasOwn.call(record, name)) continue;
+    if (reject !== undefined && reject(name)) return Number.NEGATIVE_INFINITY;
+    count++;
+    const sub = countParsedKeys(record[name], reject);
+    if (sub < 0) return sub;
+    count += sub;
   }
   return count;
 }
@@ -560,12 +693,10 @@ function knownProperties(
 class JsonPropertyScanner {
   private index = 0;
   private readonly firstEscape: number;
-  keyCount = 0;
 
   constructor(
     private readonly text: string,
-    private readonly options: FrameworkJsonParseOptions,
-    private readonly countOnly = false
+    private readonly options: FrameworkJsonParseOptions
   ) {
     const escape = text.indexOf('\\');
     this.firstEscape = escape === -1 ? text.length : escape;
@@ -609,34 +740,29 @@ class JsonPropertyScanner {
     let other: Set<string> | undefined;
     for (;;) {
       if (this.text[this.index] !== '"') this.fail('object property name');
-      const property = this.scanString(!this.countOnly);
-      let childSchema = recordValue;
-      if (this.countOnly) {
-        this.keyCount++;
+      const property = this.scanString(true)!;
+      const known = plan?.get(property);
+      const mask = known?.mask ?? 0;
+      let duplicate: boolean;
+      if (mask === 0) {
+        other ??= new Set();
+        duplicate = other.has(property);
+        other.add(property);
       } else {
-        const known = plan?.get(property!);
-        const mask = known?.mask ?? 0;
-        let duplicate: boolean;
-        if (mask === 0) {
-          other ??= new Set();
-          duplicate = other.has(property!);
-          other.add(property!);
-        } else {
-          duplicate = (seen & mask) !== 0;
-          seen |= mask;
-        }
-        if (duplicate) {
-          if (this.options.onDuplicateProperty !== undefined) {
-            this.options.onDuplicateProperty(property!, path ?? []);
-          } else {
-            throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
-          }
-        }
-        if (this.options.rejectPropertyName?.(property!) === true) {
-          throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
-        }
-        childSchema = known?.schema ?? recordValue;
+        duplicate = (seen & mask) !== 0;
+        seen |= mask;
       }
+      if (duplicate) {
+        if (this.options.onDuplicateProperty !== undefined) {
+          this.options.onDuplicateProperty(property, path ?? []);
+        } else {
+          throw new SyntaxError(`framework-json-v1 duplicate property '${property}'.`);
+        }
+      }
+      if (this.options.rejectPropertyName?.(property) === true) {
+        throw new SyntaxError(`framework-json-v1 property '${property}' is not allowed.`);
+      }
+      const childSchema = known?.schema ?? recordValue;
       this.skipWhitespace();
       if (this.text[this.index] !== ':') this.fail("':' after object property");
       this.index++;

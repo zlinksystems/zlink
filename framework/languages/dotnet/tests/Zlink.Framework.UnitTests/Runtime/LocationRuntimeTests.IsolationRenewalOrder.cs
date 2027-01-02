@@ -387,7 +387,8 @@ public sealed partial class LocationRuntimeTests
         });
         services.AddSingleton<IZLinkLocationRepository>(repository);
         services.AddSingleton(_ => new ZLinkLocationRuntime(options, repository, time));
-        await using var provider = services.BuildServiceProvider();
+        var provider = services.BuildServiceProvider();
+        await using var providerDispose = time.DisposeWithRealTimeAdvance(provider);
         provider.GetRequiredService<ZLinkFrameworkRegistration>().Locations._repository =
             repository;
         var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
@@ -438,8 +439,17 @@ public sealed partial class LocationRuntimeTests
         }
         finally
         {
-            await runtime.ForceStopAsync(CancellationToken.None);
-            await locations.StopAsync();
+            gate.ReleaseScan();
+            try
+            {
+                await time.RunWithRealTimeAdvanceAsync(() =>
+                    runtime.ForceStopAsync(CancellationToken.None).AsTask()
+                );
+            }
+            finally
+            {
+                await time.RunWithRealTimeAdvanceAsync(() => locations.StopAsync().AsTask());
+            }
         }
     }
 

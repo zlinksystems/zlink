@@ -174,7 +174,11 @@ library's capacity, and keeps load off the Framework and Core backpressure paths
   - CS connector: a STREAM client, so it keeps one unresolved echo per connection under the same
     condition as binding perf's [STREAM client exception][perf-stream].
   - Same-process Spot call: the §4.2 local driver and the §10.7 and §10.8 local public calls pass
-    through neither the network nor a Core queue, so each stream keeps one outstanding call.
+    through neither the network nor a Core queue, so each stream keeps one outstanding call. In §10.6
+    (`s2s-spot-to-channel-send-send-echo`), because the local driver regains control as soon as the
+    Spot's first `SendToChannel` is admitted, each stream awaits correlation completion (or
+    `CorrelationExpired` at the existing request deadline if no echo arrives) before starting the
+    next driver call, keeping one outstanding echo per stream.
 
   This value is not a configurable option.
 - **A Classic fanout publisher enables [`NoDrop`][nodrop].** By default the publisher drops events
@@ -714,6 +718,12 @@ send handler on the original Spot. Application correlation follows [Spot outboun
   same Spot's return handler while retaining the turn would obstruct the [execution contract][turn].
   The return handler records the echo through application correlation.
 - **The DTO carries the return address.** Do not assume the Channel context supplies a source SpotId.
+- **Each local stream keeps one outstanding echo.** The Spot handler returns right after first-send
+  admission to free its turn, while the local driver awaits correlation completion before issuing
+  the next call (§4.3). If an echo never arrives, the correlation fails with `CorrelationExpired` at
+  the existing request deadline without blocking measurement end (no separate timeout is added).
+  Measurements after this change are not directly comparable with earlier measurements that submitted
+  continuously without awaiting the echo.
 
 ### 10.7 `spot-no-await-echo`
 
