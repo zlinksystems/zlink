@@ -6,10 +6,35 @@
 
 - 서버 사이의 메시지 형식이 protobuf로 바뀌어 0.36.x 이하 서버와는 연결되지 않습니다. 0.36.x와 0.37.0을 섞어 운영하지 말고 모든 서버를 함께 올리세요. (#66)
 - Location Store의 생성 완료 기록(`creation-operation-terminal-v2`)도 protobuf 형식으로 바뀌었습니다. 별도 이관 없이, 진행 중이던 생성 작업의 기한(deadline)에서 5분이 지난 뒤 배포하세요. (#66)
+- 0.36.x 이하 버전이 사용하던 Location Store로는 서버가 시작되지 않습니다. 새 Location Store를 준비해 배포하세요. (#624)
+- 공식 Location Store provider를 etcd 하나로 통일하고 Redis·PostgreSQL Location Store provider를 제거했습니다. (#624)
+- 별도 Relocation Store를 제거해 Host 이전이 Location Store만으로 동작합니다. 서버 설정에서 Relocation Store 등록을 제거하세요. (#624)
+
+## 공개 API 및 새 기능
+
+- 모든 Framework 호출에 동기 종료자 `submit()`을 추가했습니다. (#125)
+- C++ STREAM client connector에 채널별 비신뢰 송신 `unreliable(channel)`을 추가했습니다. (#439)
 
 ## 동작 변경
 
 - 새 서버가 Mesh 상태 조회에 보이기까지 Location runtime의 `PollingInterval`만큼 걸릴 수 있습니다. (#1803)
-- Spot timer를 §4의 공유 scheduler에 맞췄습니다. (#1687)
+- Spot timer가 timer마다 별도 스레드를 쓰지 않고 공유 scheduler로 실행됩니다. (#1687)
 - 이전에는 C++ Framework에서 `.use(zlink::framework_codecs::protobuf())`를 호출해 Protobuf를 활성화했습니다. 이 호출을 지우세요. Protobuf 생성 메시지는 이제 등록 없이 내장 codec을 사용합니다. (#114)
 - Protobuf 확장에서 `register_payload_serializer`를 제거했습니다. Protobuf 생성 DTO를 사용하거나 Framework serializer registry에 사용자 serializer를 등록하세요. (#114)
+- 서버를 비우다 되돌리지 못해 host가 끝나면 `Relocate`의 결과가 언제나 `Blocked`/`RelocationFailed`입니다. (#2072)
+- Location Store에 연결할 수 없는 동안에도 기존 Actor와 Spot이 즉시 중단되지 않고 실행권 유효 범위 안에서 계속 동작합니다. (#624)
+- ClientServer 채널의 기본 16 MiB 메시지 크기 제한을 제거했습니다. 필요하면 옵션으로 직접 상한을 지정하세요. (#1355)
+- Actor가 Spot에 참여할 때 Actor 생명주기 콜백보다 먼저 Session 경로 전환이 게시됩니다. (#1300)
+- Entry Spot으로 돌아온 Actor의 다음 메시지가 Entry Spot `onJoinedActor` 이후에 실행됩니다. (#1794)
+- 원격 Join의 `onJoinedActor` 안에서도 `leaveActor`를 호출할 수 있습니다. (#1794)
+- 원격으로 바인딩된 Session의 요청 응답과 push가 보낸 순서대로 전달됩니다. (#1582)
+- 바인딩된 Session에서 받은 `Send`의 수락과 연결 종료 통지가 도착 순서대로 Actor에 전달됩니다. (#1907, #2050)
+- 원격 핸들러에서 발생한 오류의 종류와 메시지가 Framework 오류 모델에 맞춰 일관되게 전달됩니다. (#1655)
+- 대상 서버 연결이 아직 준비되기 전에 원격 Actor Join이 실패하면 이제 일관되게 `Unavailable`로 보고됩니다. (#2016)
+- Spot `OnClosing` 콜백에 전달되는 취소 신호가 Spot 종료 기한에 맞춰 동작합니다. (#1861)
+- 허용되지 않은 시점에 `relocation_ready().defer()`를 호출하면 이제 `invalid_operation` 오류를 반환합니다. (#1328)
+- HTTP client의 요청 timeout이 연결·전송·응답 등 모든 단계에 걸쳐 하나의 절대 기한으로 적용됩니다. (#1681)
+- 빈 Protobuf 메시지(0바이트 직렬화)가 Actor·Spot 메시지 전송과 Join 응답에서 그대로 보존됩니다. (#825)
+- C++ STREAM client connector에서 수신 경로를 스스로 막을 수 있는 동기 요청 호출을 거부합니다. (#135)
+- 타입 지정 STREAM 송신이 패킷 이름을 생략하면 등록된 패킷 이름을 기본값으로 사용합니다. (#362)
+- 종료 기한이 지났을 때 `app_t::run()`이 실패로 끝나지 않습니다. (#1088)
