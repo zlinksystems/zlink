@@ -2813,19 +2813,26 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     {
         var provider = new UnresponsiveCleanupProvider();
         var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddZLinkFramework(options => options.AddLocationStore(provider));
+        var clock = new ControllableTimeProvider();
+        builder.Services.AddZLinkFramework(options =>
+        {
+            options.UseTestTimeProvider(clock);
+            options.AddLocationStore(provider);
+        });
         using var host = builder.Build();
         await host.StartAsync();
         var runtime = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
         provider.HoldCleanup = true;
-        var shutdown = runtime.ShutdownAsync(TimeSpan.FromMilliseconds(500)).AsTask();
+        var deadline = TimeSpan.FromMilliseconds(500);
+        var shutdown = runtime.ShutdownAsync(deadline).AsTask();
         try
         {
             await provider.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            clock.AdvanceMonotonic(deadline);
             var result = await shutdown.WaitAsync(TimeSpan.FromSeconds(3));
             Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, result.Outcome);
             Assert.Equal(ZLinkFrameworkTerminationReason.TeardownFailed, result.Reason);
-            Assert.Equal(result, await runtime.ShutdownAsync(TimeSpan.FromMilliseconds(500)));
+            Assert.Equal(result, await runtime.ShutdownAsync(deadline));
             if (disposeHostBeforeProviderCompletes)
                 host.Dispose();
             Assert.Equal(0, provider.Disposals);

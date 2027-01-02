@@ -6,7 +6,7 @@ import { diag } from '@opentelemetry/api';
 import { logs, SeverityNumber } from '@opentelemetry/api-logs';
 import { ZlinkStreamControlPacket } from '@zlink-systems/stream-wire';
 import {
-  type ZLinkDisconnectReason,
+  ZLinkDisconnectReason,
   ZLinkStreamSessionError
 } from '../../contracts/Streams/ZLinkStreamError';
 import type { RoutingId, ZLinkMessageSerializer, ZLinkSession } from '../../contracts';
@@ -164,6 +164,25 @@ const systemLivenessClock: ZLinkStreamLivenessClock = {
   setTimer: (callback, delayMs) => setTimeout(callback, Math.min(delayMs, NODE_MAX_TIMER_DELAY_MS)),
   clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>)
 };
+
+const KNOWN_DISCONNECT_REASONS: ReadonlySet<number> = new Set(
+  Object.values(ZLinkDisconnectReason).filter((value): value is number => typeof value === 'number')
+);
+
+function normalizeDisconnectReason(rawValue: bigint | number): ZLinkDisconnectReason {
+  if (typeof rawValue === 'bigint') {
+    if (rawValue < 0n || rawValue > BigInt(Number.MAX_SAFE_INTEGER)) {
+      return ZLinkDisconnectReason.Unknown;
+    }
+    const numeric = Number(rawValue);
+    return KNOWN_DISCONNECT_REASONS.has(numeric)
+      ? (numeric as ZLinkDisconnectReason)
+      : ZLinkDisconnectReason.Unknown;
+  }
+  return Number.isInteger(rawValue) && KNOWN_DISCONNECT_REASONS.has(rawValue)
+    ? (rawValue as ZLinkDisconnectReason)
+    : ZLinkDisconnectReason.Unknown;
+}
 
 export interface ZLinkStreamSessionContextFactory {
   createSessionContext(
@@ -2468,7 +2487,7 @@ export class ZLinkStreamSessionNodeRuntime {
             this.discardWaiting(streamSessionIdFromRoutingId(event.routingId));
           const session = this.resolveMonitorSession(event);
           const error = new Error(`Stream disconnected: ${event.nativeEvent}/${event.value}`);
-          const disconnectReason = Number(event.value) as ZLinkDisconnectReason;
+          const disconnectReason = normalizeDisconnectReason(event.value);
           if (session !== undefined) {
             session.enqueueDisconnected(error, undefined, disconnectReason);
             return;
