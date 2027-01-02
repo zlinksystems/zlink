@@ -289,7 +289,7 @@ TEST_P (CppFrameworkRequestAdmission, FirstRequestWaitsForAdmissionAndSendsOnce)
     auto claim = zlink::framework::test::claim_mailbox (target.mailbox (), domain, 1, 65536);
     ASSERT_TRUE (claim);
     auto request =
-      std::optional<mesh::service_mailbox_record_t> (std::move (claim.originals.front ()));
+      std::optional<mesh::service_mailbox_record_t> (std::move ((*claim.records.front ())));
     ASSERT_TRUE (request);
     EXPECT_TRUE (instance ? target.reply_instance_spot_activation (
                               *request, wire_pb::REQUEST_TERMINAL_RESULT_OK,
@@ -372,7 +372,7 @@ TEST (CppFrameworkMeshSelectedRoute, ReplacedIntentFailsWaitingRequestBeforeHeal
         if (auto claim = zlink::framework::test::claim_mailbox (
               target.mailbox (), mesh::service_mailbox_domain_t::application, 1, 65536)) {
             if (auto request = std::optional<mesh::service_mailbox_record_t> (
-                  std::move (claim.originals.front ()))) {
+                  std::move ((*claim.records.front ())))) {
                 ++received;
                 (void) target.reply (*request, payload);
             }

@@ -590,15 +590,20 @@ void same_owner_negative_controls (const std::string &owner = "node")
     EXPECT_TRUE (zlink::framework::test::same_owner_claim_controls (owner));
 }
 
-using original_t = std::optional<mesh::service_mailbox_record_t>;
+struct original_t
+{
+    std::unique_ptr<mesh::service_mailbox_record_node_t> node;
+    explicit operator bool () const noexcept { return static_cast<bool> (node); }
+    mesh::service_mailbox_record_t *operator->() noexcept { return &node->value; }
+    const mesh::service_mailbox_record_t *operator->() const noexcept { return &node->value; }
+    mesh::service_mailbox_record_t &operator* () noexcept { return node->value; }
+    void reset () noexcept { node.reset (); }
+};
 std::shared_ptr<mesh::service_mailbox_claim_t>
 take_independent (mesh::service_mailbox_t &mailbox, const std::string &owner, original_t &original)
 {
     return mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, owner, 64, 65536,
-                                    [&] (const auto &claim) {
-                                        original.emplace (std::move (*claim->records.front ()));
-                                        claim->records.front ()->application.reset ();
-                                    });
+                                    {}, &original.node);
 }
 
 TEST (SameOwner, NodePreexistingBacklog)
@@ -773,17 +778,15 @@ TEST (SameOwner, RollbackAgainstEnqueue)
             locked.arrive_and_wait ();
             EXPECT_TRUE (mailbox.try_enqueue (record ("node", 1)));
         });
-        EXPECT_THROW (
-          mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, "node", 1, 65536,
-                                   [&] (const auto &claim) {
-                                       if (transfer) {
-                                           failed.emplace (std::move (*claim->records.front ()));
-                                           claim->records.front ()->application.reset ();
-                                       }
-                                       locked.arrive_and_wait ();
-                                       throw std::bad_alloc ();
-                                   }),
-          std::bad_alloc);
+        EXPECT_THROW (mailbox.try_claim_owner (
+                        mesh::service_mailbox_domain_t::application, "node", 1, 65536,
+                        [&] (const auto &) {
+                            (void) transfer;
+                            locked.arrive_and_wait ();
+                            throw std::bad_alloc ();
+                        },
+                        &failed.node),
+                      std::bad_alloc);
         producer.join ();
         if (failed)
             EXPECT_FALSE (failed->transferred ());
@@ -839,17 +842,15 @@ TEST (SameOwner, ClaimAllocationFailureRepublishesUntakenOriginal)
         mesh::service_mailbox_t probe;
         ASSERT_TRUE (probe.try_enqueue (record ("node", 0)));
         original_t original;
-        const mesh::service_mailbox_t::claimed_t before_take = [&] (const auto &claim) {
+        const mesh::service_mailbox_t::claimed_t before_take = [&] (const auto &) {
             claim_allocations = tests::tracked_allocation_count;
             tests::tracking_allocations = false;
-            original.emplace (std::move (*claim->records.front ()));
-            claim->records.front ()->application.reset ();
         };
         tests::tracked_allocation_size = 0;
         tests::tracked_allocation_count = 0;
         tests::tracking_allocations = true;
         auto claim = probe.try_claim_owner (mesh::service_mailbox_domain_t::application, "node", 64,
-                                            65536, before_take);
+                                            65536, before_take, &original.node);
         tests::tracking_allocations = false;
         ASSERT_TRUE (claim && original);
         ASSERT_GT (claim_allocations, 0u);
@@ -912,8 +913,7 @@ TEST (SameOwner, RejectedReadyPublicationKeepsNextOriginal)
     ASSERT_TRUE (mailbox.begin_application_drain ("node"));
     original_t a, b;
     EXPECT_THROW (take_independent (mailbox, "node", a), std::bad_alloc);
-    ASSERT_TRUE (a);
-    EXPECT_FALSE (a->transferred ());
+    EXPECT_FALSE (a);
     EXPECT_EQ (1u, mailbox.pending_messages (mesh::service_mailbox_domain_t::application));
     mailbox.end_application_receive_turn ();
     EXPECT_EQ (3u, publications);
@@ -938,7 +938,7 @@ TEST (SameOwner, SerialOwnerBudgetsAndRetainedLifetime)
         EXPECT_EQ (3u, claim->claimed_messages);
         EXPECT_FALSE (
           mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, owner, 1, 65536));
-        std::array<original_t, 3> originals;
+        std::array<std::optional<mesh::service_mailbox_record_t>, 3> originals;
         for (unsigned i = 0; i != 3; ++i) {
             originals[i] = mailbox.take ({claim, i});
             ASSERT_TRUE (originals[i]);

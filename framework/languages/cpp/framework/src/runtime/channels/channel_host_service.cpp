@@ -171,18 +171,15 @@ class channel_host_service_t::server_loop_t
                 return;
             try {
                 for (;;) {
-                    std::optional<mesh::service_mailbox_record_t> original;
-                    auto claim = mailbox.try_claim_owner (
-                      mesh::service_mailbox_domain_t::application, owner,
-                      dispatch_limits::receive_batch_messages, dispatch_limits::receive_batch_bytes,
-                      [&] (const auto &claim) {
-                          original.emplace (std::move (*claim->records.front ()));
-                          claim->records.front ()->application.reset ();
-                      });
+                    std::unique_ptr<mesh::service_mailbox_record_node_t> node;
+                    auto claim =
+                      mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, owner,
+                                               dispatch_limits::receive_batch_messages,
+                                               dispatch_limits::receive_batch_bytes, {}, &node);
                     if (!claim)
                         break;
                     try {
-                        report_dispatch_rejection (*original);
+                        report_dispatch_rejection (node->value);
                     }
                     catch (...) {
                         mailbox.release (*claim);
@@ -268,20 +265,27 @@ class channel_host_service_t::server_loop_t
             const auto receipt = messaging::request_receipt_t::now ();
             std::exception_ptr receive_failure;
             try {
-                if (_receive_batch.capacity () < dispatch_limits::receive_batch_messages) {
-                    _receive_batch.reserve (dispatch_limits::receive_batch_messages);
+                if (_receive_batch_bytes.capacity () < dispatch_limits::receive_batch_messages) {
                     _receive_batch_bytes.reserve (dispatch_limits::receive_batch_messages);
                 }
                 receive_batch_budget_t budget;
                 auto next_permit = (**permit).take ();
                 while (next_permit && budget.can_receive ()
                        && !_stop->load (std::memory_order_acquire)) {
-                    mesh::service_mailbox_record_t incoming{};
+                    auto node = _spare_node
+                                  ? std::move (_spare_node)
+                                  : std::make_unique<mesh::service_mailbox_record_node_t> ();
+                    auto &incoming = node->value;
                     auto &received = incoming.receive_target ();
                     const int rc =
                       _source->router ().recv (received, zlink::recv_flags_t::dontwait);
-                    if (rc != static_cast<int> (zlink::recv_result_t::ok))
+                    if (rc != static_cast<int> (zlink::recv_result_t::ok)) {
+                        // Reuse the untouched node only on EAGAIN with nothing populated.
+                        if (rc == static_cast<int> (zlink::recv_result_t::no_data)
+                            && !incoming.has_received_parts ())
+                            _spare_node = std::move (node);
                         break;
+                    }
                     // A single-part wire record stays one Core message until the handler thread
                     // splits it, so this thread allocates no slice holders or part vectors.
                     const auto bytes = received.is_single_part ()
@@ -292,10 +296,8 @@ class channel_host_service_t::server_loop_t
                                                         &incoming.envelope_header)) {
                         incoming.receipt = receipt;
                         prepare_application (incoming, std::move (next_permit));
-                        static_assert (
-                          std::is_nothrow_move_constructible_v<mesh::service_mailbox_record_t>);
                         _receive_batch_bytes.push_back (bytes);
-                        _receive_batch.push_back (std::move (incoming));
+                        _receive_batch.push_back (std::move (node));
                     } else {
                         received.close ();
                     }
@@ -506,14 +508,10 @@ class channel_host_service_t::server_loop_t
         std::shared_ptr<mesh::service_mailbox_claim_t> claim;
         try {
             do {
-                std::optional<mesh::service_mailbox_record_t> original;
-                claim = mailbox.try_claim_owner (
-                  mesh::service_mailbox_domain_t::application, owner,
-                  dispatch_limits::receive_batch_messages, dispatch_limits::receive_batch_bytes,
-                  [&] (const auto &claim) {
-                      original.emplace (std::move (*claim->records.front ()));
-                      claim->records.front ()->application.reset ();
-                  });
+                std::unique_ptr<mesh::service_mailbox_record_node_t> node;
+                claim = mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, owner,
+                                                 dispatch_limits::receive_batch_messages,
+                                                 dispatch_limits::receive_batch_bytes, {}, &node);
                 if (!claim)
                     break;
                 {
@@ -521,9 +519,9 @@ class channel_host_service_t::server_loop_t
                     // Preserve the drain ambient while a suspended pipeline keeps its own.
                     flow_context_t::scope_t flow_scope (flow_context_t::current ());
                     if (_handler_executor->application_expired ())
-                        report_dispatch_rejection (*original, true);
+                        report_dispatch_rejection (node->value, true);
                     else
-                        dispatch_application (std::move (*original));
+                        dispatch_application (node->value);
                 }
                 mailbox.release (*claim);
                 claim.reset ();
@@ -537,7 +535,7 @@ class channel_host_service_t::server_loop_t
         mailbox.end_application_drain (owner);
     }
 
-    void dispatch_application (mesh::service_mailbox_record_t record)
+    void dispatch_application (mesh::service_mailbox_record_t &record)
     {
         std::optional<client_server::reply_connection_t> connection;
         if (record.routing_id ())
@@ -710,7 +708,8 @@ class channel_host_service_t::server_loop_t
     std::optional<std::chrono::steady_clock::time_point> _shutdown_deadline;
     std::unique_ptr<offload_executor_t> _handler_executor;
     offload_executor_t::retained_work_t _receive_turn;
-    std::vector<mesh::service_mailbox_record_t> _receive_batch;
+    mesh::service_mailbox_record_list_t _receive_batch;
+    std::unique_ptr<mesh::service_mailbox_record_node_t> _spare_node;
     std::vector<std::size_t> _receive_batch_bytes;
 };
 

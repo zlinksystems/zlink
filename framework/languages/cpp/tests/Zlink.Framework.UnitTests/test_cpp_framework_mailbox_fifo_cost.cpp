@@ -39,15 +39,11 @@ void rotate (mailbox_t &mailbox, std::size_t count)
     mailbox_t::notify_application_ready (ready);
     require (mailbox.begin_application_drain ("node"), "owner drain did not begin");
     for (std::size_t index = 0; index != count; ++index) {
-        std::optional<record_t> original;
-        auto claim =
-          mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, "node", count,
-                                   1024 * count, [&] (const auto &claim) {
-                                       original.emplace (std::move (*claim->records.front ()));
-                                       claim->records.front ()->application.reset ();
-                                   });
+        std::unique_ptr<mesh::service_mailbox_record_node_t> node;
+        auto claim = mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, "node",
+                                              count, 1024 * count, {}, &node);
         require (claim && claim->claimed_messages == 1, "independent owner claim count differs");
-        require (original && original->transferred (), "original did not settle");
+        require (node && node->value.transferred (), "original did not settle");
     }
     mailbox.end_application_drain ("node");
     require (mailbox.pending_messages (mesh::service_mailbox_domain_t::application) == 0,

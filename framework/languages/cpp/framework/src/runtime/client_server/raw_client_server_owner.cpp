@@ -788,8 +788,13 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
                + routing_id_label (received.routing_id ()->to_bytes ()) + " reply_token="
                + (received.reply_token () ? std::string ("present") : std::string ("-"));
     });
-    auto record = mesh::service_mailbox_record_t::from_received (
-      envelope.channel_name, mesh::service_mailbox_domain_t::application, std::move (received));
+    auto node = std::make_unique<mesh::service_mailbox_record_node_t> ();
+    auto &record = node->value;
+    record.owner = envelope.channel_name;
+    record.domain = mesh::service_mailbox_domain_t::application;
+    record.receive_target () = std::move (received);
+    if (record.routing_id ())
+        record.source_routing_id = record.routing_id ()->to_bytes ();
     record.before_application_handler = [permit = application_permit] () mutable {
         if (!permit)
             return;
@@ -797,8 +802,8 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
         permit.reset ();
     };
     record.envelope_header = std::move (envelope);
-    received_application_record_t received_record{std::move (record),
-                                                  std::move (application_permit), payload_bytes};
+    received_application_record_t received_record{std::move (node), std::move (application_permit),
+                                                  payload_bytes};
     if (application_records) {
         application_records->push_back (std::move (received_record));
         co_return client_server_pump_result_t::application;
@@ -816,18 +821,19 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
     // One reading for the batch: the deadline of a request does not depend on when it is read.
     const auto receipt = request_receipt_t::now ();
     for (auto &received : records)
-        received.record.receipt = receipt;
+        received.node->value.receipt = receipt;
     auto results = co_await _lane.run_task ([this, &records, dispatch_options] {
         std::vector<client_server_pump_result_t> results;
         results.reserve (records.size ());
         for (auto &received : records) {
-            if (_mailbox.try_enqueue (std::move (received.record), [&received, dispatch_options] {
+            if (_mailbox.try_enqueue (received.node, [&received, dispatch_options] {
                     // From here the admitted record alone owns its permit.
                     if (received.permit)
                         received.permit->mark_queued (received.payload_bytes);
                     if (dispatch_options) {
                         detail::message_flow_tracer_t flow (*dispatch_options);
-                        auto &header = received.record.envelope_header;
+                        auto &record = received.node->value;
+                        auto &header = record.envelope_header;
                         auto scope =
                           flow_context_t::enter (header.flow_id, header.flow_origin, flow.mode (),
                                                  flow_origin_t::inbound, std::nullopt);
@@ -847,7 +853,7 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
                                                 ? dispatch_message_kind_t::request
                                                 : dispatch_message_kind_t::send,
                                               header.message_name,
-                                              received.record.owner,
+                                              record.owner,
                                               std::nullopt,
                                               header.correlation_id,
                                               std::nullopt,
@@ -871,7 +877,7 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
                                                 ? dispatch_message_kind_t::request
                                                 : dispatch_message_kind_t::send,
                                               header.message_name,
-                                              received.record.owner,
+                                              received.node->value.owner,
                                               std::nullopt,
                                               header.correlation_id,
                                               std::nullopt,
@@ -899,11 +905,11 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
     for (std::size_t index = 0; index < results.size (); ++index) {
         if (results[index] == client_server_pump_result_t::backpressured) {
             result = client_server_pump_result_t::backpressured;
-            if (records[index].record.reply_token ()) {
+            if (records[index].node && records[index].node->value.reply_token ()) {
                 const framework_exception_t error (
                   framework_error_kind_t::shutting_down,
                   "ClientServer is shutting down and rejects application work");
-                (void) co_await reply (records[index].record, error);
+                (void) co_await reply (records[index].node->value, error);
             }
         }
     }

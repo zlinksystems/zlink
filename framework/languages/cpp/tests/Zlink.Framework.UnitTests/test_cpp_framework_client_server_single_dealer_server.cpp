@@ -1349,15 +1349,15 @@ TEST (ClientServerSingleDealer,
                              fw::runtime::mesh::service_mailbox_domain_t::application));
             const std::string owner = "f5-drain";
             ASSERT_TRUE (server.mailbox ().begin_application_drain (owner));
-            std::optional<fw::runtime::mesh::service_mailbox_record_t> record;
+            std::unique_ptr<fw::runtime::mesh::service_mailbox_record_node_t> record_node;
             auto claim = server.mailbox ().try_claim_owner (
-              fw::runtime::mesh::service_mailbox_domain_t::application, owner, 8, 1024 * 1024,
-              [&] (const auto &c) { record.emplace (std::move (*c->records.front ())); });
+              fw::runtime::mesh::service_mailbox_domain_t::application, owner, 8, 1024 * 1024, {},
+              &record_node);
             ASSERT_NE (nullptr, claim);
-            ASSERT_TRUE (record.has_value ());
-            EXPECT_EQ ("f5-pre-1", record->envelope_header.correlation_id);
+            ASSERT_NE (nullptr, record_node);
+            EXPECT_EQ ("f5-pre-1", record_node->value.envelope_header.correlation_id);
             ASSERT_TRUE (server
-                           .reply (*record,
+                           .reply (record_node->value,
                                    zlink::message_t::from (R"({"seq":1,"server":"store-ok"})"),
                                    "application/json")
                            .result ()

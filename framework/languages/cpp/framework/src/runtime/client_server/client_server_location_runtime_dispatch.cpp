@@ -68,9 +68,10 @@ void report_client_server_dispatch_error (const dispatch_options_t &options,
 
 task_t<void> client_server_location_runtime_t::dispatch_server_record (
   std::shared_ptr<raw_client_server_server_t> owner,
-  mesh::service_mailbox_record_t record,
+  std::unique_ptr<mesh::service_mailbox_record_node_t> record_node,
   running_calls_t::name_t *name)
 {
+    auto &record = record_node->value;
     if (_expired.load () || _stopping.load (std::memory_order_acquire)) {
         if (record.reply_token ()) {
             const framework_exception_t error (
@@ -319,13 +320,10 @@ boost::asio::awaitable<result_t<void>> client_server_location_runtime_t::drain_s
                     _server_progress_changed.notify_all ();
             };
             try {
-                std::optional<mesh::service_mailbox_record_t> original;
-                active_claim = mailbox.try_claim_owner (
-                  mesh::service_mailbox_domain_t::application, owner_name, 1,
-                  dispatch_limits::receive_batch_bytes, [&] (const auto &claim) noexcept {
-                      original.emplace (std::move (*claim->records.front ()));
-                      claim->records.front ()->application.reset ();
-                  });
+                std::unique_ptr<mesh::service_mailbox_record_node_t> node;
+                active_claim =
+                  mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, owner_name,
+                                           1, dispatch_limits::receive_batch_bytes, {}, &node);
                 if (!active_claim) {
                     release_drain ();
                     break;
@@ -341,7 +339,7 @@ boost::asio::awaitable<result_t<void>> client_server_location_runtime_t::drain_s
                     // Restore the drain context before entering the next pipeline.
                     runtime::flow_context_t::scope_t flow_scope (
                       runtime::flow_context_t::current ());
-                    return dispatch_server_record (owner, std::move (*original), name);
+                    return dispatch_server_record (owner, std::move (node), name);
                 }();
                 detail::observe_task_terminal (
                   terminal, [this, ticket] (const result_t<void> &result) {

@@ -241,8 +241,7 @@ TEST (ChannelMailboxBatchEnqueueTest, SplicesBatchAndPreservesFifoAndSingleClaim
     });
 
     constexpr std::size_t kBatchSize = 64;
-    std::vector<mesh::service_mailbox_record_t> batch;
-    batch.reserve (kBatchSize);
+    mesh::service_mailbox_record_list_t batch;
     mesh::service_mailbox_t probe ("orders");
     ASSERT_TRUE (probe.try_enqueue_for_owner ("orders", make_record ("", 0)));
     const std::size_t single_record_bytes =
@@ -271,21 +270,18 @@ TEST (ChannelMailboxBatchEnqueueTest, SplicesBatchAndPreservesFifoAndSingleClaim
 
     ASSERT_TRUE (mailbox.begin_application_drain ("orders"));
     for (std::uint32_t i = 0; i < kBatchSize; ++i) {
-        std::optional<mesh::service_mailbox_record_t> original;
-        auto claim =
-          mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, "orders",
-                                   kBatchSize, expected_bytes, [&] (const auto &c) {
-                                       original.emplace (std::move (*c->records.front ()));
-                                       c->records.front ()->application.reset ();
-                                   });
+        std::unique_ptr<mesh::service_mailbox_record_node_t> node;
+        auto claim = mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, "orders",
+                                              kBatchSize, expected_bytes, {}, &node);
         ASSERT_TRUE (claim);
         EXPECT_EQ (claim->claimed_messages, 1u);
-        ASSERT_TRUE (original);
-        EXPECT_EQ (read_seq (*original), i);
+        ASSERT_TRUE (node);
+        EXPECT_EQ (read_seq (node->value), i);
         EXPECT_TRUE (mailbox.release (*claim));
     }
+    std::unique_ptr<mesh::service_mailbox_record_node_t> empty_node;
     EXPECT_EQ (mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, "orders",
-                                        kBatchSize, expected_bytes, [] (const auto &) {}),
+                                        kBatchSize, expected_bytes, {}, &empty_node),
                nullptr);
     mailbox.end_application_drain ("orders");
     EXPECT_EQ (mailbox.pending_messages (mesh::service_mailbox_domain_t::application), 0u);
@@ -307,7 +303,7 @@ TEST (ChannelMailboxBatchEnqueueTest, ClosedMailboxPreservesRecordsAndReturnsPer
       rt::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (batch_permit && *batch_permit);
 
-    std::vector<mesh::service_mailbox_record_t> records;
+    mesh::service_mailbox_record_list_t records;
     for (std::uint32_t i = 0; i < 4; ++i) {
         auto permit = (**batch_permit).take ();
         ASSERT_TRUE (permit);
@@ -326,11 +322,14 @@ TEST (ChannelMailboxBatchEnqueueTest, ClosedMailboxPreservesRecordsAndReturnsPer
       }));
     EXPECT_EQ (admitted_calls, 0u);
     EXPECT_EQ (mailbox.pending_messages (mesh::service_mailbox_domain_t::application), 0u);
-    for (std::uint32_t i = 0; i < 4; ++i) {
-        EXPECT_TRUE (records[i].has_received_parts ());
-        EXPECT_EQ (read_seq (records[i]), i);
-        ASSERT_TRUE (records[i].application_permit.has_value ());
+    std::uint32_t idx = 0;
+    for (auto &rec : records) {
+        EXPECT_TRUE (rec.has_received_parts ());
+        EXPECT_EQ (read_seq (rec), idx);
+        ASSERT_TRUE (rec.application_permit.has_value ());
+        ++idx;
     }
+    EXPECT_EQ (idx, 4u);
 
     // Releasing rejected records must return every permit to the job queue.
     records.clear ();
@@ -353,52 +352,52 @@ TEST (ChannelMailboxBatchEnqueueTest, NodeAllocationFailureOffLockLosesZeroMessa
     mailbox.bind_application_dispatch ({}, [] (const std::string &) {});
 
     constexpr std::size_t kCount = 5;
-    std::vector<mesh::service_mailbox_record_t> records;
-    records.reserve (kCount);
+    mesh::service_mailbox_record_list_t records;
     for (std::uint32_t i = 0; i < kCount; ++i)
         records.push_back (make_record ("", i + 10));
 
     std::size_t admitted_calls = 0;
     bool threw_bad_alloc = false;
-    {
-        // Fail on the 3rd node allocation (index 2).
-        fw::tests::allocations_before_failure = 2;
-        try {
-            (void) mailbox.try_enqueue_batch_for_owner (
-              "orders", records,
-              [&] (mesh::service_mailbox_record_t &, std::size_t) { ++admitted_calls; });
-        }
-        catch (const std::bad_alloc &) {
-            threw_bad_alloc = true;
-        }
-        fw::tests::allocations_before_failure.reset ();
+    try {
+        // Fail mid-batch on the 3rd record (index 2); splice_back must not have run.
+        (void) mailbox.try_enqueue_batch_for_owner (
+          "orders", records, [&] (mesh::service_mailbox_record_t &, std::size_t index) {
+              if (index == 2)
+                  throw std::bad_alloc ();
+              ++admitted_calls;
+          });
+    }
+    catch (const std::bad_alloc &) {
+        threw_bad_alloc = true;
     }
     EXPECT_TRUE (threw_bad_alloc);
-    EXPECT_EQ (admitted_calls, 0u);
+    EXPECT_EQ (admitted_calls, 2u);
     EXPECT_EQ (mailbox.pending_messages (mesh::service_mailbox_domain_t::application), 0u);
     EXPECT_EQ (mailbox.pending_bytes (mesh::service_mailbox_domain_t::application), 0u);
 
-    // Every original must remain intact so a retry loses zero messages.
-    for (std::uint32_t i = 0; i < kCount; ++i) {
-        ASSERT_TRUE (records[i].has_received_parts ());
-        EXPECT_EQ (read_seq (records[i]), i + 10);
+    // Every original must remain intact in exact order so a retry loses zero messages.
+    {
+        std::uint32_t i = 0;
+        for (auto &rec : records) {
+            ASSERT_TRUE (rec.has_received_parts ());
+            EXPECT_EQ (read_seq (rec), i + 10);
+            ++i;
+        }
+        EXPECT_EQ (i, kCount);
     }
 
+    admitted_calls = 0;
     ASSERT_TRUE (mailbox.try_enqueue_batch_for_owner (
       "orders", records,
       [&] (mesh::service_mailbox_record_t &, std::size_t) { ++admitted_calls; }));
     EXPECT_EQ (admitted_calls, kCount);
     ASSERT_TRUE (mailbox.begin_application_drain ("orders"));
     for (std::uint32_t i = 0; i < kCount; ++i) {
-        std::optional<mesh::service_mailbox_record_t> original;
-        auto claim =
-          mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, "orders", kCount,
-                                   1024 * kCount, [&] (const auto &c) {
-                                       original.emplace (std::move (*c->records.front ()));
-                                       c->records.front ()->application.reset ();
-                                   });
-        ASSERT_TRUE (claim && original);
-        EXPECT_EQ (read_seq (*original), i + 10);
+        std::unique_ptr<mesh::service_mailbox_record_node_t> node;
+        auto claim = mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, "orders",
+                                              kCount, 1024 * kCount, {}, &node);
+        ASSERT_TRUE (claim && node);
+        EXPECT_EQ (read_seq (node->value), i + 10);
         EXPECT_TRUE (mailbox.release (*claim));
     }
     mailbox.end_application_drain ("orders");
@@ -435,13 +434,9 @@ TEST (ChannelMailboxBatchEnqueueTest, ConcurrentBatchEnqueueNeverMissesWakeup)
             if (!mailbox.begin_application_drain ("orders"))
                 continue;
             for (;;) {
-                std::optional<mesh::service_mailbox_record_t> original;
-                auto claim =
-                  mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, "orders",
-                                           64, 1024 * 1024, [&] (const auto &c) {
-                                               original.emplace (std::move (*c->records.front ()));
-                                               c->records.front ()->application.reset ();
-                                           });
+                std::unique_ptr<mesh::service_mailbox_record_node_t> node;
+                auto claim = mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application,
+                                                      "orders", 64, 1024 * 1024, {}, &node);
                 if (!claim)
                     break;
                 mailbox.release (*claim);
@@ -455,8 +450,7 @@ TEST (ChannelMailboxBatchEnqueueTest, ConcurrentBatchEnqueueNeverMissesWakeup)
     });
 
     for (std::size_t round = 0; round < kRounds; ++round) {
-        std::vector<mesh::service_mailbox_record_t> batch;
-        batch.reserve (kBatchSize);
+        mesh::service_mailbox_record_list_t batch;
         for (std::size_t i = 0; i < kBatchSize; ++i)
             batch.push_back (make_record ("", static_cast<std::uint32_t> (round * kBatchSize + i)));
         mailbox.begin_application_receive_turn ();
@@ -744,7 +738,7 @@ TEST (ChannelMailboxBatchEnqueueTest, MidBatchExceptionStillProcessesEarlierMess
     // Turn 3: fail on the 3rd message prepare_application() allocation (after messages 1 and 2
     // are already in _receive_batch). The catch block must enqueue messages 1 and 2 first rather
     // than rejecting them as shutting_down, then Turn 4 delivers message 4.
-    fw::tests::allocations_before_failure = 2 * per_message_allocs + 1;
+    fw::tests::allocations_before_failure = 2 * per_message_allocs + 2;
     ASSERT_TRUE (server.run_turn ());
     const bool failure_triggered = !fw::tests::allocations_before_failure.has_value ();
     fw::tests::allocations_before_failure.reset ();
@@ -784,17 +778,17 @@ TEST (ChannelMailboxBatchEnqueueTest,
     });
 
     // Infrastructure domain records must be rejected with invalid_argument and stay intact.
-    std::vector<mesh::service_mailbox_record_t> infra_records;
-    infra_records.push_back (make_record ("", 1));
-    infra_records.back ().domain = mesh::service_mailbox_domain_t::infrastructure;
+    mesh::service_mailbox_record_list_t infra_records;
+    auto infra_it = infra_records.push_back (make_record ("", 1));
+    infra_it->domain = mesh::service_mailbox_domain_t::infrastructure;
     EXPECT_THROW ((void) mailbox.try_enqueue_batch_for_owner ("orders", infra_records),
                   std::invalid_argument);
     ASSERT_EQ (infra_records.size (), 1u);
-    EXPECT_TRUE (infra_records.front ().has_received_parts ());
+    EXPECT_TRUE (infra_records.begin ()->has_received_parts ());
 
     // When an exception occurs after splice_back (e.g. ready callback throws), records must
     // already be empty so the caller never double-rejects already-enqueued originals.
-    std::vector<mesh::service_mailbox_record_t> app_records;
+    mesh::service_mailbox_record_list_t app_records;
     app_records.push_back (make_record ("", 10));
     app_records.push_back (make_record ("", 11));
     throw_on_ready = true;
@@ -839,3 +833,225 @@ TEST (ChannelMailboxBatchEnqueueTest, MetadataStoragePreservesValueSemanticsAndN
     EXPECT_EQ (stream_moved.find ("s1"), "b");
 }
 } // namespace
+
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+TEST (ChannelMailboxBatchEnqueueTest, ChannelHostServiceZeroRecordMovesOnInboundPath)
+{
+    auto context = std::make_shared<zlink::context_t> ();
+    context->options ().auto_hwm_enabled (false);
+
+    const std::string endpoint = unique_inproc_endpoint ("zero-move-e2e");
+    const std::string channel_name = "batch-zero-move";
+    const auto server_rid = zlink::routing_id_t::from ("framework-batch-zero-move-server");
+
+    auto builder = fw::test::runtime_failure_builder ();
+    builder.channel (channel_name).enable_server ().set_routing_id (server_rid).bind (endpoint);
+    auto runtime = fw::detail::channel_runtime_t::from (builder.message_bus ());
+    runtime.bind_core_context (context);
+    auto serializers = make_serializers ();
+    runtime.bind_serializers (serializers);
+
+    fw::service_collection_t services;
+    services.add_singleton<blocking_handler_state_t> ();
+    auto provider = services.build_provider ();
+    auto &state = provider.get_required<blocking_handler_state_t> ();
+    fw::handler_registry_t handlers;
+    handlers.on_request<blocking_and_fast_handler_t, batch_request_t, batch_reply_t> (
+      channel_name, "request", &blocking_and_fast_handler_t::handle,
+      {.packet_name = batch_request_t::packet_name});
+
+    constexpr int kCount = 16;
+    std::atomic<std::size_t> record_moves{0};
+    struct probe_guard_t
+    {
+        explicit probe_guard_t (std::atomic<std::size_t> &counter)
+        {
+            mesh::service_mailbox_record_move_counter.store (&counter, std::memory_order_release);
+        }
+        ~probe_guard_t ()
+        {
+            mesh::service_mailbox_record_move_counter.store (nullptr, std::memory_order_release);
+        }
+    } guard (record_moves);
+
+    rt::channel_host_service_t host (std::make_shared<rt::runtime_failure_collector_t> (),
+                                     builder.message_bus (), runtime.channel_snapshots (), handlers,
+                                     serializers, {});
+    host.start (provider);
+
+    zlink::dealer_socket_t client (*context);
+    client.options ().linger (0ms);
+    fw::test::completion_poller_driver_t completions (client);
+    auto monitor = client.monitor_open (zlink::monitor_event::connection_ready);
+    client.connect (endpoint);
+    ASSERT_TRUE (
+      wait_for_monitor_event (monitor, zlink::monitor_event::connection_ready, kSafetyTimeout));
+
+    record_moves.store (0, std::memory_order_release);
+    std::vector<pending_reply_t> pending;
+    pending.reserve (kCount);
+    for (int value = 1; value <= kCount; ++value) {
+        auto parts =
+          encode_request (serializers, channel_name, value, "zm-" + std::to_string (value));
+        auto record =
+          rt::protocol::encode_record_parts (rt::protocol::record_kind_t::channel, parts.items ());
+        pending.push_back (
+          client.request ().message (record).timeout (kSafetyTimeout).async ().reply);
+    }
+    for (int i = 0; i < kCount; ++i) {
+        const auto response = await_reply_parts (std::move (pending[i])).result ();
+        ASSERT_TRUE (response && response.value ().size () == 1);
+    }
+    const auto observed_moves = record_moves.load (std::memory_order_acquire);
+    host.stop ();
+    EXPECT_EQ (observed_moves, 0u)
+      << "service_mailbox_record_t moves for " << kCount << " requests = " << observed_moves;
+}
+#endif
+
+TEST (ChannelMailboxBatchEnqueueTest,
+      IndependentClaimReadyCallbackThrowReleasesCreditOnceAndDestroysNodeOffLock)
+{
+    mesh::service_mailbox_t mailbox ("orders");
+    bool throw_on_ready = false;
+    mailbox.bind_application_dispatch ({}, [&] (const std::string &) {
+        if (throw_on_ready)
+            throw std::runtime_error ("injected ready callback failure on claim");
+    });
+
+    bool destroyed_off_lock = false;
+    std::atomic<int> destroyed_count{0};
+    struct off_lock_guard_t
+    {
+        mesh::service_mailbox_t *mailbox;
+        bool *destroyed_off_lock;
+        std::atomic<int> *destroyed_count;
+        ~off_lock_guard_t ()
+        {
+            // Calling pending_messages acquires mailbox mutex; if destroyed under lock this would
+            // deadlock.
+            (void) mailbox->pending_messages (mesh::service_mailbox_domain_t::application);
+            *destroyed_off_lock = true;
+            destroyed_count->fetch_add (1, std::memory_order_acq_rel);
+        }
+    };
+
+    mesh::service_mailbox_record_list_t batch;
+    auto first = std::make_unique<mesh::service_mailbox_record_node_t> ();
+    first->value = make_record ("", 100);
+    std::shared_ptr<off_lock_guard_t> guard (
+      new off_lock_guard_t{&mailbox, &destroyed_off_lock, &destroyed_count});
+    first->value.before_application_handler = [guard] {};
+    guard.reset ();
+    batch.push_back (std::move (first));
+    batch.push_back (make_record ("", 101));
+
+    ASSERT_TRUE (mailbox.try_enqueue_batch_for_owner ("orders", batch));
+    ASSERT_TRUE (batch.empty ());
+    ASSERT_EQ (mailbox.pending_messages (mesh::service_mailbox_domain_t::application), 2u);
+
+    // Claiming the first record republishes "orders" for the second record; throw in ready callback.
+    ASSERT_TRUE (mailbox.begin_application_drain ("orders"));
+    throw_on_ready = true;
+    std::unique_ptr<mesh::service_mailbox_record_node_t> node;
+    EXPECT_THROW ((void) mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application,
+                                                  "orders", 1, 1024 * 1024, {}, &node),
+                  std::runtime_error);
+    EXPECT_EQ (node, nullptr);
+    EXPECT_TRUE (destroyed_off_lock);
+    EXPECT_EQ (destroyed_count.load (std::memory_order_acquire), 1);
+    EXPECT_EQ (mailbox.pending_messages (mesh::service_mailbox_domain_t::application), 1u);
+
+    // The second record must still be claimable cleanly.
+    throw_on_ready = false;
+    auto claim = mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, "orders", 1,
+                                          1024 * 1024, {}, &node);
+    ASSERT_TRUE (claim && node);
+    EXPECT_EQ (read_seq (node->value), 101u);
+    EXPECT_TRUE (mailbox.release (*claim));
+    EXPECT_EQ (mailbox.pending_messages (mesh::service_mailbox_domain_t::application), 0u);
+}
+
+TEST (ChannelMailboxBatchEnqueueTest, IndependentClaimUnlinksSlotSafelyWithoutOwnershipCycle)
+{
+    mesh::service_mailbox_t mailbox ("orders");
+    mailbox.bind_application_dispatch ({}, [] (const std::string &) {});
+
+    auto lifetime = std::make_shared<int> (7);
+    std::weak_ptr<int> weak_payload = lifetime;
+    auto node_in = std::make_unique<mesh::service_mailbox_record_node_t> ();
+    node_in->value = make_record ("", 55);
+    node_in->value.before_application_handler = [lifetime] {};
+    lifetime.reset ();
+
+    ASSERT_TRUE (mailbox.try_enqueue_for_owner ("orders", node_in));
+    EXPECT_EQ (node_in, nullptr);
+
+    std::unique_ptr<mesh::service_mailbox_record_node_t> node_out;
+    auto claim = mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, "orders", 1,
+                                          1024 * 1024, {}, &node_out);
+    ASSERT_TRUE (claim && node_out);
+    std::weak_ptr<mesh::service_mailbox_claim_t> weak_claim = claim;
+
+    // Unlinked slot iterator must be null-guarded in take/prepare/release.
+    EXPECT_FALSE (mailbox.take ({claim, 0}).has_value ());
+    EXPECT_FALSE (mailbox.prepare ({claim, 0}, [] (auto &) { return 1; }).has_value ());
+    EXPECT_TRUE (mailbox.release (*claim));
+    EXPECT_FALSE (mailbox.release (*claim));
+    EXPECT_FALSE (node_out->value.transferred ());
+
+    // Dropping claim before node leaves node alive; dropping node destroys both without a cycle.
+    claim.reset ();
+    EXPECT_FALSE (weak_payload.expired ());
+    node_out.reset ();
+    EXPECT_TRUE (weak_payload.expired ());
+    EXPECT_TRUE (weak_claim.expired ());
+}
+
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+TEST (ChannelMailboxBatchEnqueueTest, ZeroRecordMovesOnListBatchEnqueueAndIndependentClaim)
+{
+    mesh::service_mailbox_t mailbox ("orders");
+    mailbox.bind_application_dispatch ({}, [] (const std::string &) {});
+
+    constexpr std::uint32_t kCount = 16;
+    std::atomic<std::size_t> moves{0};
+    struct probe_guard_t
+    {
+        explicit probe_guard_t (std::atomic<std::size_t> &c)
+        {
+            mesh::service_mailbox_record_move_counter.store (&c, std::memory_order_release);
+        }
+        ~probe_guard_t ()
+        {
+            mesh::service_mailbox_record_move_counter.store (nullptr, std::memory_order_release);
+        }
+    } guard (moves);
+
+    mesh::service_mailbox_record_list_t batch;
+    for (std::uint32_t i = 0; i < kCount; ++i) {
+        auto node = std::make_unique<mesh::service_mailbox_record_node_t> ();
+        node->value.domain = mesh::service_mailbox_domain_t::application;
+        std::vector<zlink::message_t> parts;
+        parts.emplace_back (sizeof (i));
+        std::memcpy (parts.front ().data (), &i, sizeof (i));
+        node->value.replace_parts (std::move (parts));
+        batch.push_back (std::move (node));
+    }
+
+    ASSERT_TRUE (mailbox.try_enqueue_batch_for_owner ("orders", batch));
+    ASSERT_TRUE (batch.empty ());
+
+    ASSERT_TRUE (mailbox.begin_application_drain ("orders"));
+    for (std::uint32_t i = 0; i < kCount; ++i) {
+        std::unique_ptr<mesh::service_mailbox_record_node_t> node;
+        auto claim = mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application, "orders",
+                                              kCount, 1024 * kCount, {}, &node);
+        ASSERT_TRUE (claim && node);
+        EXPECT_EQ (read_seq (node->value), i);
+        EXPECT_TRUE (mailbox.release (*claim));
+    }
+    mailbox.end_application_drain ("orders");
+    EXPECT_EQ (moves.load (std::memory_order_acquire), 0u);
+}
+#endif

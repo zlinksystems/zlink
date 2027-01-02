@@ -311,6 +311,17 @@ bool service_mailbox_t::try_enqueue (service_mailbox_record_t &&record,
     return try_enqueue_for_owner (owner, std::move (record), admitted);
 }
 
+bool service_mailbox_t::try_enqueue (std::unique_ptr<service_mailbox_record_node_t> &node,
+                                     const std::function<void ()> &admitted)
+{
+    if (!node) {
+        throw std::invalid_argument (
+          "service mailbox record requires an owner and retained payload");
+    }
+    const std::string owner = node->value.owner;
+    return try_enqueue_for_owner (owner, node, admitted);
+}
+
 void service_mailbox_t::prepare_enqueue_record_locked (
   service_mailbox_record_t &record,
   std::optional<std::chrono::system_clock::time_point> &cached_app_now) const
@@ -385,9 +396,43 @@ bool service_mailbox_t::try_enqueue_for_owner (const std::string &owner,
     return true;
 }
 
+bool service_mailbox_t::try_enqueue_for_owner (const std::string &owner,
+                                               std::unique_ptr<service_mailbox_record_node_t> &node,
+                                               const std::function<void ()> &admitted)
+{
+    if (owner.empty () || !node || !has_original (node->value)) {
+        throw std::invalid_argument (
+          "service mailbox record requires an owner and retained payload");
+    }
+    auto &record = node->value;
+    // A queued original carries no claim credit; take mints it.
+    record.transferred = {};
+    const auto retained = retained_bytes (record);
+    node->bytes = retained;
+    std::unique_lock lock (_state->mutex);
+    auto &target = domain (record.domain);
+    if (_state->closed) {
+        return false;
+    }
+    auto &queue = target.owners
+                    .try_emplace (owner, record.domain == service_mailbox_domain_t::application
+                                           ? application_owner_kind (owner)
+                                           : std::nullopt)
+                    .first->second;
+    std::optional<std::chrono::system_clock::time_point> cached_app_now;
+    prepare_enqueue_record_locked (record, cached_app_now);
+    if (admitted)
+        admitted ();
+    const auto inserted = queue.records.push_back (std::move (node));
+    auto ready = commit_enqueued_locked (target, queue, owner, inserted, 1, retained);
+    lock.unlock ();
+    dispatch_application_ready (_state, ready);
+    return true;
+}
+
 bool service_mailbox_t::try_enqueue_batch_for_owner (
   const std::string &owner,
-  std::vector<service_mailbox_record_t> &records,
+  service_mailbox_record_list_t &records,
   const std::function<void (service_mailbox_record_t &, std::size_t)> &admitted)
 {
     if (owner.empty ()) {
@@ -395,12 +440,9 @@ bool service_mailbox_t::try_enqueue_batch_for_owner (
     }
     if (records.empty ())
         return true;
-    // Allocate every list node outside the lock before moving any record out of records.
-    // If allocation fails or the mailbox is closed, records stays intact and staged frees
-    // itself off-lock on unwind.
-    service_mailbox_record_list_t staged;
     std::size_t total_bytes = 0;
-    for (auto &record : records) {
+    for (auto it = records.begin (); it != records.end (); ++it) {
+        auto &record = *it;
         if (!has_original (record)) {
             throw std::invalid_argument (
               "service mailbox record requires an owner and retained payload");
@@ -414,10 +456,8 @@ bool service_mailbox_t::try_enqueue_batch_for_owner (
         const auto retained = retained_bytes (record);
         if (retained > std::numeric_limits<std::size_t>::max () - total_bytes)
             throw std::overflow_error ("service mailbox batch byte count overflow");
-        auto node = std::make_unique<service_mailbox_record_node_t> ();
-        node->bytes = retained;
+        it._node->bytes = retained;
         total_bytes += retained;
-        staged.push_back (std::move (node));
     }
     std::unique_lock lock (_state->mutex);
     auto &target = _state->application;
@@ -426,23 +466,17 @@ bool service_mailbox_t::try_enqueue_batch_for_owner (
     }
     auto &queue = target.owners.try_emplace (owner, application_owner_kind (owner)).first->second;
     std::optional<std::chrono::system_clock::time_point> cached_app_now;
-    for (std::size_t index = 0; index != records.size (); ++index) {
-        auto &record = records[index];
+    std::size_t index = 0;
+    for (auto &record : records) {
         prepare_enqueue_record_locked (record, cached_app_now);
         if (admitted)
             admitted (record, index);
+        ++index;
     }
-    auto node_it = staged.begin ();
-    for (auto &record : records) {
-        *node_it = std::move (record);
-        ++node_it;
-    }
-    const auto count = staged.size ();
-    const auto inserted = queue.records.splice_back (staged);
-    // Once spliced, every record belongs to the mailbox; clear records immediately so any
-    // subsequent exception (e.g. ready-list allocation or notification) leaves nothing in
-    // records for the caller to reject.
-    records.clear ();
+    const auto count = records.size ();
+    // Splice only after every prepare/admitted succeeds so intermediate failure preserves
+    // records in its exact original order. Once spliced, records is immediately empty.
+    const auto inserted = queue.records.splice_back (records);
     auto ready = commit_enqueued_locked (target, queue, owner, inserted, count, total_bytes);
     lock.unlock ();
     dispatch_application_ready (_state, ready);
@@ -453,7 +487,8 @@ std::shared_ptr<service_mailbox_claim_t>
 service_mailbox_t::try_claim (service_mailbox_domain_t domain_value,
                               std::size_t message_budget,
                               std::size_t byte_budget,
-                              const claimed_t &claimed)
+                              const claimed_t &claimed,
+                              std::unique_ptr<service_mailbox_record_node_t> *independent_node)
 {
     if (message_budget == 0 || byte_budget == 0) {
         throw std::invalid_argument ("service mailbox claim budgets must be positive");
@@ -472,17 +507,18 @@ service_mailbox_t::try_claim (service_mailbox_domain_t domain_value,
             continue;
         }
         return claim_owner_locked (source, domain_value, owner, message_budget, byte_budget,
-                                   claimed, true, lock);
+                                   claimed, independent_node, true, lock);
     }
     return nullptr;
 }
 
-std::shared_ptr<service_mailbox_claim_t>
-service_mailbox_t::try_claim_owner (service_mailbox_domain_t domain_value,
-                                    const std::string &owner,
-                                    std::size_t message_budget,
-                                    std::size_t byte_budget,
-                                    const claimed_t &claimed)
+std::shared_ptr<service_mailbox_claim_t> service_mailbox_t::try_claim_owner (
+  service_mailbox_domain_t domain_value,
+  const std::string &owner,
+  std::size_t message_budget,
+  std::size_t byte_budget,
+  const claimed_t &claimed,
+  std::unique_ptr<service_mailbox_record_node_t> *independent_node)
 {
     if (owner.empty () || message_budget == 0 || byte_budget == 0) {
         throw std::invalid_argument ("service mailbox owner claim arguments are invalid");
@@ -509,19 +545,20 @@ service_mailbox_t::try_claim_owner (service_mailbox_domain_t domain_value,
     std::unique_lock lock (_state->mutex);
     auto &source = domain (domain_value);
     return claim_owner_locked (source, domain_value, owner, message_budget, byte_budget, claimed,
-                               false, lock, std::move (fresh));
+                               independent_node, false, lock, std::move (fresh));
 }
 
-std::shared_ptr<service_mailbox_claim_t>
-service_mailbox_t::claim_owner_locked (domain_t &source,
-                                       service_mailbox_domain_t domain_value,
-                                       const std::string &owner,
-                                       std::size_t message_budget,
-                                       std::size_t byte_budget,
-                                       const claimed_t &claimed,
-                                       bool queued,
-                                       std::unique_lock<std::mutex> &lock,
-                                       std::shared_ptr<service_mailbox_claim_t> fresh)
+std::shared_ptr<service_mailbox_claim_t> service_mailbox_t::claim_owner_locked (
+  domain_t &source,
+  service_mailbox_domain_t domain_value,
+  const std::string &owner,
+  std::size_t message_budget,
+  std::size_t byte_budget,
+  const claimed_t &claimed,
+  std::unique_ptr<service_mailbox_record_node_t> *independent_node,
+  bool queued,
+  std::unique_lock<std::mutex> &lock,
+  std::shared_ptr<service_mailbox_claim_t> fresh)
 {
     const auto found = source.owners.find (owner);
     if (found == source.owners.end () || !eligible (found->second)) {
@@ -529,14 +566,14 @@ service_mailbox_t::claim_owner_locked (domain_t &source,
     }
     try {
         auto &queue = found->second;
-        if (queue.independent () && !claimed)
-            throw std::invalid_argument ("independent mailbox claim requires original transfer");
+        const bool is_independent = queue.independent ();
+        if (is_independent && !independent_node)
+            throw std::invalid_argument ("independent mailbox claim requires node transfer");
         auto claim = fresh ? std::move (fresh) : std::make_shared<service_mailbox_claim_t> ();
         if (claim->owner.empty ())
             claim->owner = owner;
         claim->domain = domain_value;
-        const auto limit =
-          queue.independent () ? 1 : std::min (message_budget, queue.records.size ());
+        const auto limit = is_independent ? 1 : std::min (message_budget, queue.records.size ());
         if (claim->records.capacity () < limit)
             claim->records.reserve (limit);
         // Claims append to the claimed prefix; list iterators survive enqueue and other claims.
@@ -571,36 +608,42 @@ service_mailbox_t::claim_owner_locked (domain_t &source,
         // reservation while the current worker consumes fast records within its W5 budget.
         refresh_ready_locked (*_state, source, owner,
                               queued ? ready_step_t::queued_claim : ready_step_t::direct_claim);
-        // A consumer allocation may fail before or during transfer. Return every
-        // outstanding credit through the same release owner. Own the remaining originals
-        // before unlocking so a relocation cut cannot acquire credits being returned.
-        const auto rollback = [this, &lock, &claim] (service_mailbox_claim_t *failed) {
+        // A consumer allocation or ready transition may fail after claiming. Return every
+        // outstanding credit through the same release owner, and destroy any unlinked
+        // independent node off-lock.
+        std::unique_ptr<service_mailbox_record_node_t> unlinked;
+        const auto rollback = [this, &lock, &claim, &unlinked] (service_mailbox_claim_t *failed) {
             std::vector<service_mailbox_record_t> discarded;
-            discarded.reserve (failed->claimed_messages);
-            for (std::size_t index = 0; index != failed->claimed_messages; ++index)
-                if (auto *slot = slot_locked ({claim, index}))
-                    discarded.push_back (std::move (*slot));
+            if (!unlinked) {
+                discarded.reserve (failed->claimed_messages);
+                for (std::size_t index = 0; index != failed->claimed_messages; ++index)
+                    if (auto *slot = slot_locked ({claim, index}))
+                        discarded.push_back (std::move (*slot));
+            }
             lock.unlock ();
             release (*failed);
+            unlinked.reset ();
         };
         std::unique_ptr<service_mailbox_claim_t, decltype (rollback)> pending (claim.get (),
                                                                                rollback);
-        if (claimed)
-            claimed (claim);
-        if (queue.independent () && has_original (*claim->records.front ()))
-            throw std::logic_error ("independent claim callback did not transfer its original");
-        if (queue.independent ()) {
-            // The original has already left the FIFO; unlink its empty slot node directly
-            // into the claim so slot pointers stay valid while settlement and node deletion
-            // run off-lock with zero extra locks or per-claim STL sentinel allocations.
-            claim->_retired = queue.records.unlink (claim->records.front ()._position);
+        if (is_independent) {
+            // Unlink the node directly from the intrusive list and hand sole ownership to
+            // the caller; claim retains no pointer to the node (no cyclic ownership).
+            unlinked = queue.records.unlink (claim->records.front ()._position);
+            claim->records.front ()._position = {};
             claim->_mailbox.reset ();
+            refresh_ready_locked (*_state, source, owner);
+            if (claimed)
+                claimed (claim);
+        } else {
+            if (claimed)
+                claimed (claim);
+            refresh_ready_locked (*_state, source, owner);
         }
-        refresh_ready_locked (*_state, source, owner);
-        pending.release ();
         auto ready = domain_value == service_mailbox_domain_t::application
                        ? take_application_ready_locked (*_state)
                        : application_ready_batch_t{};
+        pending.release ();
         lock.unlock ();
         if (ready) {
             try {
@@ -608,9 +651,12 @@ service_mailbox_t::claim_owner_locked (domain_t &source,
             }
             catch (...) {
                 release (*claim);
+                unlinked.reset ();
                 throw;
             }
         }
+        if (is_independent)
+            *independent_node = std::move (unlinked);
         return claim;
     }
     catch (...) {
@@ -634,7 +680,10 @@ service_mailbox_record_t *service_mailbox_t::slot_locked (const claim_handle_t &
     if (!handle.claim || handle.claim->_remaining.load (std::memory_order_acquire) == 0
         || handle.index >= handle.claim->records.size ())
         return nullptr;
-    auto *slot = &*handle.claim->records[handle.index];
+    const auto &entry = handle.claim->records[handle.index];
+    if (!entry._position._node)
+        return nullptr;
+    auto *slot = &*entry;
     return has_original (*slot) ? slot : nullptr;
 }
 
@@ -643,7 +692,9 @@ bool service_mailbox_t::next_locked (const claim_handle_t &handle)
     // Transfers leave a claim in FIFO order: the previous slot is already empty.
     if (handle.index == 0)
         return true;
-    const auto *previous = &*handle.claim->records[handle.index - 1];
+    const auto &previous = handle.claim->records[handle.index - 1];
+    if (!previous._position._node)
+        return true;
     return !has_original (*previous);
 }
 
@@ -742,6 +793,8 @@ bool service_mailbox_t::release (service_mailbox_claim_t &claim)
         if (!settle_once (claim, index))
             continue;
         ++settled;
+        if (!claim.records[index]._position._node)
+            continue;
         auto &slot = *claim.records[index];
         if (has_original (slot))
             discarded.push_back (std::move (slot));
@@ -799,7 +852,8 @@ bool service_mailbox_t::finish_locked (state_t &state, const service_mailbox_cla
     auto &queue = found->second;
     // A younger claim may settle first. Only this claim's own slots leave the FIFO.
     for (const auto &slot : claim.records)
-        queue.records.erase (slot._position);
+        if (slot._position._node)
+            queue.records.erase (slot._position);
     refresh_ready_locked (state, target, claim.owner);
     return &target == &state.application && !state.application_receive_turn;
 }
