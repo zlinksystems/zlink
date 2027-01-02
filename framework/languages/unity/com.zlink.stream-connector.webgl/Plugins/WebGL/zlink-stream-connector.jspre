@@ -1660,7 +1660,7 @@ var ZlinkStreamConnectorBundle = (() => {
       case "record": {
         const input = value;
         const currentPath = formatWirePath(path, segment);
-        if (inPlace) {
+        if (inPlace && !hasOwn.call(input, "__proto__")) {
           for (const name in input) {
             if (!hasOwn.call(input, name)) continue;
             const item = input[name];
@@ -1701,7 +1701,7 @@ var ZlinkStreamConnectorBundle = (() => {
             throw requiredPropertyError(currentPath, name);
           }
         }
-        if (inPlace) {
+        if (inPlace && !hasOwn.call(input, "__proto__")) {
           let result2;
           for (const name in input) {
             if (!hasOwn.call(input, name)) continue;
