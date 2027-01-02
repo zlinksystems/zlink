@@ -102,7 +102,7 @@ test('mixed deadlines expire in earliest-deadline order without early expiration
   }
 });
 
-test('delayed visit beyond 256ms expires all past entries in ascending deadline order', async () => {
+test('delayed visit beyond 256ms expires all past entries', async () => {
   let now = 0;
   const registry = new OperationRegistry({ now: () => now });
   const order = [];
@@ -501,4 +501,83 @@ test('turnDeadlineMs cursor resumes mid-sweep across expiration and next-visit p
 
   registry.close();
   await Promise.all([...dueOps, upcoming, ...distant].map((op) => op.promise.catch(() => {})));
+});
+
+test('budget pause across tick boundary does not delay skipped same-slot entry by a rotation', async () => {
+  let now = 100;
+  let budgetLeft = 100;
+  const registry = new OperationRegistry({
+    now: () => (budgetLeft-- > 0 ? now : now + 10)
+  });
+
+  // In-rotation entries prepend to slot head, so slot 105 order is: 105.7 -> 105.0 -> 105.1.
+  const due2 = registry.register(5.1, 'registry', undefined, 105.1);
+  const due1 = registry.register(5.0, 'registry', undefined, 105.0);
+  const laterInSlot = registry.register(5.7, 'registry', undefined, 105.7);
+  for (const op of [due1, due2, laterInSlot]) op.promise.catch(() => {});
+
+  // At 105.2: skips 105.7, expires 105.0, pauses on budget before 105.1.
+  now = 105.2;
+  budgetLeft = 1;
+  assert.equal(registry.expire(now, now + 1), 1);
+  assert.equal(registry.isPending(due1.id), false);
+  assert.equal(registry.isPending(due2.id), true);
+  assert.equal(registry.isPending(laterInSlot.id), true);
+
+  // Resume after time crosses into tick 106: expires 105.1 and keeps next visit at 105.7.
+  now = 106.3;
+  budgetLeft = 10;
+  assert.equal(registry.expire(now, now + 1), 1);
+  assert.equal(registry.isPending(due2.id), false);
+  assert.equal(registry.nextDeadlineMs(), 105.7);
+
+  // Immediate follow-up visit expires 105.7 without waiting a 256ms rotation.
+  assert.equal(registry.expire(now, now + 1), 1);
+  assert.equal(registry.isPending(laterInSlot.id), false);
+  assert.equal(registry.size, 0);
+
+  registry.close();
+  await Promise.all([due1, due2, laterInSlot].map((op) => op.promise.catch(() => {})));
+});
+
+test('reentrant registration into active sweep slot expires on time', async () => {
+  let now = 100;
+  const registry = new OperationRegistry({ now: () => now });
+  let reentrantId = null;
+  const failed = [];
+  const observer = {
+    operationCompleted() {},
+    operationFailed(_id, _reason, ctx) {
+      failed.push(ctx);
+      if (ctx === 'first') {
+        // Register a new operation in the same 1ms slot (105) during active sweep of slot 105.
+        reentrantId = registry.registerObserved(0.5, observer, 'reentrant');
+      }
+    }
+  };
+
+  // Keep another pending entry so the registry stays non-empty and sweepActive stays true.
+  const keeper = registry.register(100, 'registry', 'keeper', 200);
+  keeper.promise.catch(() => {});
+  const first = registry.register(5.125, 'registry', 'first', 105.125);
+  first.setObserver(observer, 'first');
+  first.promise.catch(() => {});
+
+  // At 105.25: expires first (105.125); observer registers reentrant at 105.75 in the same slot 105.
+  now = 105.25;
+  assert.equal(registry.expire(now, now + 10), 1);
+  assert.notEqual(reentrantId, null);
+  assert.equal(registry.isPending(reentrantId), true);
+  assert.equal(registry.nextDeadlineMs(), 105.75);
+
+  // At 105.75: reentrant must expire immediately, not a 256ms rotation later.
+  now = 105.75;
+  assert.equal(registry.expire(now, now + 10), 1);
+  assert.equal(registry.isPending(reentrantId), false);
+  assert.deepEqual(failed, ['first', 'reentrant']);
+  assert.equal(registry.size, 1);
+  assert.equal(registry.nextDeadlineMs(), 200);
+
+  registry.close();
+  await Promise.all([first, keeper].map((op) => op.promise.catch(() => {})));
 });
