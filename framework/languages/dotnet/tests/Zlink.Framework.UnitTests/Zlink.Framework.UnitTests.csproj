@@ -344,6 +344,7 @@
         <Compile Include="Runtime/LocationLifecycleTests.CommittedAdoption.cs"/>
         <Compile Include="Runtime/LayeringConvergenceTests.cs"/>
         <Compile Include="Runtime/LocationResolverTests.cs"/>
+        <Compile Include="Runtime/SpotRouteSingleFlightTests.cs"/>
         <Compile Include="Runtime/ActorRouteCacheConfirmationTests.cs"/>
         <Compile Include="Runtime/LocationRuntimeQueryTests.cs"/>
         <Compile Include="Runtime/InstanceSpotActivationTests.cs"/>

@@ -201,6 +201,21 @@ export class ZLinkStoreLocationResolvers
   private readonly directActorRoutes = new Map<string, CachedReadyRoute<ZLinkResolvedActorRoute>>();
   private cacheEpoch = 0;
   private readonly spotRoutes = new Map<string, CachedReadyRoute<ZLinkSpotLocation>>();
+  private readonly inFlightSpotRowReads = new Map<
+    string,
+    {
+      joinable?: {
+        invalidated: boolean;
+        readonly startedAtMs: number;
+        readonly promise: Promise<ZLinkSpotLocation | undefined>;
+      };
+      readonly active: Set<{
+        invalidated: boolean;
+        readonly startedAtMs: number;
+        readonly promise: Promise<ZLinkSpotLocation | undefined>;
+      }>;
+    }
+  >();
   private nextActorPlacement = 0n;
 
   constructor(private readonly options: ZLinkStoreLocationResolversOptions) {
@@ -667,20 +682,167 @@ export class ZLinkStoreLocationResolvers
     key: ZLinkSpotLocationKey,
     signal?: AbortSignal
   ): Promise<ZLinkSpotLocation | undefined> {
-    const cacheEpoch = this.cacheEpoch;
+    throwIfAborted(signal);
     const cacheKey = `${key.meshName}\u0000${String(key.spotId)}`;
-    const cached = await this.lane.run(() => this.getCachedCore(this.spotRoutes, cacheKey));
-    if (cached?.fresh === true) return cached.row;
-    this.requireRouteLookup();
+    const routeCacheMaxAgeMs =
+      this.options.routeCacheMaxAgeMs ?? zlinkDefaultLocationOptions.routeCacheMaxAgeMs;
+    if (routeCacheMaxAgeMs <= 0) {
+      const cacheEpoch = this.cacheEpoch;
+      const cached = await this.lane.run(() => this.getCachedCore(this.spotRoutes, cacheKey));
+      if (cached?.fresh === true) return cached.row;
+      this.requireRouteLookup();
+      return await this.executeSpotRowRead(key, cacheKey, cacheEpoch, cached, signal);
+    }
+
+    for (;;) {
+      throwIfAborted(signal);
+      const step = await this.lane.run(() => {
+        const cached = this.getCachedCore(this.spotRoutes, cacheKey);
+        if (cached?.fresh === true) {
+          return { kind: 'hit' as const, row: cached.row };
+        }
+        this.requireRouteLookup();
+        const nowMs = this.monotonicNowMs();
+        let state = this.inFlightSpotRowReads.get(cacheKey);
+        if (
+          state?.joinable !== undefined &&
+          nowMs - state.joinable.startedAtMs < routeCacheMaxAgeMs
+        ) {
+          return {
+            kind: 'join' as const,
+            promise: state.joinable.promise,
+            cached,
+            cacheEpoch: this.cacheEpoch
+          };
+        }
+        const cacheEpoch = this.cacheEpoch;
+        let resolvePromise!: (value: ZLinkSpotLocation | undefined) => void;
+        let rejectPromise!: (error: unknown) => void;
+        const promise = new Promise<ZLinkSpotLocation | undefined>((resolve, reject) => {
+          resolvePromise = resolve;
+          rejectPromise = reject;
+        });
+        promise.catch(() => {});
+        const read = { invalidated: false, startedAtMs: nowMs, promise };
+        if (state === undefined) {
+          state = { active: new Set() };
+          this.inFlightSpotRowReads.set(cacheKey, state);
+        }
+        state.active.add(read);
+        state.joinable = read;
+        return {
+          kind: 'init' as const,
+          read,
+          promise,
+          resolvePromise,
+          rejectPromise,
+          cached,
+          cacheEpoch
+        };
+      });
+
+      if (step.kind === 'hit') return step.row;
+
+      if (step.kind === 'init') {
+        void (async () => {
+          try {
+            const row = await this.executeSpotRowRead(
+              key,
+              cacheKey,
+              step.cacheEpoch,
+              step.cached,
+              undefined,
+              () => !step.read.invalidated,
+              step.read.startedAtMs
+            );
+            try {
+              await this.lane.run(() => this.finishSpotRowReadCore(cacheKey, step.read));
+            } catch (cleanupError) {
+              step.rejectPromise(cleanupError);
+              return;
+            }
+            step.resolvePromise(row);
+          } catch (error) {
+            try {
+              await this.lane.run(() => this.finishSpotRowReadCore(cacheKey, step.read));
+            } catch {
+              // Preserve the primary read failure when the state lane is already closed.
+            }
+            step.rejectPromise(error);
+          }
+        })();
+      }
+
+      let row: ZLinkSpotLocation | undefined;
+      try {
+        row = await awaitWithAbort(step.promise, signal);
+      } catch (error) {
+        if (
+          step.cached !== undefined &&
+          this.cacheEpoch === step.cacheEpoch &&
+          this.canUseStaleOnFailure(step.cached.entry, error, signal)
+        ) {
+          return step.cached.row;
+        }
+        throw error;
+      }
+
+      if (step.kind === 'init' || row !== undefined) {
+        return row;
+      }
+    }
+  }
+
+  private finishSpotRowReadCore(
+    cacheKey: string,
+    read: {
+      invalidated: boolean;
+      readonly startedAtMs: number;
+      readonly promise: Promise<ZLinkSpotLocation | undefined>;
+    }
+  ): void {
+    const state = this.inFlightSpotRowReads.get(cacheKey);
+    if (state === undefined) return;
+    state.active.delete(read);
+    if (state.joinable === read) state.joinable = undefined;
+    if (state.active.size === 0 && state.joinable === undefined) {
+      this.inFlightSpotRowReads.delete(cacheKey);
+    }
+  }
+
+  private invalidateSpotRowReadsCore(cacheKey: string): void {
+    const state = this.inFlightSpotRowReads.get(cacheKey);
+    if (state === undefined) return;
+    state.joinable = undefined;
+    for (const read of state.active) read.invalidated = true;
+  }
+
+  private async executeSpotRowRead(
+    key: ZLinkSpotLocationKey,
+    cacheKey: string,
+    cacheEpoch: number,
+    cached:
+      | {
+          readonly fresh: boolean;
+          readonly row: ZLinkSpotLocation;
+          readonly entry: CachedReadyRoute<ZLinkSpotLocation>;
+        }
+      | undefined,
+    signal?: AbortSignal,
+    canCache?: () => boolean,
+    startedAtMs?: number
+  ): Promise<ZLinkSpotLocation | undefined> {
     let row: ZLinkSpotLocation | undefined;
     try {
       row = await this.liveRows.resolve(
         await this.options.stores.spotStore.resolveSpot(key, signal),
-        (candidate, signal) => this.options.leaseTracker.isOwnerTokenLive(candidate, signal),
+        (candidate, candidateSignal) =>
+          this.options.leaseTracker.isOwnerTokenLive(candidate, candidateSignal),
         signal
       );
     } catch (error) {
       if (
+        signal !== undefined &&
         cached !== undefined &&
         this.cacheEpoch === cacheEpoch &&
         this.canUseStaleOnFailure(cached.entry, error, signal)
@@ -708,7 +870,9 @@ export class ZLinkStoreLocationResolvers
         row.ownerId,
         row.leaseGeneration,
         signal,
-        cacheEpoch
+        cacheEpoch,
+        canCache,
+        startedAtMs
       ))
     ) {
       this.options.events?.spotResolveMiss(key);
@@ -831,10 +995,15 @@ export class ZLinkStoreLocationResolvers
 
   invalidateSpotRoute(spotId: SpotId, meshName?: string): void {
     if (meshName !== undefined) {
-      this.spotRoutes.delete(`${meshName}\u0000${spotId}`);
+      const cacheKey = `${meshName}\u0000${spotId}`;
+      this.spotRoutes.delete(cacheKey);
+      this.invalidateSpotRowReadsCore(cacheKey);
     } else {
       for (const key of this.spotRoutes.keys()) {
         if (key.endsWith(`\u0000${spotId}`)) this.spotRoutes.delete(key);
+      }
+      for (const key of this.inFlightSpotRowReads.keys()) {
+        if (key.endsWith(`\u0000${spotId}`)) this.invalidateSpotRowReadsCore(key);
       }
     }
     for (const [key, cached] of this.actorRoutes) {
@@ -851,6 +1020,7 @@ export class ZLinkStoreLocationResolvers
     for (const [key, cached] of this.spotRoutes) {
       if (spotRouteMatchesFence(cached.row, fence)) {
         this.spotRoutes.delete(key);
+        this.invalidateSpotRowReadsCore(key);
         invalidated = true;
       }
     }
@@ -874,6 +1044,9 @@ export class ZLinkStoreLocationResolvers
     this.actorRoutes.clear();
     this.directActorRoutes.clear();
     this.spotRoutes.clear();
+    for (const key of this.inFlightSpotRowReads.keys()) {
+      this.invalidateSpotRowReadsCore(key);
+    }
   }
 
   private canUseStaleOnFailure<TRow>(
@@ -916,7 +1089,9 @@ export class ZLinkStoreLocationResolvers
     ownerId: string,
     ownerLeaseGeneration: bigint,
     signal: AbortSignal | undefined,
-    cacheEpoch: number
+    cacheEpoch: number,
+    canCache?: () => boolean,
+    startedAtMs?: number
   ): Promise<boolean> {
     const maxAgeMs =
       this.options.routeCacheMaxAgeMs ?? zlinkDefaultLocationOptions.routeCacheMaxAgeMs;
@@ -934,7 +1109,7 @@ export class ZLinkStoreLocationResolvers
     if (maxAgeMs <= 0) return live;
     return await this.lane.run(() => {
       if (!live) return false;
-      if (this.cacheEpoch !== cacheEpoch) return true;
+      if (this.cacheEpoch !== cacheEpoch || canCache?.() === false) return true;
       const now = this.monotonicNowMs();
       if (
         leaseExpiresAt !== undefined &&
@@ -945,12 +1120,13 @@ export class ZLinkStoreLocationResolvers
       if (this.options.hasStoreTimeReached === undefined && leaseDeadlineMs <= now) {
         return false;
       }
+      const baseMs = startedAtMs ?? now;
       cache.set(key, {
         row,
         expiresAtMs:
           this.options.hasStoreTimeReached !== undefined
-            ? now + maxAgeMs
-            : Math.min(now + maxAgeMs, leaseDeadlineMs),
+            ? baseMs + maxAgeMs
+            : Math.min(baseMs + maxAgeMs, leaseDeadlineMs),
         leaseExpiresAt
       });
       return true;
@@ -1093,11 +1269,94 @@ export class ZLinkLocationSpotRouteResolver implements ZLinkSpotRouteResolver {
   }
 }
 
+type SpotSharedReadOutcome =
+  | { readonly kind: 'ready'; readonly target: ZLinkSpotRouteTarget }
+  | {
+      readonly kind: 'non_shareable_return';
+      readonly value: ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute;
+    }
+  | { readonly kind: 'non_shareable_throw'; readonly error: unknown };
+
+class SpotResolutionRead {
+  hasReadVersion = false;
+  readVersion: string | undefined;
+  private hasObservedOtherVersion = false;
+  private observedOtherVersion: string | undefined;
+  private cacheBlocked = false;
+  readonly promise: Promise<SpotSharedReadOutcome>;
+  resolve!: (outcome: SpotSharedReadOutcome) => void;
+  reject!: (error: unknown) => void;
+
+  constructor(
+    readonly key: string,
+    readonly cacheEpoch: number,
+    readonly startedAtMs: number
+  ) {
+    this.promise = new Promise<SpotSharedReadOutcome>((resolve, reject) => {
+      this.resolve = resolve;
+      this.reject = reject;
+    });
+    // Avoid unhandledRejection if all callers abort before the shared read faults.
+    this.promise.catch(() => {});
+  }
+
+  recordReadVersion(storeVersion: string | undefined): void {
+    if (this.hasReadVersion) return;
+    this.hasReadVersion = true;
+    this.readVersion = storeVersion;
+    if (this.hasObservedOtherVersion && this.observedOtherVersion !== storeVersion) {
+      this.cacheBlocked = true;
+    }
+  }
+
+  observeVersion(storeVersion: string | undefined): void {
+    if (this.cacheBlocked) return;
+    if (this.hasReadVersion) {
+      if (this.readVersion !== storeVersion) this.cacheBlocked = true;
+      return;
+    }
+    if (!this.hasObservedOtherVersion) {
+      this.hasObservedOtherVersion = true;
+      this.observedOtherVersion = storeVersion;
+      return;
+    }
+    if (this.observedOtherVersion !== storeVersion) {
+      this.cacheBlocked = true;
+    }
+  }
+
+  blockCache(): void {
+    this.cacheBlocked = true;
+  }
+
+  canCache(storeVersion: string | undefined): boolean {
+    return (
+      !this.cacheBlocked &&
+      (!this.hasObservedOtherVersion || this.observedOtherVersion === storeVersion)
+    );
+  }
+}
+
+interface SpotInFlightState {
+  joinable?: SpotResolutionRead;
+  readonly active: Set<SpotResolutionRead>;
+}
+
+function createAbortError(signal: AbortSignal): unknown {
+  if (signal.reason !== undefined) return signal.reason;
+  const error = new Error('The operation was aborted.');
+  error.name = 'AbortError';
+  return error;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted === true) throw createAbortError(signal);
+}
+
 export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
   private readonly lane = new ZLinkStateLane();
   private readonly cache = new Map<string, CachedReadyRoute<ZLinkSpotRouteTarget>>();
-  private readonly routeEpochs = new Map<string, number>();
-  private readonly activeResolutions = new Map<string, number>();
+  private readonly inFlight = new Map<string, SpotInFlightState>();
   private cacheEpoch = 0;
 
   constructor(
@@ -1114,6 +1373,10 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
   clearCache(): void {
     this.cacheEpoch++;
     this.cache.clear();
+    for (const state of this.inFlight.values()) {
+      state.joinable = undefined;
+      for (const read of state.active) read.blockCache();
+    }
   }
 
   resolve(
@@ -1127,152 +1390,246 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
     signal?: AbortSignal,
     instanceIntent?: true
   ): Promise<ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute> {
+    throwIfAborted(signal);
     const key = String(spotId);
-    const prepared = await this.lane.run(() => this.beginResolutionCore(key));
-    let cacheTarget: ZLinkSpotRouteTarget | undefined;
-    let leaseDeadlineMs: number | undefined;
-    let leaseExpiresAt: Date | undefined;
-    let confirmedMiss = false;
-    try {
+    if (this.routeCacheMaxAgeMs <= 0 || instanceIntent === true) {
+      const prepared = await this.lane.run(() => this.beginDirectReadCore(key));
       if (prepared.cached !== undefined) return prepared.cached;
-
-      const authorityKey = encodeAuthorityKey('user_spot', key);
-      let current = await this.store.readAuthority(authorityKey, signal);
-      while (
-        instanceIntent === true &&
-        current.kind === 'snapshot' &&
-        decodeServiceInstanceAuthorityPayload(
-          serviceRelocationAuthorityApplicationPayload(current.payload)
-        )?.state === 'coldActivating'
-      ) {
-        const creatingVersion = current.storeVersion.value;
-        do {
-          await waitForAuthorityChange(signal);
-          current = await this.store.readAuthority(authorityKey, signal);
-        } while (current.kind === 'snapshot' && current.storeVersion.value === creatingVersion);
+      let outcome: SpotSharedReadOutcome;
+      try {
+        outcome = await this.executeSpotRead(
+          spotId,
+          key,
+          prepared.read,
+          prepared.stale,
+          signal,
+          instanceIntent
+        );
+      } catch (error) {
+        if (this.canUseStaleFallback(prepared.stale, prepared.read.cacheEpoch, error, signal)) {
+          return prepared.stale.row;
+        }
+        throw error;
+      } finally {
+        await this.lane.run(() => this.finishReadCore(key, prepared.read));
       }
-      if (current.kind === 'snapshot' && current.allocation.state === 'active') {
-        const authorityPayload = serviceRelocationAuthorityApplicationPayload(current.payload);
-        const ready = decodeServiceReadySpotAuthority(authorityPayload);
-        const closing = decodeServiceClosingSpotAuthority(authorityPayload);
-        const decoded = ready ?? closing;
+      return unwrapSpotReadOutcome(outcome);
+    }
+
+    for (;;) {
+      throwIfAborted(signal);
+      const step = await this.lane.run(() => this.beginOrJoinReadCore(key));
+      if (step.kind === 'hit') return step.cached;
+
+      if (step.isInitiator) {
+        void this.runSharedSpotRead(spotId, key, step.read, step.stale);
+      }
+
+      let outcome: SpotSharedReadOutcome;
+      try {
+        outcome = await awaitWithAbort(step.read.promise, signal);
+      } catch (error) {
+        if (this.canUseStaleFallback(step.stale, step.read.cacheEpoch, error, signal)) {
+          return step.stale.row;
+        }
+        throw error;
+      }
+
+      if (outcome.kind === 'ready') return outcome.target;
+      if (step.isInitiator) return unwrapSpotReadOutcome(outcome);
+    }
+  }
+
+  private async runSharedSpotRead(
+    spotId: RoutingId,
+    key: string,
+    read: SpotResolutionRead,
+    stale?: CachedReadyRoute<ZLinkSpotRouteTarget>
+  ): Promise<void> {
+    try {
+      const outcome = await this.executeSpotRead(spotId, key, read, stale, undefined, undefined);
+      try {
+        await this.lane.run(() => this.finishReadCore(key, read));
+      } catch (cleanupError) {
+        read.reject(cleanupError);
+        return;
+      }
+      read.resolve(outcome);
+    } catch (error) {
+      try {
+        await this.lane.run(() => this.finishReadCore(key, read));
+      } catch {
+        // Preserve the primary read failure when the state lane is already closed.
+      }
+      read.reject(error);
+    }
+  }
+
+  private async executeSpotRead(
+    spotId: RoutingId,
+    key: string,
+    read: SpotResolutionRead,
+    stale: CachedReadyRoute<ZLinkSpotRouteTarget> | undefined,
+    signal: AbortSignal | undefined,
+    instanceIntent: true | undefined
+  ): Promise<SpotSharedReadOutcome> {
+    const authorityKey = encodeAuthorityKey('user_spot', key);
+    let current = await this.store.readAuthority(authorityKey, signal);
+    while (
+      instanceIntent === true &&
+      current.kind === 'snapshot' &&
+      decodeServiceInstanceAuthorityPayload(
+        serviceRelocationAuthorityApplicationPayload(current.payload)
+      )?.state === 'coldActivating'
+    ) {
+      const creatingVersion = current.storeVersion.value;
+      do {
+        await waitForAuthorityChange(signal);
+        current = await this.store.readAuthority(authorityKey, signal);
+      } while (current.kind === 'snapshot' && current.storeVersion.value === creatingVersion);
+    }
+
+    const readStoreVersion = current.kind === 'snapshot' ? current.storeVersion.value : undefined;
+    await this.lane.run(() => this.observeReadVersionCore(key, read, readStoreVersion));
+
+    if (current.kind === 'snapshot' && current.allocation.state === 'active') {
+      const authorityPayload = serviceRelocationAuthorityApplicationPayload(current.payload);
+      const ready = decodeServiceReadySpotAuthority(authorityPayload);
+      const closing = decodeServiceClosingSpotAuthority(authorityPayload);
+      const decoded = ready ?? closing;
+      if (
+        decoded !== undefined &&
+        decoded.spotId === String(spotId) &&
+        decoded.ownerId === current.ownerId &&
+        decoded.ownerLeaseGeneration === current.ownerLeaseGeneration
+      ) {
+        const owner = {
+          ownerId: current.ownerId,
+          leaseGeneration: current.ownerLeaseGeneration
+        };
+        let ownerLive = true;
+        let leaseDeadlineMs: number | undefined;
+        let leaseExpiresAt: Date | undefined;
+        if (this.leaseTracker !== undefined) {
+          const window = await readOwnerTokenLeaseWindow(
+            this.leaseTracker,
+            owner,
+            this.monotonicNowMs,
+            signal
+          );
+          ownerLive = window.live;
+          leaseDeadlineMs = window.deadlineMs;
+          leaseExpiresAt = window.leaseExpiresAt;
+        }
         if (
-          decoded !== undefined &&
-          decoded.spotId === String(spotId) &&
-          decoded.ownerId === current.ownerId &&
-          decoded.ownerLeaseGeneration === current.ownerLeaseGeneration
+          !ownerLive ||
+          (leaseExpiresAt !== undefined && this.hasStoreTimeReached?.(leaseExpiresAt) === true) ||
+          (this.hasStoreTimeReached === undefined &&
+            leaseDeadlineMs !== undefined &&
+            leaseDeadlineMs <= this.monotonicNowMs())
         ) {
-          const owner = {
-            ownerId: current.ownerId,
-            leaseGeneration: current.ownerLeaseGeneration
-          };
-          let ownerLive = true;
-          if (this.leaseTracker !== undefined) {
-            const window = await readOwnerTokenLeaseWindow(
-              this.leaseTracker,
-              owner,
-              this.monotonicNowMs,
-              signal
-            );
-            ownerLive = window.live;
-            leaseDeadlineMs = window.deadlineMs;
-            leaseExpiresAt = window.leaseExpiresAt;
-          }
-          if (
-            !ownerLive ||
-            (leaseExpiresAt !== undefined && this.hasStoreTimeReached?.(leaseExpiresAt) === true) ||
-            (this.hasStoreTimeReached === undefined &&
-              leaseDeadlineMs !== undefined &&
-              leaseDeadlineMs <= this.monotonicNowMs())
-          ) {
-            confirmedMiss = true;
-            if (instanceIntent === true && ready?.kind === 'instance_spot') {
-              return {
+          await this.evictStaleOnConfirmedMiss(key, read, stale);
+          if (instanceIntent === true && ready?.kind === 'instance_spot') {
+            return {
+              kind: 'non_shareable_return',
+              value: {
                 kind: 'coldActivation',
                 spotId,
                 spotKind: ZLinkSpotKind.Instance,
                 meshName: ready.ownerMeshName,
                 stableType: ready.stableType,
                 allocation: current.allocation
-              };
-            }
-            throw new ZLinkFrameworkException(
+              }
+            };
+          }
+          return {
+            kind: 'non_shareable_throw',
+            error: new ZLinkFrameworkException(
               ZLinkFrameworkErrorKind.Unavailable,
               `SPOT '${spotId}' Ready authority owner lease is unavailable.`
-            );
-          }
-          const target: ZLinkSpotRouteTarget = {
-            authorityState: ready === undefined ? 'closing' : 'ready',
-            routerChannelId: this.routerChannelIdForMesh(decoded.ownerMeshName),
-            targetNodeRid: decoded.ownerNodeRid,
-            spotId,
-            spotKind:
-              decoded.kind === 'instance_spot' ? ZLinkSpotKind.Instance : ZLinkSpotKind.User,
-            stableType: decoded.stableType,
-            targetSpotGeneration: current.objectGeneration,
-            targetNodeGeneration: current.allocation.descriptorLifecycleGeneration,
-            authorityOwnerGeneration: current.authorityOwnerGeneration,
-            targetOwnerId: current.ownerId,
-            ownerLeaseGeneration: current.ownerLeaseGeneration,
-            authorityStoreVersion: current.storeVersion.value
+            )
           };
-          if (ready !== undefined) cacheTarget = target;
-          return target;
         }
+        const target: ZLinkSpotRouteTarget = {
+          authorityState: ready === undefined ? 'closing' : 'ready',
+          routerChannelId: this.routerChannelIdForMesh(decoded.ownerMeshName),
+          targetNodeRid: decoded.ownerNodeRid,
+          spotId,
+          spotKind: decoded.kind === 'instance_spot' ? ZLinkSpotKind.Instance : ZLinkSpotKind.User,
+          stableType: decoded.stableType,
+          targetSpotGeneration: current.objectGeneration,
+          targetNodeGeneration: current.allocation.descriptorLifecycleGeneration,
+          authorityOwnerGeneration: current.authorityOwnerGeneration,
+          targetOwnerId: current.ownerId,
+          ownerLeaseGeneration: current.ownerLeaseGeneration,
+          authorityStoreVersion: current.storeVersion.value
+        };
+        if (ready !== undefined) {
+          await this.lane.run(() =>
+            this.cacheResolutionCore(key, read, target, leaseDeadlineMs, leaseExpiresAt)
+          );
+          return { kind: 'ready', target };
+        }
+        await this.evictStaleOnConfirmedMiss(key, read, stale);
+        return { kind: 'non_shareable_return', value: target };
       }
+    }
 
-      confirmedMiss = true;
-      if (current.kind === 'snapshot') {
-        throw createInternalFrameworkException(
+    await this.evictStaleOnConfirmedMiss(key, read, stale);
+    if (current.kind === 'snapshot') {
+      return {
+        kind: 'non_shareable_throw',
+        error: createInternalFrameworkException(
           ZLinkFrameworkInternalErrorKind.SpotRouteNotFound,
           `SPOT '${spotId}' authority has not crossed the Ready barrier.`
-        );
+        )
+      };
+    }
+    if (this.fallback !== undefined) {
+      try {
+        const target = await this.fallback.resolve(spotId, signal);
+        return { kind: 'non_shareable_return', value: target };
+      } catch (error) {
+        return { kind: 'non_shareable_throw', error };
       }
-      if (this.fallback !== undefined) {
-        return await this.fallback.resolve(spotId, signal);
-      }
-      throw createInternalFrameworkException(
+    }
+    return {
+      kind: 'non_shareable_throw',
+      error: createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.SpotRouteNotFound,
         `SPOT '${spotId}' has no Ready authority.`
-      );
-    } catch (error) {
-      if (
-        !confirmedMiss &&
-        prepared.stale !== undefined &&
-        this.cacheEpoch === prepared.cacheEpoch &&
-        isStoreCommunicationFailure(error, signal) &&
-        !(
-          prepared.stale.leaseExpiresAt !== undefined &&
-          this.hasStoreTimeReached?.(prepared.stale.leaseExpiresAt) === true
-        )
-      ) {
-        return prepared.stale.row;
+      )
+    };
+  }
+
+  private canUseStaleFallback(
+    stale: CachedReadyRoute<ZLinkSpotRouteTarget> | undefined,
+    readCacheEpoch: number,
+    error: unknown,
+    signal?: AbortSignal
+  ): stale is CachedReadyRoute<ZLinkSpotRouteTarget> {
+    return (
+      stale !== undefined &&
+      this.cacheEpoch === readCacheEpoch &&
+      isStoreCommunicationFailure(error, signal) &&
+      !(
+        stale.leaseExpiresAt !== undefined &&
+        this.hasStoreTimeReached?.(stale.leaseExpiresAt) === true
+      )
+    );
+  }
+
+  private async evictStaleOnConfirmedMiss(
+    key: string,
+    read: SpotResolutionRead,
+    stale: CachedReadyRoute<ZLinkSpotRouteTarget> | undefined
+  ): Promise<void> {
+    if (stale === undefined) return;
+    await this.lane.run(() => {
+      if (this.cacheEpoch === read.cacheEpoch && this.cache.get(key) === stale) {
+        this.cache.delete(key);
       }
-      throw error;
-    } finally {
-      await this.lane.run(() => {
-        try {
-          if (cacheTarget !== undefined) {
-            this.cacheResolutionCore(
-              key,
-              prepared.epoch,
-              prepared.cacheEpoch,
-              cacheTarget,
-              leaseDeadlineMs,
-              leaseExpiresAt
-            );
-          } else if (
-            confirmedMiss &&
-            prepared.stale !== undefined &&
-            this.cache.get(key) === prepared.stale
-          ) {
-            this.cache.delete(key);
-          }
-        } finally {
-          this.finishResolutionCore(key);
-        }
-      });
-    }
+    });
   }
 
   invalidate(spotId: RoutingId): void {
@@ -1308,48 +1665,131 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
   private invalidateCore(key: string, observedStoreVersion?: string): void {
     // Current authority observations are ordered by the Store operation that
     // produced them. Provider-issued versions can only be compared for equality.
-    if (
-      observedStoreVersion === undefined ||
-      this.cache.get(key)?.storeVersion !== observedStoreVersion
-    ) {
+    const state = this.inFlight.get(key);
+    if (observedStoreVersion === undefined) {
       this.cache.delete(key);
+      if (state !== undefined) {
+        for (const read of state.active) read.blockCache();
+        this.inFlight.delete(key);
+      }
+      return;
     }
-    if (this.activeResolutions.has(key)) {
-      this.routeEpochs.set(key, this.currentEpochCore(key) + 1);
-    } else {
-      this.routeEpochs.delete(key);
+
+    const sameCachedVersion = this.cache.get(key)?.storeVersion === observedStoreVersion;
+    const sameJoinableVersion =
+      state?.joinable !== undefined &&
+      state.joinable.hasReadVersion &&
+      state.joinable.readVersion === observedStoreVersion;
+
+    if (state !== undefined) {
+      for (const read of state.active) read.observeVersion(observedStoreVersion);
+      if (!sameCachedVersion && !sameJoinableVersion) {
+        state.joinable = undefined;
+      }
+    }
+    if (!sameCachedVersion) {
+      this.cache.delete(key);
     }
   }
 
-  private beginResolutionCore(key: string): {
-    readonly epoch: number;
-    readonly cacheEpoch: number;
+  private observeReadVersionCore(
+    key: string,
+    sourceRead: SpotResolutionRead,
+    storeVersion: string | undefined
+  ): void {
+    if (this.cacheEpoch !== sourceRead.cacheEpoch) return;
+    const state = this.inFlight.get(key);
+    if (state === undefined || !state.active.has(sourceRead)) return;
+    sourceRead.recordReadVersion(storeVersion);
+    for (const other of state.active) {
+      if (other !== sourceRead) other.observeVersion(storeVersion);
+    }
+    if (this.cache.has(key) && this.cache.get(key)?.storeVersion !== storeVersion) {
+      this.cache.delete(key);
+    }
+  }
+
+  private tryGetCacheStateCore(key: string): {
     readonly cached?: ZLinkSpotRouteTarget;
     readonly stale?: CachedReadyRoute<ZLinkSpotRouteTarget>;
   } {
-    const cacheEpoch = this.cacheEpoch;
-    const epoch = this.currentEpochCore(key);
-    this.routeEpochs.set(key, epoch);
-    this.activeResolutions.set(key, (this.activeResolutions.get(key) ?? 0) + 1);
     const cached = this.cache.get(key);
-    if (cached === undefined) return { epoch, cacheEpoch };
+    if (cached === undefined) return {};
     if (
       cached.leaseExpiresAt !== undefined &&
       this.hasStoreTimeReached?.(cached.leaseExpiresAt) === true
     ) {
       this.cache.delete(key);
-      return { epoch, cacheEpoch };
+      return {};
     }
     if (this.monotonicNowMs() < cached.expiresAtMs || this.isStoreReachable?.() === false) {
-      return { epoch, cacheEpoch, cached: cached.row };
+      return { cached: cached.row };
     }
-    return { epoch, cacheEpoch, stale: cached };
+    return { stale: cached };
+  }
+
+  private beginDirectReadCore(key: string): {
+    readonly cached?: ZLinkSpotRouteTarget;
+    readonly stale?: CachedReadyRoute<ZLinkSpotRouteTarget>;
+    readonly read: SpotResolutionRead;
+  } {
+    const cacheState = this.tryGetCacheStateCore(key);
+    const read = new SpotResolutionRead(key, this.cacheEpoch, this.monotonicNowMs());
+    if (cacheState.cached !== undefined) {
+      return { cached: cacheState.cached, read };
+    }
+    let state = this.inFlight.get(key);
+    if (state === undefined) {
+      state = { active: new Set() };
+      this.inFlight.set(key, state);
+    }
+    state.active.add(read);
+    return { stale: cacheState.stale, read };
+  }
+
+  private beginOrJoinReadCore(key: string):
+    | { readonly kind: 'hit'; readonly cached: ZLinkSpotRouteTarget }
+    | {
+        readonly kind: 'read';
+        readonly read: SpotResolutionRead;
+        readonly isInitiator: boolean;
+        readonly stale?: CachedReadyRoute<ZLinkSpotRouteTarget>;
+      } {
+    const cacheState = this.tryGetCacheStateCore(key);
+    if (cacheState.cached !== undefined) {
+      return { kind: 'hit', cached: cacheState.cached };
+    }
+    const nowMs = this.monotonicNowMs();
+    let state = this.inFlight.get(key);
+    if (
+      state?.joinable !== undefined &&
+      nowMs - state.joinable.startedAtMs < this.routeCacheMaxAgeMs
+    ) {
+      return {
+        kind: 'read',
+        read: state.joinable,
+        isInitiator: false,
+        stale: cacheState.stale
+      };
+    }
+    const read = new SpotResolutionRead(key, this.cacheEpoch, nowMs);
+    if (state === undefined) {
+      state = { active: new Set() };
+      this.inFlight.set(key, state);
+    }
+    state.active.add(read);
+    state.joinable = read;
+    return {
+      kind: 'read',
+      read,
+      isInitiator: true,
+      stale: cacheState.stale
+    };
   }
 
   private cacheResolutionCore(
     key: string,
-    epoch: number,
-    cacheEpoch: number,
+    read: SpotResolutionRead,
     target: ZLinkSpotRouteTarget,
     leaseDeadlineMs: number | undefined,
     leaseExpiresAt?: Date
@@ -1357,8 +1797,8 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
     if (
       this.routeCacheMaxAgeMs <= 0 ||
       leaseDeadlineMs === undefined ||
-      this.cacheEpoch !== cacheEpoch ||
-      this.currentEpochCore(key) !== epoch
+      this.cacheEpoch !== read.cacheEpoch ||
+      !read.canCache(target.authorityStoreVersion)
     ) {
       return;
     }
@@ -1373,28 +1813,31 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
       row: target,
       expiresAtMs:
         this.hasStoreTimeReached !== undefined
-          ? now + this.routeCacheMaxAgeMs
-          : Math.min(now + this.routeCacheMaxAgeMs, leaseDeadlineMs),
+          ? read.startedAtMs + this.routeCacheMaxAgeMs
+          : Math.min(read.startedAtMs + this.routeCacheMaxAgeMs, leaseDeadlineMs),
       storeVersion: target.authorityStoreVersion,
       leaseExpiresAt
     });
   }
 
-  private finishResolutionCore(key: string): void {
-    const active = this.activeResolutions.get(key);
-    if (active === undefined || active <= 1) {
-      this.activeResolutions.delete(key);
-      if (!this.cache.has(key)) this.routeEpochs.delete(key);
-      return;
+  private finishReadCore(key: string, read: SpotResolutionRead): void {
+    const state = this.inFlight.get(key);
+    if (state === undefined) return;
+    state.active.delete(read);
+    if (state.joinable === read) state.joinable = undefined;
+    if (state.active.size === 0 && state.joinable === undefined) {
+      this.inFlight.delete(key);
     }
-    this.activeResolutions.set(key, active - 1);
-  }
-
-  private currentEpochCore(key: string): number {
-    return this.routeEpochs.get(key) ?? 0;
   }
 }
 
+function unwrapSpotReadOutcome(
+  outcome: SpotSharedReadOutcome
+): ZLinkSpotRouteTarget | ZLinkInstanceReactivationRoute {
+  if (outcome.kind === 'ready') return outcome.target;
+  if (outcome.kind === 'non_shareable_return') return outcome.value;
+  throw outcome.error;
+}
 function isStoreCommunicationFailure(error: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted === true) return false;
   if (error instanceof ZLinkFrameworkException) {
