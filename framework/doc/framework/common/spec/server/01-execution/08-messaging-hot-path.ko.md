@@ -401,7 +401,7 @@ claim, §4.4의 배치, W1~W5의 묶음 처리라는 관찰 결과는 같으며,
 | 언어 | ingress owner의 실행 자원 | application worker의 실행 자원 | completion dispatcher의 실행 자원 |
 |---|---|---|---|
 | C++ | node별 host dispatch thread | application executor의 worker thread | 공유 completion dispatcher의 worker |
-| .NET | MeshNode receive loop(전용 task) | ThreadPool work item | ThreadPool에 게시되는 continuation |
+| .NET | 프로세스 고정 풀에서 수신을 맡은 worker | 같은 풀의 application worker | CLR `ThreadPool`에 게시되는 work item |
 | Java | MeshNode별 전용 platform thread pump | application lane worker | 공유 completion dispatcher의 platform worker thread |
 | Node | event loop | 같은 event loop의 microtask | 같은 event loop |
 

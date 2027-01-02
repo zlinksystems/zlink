@@ -447,7 +447,7 @@ check conditions of each stage.
 | Language | Ingress owner's resource | Application worker's resource | Completion dispatcher's resource |
 |---|---|---|---|
 | C++ | the per-node host dispatch thread | worker threads of the application executor | workers of the shared completion dispatcher |
-| .NET | the MeshNode receive loop (a dedicated task) | ThreadPool work items | continuations posted to the ThreadPool |
+| .NET | the worker handling receive in the fixed per-process pool | application workers in the same pool | work items posted to the CLR `ThreadPool` |
 | Java | a dedicated platform-thread pump per MeshNode | application lane workers | platform worker threads of the shared completion dispatcher |
 | Node | the event loop | microtasks on the same event loop | the same event loop |
 
