@@ -345,6 +345,7 @@
         <Compile Include="Runtime/LocationLifecycleTests.CommittedAdoption.cs"/>
         <Compile Include="Runtime/LayeringConvergenceTests.cs"/>
         <Compile Include="Runtime/LocationResolverTests.cs"/>
+        <Compile Include="Runtime/SpotRouteSingleFlightTests.cs"/>
         <Compile Include="Runtime/ActorRouteCacheConfirmationTests.cs"/>
         <Compile Include="Runtime/LocationRuntimeQueryTests.cs"/>
         <Compile Include="Runtime/InstanceSpotActivationTests.cs"/>
@@ -558,6 +559,7 @@
         <Compile Include="Runtime/FrameworkHostDisposeTests.cs"/>
         <Compile Include="Runtime/SourceLeaveTurnSerializationTests.cs"/>
         <Compile Include="Runtime/SpotSubscriptionRelocationReadyTests.cs"/>
+        <Compile Include="Runtime/SpotRequestDeadlineCaptureTests.cs"/>
         <Compile Include="../Common/FrameworkGlobalUsings.cs" Link="GlobalUsings.cs"/>
         <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
         <Compile Include="../Common/TestRepeat.cs" Link="Common/TestRepeat.cs"/>
