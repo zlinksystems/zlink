@@ -5202,6 +5202,56 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Fact]
+    public async Task AutomaticClient_DrainingDescriptorBeforeAnyMonitorEvent_ReportsDefaultPeerWeight()
+    {
+        var serverRid = RoutingId.From("srv-draining-unobserved");
+        var endpoint = "tcp://127.0.0.1:1";
+
+        await using var clientContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        var errors = new ZLinkRuntimeErrorSink();
+        using var stop = new CancellationTokenSource();
+        var taskRunner = new ZLinkRuntimeTaskRunner(errors, stop.Token);
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            clientContext,
+            new ZLinkSocketConfig(),
+            stop.Token,
+            errors,
+            taskRunner
+        );
+
+        var draining = new ZLinkClientServerServerDescriptor(
+            "work",
+            serverRid,
+            1UL,
+            1UL,
+            endpoint,
+            0,
+            ZLinkFrameworkRuntimeState.Draining,
+            string.Empty,
+            "owner-local",
+            1L,
+            default
+        );
+        await client.ReplaceAutomaticAsync([draining]);
+
+        var drainingSnapshot = Assert.Single(client.SnapshotConnections());
+        Assert.Equal(ZLinkClientServerServerState.Draining, drainingSnapshot.State);
+        Assert.Equal(100, drainingSnapshot.Weight);
+
+        var servingZeroWeight = draining with
+        {
+            DescriptorRevision = 2UL,
+            State = ZLinkFrameworkRuntimeState.Serving,
+        };
+        await client.ReplaceAutomaticAsync([servingZeroWeight]);
+
+        var servingSnapshot = Assert.Single(client.SnapshotConnections());
+        Assert.Equal(100, servingSnapshot.Weight);
+    }
+
+    [Fact]
     public async Task AutomaticClient_ExcludesSameProcessZeroWeightServer()
     {
         var locationProvider = new ZLinkInMemoryProviderLocationStore();

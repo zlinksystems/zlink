@@ -54,46 +54,69 @@ public sealed class InstanceSpotArrivalOrderTests
         var runtime = target.Runtime.Services.GetRequiredService<ZLinkLocationRuntime>();
         var owner = runtime.OwnerToken;
         var reads = 0;
-        void Pause()
-        {
-            // Install the live lease before acknowledging its descriptor publication.
-            var right = runtime.ExecutionRight;
-            var now = runtime.TimeProvider.GetUtcNow();
-            right.LeaseLost(owner);
-            right.LeaseClaimed(right.StartAttempt(), owner, now.AddMinutes(1), now);
-            Assert.False(runtime.IsOwnerAdmissionOpen);
-            Assert.True(runtime.ExecutionRight.HoldsOwnerLease(owner));
-        }
-        target.Store.BeforeRead = key =>
-        {
-            if (
-                key.Value.StartsWith("authority\0", StringComparison.Ordinal)
-                && key.Value.EndsWith("\0" + SpotId, StringComparison.Ordinal)
-                && Interlocked.Increment(ref reads) == 1
-                && duringRead
-            )
-                Pause();
-            return Task.CompletedTask;
-        };
-        if (!duringRead)
-            Pause();
-
-        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-            await caller.RequestInstanceAsync(SpotId, "initial", Limit)
+        // Hold recovery descriptor publication while paused so the background lease heartbeat
+        // woken by LeaseLost cannot republish descriptors and reopen admission mid-test.
+        var recoveryHold = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
         );
-        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
-        // A single authority lookup can resolve more than one provider row.
-        var afterRequest = reads;
-        Assert.Equal(duringRead, afterRequest > 0);
-        await caller.SendInstanceAsync(SpotId, "paused");
-        await dropped.Task.WaitAsync(limit.Token);
-        global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
-        Assert.Equal(1, drops);
-        Assert.Equal(afterRequest, reads);
-        Assert.Equal(0, factories);
-        Assert.Empty(target.State.InitializedGenerations);
-        Assert.Equal(0, target.Store.MissingPlacementCalls);
-        Assert.Equal(0, caller.Store.MissingPlacementCalls);
+        var originalSubmitRecovery = runtime.SubmitRecoveryDescriptorsAsync;
+        runtime.SubmitRecoveryDescriptorsAsync = _ =>
+            ValueTask.FromResult<IReadOnlyDictionary<ZLinkMeshNodeDescriptorKey, Task<bool>>>(
+                new Dictionary<ZLinkMeshNodeDescriptorKey, Task<bool>>
+                {
+                    [new ZLinkMeshNodeDescriptorKey("test", RoutingId.From("paused-recovery"))] =
+                        recoveryHold.Task,
+                }
+            );
+        try
+        {
+            void Pause()
+            {
+                // Install the live lease before acknowledging its descriptor publication.
+                var right = runtime.ExecutionRight;
+                var now = runtime.TimeProvider.GetUtcNow();
+                right.LeaseLost(owner);
+                right.LeaseClaimed(right.StartAttempt(), owner, now.AddMinutes(1), now);
+                Assert.False(runtime.IsOwnerAdmissionOpen);
+                Assert.True(runtime.ExecutionRight.HoldsOwnerLease(owner));
+            }
+            target.Store.BeforeRead = key =>
+            {
+                if (
+                    key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+                    && key.Value.EndsWith("\0" + SpotId, StringComparison.Ordinal)
+                    && Interlocked.Increment(ref reads) == 1
+                    && duringRead
+                )
+                    Pause();
+                return Task.CompletedTask;
+            };
+            if (!duringRead)
+                Pause();
+
+            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await caller.RequestInstanceAsync(SpotId, "initial", Limit)
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
+            // A single authority lookup can resolve more than one provider row.
+            var afterRequest = reads;
+            Assert.Equal(duringRead, afterRequest > 0);
+            Assert.False(runtime.IsOwnerAdmissionOpen);
+            await caller.SendInstanceAsync(SpotId, "paused");
+            await dropped.Task.WaitAsync(limit.Token);
+            global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+            Assert.Equal(1, drops);
+            Assert.Equal(afterRequest, reads);
+            Assert.Equal(0, factories);
+            Assert.Empty(target.State.InitializedGenerations);
+            Assert.Equal(0, target.Store.MissingPlacementCalls);
+            Assert.Equal(0, caller.Store.MissingPlacementCalls);
+        }
+        finally
+        {
+            recoveryHold.TrySetResult(false);
+            runtime.SubmitRecoveryDescriptorsAsync = originalSubmitRecovery;
+        }
     }
 
     [Fact]
