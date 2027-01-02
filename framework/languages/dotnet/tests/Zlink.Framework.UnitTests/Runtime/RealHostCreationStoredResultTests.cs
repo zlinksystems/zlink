@@ -1361,7 +1361,25 @@ public sealed class RealHostCreationStoredResultTests
                 )
                 .AsTask();
 
-            await readyEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Task first;
+            try
+            {
+                first = await Task.WhenAny(readyEntered.Task, createTask)
+                    .WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (TimeoutException readyTimeout)
+            {
+                throw new TimeoutException(
+                    $"Ready pending: writes={targetStore.WriteCountForKey(metaKey)}, "
+                        + $"callbacks={LookupEntrySpot.CallbackCount}, create={createTask.Status}",
+                    readyTimeout
+                );
+            }
+            if (first == createTask)
+            {
+                await createTask;
+                Assert.Fail("Creation completed before Ready.");
+            }
             targetClock.Advance(deadline + TimeSpan.FromMilliseconds(100));
             var callerError = await Assert.ThrowsAnyAsync<Exception>(() =>
                 createTask.WaitAsync(TimeSpan.FromSeconds(5))
@@ -2291,17 +2309,43 @@ public sealed class RealHostCreationStoredResultTests
             while (harness.TargetRuntime.DrainAdmission.SnapshotActorAdmissions().ActiveCount < 2)
                 await Task.Delay(5, waitForAdmissions.Token);
 
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            Task<TimeSpan> ObserveCompletion(Task task) =>
+                task.ContinueWith(
+                    _ => timer.Elapsed,
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+
+            var firstEnded = ObserveCompletion(firstActor);
+            var secondEnded = ObserveCompletion(secondActor);
             var stopTask = harness.TargetHosted.StopAsync(CancellationToken.None);
             using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             while (harness.TargetRuntime.DrainAdmission.DrainOwner != ZLinkDrainOwner.Shutdown)
                 await Task.Delay(5, wait.Token);
             Assert.False(stopTask.IsCompleted);
 
+            var shutdownEnded = ObserveCompletion(stopTask);
+            var releaseAt = timer.Elapsed;
             actorRelease.TrySetResult();
-            var actorReplies = await Task.WhenAll(
-                firstActor.WaitAsync(TimeSpan.FromSeconds(10)),
-                secondActor.WaitAsync(TimeSpan.FromSeconds(10))
-            );
+            (ActorCreateCompletion? Completion, IReadOnlyList<Message> Reply)[] actorReplies;
+            try
+            {
+                actorReplies = await Task.WhenAll(firstActor, secondActor)
+                    .WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch (Exception error)
+            {
+                static async Task<string> Observed(Task<TimeSpan> observation) =>
+                    observation.IsCompletedSuccessfully ? (await observation).ToString() : "pending";
+                throw new InvalidOperationException(
+                    $"release={releaseAt}, shutdown={stopTask.Status} at {await Observed(shutdownEnded)}, "
+                        + $"first={firstActor.Status} at {await Observed(firstEnded)} {firstActor.Exception}; "
+                        + $"second={secondActor.Status} at {await Observed(secondEnded)} {secondActor.Exception}",
+                    error
+                );
+            }
             try
             {
                 Assert.All(actorReplies, reply => Assert.NotNull(reply.Completion));

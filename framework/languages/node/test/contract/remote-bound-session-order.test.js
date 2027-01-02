@@ -846,3 +846,87 @@ test('a same-owner bound request keeps its direct Core result and reserves no re
   assert.equal(node.sessionOrder.lanes.size, 0);
   assert.equal(node.boundRequests.size, 0);
 });
+
+test('channel pushes bypass reliable ingress and trace each rejection once', async (t) => {
+  const { withTestSessionOwners } = require('./fixtures/session-owner-descriptors');
+  const {
+    decodeStatefulHeader,
+    encodeBoundSessionSendHeader
+  } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+  const runtime = withTestSessionOwners(
+    owner(t, 'session', {
+      async requestService(_target, parts) {
+        const { correlation } = decodeStatefulHeader(decodeRouteMeshIngress(parts, true).wire);
+        return [
+          encodeStatefulReply(correlation, RequestResult.Ok, 0, {
+            kind: 'streamBind',
+            bindingGeneration: 1n,
+            authorityOwnerGeneration: 1n
+          })
+        ];
+      }
+    })
+  );
+  const actor = { nodeRid: 'owner', actorId: 'channel-order', generation: 1n };
+  const fence = {
+    targetNodeGeneration: 9n,
+    authorityOwnerGeneration: 1n,
+    ownerLeaseGeneration: 1n
+  };
+  const held = barrier();
+  const entered = barrier();
+  const events = [];
+  const rejected = [];
+  runtime.setDispatchErrorReporter(
+    {
+      flow: { accepts: () => true, trace: (event) => rejected.push(event.actorId) }
+    },
+    'mesh'
+  );
+  await runtime.bindSession(
+    'session-rid',
+    actor,
+    10000,
+    async (_rid, packet, channel) => {
+      events.push([channel, packet.payload[0]]);
+      if (channel === undefined) {
+        entered.open();
+        await held.promise;
+      }
+      return packet.payload[0] !== 4;
+    },
+    undefined,
+    fence
+  ).promise;
+  const push = (value, channel, generation = 1n) => {
+    const parts = [
+      encodeBoundSessionSendHeader({ actor, ...fence }, generation, response, channel),
+      Buffer.from([value])
+    ];
+    return runtime.ingress({
+      ...decodeRouteMeshIngress(parts, false),
+      sourceRoutingId: 'owner',
+      sourceNodeGeneration: 9n,
+      parts
+    });
+  };
+  const first = push(1);
+  await entered.promise;
+  const pushes = [push(2, 0), push(3, 0)];
+  try {
+    await new Promise(setImmediate);
+    assert.deepEqual(events, [
+      [undefined, 1],
+      [0, 2],
+      [0, 3]
+    ]);
+    await push(4, 0);
+    assert.deepEqual(rejected, [actor.actorId]);
+    await push(5, 0, 2n);
+    assert.deepEqual(rejected, [actor.actorId, actor.actorId]);
+    assert.equal(events.length, 4);
+  } finally {
+    held.open();
+    await Promise.all([first, ...pushes]);
+  }
+});
