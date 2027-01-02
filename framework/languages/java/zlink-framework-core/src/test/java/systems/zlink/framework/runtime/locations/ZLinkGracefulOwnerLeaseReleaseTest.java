@@ -85,7 +85,7 @@ final class ZLinkGracefulOwnerLeaseReleaseTest {
     @Test
     void gracefulLeaseReleaseExcludesTargetImmediatelyAndKeepsInboundSource() throws Exception {
         RoutingId rid = RoutingId.from("peer-graceful");
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(T0, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(T0, ZoneOffset.UTC));
         var now = new AtomicReference<>(T0);
         var retains = new AtomicBoolean(true);
         var resolver =
@@ -124,7 +124,7 @@ final class ZLinkGracefulOwnerLeaseReleaseTest {
     void missingWithoutRetainedRouteDiscardsImmediatelyAndLateMissingDoesNotRevive()
             throws Exception {
         RoutingId rid = RoutingId.from("peer-no-route");
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(T0, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(T0, ZoneOffset.UTC));
         var retains = new AtomicBoolean(false);
         var resolver = new ZLinkMeshPeerAuthorityResolver(store, expiresAt -> false);
         resolver.bindRouteRetention(MESH, (r, g) -> retains.get());
@@ -156,7 +156,7 @@ final class ZLinkGracefulOwnerLeaseReleaseTest {
     @Test
     void nonGracefulPeerEndedAdmissionRemovalKeepsRememberedOwner() throws Exception {
         RoutingId rid = RoutingId.from("peer-non-graceful");
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(T0, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(T0, ZoneOffset.UTC));
         var resolver = new ZLinkMeshPeerAuthorityResolver(store, expiresAt -> false);
         resolver.bindRouteRetention(MESH, (r, g) -> true);
 
@@ -176,7 +176,7 @@ final class ZLinkGracefulOwnerLeaseReleaseTest {
     void gracefulLeaseReleaseDiscardsOnExpiryDifferentTokenStoreReplacementAndNonGracefulMissing()
             throws Exception {
         RoutingId rid = RoutingId.from("peer-discard");
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(T0, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(T0, ZoneOffset.UTC));
         var now = new AtomicReference<>(T0);
         var resolver =
                 new ZLinkMeshPeerAuthorityResolver(
@@ -239,7 +239,7 @@ final class ZLinkGracefulOwnerLeaseReleaseTest {
     @Test
     void nonGracefulResolveSkipsRouteRetentionOnFastAndLockedPaths() throws Exception {
         RoutingId rid = RoutingId.from("peer-normal-fast");
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(T0, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(T0, ZoneOffset.UTC));
         var resolver = new ZLinkMeshPeerAuthorityResolver(store, expiresAt -> false);
         var checks = new java.util.concurrent.atomic.AtomicInteger();
         resolver.bindRouteRetention(
@@ -260,7 +260,7 @@ final class ZLinkGracefulOwnerLeaseReleaseTest {
 
     @Test
     void inMemoryStorePreservesStoreNowOnMissingLease() throws Exception {
-        var store = new ZLinkInMemoryLocationStore(Clock.fixed(T0, ZoneOffset.UTC));
+        var store = new ZLinkInMemoryLocationRepository(Clock.fixed(T0, ZoneOffset.UTC));
         var result =
                 store.readOwnerLease("absent-owner").toCompletableFuture().get(5, TimeUnit.SECONDS);
         var missing = assertInstanceOf(ZLinkOwnerLeaseMissing.class, result);

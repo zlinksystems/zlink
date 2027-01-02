@@ -8,6 +8,7 @@ using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Dispatch;
 using Zlink.Framework.Contracts.Handlers;
+using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.LocationProvider;
@@ -425,7 +426,7 @@ public sealed class GracefulOwnerLeaseReleaseTests
     )
     {
         var probe = new Probe();
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var locations = new InterceptingLocationStore(backing);
         using var owner = BuildOwnerHost(probe, locations);
         await owner.StartAsync();

@@ -241,7 +241,8 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
             throws Exception {
         try (var fixture = new EndedRouteFixture()) {
             long ended = fixture.queueAndEndRoute();
-            var store = new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore();
+            var store =
+                    new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository();
             store.claimOwnerLease("peer-owner", Duration.ofSeconds(60))
                     .toCompletableFuture()
                     .join();
@@ -327,7 +328,7 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
         try (var fixture = new EndedRouteFixture()) {
             var t0 = java.time.Instant.parse("2027-01-02T00:00:00Z");
             var store =
-                    new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore(
+                    new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository(
                             java.time.Clock.fixed(t0, java.time.ZoneOffset.UTC));
             store.claimOwnerLease("peer-owner", Duration.ofSeconds(60))
                     .toCompletableFuture()
