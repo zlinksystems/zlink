@@ -188,7 +188,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
   std::function<task_t<void> (bool)> *preparation_terminal,
   std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation,
   std::string content_type,
-  bool admission_reserved)
+  std::uint64_t admission_reserved)
 {
     auto context_state = std::make_shared<spot_context_state_t> ();
     const auto id_value = std::string (spot_id);
@@ -263,9 +263,14 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
         }
         context_state->lifecycle = result.lifecycle;
         configure_spot_execution (context_state, result.worker_executor, retained_queue);
-        if (const auto pending = _state->pending_spot_creations_by_id.find (id_value);
-            pending != _state->pending_spot_creations_by_id.end ())
+        if (admission_reserved) {
+            const auto pending = _state->pending_spot_creations_by_id.find (id_value);
+            if (pending == _state->pending_spot_creations_by_id.end ()
+                || pending->second.reservation != admission_reserved)
+                throw framework_exception_t (framework_error_kind_t::unavailable,
+                                             "Spot creation was superseded");
             pending->second.context = context_state;
+        }
         return result;
     });
 
@@ -434,6 +439,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
                 if (admission_reserved && !staged_restore) {
                     const auto pending = _state->pending_spot_creations_by_id.find (id_value);
                     if (pending == _state->pending_spot_creations_by_id.end ()
+                        || pending->second.reservation != admission_reserved
                         || pending->second.context.lock () != context_state)
                         return false;
                 }
@@ -573,6 +579,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         std::shared_ptr<task_completion_source_t<void>> pending;
         std::shared_ptr<task_completion_source_t<void>> completion;
         std::shared_ptr<service::spot_t> stale_native;
+        std::shared_ptr<task_completion_source_t<void>> displaced;
         bool discard = false;
         std::uint64_t reservation = 0;
     };
@@ -642,6 +649,18 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
             if (const auto prior = pending->second.context.lock (); obsolete (prior)) {
                 result.stale_native = prior->native_spot.lock ();
                 state->pending_spot_creations_by_id.erase (pending);
+            } else if (preparation_terminal
+                       && std::find (state->snapshot.instance_spot_names.begin (),
+                                     state->snapshot.instance_spot_names.end (), spot_name)
+                            == state->snapshot.instance_spot_names.end ()
+                       && pending->second.object_generation < object_generation
+                       && pending->second.object_generation != 0) {
+                const auto native = state->native_spots_by_id.find (id_value);
+                if (native == state->native_spots_by_id.end ()
+                    || native->second->status ().generation != object_generation)
+                    throw framework_exception_t (framework_error_kind_t::unavailable,
+                                                 "User Spot reservation changed");
+                result.displaced = pending->second.completion;
             } else {
                 qualify_generation (pending->second.object_generation);
                 if (!same_spot_type (pending->second.spot_name)) {
@@ -667,9 +686,15 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
                                          "spot creation reservation sequence is exhausted");
         }
         result.reservation = state->next_pending_spot_creation_reservation++;
-        const auto inserted = state->pending_spot_creations_by_id.emplace (
-          id_value, detail::spot_node_builder_state_t::pending_spot_creation_t{
-                      spot_name, result.completion, result.reservation, object_generation});
+        detail::spot_node_builder_state_t::pending_spot_creation_t replacement{
+          spot_name, result.completion, result.reservation, object_generation};
+        if (result.displaced) {
+            // Keep the old operation reachable until the new admission has succeeded.
+            state->pending_spot_creations_by_id.at (id_value) = std::move (replacement);
+            return result;
+        }
+        const auto inserted =
+          state->pending_spot_creations_by_id.emplace (id_value, std::move (replacement));
         if (!inserted.second) {
             throw framework_exception_t (framework_error_kind_t::internal_failure,
                                          "spot creation reservation was not acquired");
@@ -685,6 +710,10 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
                                                            "Spot ownership has ended");
     }
 
+    if (admission.displaced)
+        admission.displaced->complete (
+          detail::result_access_t::failure<void> (std::make_exception_ptr (framework_exception_t (
+            framework_error_kind_t::unavailable, "User Spot reservation ended"))));
     if (admission.existing)
         co_return admission.existing;
     if (admission.pending) {
@@ -712,7 +741,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         creation = co_await owner.create_spot_context (
           std::move (spot_name), std::move (spot_id), std::move (request), object_generation,
           std::move (mesh_name), {}, authority_owner_generation, {}, preparation_terminal, {},
-          std::move (content_type), true);
+          std::move (content_type), admission.reservation);
     }
     catch (...) {
         failure = std::current_exception ();

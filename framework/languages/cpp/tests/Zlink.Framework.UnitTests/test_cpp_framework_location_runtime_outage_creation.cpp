@@ -1323,6 +1323,58 @@ TEST_P (LocationOutageDuringCreation, LocationSectionSeven)
     EXPECT_FALSE (runtime ().owner_lease_usable ());
 }
 
+TEST_P (LocationOutageDuringCreation, UserSpotReservationReplacement)
+{
+    const auto [object, remote] = GetParam ();
+    if (object != object_t::user_spot)
+        GTEST_SKIP ();
+    ASSERT_NO_FATAL_FAILURE (start_hosts (remote));
+    const auto key = key_of (object);
+    gate->on_enter = [this, key] { store->watch (key, false); };
+    gate->hold_next = true;
+    auto pending = std::async (
+      std::launch::async, [this, object = object] { return create (caller (), object, 1500ms); });
+    // The callback ends before the future waits for the creation in its destructor.
+    struct release_gate_t
+    {
+        creation_gate_t &gate;
+        ~release_gate_t () { gate.release (); }
+    } release_gate{*gate};
+    const auto entered = gate->entered.task ().result_for (wait_budget);
+    ASSERT_TRUE (entered && *entered);
+    const auto reserved = read (key);
+    ASSERT_TRUE (reserved);
+    ASSERT_EQ (fw::placement_allocation_state_t::reserved, reserved->allocation.state);
+
+    // Join the owner's pending operation directly. A public caller polls the Store
+    // and can legitimately discover a newer Ready generation.
+    const auto node = gate->node.lock ();
+    ASSERT_TRUE (node);
+    auto waiter = fw::detail::spot_node_runtime_t (node).get_or_create_spot_async (
+      room_type, fw::spot_id_t (created_room), zlink::message_t{}, reserved->object_generation);
+    EXPECT_FALSE (waiter.result_for (100ms).has_value ());
+    EXPECT_EQ (1, gate->instances.load ());
+    const auto first = pending.get ();
+    EXPECT_FALSE (first.succeeded) << first.message;
+    EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, first.error);
+    ASSERT_TRUE (renew_until_removed (key));
+    const auto retry = create (caller (), object, 2500ms);
+    EXPECT_TRUE (retry.succeeded && retry.created) << retry.message;
+    const auto previous = waiter.result_for (wait_budget);
+    ASSERT_TRUE (previous);
+    EXPECT_FALSE (*previous);
+    EXPECT_EQ (2, gate->instances.load ());
+    gate->release ();
+    const auto retired = gate->retired.task ().result_for (wait_budget);
+    ASSERT_TRUE (retired && *retired);
+    const auto current = read (key);
+    ASSERT_TRUE (current);
+    EXPECT_EQ (fw::placement_allocation_state_t::active, current->allocation.state);
+    const auto probe = ask (caller (), object);
+    ASSERT_TRUE (probe);
+    EXPECT_EQ (2, probe.value ().value);
+}
+
 TEST_P (LocationOutageDuringCreation, UnfinishedCreationEndsWithoutTheApplication)
 {
     const auto [object, remote] = GetParam ();

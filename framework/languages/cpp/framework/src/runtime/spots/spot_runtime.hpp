@@ -2190,7 +2190,7 @@ class spot_node_runtime_t
       std::function<task_t<void> (bool)> *preparation_terminal = nullptr,
       std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation = {},
       std::string content_type = {},
-      bool admission_reserved = false);
+      std::uint64_t admission_reserved = 0);
     struct actor_join_state_snapshot_t
     {
         std::optional<spot_context_t> context;
