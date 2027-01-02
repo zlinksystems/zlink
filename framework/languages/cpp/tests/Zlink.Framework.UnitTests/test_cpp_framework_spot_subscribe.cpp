@@ -488,6 +488,9 @@ void SpotSubscribe::verify_pre_ready (bool reject, bool fail_initialize)
     const auto reservation =
       begin_reserved_object (native->objects (), reference, "framework.spot", {});
     ASSERT_TRUE (reservation.factory_owner);
+    auto native_spot = std::make_shared<host::spot_handle_t> (native, reference);
+    node->lane.run ([&] { node->native_spots_by_id.insert_or_assign (reference.key, native_spot); })
+      .get ();
     std::function<fw::task_t<void> (bool)> preparation_terminal;
     fw::task_completion_source_t<void> entered;
     auto started = entered.task ();
