@@ -523,6 +523,7 @@
         <Compile Include="Runtime/RelocationSourceRestoreTests.cs"/>
         <Compile Include="Runtime/ActorHandoffTestRestoration.cs"/>
         <Compile Include="Runtime/RouteChangeProxy.cs"/>
+        <Compile Include="Runtime/RouteChangeProxyTests.cs"/>
         <Compile Include="Runtime/RelocationTargetShutdownTests.cs"/>
         <Compile Include="Runtime/ActorTargetForceStopIoTests.cs"/>
         <Compile Include="Runtime/SpotTargetForceStopDrainTests.cs"/>
