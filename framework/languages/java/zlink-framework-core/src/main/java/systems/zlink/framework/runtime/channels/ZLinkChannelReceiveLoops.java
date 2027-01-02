@@ -109,7 +109,9 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                                         replies == null
                                                 ? RECEIVE_POLL_TIMEOUT
                                                 : replies.pollTimeout(RECEIVE_POLL_TIMEOUT));
-                        drainMonitor();
+                        if (router.monitorReady()) {
+                            drainMonitor();
+                        }
                         retryReplies();
                         if (replies != null) {
                             replies.refreshArrival();
@@ -120,7 +122,6 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                     @Override
                     void batchBoundary() {
                         dispatch.flushBatch();
-                        drainMonitor();
                     }
 
                     @Override

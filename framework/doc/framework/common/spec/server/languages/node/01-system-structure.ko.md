@@ -39,8 +39,8 @@
  extension package로 분리한다. 현재 Node HTTP client는 framework codec registry를
  사용하지 않는다. Codec 공유 범위의 공통 계약은
  [Framework API §9](../../00-foundation/06-framework-api.ko.md#12-codec)을 따른다.
-- **[location store](../../00-foundation/02-glossary.ko.md#location-store) 구현도 extension이다.** core는 store 계약만 알고 etcd 구현은 별도 package가
- 제공한다(§10).
+- **[location store](../../00-foundation/02-glossary.ko.md#location-store) 구현 가운데 바깥 저장소를 쓰는 것은 extension이다.** core는 store 계약과 메모리 구현을 갖고,
+ etcd 구현은 별도 package가 제공한다(§10).
 - **connector는 서버 framework package를 참조하지 않는다.** 반대 방향도 같다.
 - **`stream-wire`는 환경 중립이다.** `Uint8Array`만 사용하고 `Buffer`에 의존하지 않으므로 Node와
  브라우저에서 **같은 코드**로 동작한다.
@@ -306,11 +306,11 @@ stale binding을 새 connection으로 retarget하지 않는다.
 | socket source | 이름이 `<channel>.<capability>` 형식이고 **그 channel 역할이 등록되어 있어야 한다** |
 | location source | **polling 주기를 반드시 명시한다.** location runtime이 등록되어 있어야 한다 |
 | mesh source | **등록된 MeshName**을 가리켜야 한다 |
-| location store | **물리 저장소 인스턴스 하나**를 등록 루트에서 **한 번만** 둔다. 메모리 store와 함께 등록하면 설정 오류다 |
+| location store | **Location Store 하나**를 등록 루트에서 **한 번만** 둔다. 메모리 store도 하나로 세며, 둘 이상 등록하면 설정 오류다 |
 
 **임의 source 자동 발견은 지원하지 않는다.**
 
-etcd store는 `@zlink-systems/framework-locations-etcd`가 제공한다(§1).
+메모리 store는 `@zlink-systems/framework`가, etcd store는 `@zlink-systems/framework-locations-etcd`가 제공한다(§1).
 
 ## 11. Startup validation
 

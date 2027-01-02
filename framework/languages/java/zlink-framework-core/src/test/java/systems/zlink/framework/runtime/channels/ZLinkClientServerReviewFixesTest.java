@@ -1310,7 +1310,9 @@ final class ZLinkClientServerReviewFixesTest {
                     @Override
                     public int waitForClientServerEvents(Duration timeout) {
                         if (timeout.isZero()) {
-                            return 0;
+                            return events.isEmpty()
+                                    ? 0
+                                    : ZLinkBackendDealerSocket.EVENT_MONITOR_READY;
                         }
                         return super.waitForClientServerEvents(timeout);
                     }
@@ -1482,12 +1484,12 @@ final class ZLinkClientServerReviewFixesTest {
                     });
             assertTrue(batchDispatched.await(5, TimeUnit.SECONDS), "batch was not dispatched");
             assertEquals(5, dispatchedCount.get());
-            // Each batch has one wait. The loop drains after the wait and at both ends of a batch,
-            // and the last batch has not ended yet.
+            // Each batch has one wait. The loop drains monitor events once after each wait
+            // (when monitorReady() is true), not per message or at batch boundaries.
             assertEquals(
-                    3 * waitCallsAtLastDispatch.get() - 1,
+                    waitCallsAtLastDispatch.get(),
                     drainCallsAtLastDispatch.get(),
-                    "monitor must be drained at wait/batch boundaries, not per message");
+                    "monitor must be drained once per ready wait, not per message");
 
             // Now trigger repeated waitForReadable failures + throwing reportFailure callback.
             waitAfterBatchReleased.set(true);

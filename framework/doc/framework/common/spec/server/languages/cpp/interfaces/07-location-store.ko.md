@@ -55,6 +55,27 @@ Store 등록 member는 [Configuration과 host](02-configuration-host.ko.md)의
 호출하거나 교체하지 않는다. Framework가 보관한 `std::shared_ptr`는 dependent runtime과 진행 중인
 operation을 먼저 종료한 뒤 해제한다. Store가 쓰는 connection을 언제 닫는지는 provider가 관리한다.
 
+### 1.1 메모리 Location Store
+
+```cpp
+namespace zlink::framework {
+
+class in_memory_location_store_t final : public location_store_t {
+public:
+    in_memory_location_store_t();
+    ~in_memory_location_store_t() override;
+};
+
+} // namespace zlink::framework
+```
+
+모든 역할을 한 process에서 돌리는 application이 등록한다. Framework target이 소유하고 `<zlink/framework.hpp>`가
+포함한다. Option은 없고 copy와 move를 할 수 없다. 동작은 [공식 메모리 provider](../../../05-location-relocation/02-location-store.ko.md#71-공식-메모리-provider)가 정한다.
+
+```cpp
+options.add_location_store(std::make_shared<in_memory_location_store_t>());
+```
+
 ## 2. Location Store
 
 ```cpp

@@ -682,10 +682,27 @@ is owned by the root's `ConfigureMetadata()`.
 ## 7. Location Store And Startup
 
 A host using automatic discovery, distributed Spot/Actor address, or
-Actor relocation must explicitly register a location store. The official
-etcd location store package is the production default implementation.
-Without registration, host startup fails. A process-local in-memory
-implementation can only be registered in a single-process contract test.
+Actor relocation must explicitly register a location store. Without
+registration, host startup fails. When several processes find each other,
+register the official etcd location store package. When every role runs in
+one process, register the in-memory Store of the `Zlink.Framework` package.
+
+```csharp
+namespace Zlink.Framework.Contracts.Locations;
+
+public sealed class ZLinkInMemoryLocationStore :
+    Zlink.Framework.LocationProvider.IZLinkLocationStore
+{
+    public ZLinkInMemoryLocationStore();
+}
+```
+
+```csharp
+options.AddLocationStore(new ZLinkInMemoryLocationStore());
+```
+
+The in-memory Store has no options. Its behavior is defined by
+[the official in-memory provider](../../../05-location-relocation/02-location-store.en.md#71-the-official-in-memory-provider).
 The store capability is owned by [Location Store provider](08-authority-relocation.en.md), and the etcd
 constructor and options by [Official etcd Location Store](08-location-provider-etcd.en.md).
 

@@ -134,6 +134,7 @@ class app_state_t
         std::chrono::milliseconds deadline{30000};
         std::optional<std::chrono::system_clock::time_point> deadline_at;
         std::vector<std::shared_ptr<relocation_waiter_t>> waiters;
+        std::function<void ()> post_finish;
         // A completion may synchronously request and await another relocation.
         // Only workers that have already returned can be reaped during service.
         std::list<std::future<void>> workers;
@@ -161,6 +162,7 @@ class app_state_t
         std::chrono::steady_clock::time_point metric_started{};
         bool started = false;
         bool terminal = false;
+        bool force_teardown_failed = false;
         termination_result_t result{};
         std::chrono::milliseconds deadline{30000};
         std::optional<std::chrono::system_clock::time_point> deadline_at;
