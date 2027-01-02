@@ -743,10 +743,11 @@ final class ZLinkSpotTimerRegistryTest {
                 new ZLinkSpotTimerRegistry(
                         "spot",
                         executor,
-                        type ->
-                                type == PreviousTimerHandler.class
-                                        ? new PreviousTimerHandler(previousHandled)
-                                        : new ReplacementTimerHandler(replacementHandled),
+                        new ZLinkHandlerInstanceOwner(
+                                type ->
+                                        type == PreviousTimerHandler.class
+                                                ? new PreviousTimerHandler(previousHandled)
+                                                : new ReplacementTimerHandler(replacementHandled)),
                         List.of(),
                         "test",
                         (timerName, operation) -> operation.get(),
