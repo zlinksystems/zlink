@@ -20,6 +20,7 @@ export interface ChannelDispatchItem {
   previousRunning?: ChannelDispatchItem;
   nextRunning?: ChannelDispatchItem;
   readonly permit: ApplicationJobQueuePermit;
+  readonly usePermitScope?: boolean;
   readonly reportError?: ChannelDispatchErrorReporter;
   run(): boolean | void | Promise<boolean | void>;
   finish(consumed: boolean): void;
@@ -133,17 +134,25 @@ export class ChannelDispatchQueue {
   };
 
   private executeItem(item: ChannelDispatchItem, startedMs: number): void {
-    const permit = item.permit;
-    const previousPermit = enterApplicationJobPermitScope(permit);
     let result: boolean | void | Promise<boolean | void>;
-    try {
-      result = item.run();
-    } catch (error) {
+    if (item.usePermitScope === false) {
+      try {
+        result = item.run();
+      } catch (error) {
+        this.completeItem(item, false, error);
+        return;
+      }
+    } else {
+      const previousPermit = enterApplicationJobPermitScope(item.permit);
+      try {
+        result = item.run();
+      } catch (error) {
+        leaveApplicationJobPermitScope(previousPermit);
+        this.completeItem(item, false, error);
+        return;
+      }
       leaveApplicationJobPermitScope(previousPermit);
-      this.completeItem(item, false, error);
-      return;
     }
-    leaveApplicationJobPermitScope(previousPermit);
     if (!isPromiseLike(result)) {
       this.completeItem(item, result === true, undefined);
       return;
