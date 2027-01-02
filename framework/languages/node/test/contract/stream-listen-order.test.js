@@ -8,7 +8,6 @@ if (!isMainThread) {
 }
 
 const assert = require('node:assert/strict');
-const net = require('node:net');
 const test = require('node:test');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
@@ -21,7 +20,8 @@ const {
 // STREAM session §2: the node opens the socket monitor before it binds the first address, so a
 // connection made the moment the address opens still gets its session (#836, #806).
 test('connections made when the addresses open get their sessions', async (t) => {
-  const ports = [await freePort(), await freePort()];
+  const excluded = new Set();
+  const ports = [await leasePort(t, excluded), await leasePort(t, excluded)];
   const clients = [startClients(ports[0], 1), startClients(ports[1], 1)];
   await Promise.all(clients.map((client) => client.started));
   const connectedBeforeMonitor = [];
@@ -50,8 +50,8 @@ test('connections made when the addresses open get their sessions', async (t) =>
   }
 });
 
-test('first requests of clients that wait for the address are answered', async () => {
-  const port = await freePort();
+test('first requests of clients that wait for the address are answered', async (t) => {
+  const port = await leasePort(t);
   const clients = startClients(port, 48);
   await clients.started;
   const app = await startServer([port]);
@@ -122,20 +122,23 @@ async function startServer(ports) {
   return NestFactory.createApplicationContext(AppModule, { logger: false, abortOnError: false });
 }
 
-// Clients retry a closed address here. Below the ephemeral range, none of their own ports can take
-// it or connect to itself.
-async function freePort() {
+// Clients retry a closed address here. Lease from the reserved non-ephemeral range so neither
+// outbound client sockets nor parallel tests can claim the port before the server binds.
+async function leasePort(t, exclude = new Set()) {
+  const { applicationPortRange, leaseLoopbackPort, releasePortLease } = await import(
+    '../../samples/port-lease.mjs'
+  );
   for (;;) {
-    const port = 20000 + Math.floor(Math.random() * 12000);
-    if (badPortsSet.has(String(port))) continue;
-    const server = net.createServer();
-    const free = await new Promise((resolve) => {
-      server.once('error', () => resolve(false));
-      server.listen(port, '127.0.0.1', () => resolve(true));
-    });
-    if (!free) continue;
-    await new Promise((resolve) => server.close(resolve));
-    return port;
+    const lease = await leaseLoopbackPort(applicationPortRange, { exclude });
+    assert.ok(lease !== undefined, 'expected a leased loopback port');
+    if (badPortsSet.has(String(lease.port))) {
+      releasePortLease(lease.leasePath);
+      exclude.add(lease.port);
+      continue;
+    }
+    t.after(() => releasePortLease(lease.leasePath));
+    exclude.add(lease.port);
+    return lease.port;
   }
 }
 

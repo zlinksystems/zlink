@@ -14,6 +14,7 @@
 
 #include <zlink/Contracts/Messaging/message.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -270,6 +271,7 @@ struct actor_message_header_t
     std::optional<std::pair<std::string, std::uint64_t>> source_actor;
     actor_route_fence_t target;
     std::optional<bound_session_source_t> bound_session_source;
+    std::optional<std::uint64_t> deadline_unix_ms;
 };
 
 struct relocation_id_t
@@ -519,6 +521,8 @@ struct frozen_record_t
     wire_operation_id_t operation;
     service::v1::MeshOperationKind operation_kind{};
     std::optional<std::uint64_t> reply_route_id;
+    std::optional<std::uint64_t> deadline_unix_ms;
+    std::optional<std::chrono::steady_clock::time_point> received_request_deadline;
     std::optional<frozen_target_identity_t> target;
     std::optional<frozen_instance_spot_route_t> instance_route;
     std::vector<frozen_metadata_entry_t> instance_metadata;
@@ -612,6 +616,8 @@ struct frozen_application_record_t
     wire_operation_id_t operation;
     service::v1::MeshOperationKind operation_kind{};
     std::optional<std::uint64_t> reply_route_id;
+    std::optional<std::uint64_t> deadline_unix_ms;
+    std::optional<std::chrono::steady_clock::time_point> received_request_deadline;
     std::variant<frozen_spot_application_body_t,
                  frozen_actor_application_body_t,
                  frozen_instance_spot_application_body_t,
