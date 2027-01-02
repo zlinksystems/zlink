@@ -885,7 +885,9 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
     await waitUntil(() => readyWithB(0));
 
     // In-process pipes have no TCP buffers that can restore A's write capacity
-    // while it remains unread. B has zero weight until the first blocked probe.
+    // while it remains unread. Right after connect, A may briefly have no write
+    // capacity, so wait for at least one probe to enter A before treating
+    // Backpressured as full. B has zero weight until the first blocked probe.
     const probe = Buffer.alloc(64 * 1024);
     const deadline = Date.now() + 5_000;
     let pending;
@@ -894,8 +896,13 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
       assert.ok(Date.now() < deadline, 'A never backpressured the DEALER');
       const { result, admitted } = dealer.send().message(probe).submit();
       if (result === zlink.SubmitResult.Backpressured) {
-        pending = admitted;
-        break;
+        if (probesAccepted > 0) {
+          pending = admitted;
+          break;
+        }
+        await admitted;
+        probesAccepted += 1;
+        continue;
       }
       assert.equal(result, zlink.SubmitResult.Ok);
       probesAccepted += 1;
