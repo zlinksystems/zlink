@@ -161,7 +161,7 @@ PowerShell:
 .\run-e2e.cmd -CheckStructure
 ```
 
-The runner and nodes execute in containers. The script checks structure before starting the Location server, then uses a unique Compose network, project, container names and LocationNamespace values set to the server namespace (zlink by default). Nodes share the runner's network namespace, preserving loopback listeners and OS-assigned ports. Configuration is copied into each node before attaching stdin and stdout; `drain`, `shutdown` and lifecycle output retain their existing protocol.
+The runner and nodes execute in containers. The script checks structure before starting the Location server, then uses a unique Compose network, project and container names, so each run has its own Location server. Nodes share the runner's network namespace, preserving loopback listeners and OS-assigned ports. Settings are passed to each node as environment variables; `drain`, `shutdown` and lifecycle output retain their existing protocol.
 
 The runner removes its node containers. The script removes remaining containers carrying this run's label, its Compose resources and its image tags. Cleanup failures return exit code 1. Build and orchestration logs remain in `.logs/docker-<project>/`; node logs and generated configurations remain in `.logs/run-<id>/`. Unix runners use the caller UID and Docker socket group so those files remain caller-owned.
 
@@ -177,7 +177,7 @@ The scripts and runner check `zlink.structure.json`, start a uniquely named Loca
 
 The wire contracts are in `server/shared/contracts.hpp`. This template answers `SessionInfoRequest` with a typed `SessionInfo` push; Framework 0.30.2 added a typed Session reply through `reply_packet` (#1785), and the template has not switched to it. `RoomViewRequest` asks the authoritative Room for its current view. Requests and pushes use the Framework default typed JSON serializer. The Framework message model carries only finite JSON numbers, so nonfinite input reaches only the domain checks. The runner never retries a failed scenario.
 
-Each scenario uses isolated LocationNamespace values set to the server namespace (zlink by default) and node containers, with Room capacity set to one per play node (match). After relocation fills the surviving host, only the replacement has capacity for a new Room. Deployment capacity is configured independently.
+Each scenario uses its own node containers, with Room capacity set to one per play node (match). After relocation fills the surviving host, only the replacement has capacity for a new Room. Deployment capacity is configured independently.
 
 Message Follow is configured explicitly to 30 seconds. After `RELOCATED`, the safe shutdown observation budget is the follow duration plus the existing relocation observation budget; the relocation operation deadline is unchanged.
 
@@ -226,6 +226,6 @@ Validated against the published Framework 0.35.0 packages.
 Wait for the bootstrap owner to report `READY` before starting another play node (match). Its public GetOrCreate completes while it is the only placement candidate, so the fixed Matchmaking Spot starts on its declared owner.
 
 1. Keep Room capacity available on surviving hosts. Write `drain` to the selected play node's stdin. Wait for all three relocation markers, then write `shutdown` and require `STOPPED` and exit code zero.
-2. Start its replacement with the same node settings and `BootstrapMatchmaking` disabled. Require `READY` before accepting new work. Framework owns Actor placement, membership, binding and relocation; application adapters preserve only queue and combat state.
+2. Start its replacement with the same node settings and `BOOTSTRAP_MATCHMAKING=false`. Require `READY` before accepting new work. Framework owns Actor placement, membership, binding and relocation; application adapters preserve only queue and combat state.
 
 The map spans x=[0,100] and y=[0,100]. Players spawn at (40,10) and (60,10). A move carries a delta with length at most 2; accepted movement is limited to 10 units per second, with a full 2-unit budget on the first move. The closed vertical wall at x=50, y=[20,60] blocks movement and intersecting shots, including endpoint contact. Shots have range 80, deal 25 damage against 100 initial HP, and require 250 ms between accepted shots. A player's sequence is shared by movement and shooting; rejected actions do not consume it. The maximum accepted sequence is 9007199254740991. Room snapshots store remaining movement and fire times in milliseconds, then restore them against the destination node's monotonic clock. A disconnected player's Room state remains until application lifecycle policy removes it.

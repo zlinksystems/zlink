@@ -2,7 +2,7 @@
 
 ## Client connection
 
-[README Client connection](README.md#client-connection) owns the client endpoint, first flow, connector choices and C++ example. Keep it consistent with this template's `server/config`, startup readiness, `e2e/client.hpp`, `e2e/scenarios.hpp` and DTOs. Use `bootstrap.cmake` key `ZLINK_FRAMEWORK_CPP_VERSION` for release matching; do not hardcode a release in these documents. Preserve the first operation and send/push semantics, and verify examples against the public connector API.
+[README Client connection](README.md#client-connection) owns the client endpoint, first flow, connector choices and C++ example. Keep it consistent with this template's `server/shared/config.hpp`, startup readiness, `e2e/client.hpp`, `e2e/scenarios.hpp` and DTOs. Use `bootstrap.cmake` key `ZLINK_FRAMEWORK_CPP_VERSION` for release matching; do not hardcode a release in these documents. Preserve the first operation and send/push semantics, and verify examples against the public connector API.
 
 ## Rules for AI
 
@@ -120,7 +120,7 @@ Relocation changes an object's execution host; drain moves a host's workload els
 Requests in the example game follow this path. Reading the code along this path before adding or transferring a feature locates the places to change.
 
 1. The client connects to the Session node over STREAM and sends the first packet, `QueueRequest`, which carries the player ID and the mode. `Session::on_packet` checks the first packet name, calls `get_or_create` for the Player Actor by `playerId`, binds it with `bind_or_get`, and relays the original packet.
-2. A new Actor starts in the Entry Spot `Entry`. `Entry::queue` checks the identity and requests `join_spot(...).defer()` for the `Matchmaking` Spot. `NodeControl` creates that Spot at startup on the node whose `BootstrapMatchmaking` setting is true (`matchA`).
+2. A new Actor starts in the Entry Spot `Entry`. `Entry::queue` checks the identity and requests `join_spot(...).defer()` for the `Matchmaking` Spot. `NodeControl` creates that Spot at startup in the `single` layout, or on the `match` node started with `BOOTSTRAP_MATCHMAKING=true` (`matchA` in e2e).
 3. `Matchmaking::on_actor_join` enqueues the request, and `Matchmaking::match` pairs two players of the same mode through `MatchmakingState::pair`. It allocates a Room name, calls `get_or_create` for the Room, and sends `RoomAssignment` to both players through the Actor client.
 4. `Matchmaking::assignment` runs for each player and requests `join_spot(...).defer()` to the Room with `RoomAdmission`. `Room::on_actor_join` admits the player, `Room::on_actor_joined` pushes `MatchFound`, and the Room broadcasts `RoomView` to both players; `Room::deliver_view` and the other `Room::deliver_*` handlers forward pushes to the bound Session.
 5. `MoveRequest` and `ShootRequest` are handled by `Room::move` and `Room::shoot`, which apply the `RoomState` rules. Every rejection uses `ActionRejected`; time-limited rejections include the server-computed `RetryAfterMs`. Accepted actions broadcast the new `RoomView` and, when a player wins, `MatchEnded`.
@@ -169,7 +169,7 @@ Investigate Framework failures using actual replies, events, and lifecycle resul
 
 Preserve the first failing run and read its logs before deciding whether to run it again. An intermittent failure is an observed defect; a subsequent pass does not invalidate it. `.logs/run-<id>/` contains the effective settings that `e2e/world.hpp` writes at node startup and the logs for each node. Each selected scenario starts its own nodes and writes to its own `.logs/run-<id>/` directory.
 
-Settings files are `match-a.json`, `match-b.json`, and `session.json`; a replaced play node (match) uses its file name with the suffix `-replacement`. `e2e/process.hpp` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`, where `<node>` is the settings file name without `.json`. The typed observations that the e2e clients record are in `client-<n>.jsonl`. Helper commands (Compose and Docker CLI calls) write `command-<n>.out.log` and `command-<n>.err.log`. Local build output is in `.logs/build.log`. Docker build and outer cleanup logs are in `.logs/docker-<project>/`: `build.log`, `locations-start.log`, `locations.log`, `cleanup.log`, and `containers-stop.log` from the PowerShell runner.
+Nodes are named `matchA`, `matchB`, and `session` (`single` in the single layout); a replaced play node (match) uses its name with the suffix `-replacement`. `e2e/process.hpp` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`, where `<node>` is that name. The typed observations that the e2e clients record are in `client-<n>.jsonl`. Helper commands (Compose and Docker CLI calls) write `command-<n>.out.log` and `command-<n>.err.log`. Local build output is in `.logs/build.log`. Docker build and outer cleanup logs are in `.logs/docker-<project>/`: `build.log`, `locations-start.log`, `locations.log`, `cleanup.log`, and `containers-stop.log` from the PowerShell runner.
 
 ### Diagnostic levels
 
