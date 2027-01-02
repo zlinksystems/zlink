@@ -273,6 +273,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     private bool _waitsToReceive;
     private int _readyPosted;
     private bool IsDisposing => Volatile.Read(ref _disposeTask) is not null;
+    internal bool IsWaitingToReceive => Volatile.Read(ref _waitsToReceive);
     private bool _inboundOperationAdmissionClosed;
     private int _lingerDisabled;
     private ulong _activeSocketGeneration;

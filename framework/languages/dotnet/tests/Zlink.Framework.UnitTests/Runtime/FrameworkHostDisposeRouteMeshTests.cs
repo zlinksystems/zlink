@@ -95,7 +95,7 @@ public sealed class FrameworkHostDisposeRouteMeshTests
             var ownerMeshNode = GetManagedMeshNode(ownerState.SpotNodes.Values.Single().Node);
             using var monitor = ownerMeshNode.OpenMonitor(MeshMonitorEventMask.All);
 
-            Assert.False(IsWaitingToReceive(ownerMeshNode));
+            Assert.False(ownerMeshNode.IsWaitingToReceive);
 
             // Simulate shutdown disposing ApplicationJobQueue before SpotNodes.DisposeAsync(),
             // then send a message so unread data raises PollIn on the raw socket.
@@ -107,7 +107,7 @@ public sealed class FrameworkHostDisposeRouteMeshTests
                 .Timeout(TimeSpan.FromMilliseconds(300))
                 .Async<Ack>();
 
-            await WaitUntilAsync(() => IsWaitingToReceive(ownerMeshNode), Timeout);
+            await WaitUntilAsync(() => ownerMeshNode.IsWaitingToReceive, Timeout);
 
             var events = DrainMonitorEvents(monitor);
             Assert.DoesNotContain(events, evt => evt.Kind == MeshMonitorEventKind.ProtocolError);
@@ -359,26 +359,8 @@ public sealed class FrameworkHostDisposeRouteMeshTests
                 break;
     }
 
-    private static ZLinkManagedMeshNode GetManagedMeshNode(IZLinkBackendSpotNode node)
-    {
-        var wrapper = Assert.IsType<ZLinkBackendSpotNodeWrapper>(node);
-        var field = typeof(ZLinkBackendSpotNodeWrapper).GetField(
-            "_node",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
-        );
-        Assert.NotNull(field);
-        return Assert.IsType<ZLinkManagedMeshNode>(field.GetValue(wrapper));
-    }
-
-    private static bool IsWaitingToReceive(ZLinkManagedMeshNode meshNode)
-    {
-        var field = typeof(ZLinkManagedMeshNode).GetField(
-            "_waitsToReceive",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
-        );
-        Assert.NotNull(field);
-        return Assert.IsType<bool>(field.GetValue(meshNode));
-    }
+    private static ZLinkManagedMeshNode GetManagedMeshNode(IZLinkBackendSpotNode node) =>
+        Assert.IsType<ZLinkBackendSpotNodeWrapper>(node).NativeNode;
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {
