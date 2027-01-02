@@ -791,8 +791,16 @@ final class ZLinkClosingObjectsHostRelocationTest {
                                     .create(actorId, "actor")
                                     .timeout(WAIT)
                                     .submit()));
-            assertEquals(TARGET, hosts.owner(Kind.ACTOR, actorId));
-            assertEquals(TARGET.toString(), await(hosts.requestObject(Kind.ACTOR, actorId)));
+            // Weighted placement may pick either SERVING host when the aborted move rolled source
+            // back to SERVING, or target alone when lease loss ended relocation as RELOCATED.
+            RoutingId owner = hosts.owner(Kind.ACTOR, actorId);
+            assertTrue(
+                    SOURCE.equals(owner) || TARGET.equals(owner),
+                    "expected recreated actor owner to be source or target, got " + owner);
+            if (hosts.source.state() != ZLinkFrameworkRuntimeState.SERVING) {
+                assertEquals(TARGET, owner);
+            }
+            assertEquals(owner.toString(), await(hosts.requestObject(Kind.ACTOR, actorId)));
             assertTrue(await(hosts.beginRemove(Kind.ACTOR, actorId)));
             awaitCondition(() -> hosts.owner(Kind.ACTOR, actorId) == null);
             awaitCondition(
