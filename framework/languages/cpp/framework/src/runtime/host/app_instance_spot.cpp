@@ -3,6 +3,7 @@
 #include "runtime/locations/placement_refusal.hpp"
 #include "runtime/host/app_internal.hpp"
 #include "runtime/channels/channel_runtime.hpp"
+#include "runtime/configuration/service_scope.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/execution/task_result.hpp"
@@ -34,19 +35,38 @@ namespace zlink::framework::detail
 namespace
 {
 
-task_t<void>
-await_instance_creation_authority (runtime::spot_address_resolver_t &resolver,
-                                   detail::delay_owner_t &delays,
-                                   const spot_id_t &spot_id,
-                                   std::optional<runtime::spot_address_t> &route,
-                                   std::optional<std::chrono::steady_clock::time_point> deadline)
+struct instance_spot_location_keepalive_t
+{
+    std::shared_ptr<runtime::store_location_resolvers_t> resolvers;
+    std::shared_ptr<runtime::live_location_reader_t> reader;
+    std::shared_ptr<location_repository_t> repository;
+    std::shared_ptr<location_store_t> store;
+};
+
+task_t<void> await_instance_creation_authority (
+  runtime::spot_address_resolver_t &resolver,
+  detail::delay_owner_t &delays,
+  const spot_id_t &spot_id,
+  std::optional<runtime::spot_address_t> &route,
+  std::optional<std::chrono::steady_clock::time_point> deadline,
+  std::shared_ptr<instance_spot_location_keepalive_t> keepalive = {})
 {
     while (route && route->authority_state == runtime::user_spot_authority_state_t::creating) {
         const auto now = std::chrono::steady_clock::now ();
         if (deadline && now >= *deadline)
             throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                          "Instance Spot authority creation deadline expired");
-        auto refreshed = co_await resolver.resolve_spot_address ({}, std::string (spot_id), true);
+        std::optional<runtime::spot_address_t> refreshed;
+        if (deadline) {
+            auto bounded = co_await runtime::await_within_deadline (
+              resolver.resolve_spot_address ({}, std::string (spot_id), true), *deadline,
+              "Instance Spot authority creation deadline expired", keepalive);
+            if (!bounded)
+                std::rethrow_exception (bounded.exception ());
+            refreshed = std::move (bounded.value ());
+        } else {
+            refreshed = co_await resolver.resolve_spot_address ({}, std::string (spot_id), true);
+        }
         if (deadline && std::chrono::steady_clock::now () >= *deadline)
             throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                          "Instance Spot authority creation deadline expired");
@@ -244,6 +264,16 @@ void configure_app_instance_spot (
 {
     auto provider = _state->services.build_provider ();
     auto &location_resolvers = provider.get_required<runtime::store_location_resolvers_t> ();
+    auto location_keepalive =
+      std::make_shared<instance_spot_location_keepalive_t> (instance_spot_location_keepalive_t{
+        detail::service_scope_access_t::get_required_shared<runtime::store_location_resolvers_t> (
+          provider),
+        detail::service_scope_access_t::get_required_shared<runtime::live_location_reader_t> (
+          provider),
+        detail::service_scope_access_t::get_required_shared<location_repository_t> (provider),
+        provider.get<location_store_t> ()
+          ? detail::service_scope_access_t::resolve_shared<location_store_t> (provider)
+          : nullptr});
     struct selected_instance_target_t
     {
         std::shared_ptr<detail::mesh_node_runtime_t> source;
@@ -251,12 +281,12 @@ void configure_app_instance_spot (
         std::string stable_type;
     };
     auto select_instance_target =
-      [weak_mesh_nodes, &mesh_node_service,
-       &location_resolvers] (spot_id_t spot_id, detail::spot_activation_intent_t intent,
-                             std::optional<runtime::spot_address_t> cached_route = {},
-                             const instance_spot_request_context_t *request = nullptr,
-                             const runtime::protocol::instance_spot_activation_header_t *receiving =
-                               nullptr) -> task_t<result_t<selected_instance_target_t>> {
+      [weak_mesh_nodes, &mesh_node_service, &location_resolvers,
+       location_keepalive] (spot_id_t spot_id, detail::spot_activation_intent_t intent,
+                            std::optional<runtime::spot_address_t> cached_route = {},
+                            const instance_spot_request_context_t *request = nullptr,
+                            const runtime::protocol::instance_spot_activation_header_t *receiving =
+                              nullptr) -> task_t<result_t<selected_instance_target_t>> {
         const bool ready = cached_route && cached_route->authority_owner_generation != 0;
         // A Ready route without an owner fence is the stored record of an owner that ended.
         const bool has_ended_record =
@@ -295,8 +325,12 @@ void configure_app_instance_spot (
         }
         std::vector<const mesh_node_descriptor_t *> candidates;
         std::vector<mesh_node_descriptor_t> visible_targets;
-        auto listed = co_await runtime::await_result (
-          location_resolvers.list_live_mesh_nodes (source->mesh_name ()));
+        auto listed = request ? co_await runtime::await_within_deadline (
+                                  location_resolvers.list_live_mesh_nodes (source->mesh_name ()),
+                                  request->deadline, "Instance Spot request deadline elapsed",
+                                  location_keepalive)
+                              : co_await runtime::await_result (
+                                  location_resolvers.list_live_mesh_nodes (source->mesh_name ()));
         if (!listed.has_value ())
             co_return detail::propagate_failure<selected_instance_target_t> (
               listed, "Instance Spot target lookup failed");
@@ -458,10 +492,11 @@ void configure_app_instance_spot (
 
              std::function<serialized_payload_t (serializer_registry_t &)> encode_payload,
              instance_spot_request_context_t &request,
-             std::map<std::string, std::string> metadata)
+             std::map<std::string, std::string> metadata,
+             std::shared_ptr<instance_spot_location_keepalive_t> location_keepalive)
         {
             co_await await_instance_creation_authority (resolver, delays, spot_id, cached_route,
-                                                        request.deadline);
+                                                        request.deadline, location_keepalive);
             const auto flow = runtime::flow_context_t::current ();
             auto selected =
               co_await select_instance_target (spot_id, intent, cached_route, &request);
@@ -476,10 +511,15 @@ void configure_app_instance_spot (
                                                           request.remaining ()));
                 (void) request.remaining ();
                 resolver.invalidate_spot_address (spot_id);
-                cached_route =
-                  co_await resolver.resolve_spot_address ({}, std::string (spot_id), true);
+                auto refreshed = co_await runtime::await_within_deadline (
+                  resolver.resolve_spot_address ({}, std::string (spot_id), true), request.deadline,
+                  "Instance Spot request deadline elapsed", location_keepalive);
+                if (!refreshed)
+                    co_return detail::propagate_failure<zlink::message_t> (
+                      refreshed, "Instance Spot authority refresh failed");
+                cached_route = std::move (refreshed.value ());
                 co_await await_instance_creation_authority (resolver, delays, spot_id, cached_route,
-                                                            request.deadline);
+                                                            request.deadline, location_keepalive);
                 selected =
                   co_await select_instance_target (spot_id, intent, cached_route, &request);
                 if (!selected)
@@ -698,7 +738,8 @@ void configure_app_instance_spot (
       },
       [select_instance_target, make_activation, serializers = &_state->serializers,
        dispatch = options.dispatch_options (),
-       delays = &provider.get_required<detail::delay_owner_t> (), resolver = &location_resolvers] (
+       delays = &provider.get_required<detail::delay_owner_t> (), resolver = &location_resolvers,
+       location_keepalive] (
         const spot_id_t &spot_id, const detail::spot_activation_intent_t &intent,
         const std::optional<runtime::spot_address_t> &cached_route, std::string packet_name,
         std::function<serialized_payload_t (serializer_registry_t &)> encode_payload,
@@ -707,7 +748,7 @@ void configure_app_instance_spot (
           return submit_instance_activation_t::run (
             select_instance_target, make_activation, serializers, dispatch, *delays, *resolver,
             spot_id, intent, cached_route, std::move (packet_name), std::move (encode_payload),
-            request, std::move (metadata));
+            request, std::move (metadata), location_keepalive);
       });
 }
 

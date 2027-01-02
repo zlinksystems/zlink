@@ -6,6 +6,7 @@
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/protocol/operation_id_sequence.hpp"
 
+#include "runtime/configuration/service_scope.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/host/app_internal.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -198,6 +199,12 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
            std::move (decoded_reply)});
     };
 
+    auto store_keepalive = std::make_shared<
+      std::pair<std::shared_ptr<location_repository_t>, std::shared_ptr<location_store_t>>> (
+      _location_store,
+      _services && _services->get<location_store_t> ()
+        ? detail::service_scope_access_t::resolve_shared<location_store_t> (*_services)
+        : nullptr);
     const auto source_attempt =
       _location_runtime ? _location_runtime->begin_creation () : object_creation_t{};
     const bool source_accepted_open = !source_attempt.paused ();
@@ -223,7 +230,13 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
         if (source_attempt.discarded ())
             co_return result_t<spot_create_result_t>::failure (
               framework_error_kind_t::unavailable, "User Spot creation source is no longer active");
-        auto read = co_await _location_store->read_authority (spot_authority_key (*spot_id));
+        auto read_result = co_await await_within_deadline (
+          _location_store->read_authority (spot_authority_key (*spot_id)), deadline,
+          "User Spot creation deadline elapsed", store_keepalive);
+        if (!read_result)
+            co_return detail::propagate_failure<spot_create_result_t> (
+              read_result, "User Spot authority lookup failed");
+        auto &read = read_result.value ();
         if (_stop.load () || native->status ().state != host::node_status_t::state_t::serving)
             co_return result_t<spot_create_result_t>::failure (
               framework_error_kind_t::shutting_down, "User Spot creation source is stopping");
@@ -241,26 +254,46 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
               && current->pending_creation;
             bool owner_unavailable = false;
             if (!reservation_pending) {
-                const bool owner_available =
-                  co_await authority_reader.owner_available (current->owner);
-                owner_unavailable = !owner_available;
+                const auto owner_available_result = co_await await_within_deadline (
+                  authority_reader.owner_available (current->owner), deadline,
+                  "User Spot creation deadline elapsed", store_keepalive);
+                if (!owner_available_result)
+                    co_return detail::propagate_failure<spot_create_result_t> (
+                      owner_available_result, "User Spot owner lease lookup failed");
+                owner_unavailable = !owner_available_result.value ();
             }
             if (reservation_pending || owner_unavailable) {
                 object_reserve_request_t release_request;
                 release_request.key = {placement_object_kind_t::user_spot, *spot_id};
                 release_request.intent.stable_type = stable_type;
                 release_request.operation_deadline = operation_deadline;
-                const auto released = co_await _location_store->release_ended_reservation (
-                  spot_authority_key (*spot_id), current->store_version, {}, release_request);
-                if (released)
+                const auto released_result = co_await await_within_deadline (
+                  _location_store->release_ended_reservation (
+                    spot_authority_key (*spot_id), current->store_version, {}, release_request),
+                  deadline, "User Spot creation deadline elapsed", store_keepalive);
+                if (!released_result)
+                    co_return detail::propagate_failure<spot_create_result_t> (
+                      released_result, "User Spot ended reservation release failed");
+                if (released_result.value ())
                     continue;
-                auto after_release =
-                  co_await _location_store->read_authority (spot_authority_key (*spot_id));
-                const auto *same = std::get_if<authority_snapshot_t> (&after_release);
+                auto after_release_result = co_await await_within_deadline (
+                  _location_store->read_authority (spot_authority_key (*spot_id)), deadline,
+                  "User Spot creation deadline elapsed", store_keepalive);
+                if (!after_release_result)
+                    co_return detail::propagate_failure<spot_create_result_t> (
+                      after_release_result, "User Spot authority re-read failed");
+                const auto *same =
+                  std::get_if<authority_snapshot_t> (&after_release_result.value ());
                 if (!same || same->store_version != current->store_version)
                     continue;
                 // Pitfall +C: surface Unavailable cleanly for dead owner without tight-looping.
-                if (!(co_await authority_reader.owner_available (same->owner)))
+                const auto same_owner_result = co_await await_within_deadline (
+                  authority_reader.owner_available (same->owner), deadline,
+                  "User Spot creation deadline elapsed", store_keepalive);
+                if (!same_owner_result)
+                    co_return detail::propagate_failure<spot_create_result_t> (
+                      same_owner_result, "User Spot owner lease re-read failed");
+                if (!same_owner_result.value ())
                     co_return result_t<spot_create_result_t>::failure (
                       framework_error_kind_t::unavailable,
                       "User Spot authority cannot be released after its owner ended");
@@ -295,8 +328,17 @@ mesh_node_host_service_t::create_user_spot (bool exclusive,
             co_return result_t<spot_create_result_t>::failure (
               framework_error_kind_t::shutting_down, "User Spot creation source is stopping");
         if (!placement_target) {
-            auto raced = co_await _location_store->read_authority (spot_authority_key (*spot_id));
-            if (!std::holds_alternative<authority_missing_t> (raced))
+            auto raced = co_await await_within_deadline (
+              _location_store->read_authority (spot_authority_key (*spot_id)), deadline,
+              "User Spot creation deadline elapsed", store_keepalive);
+            if (!raced) {
+                if (raced.error_kind () == framework_error_kind_t::deadline_exceeded)
+                    co_return result_t<spot_create_result_t>::failure (
+                      framework_error_kind_t::unavailable, "No eligible User Spot target is ready");
+                co_return detail::propagate_failure<spot_create_result_t> (
+                  raced, "User Spot authority lookup failed");
+            }
+            if (!std::holds_alternative<authority_missing_t> (raced.value ()))
                 continue;
             co_return result_t<spot_create_result_t>::failure (
               framework_error_kind_t::unavailable, "No eligible User Spot target is ready");

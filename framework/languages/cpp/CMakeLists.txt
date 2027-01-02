@@ -4355,6 +4355,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_use_zlink_gtest_main(test_cpp_framework_instance_spot_activation)
   target_link_libraries(test_cpp_framework_instance_spot_activation PRIVATE opentelemetry-cpp::metrics)
+  add_zlink_framework_test(
+    test_cpp_framework_store_read_deadline
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_store_read_deadline.cpp
+    "framework-unit;framework-regression;spot;actor;deadline" STANDALONE)
+  target_use_zlink_gtest_main(test_cpp_framework_store_read_deadline)
   # The channel messaging test reaches the service wire codec headers, which include the
   # schema-generated constants header (see test_cpp_framework_service_wire_codec above).
   target_include_directories(test_cpp_framework_channel_messaging PRIVATE

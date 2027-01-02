@@ -114,6 +114,36 @@ task_t<result_t<T>> observe_until (task_t<T> pending,
     co_return result;
 }
 
+// Non-coroutine fast-path: zero extra allocation or lock when `pending` is already ready.
+// When `pending` suspends, observes it with `observe_until` and holds `keepalive` until
+// `pending` reaches its terminal state so late Store completions remain safe after shutdown.
+template <typename T, typename KeepAlive = std::nullptr_t>
+task_t<result_t<T>> await_within_deadline (task_t<T> pending,
+                                           std::chrono::steady_clock::time_point deadline_at,
+                                           const char *deadline_message,
+                                           KeepAlive keepalive = nullptr)
+{
+    if (pending.await_ready ()) {
+        if (std::chrono::steady_clock::now () >= deadline_at)
+            return task_t<result_t<T>> (result_t<result_t<T>>::success (
+              result_t<T>::failure (framework_error_kind_t::deadline_exceeded, deadline_message)));
+        return task_t<result_t<T>> (
+          result_t<result_t<T>>::success (detail::task_result_access_t::read (pending)));
+    }
+    return [] (task_t<T> pending, std::chrono::steady_clock::time_point deadline_at,
+               const char *deadline_message, KeepAlive keepalive) -> task_t<result_t<T>> {
+        if constexpr (!std::is_same_v<KeepAlive, std::nullptr_t>) {
+            detail::observe_task_terminal (pending,
+                                           [keep = std::move (keepalive)] (const result_t<T> &) {});
+        }
+        auto result = co_await observe_until (std::move (pending), deadline_at);
+        if (!result && result.error_kind () == framework_error_kind_t::deadline_exceeded)
+            co_return result_t<T>::failure (framework_error_kind_t::deadline_exceeded,
+                                            deadline_message);
+        co_return result;
+    }(std::move (pending), deadline_at, deadline_message, std::move (keepalive));
+}
+
 /* Ready results continue on the caller's stack; only an unfinished task gets a
  * continuation frame (#2418). `next` maps the value to the next task and is a
  * coroutine parameter, so its captures outlive every suspended await. */
