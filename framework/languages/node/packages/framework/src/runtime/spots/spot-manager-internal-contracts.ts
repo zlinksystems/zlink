@@ -6,6 +6,6 @@ export interface ZLinkLocalSpotCreateResult {
   readonly reply?: unknown;
   readonly publication?: {
     publish(): void | Promise<void>;
-    abort(): void | Promise<void>;
+    abort(signal?: AbortSignal): void | Promise<void>;
   };
 }

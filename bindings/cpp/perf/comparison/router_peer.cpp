@@ -5,7 +5,7 @@ namespace perf::comparison
 {
 namespace
 {
-constexpr std::chrono::milliseconds receive_forever{-1};
+constexpr std::chrono::milliseconds wait_forever{-1};
 } // namespace
 
 void run_peer (const std::string &mode,
@@ -18,7 +18,8 @@ void run_peer (const std::string &mode,
     zlink::context_t context;
     configure_hwm (context);
     zlink::router_socket_t socket (context);
-    socket.options ().recv_timeout (receive_forever);
+    socket.options ().recv_timeout (wait_forever);
+    socket.options ().send_timeout (wait_forever);
     socket.bind ("tcp://127.0.0.1:*");
     target_t target (context, socket, mode, size, run, cell);
     const auto handle = [&target] (zlink::received_t &envelope) { target.handle (envelope); };
