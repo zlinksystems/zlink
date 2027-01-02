@@ -1,3 +1,4 @@
+import { routingIdsEqual } from '../routing-id';
 import type {
   ZLinkClientServerStatus,
   ZLinkClientServerRuntime,
@@ -134,7 +135,7 @@ function sameTopologyState(left: TopologyStatus, right: TopologyStatus): boolean
 
 function samePeer(left: ZLinkPeerStatus, right: ZLinkPeerStatus): boolean {
   return (
-    left.nodeRid === right.nodeRid &&
+    routingIdsEqual(left.nodeRid, right.nodeRid) &&
     left.state === right.state &&
     left.unavailableReason === right.unavailableReason
   );

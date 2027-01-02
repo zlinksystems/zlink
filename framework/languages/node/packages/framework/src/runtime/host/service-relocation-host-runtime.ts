@@ -245,7 +245,13 @@ import type {
 import { ZLINK_PROVIDER_MAX_PAGE_SIZE } from '../../contracts/Locations/Stores';
 import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
 import type { ZLinkTrackedInstanceAuthority } from '../locations/spot-location-claims';
-import { decodeRoutingId, encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
+import {
+  decodeRoutingId,
+  encodeRoutingIdStorageHex,
+  routingIdsEqual,
+  RoutingIdMap,
+  toBackendRoutingId
+} from '../routing-id';
 import type { DefaultZLinkSpotManager } from '../spots';
 import type { ZLinkSpotActivation } from '../spots/spot-activation-state';
 import type { ZLinkSpotRouteTarget } from '../spots/spot-routing-internal';
@@ -648,7 +654,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     { readonly fingerprint: string; readonly response: ServiceMaintenanceRelocationFailed }
   >();
   private readonly sourceCutoverWindows = new Map<string, SourceCutoverWindow>();
-  private readonly peerPayloadBudgets = new Map<string, ZLinkRelocationInFlightBudget>();
+  private readonly peerPayloadBudgets = new RoutingIdMap<ZLinkRelocationInFlightBudget>();
   private nodePayloadBudget?: ZLinkRelocationInFlightBudget;
   private readonly sourceActorJoinProfiles = new Map<string, SourceActorJoinProfile>();
   readonly codec = new ServiceRelocationAuthorityPayloadCodec();
@@ -2444,7 +2450,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           }
           continue;
         }
-        await this.waitForRelocationBudgetHeadroom(String(destination.rid), signal);
+        await this.waitForRelocationBudgetHeadroom(toBackendRoutingId(destination.rid), signal);
         if (liveActorStates.every(settledMember)) break;
       }
       // Host relocation §12: sealed members determine placement and capture.
@@ -2643,7 +2649,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     );
     const sessions: SourceActorSession[] = [];
     const membershipSpotId =
-      targetMembership?.spotId ?? ((target.entrySpotId ?? String(target.rid)) as RoutingId);
+      targetMembership?.spotId ??
+      ((target.entrySpotId ?? toBackendRoutingId(target.rid)) as RoutingId);
     const aggregateId = aggregateIdOverride ?? this.reserveRelocationId();
     const unit = this.actorCaptureUnit(
       state,
@@ -2681,12 +2688,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           'standalone_actor.wait_budget',
           {
             actorId: state.actorId,
-            targetRid: String(target.rid)
+            targetRid: toBackendRoutingId(target.rid)
           },
           this.options.diagnosticLease?.()
         );
       }
-      await this.waitForRelocationBudgetHeadroom(String(target.rid), signal);
+      await this.waitForRelocationBudgetHeadroom(toBackendRoutingId(target.rid), signal);
       if (await this.shouldSkipClosingActor(state, retainSourceForActorJoin, signal)) {
         skipped = true;
         return 'skipped';
@@ -2923,7 +2930,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         : this.startSourceRelocationMetric(meshName, 'user_spot', spotRegistration.relocation.kind);
     let skipped = false;
     try {
-      await this.waitForRelocationBudgetHeadroom(String(target.rid), signal);
+      await this.waitForRelocationBudgetHeadroom(toBackendRoutingId(target.rid), signal);
       const captured = await this.sourceCaptureOwner(
         meshName,
         target,
@@ -3124,7 +3131,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             targetMembership ?? {
               routerChannelId: meshName,
               targetNodeRid: target.rid,
-              spotId: (target.entrySpotId ?? String(target.rid)) as RoutingId,
+              spotId: (target.entrySpotId ?? toBackendRoutingId(target.rid)) as RoutingId,
               spotKind: ZLinkSpotKind.Entry
             },
             targetActorRef,
@@ -3516,7 +3523,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         'coordinator.begin',
         {
           aggregateId: captured.envelope.aggregateId,
-          targetRid: String(target.rid)
+          targetRid: toBackendRoutingId(target.rid)
         },
         this.options.diagnosticLease?.()
       );
@@ -3960,7 +3967,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     for (let ordinal = 0; ordinal < plan.chunkCount; ordinal += 1) {
       const chunkData = relocationChunkAt(encoded, plan, ordinal);
       const releases = await this.acquireRelocationBudget(
-        String(target.rid),
+        toBackendRoutingId(target.rid),
         chunkData.byteLength,
         signal
       );
@@ -4858,7 +4865,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             signal
           );
           void this.options
-            .requestPeerReconcile?.(meshName, String(peerRid))
+            .requestPeerReconcile?.(meshName, toBackendRoutingId(peerRid))
             .catch((error) =>
               this.diagnostic(
                 'error',
@@ -5349,7 +5356,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       payload.packetName !== '__zlink.actor.handoff.accepted' ||
       target.actorId !== request.object.actorId ||
       target.generation !== request.object.objectGeneration ||
-      target.targetNodeRid !== preparedTarget.nodeRid ||
+      !routingIdsEqual(target.targetNodeRid, preparedTarget.nodeRid) ||
       target.targetNodeGeneration !== preparedTarget.nodeGeneration ||
       target.authorityOwnerGeneration !== request.object.expectedAuthorityOwnerGeneration ||
       target.ownerLeaseGeneration !== preparedTarget.ownerLeaseGeneration
@@ -9723,7 +9730,7 @@ function samePrepareIdentity(
 ): boolean {
   const accepted = JSON.parse(acceptedFingerprint) as ServiceMaintenanceRelocationPrepare;
   return (
-    accepted.sourceNodeRid === incoming.sourceNodeRid &&
+    routingIdsEqual(accepted.sourceNodeRid, incoming.sourceNodeRid) &&
     BigInt(accepted.sourceNodeGeneration) === incoming.sourceNodeGeneration &&
     sameCoordinator(accepted.coordinator, incoming.coordinator) &&
     sameRelocationTarget(accepted.target, incoming.target) &&

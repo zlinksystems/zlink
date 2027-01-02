@@ -1,3 +1,4 @@
+import { routingIdsEqual, routingIdKey, RoutingIdMap } from '../routing-id';
 import {
   encodeRecord,
   materializeRecordPayload,
@@ -251,18 +252,15 @@ export class RawServiceMeshRuntime {
   private readonly releaseOperations: () => void;
 
   private readonly operations: OperationRegistry<RawServiceRequestResult, number>;
-  readonly expectedPeers = new Map<
-    string,
-    {
-      readonly meshName: string;
-      readonly nodeRoutingId: string;
-      readonly endpoint?: string;
-      readonly securityIdentity?: string;
-      readonly lifecycleGeneration?: bigint;
-      /** The peer's current Location descriptor; absent while Location does not list the peer. */
-      location?: PeerLocationState;
-    }
-  >();
+  readonly expectedPeers = new RoutingIdMap<{
+    readonly meshName: string;
+    readonly nodeRoutingId: string;
+    readonly endpoint?: string;
+    readonly securityIdentity?: string;
+    readonly lifecycleGeneration?: bigint;
+    /** The peer's current Location descriptor; absent while Location does not list the peer. */
+    location?: PeerLocationState;
+  }>();
   private readonly endpointOnlyPeers = new Set<string>();
   private readonly peerConnectionIntentRemoved = new Set<(nodeRoutingId: string) => void>();
   private readonly peerRouteChanged = new Set<(nodeRoutingId: string) => void>();
@@ -270,7 +268,7 @@ export class RawServiceMeshRuntime {
    * The last observed Core selected route of each RID (Core ROUTER §10.1):
    * RID -> route generation. Only `observeSelectedRoutes` replaces it.
    */
-  selectedRoutes = new Map<string, bigint>();
+  selectedRoutes = new RoutingIdMap<bigint>();
   /** Routes that ended since the socket was last empty; they can still hold records. */
   private endedRoutes = 0;
   private receiveStartSeq = 0;
@@ -325,7 +323,7 @@ export class RawServiceMeshRuntime {
         ? () => this.operations.close('Raw service runtime closed.')
         : () => {};
     this.descriptor = options.descriptor;
-    this.nodeMailboxOwner = `node:${options.descriptor.nodeRoutingId}`;
+    this.nodeMailboxOwner = `node:${routingIdKey(options.descriptor.nodeRoutingId)}`;
     this.topology = new ServiceTopologyRegistry(options.descriptor);
     this.mailbox = new ServiceMailbox(options.onMailboxReady);
     this.liveness = new ServiceLivenessRegistry(options.probeIntervalMs, options.peerTimeoutMs);
@@ -528,7 +526,7 @@ export class RawServiceMeshRuntime {
     // The intent owns the outbound registration. Discovery may already have
     // published a different lifecycle at this endpoint (MeshNode §7.1).
     const matchesIntent = (rid: string, lifecycle: bigint | undefined): boolean =>
-      (intentRid === undefined || rid === intentRid) &&
+      (intentRid === undefined || routingIdsEqual(rid, intentRid)) &&
       (intentLifecycle === undefined || lifecycle === intentLifecycle);
     try {
       this.requireStarted().disconnect(endpoint);
@@ -542,14 +540,14 @@ export class RawServiceMeshRuntime {
       intentRid,
       intentLifecycle
     );
-    const removed = new Set<string>();
+    const removed = new RoutingIdMap<true>();
     for (const [nodeRoutingId, expected] of this.expectedPeers) {
       if (
         expected.endpoint === endpoint &&
         matchesIntent(nodeRoutingId, expected.lifecycleGeneration)
       ) {
         this.expectedPeers.delete(nodeRoutingId);
-        removed.add(nodeRoutingId);
+        removed.set(nodeRoutingId, true);
       }
     }
     for (const peer of this.topology.peers()) {
@@ -558,7 +556,7 @@ export class RawServiceMeshRuntime {
         matchesIntent(peer.descriptor.nodeRoutingId, peer.descriptor.lifecycleGeneration)
       ) {
         // Only the selected-route observer can end this admission (MeshNode §7.1).
-        removed.add(peer.descriptor.nodeRoutingId);
+        removed.set(peer.descriptor.nodeRoutingId, true);
       }
     }
     if (intentRid !== undefined) {
@@ -569,9 +567,10 @@ export class RawServiceMeshRuntime {
       ) {
         this.topology.forgetNotRequired(intentRid);
       }
-      removed.add(intentRid);
+      removed.set(intentRid, true);
     }
-    for (const nodeRoutingId of removed) this.notifyPeerConnectionIntentRemoved(nodeRoutingId);
+    for (const nodeRoutingId of removed.keys())
+      this.notifyPeerConnectionIntentRemoved(nodeRoutingId);
   }
 
   observePeerConnectionIntentRemoved(listener: (nodeRoutingId: string) => void): () => void {
@@ -637,7 +636,7 @@ export class RawServiceMeshRuntime {
       }
     };
     const unsubscribe = this.observePeerRouteChanged((rid) => {
-      if (rid === nodeRoutingId) check();
+      if (routingIdsEqual(rid, nodeRoutingId)) check();
     });
     const abort = () => pending.replyFailure(signal?.reason);
     signal?.addEventListener('abort', abort, { once: true });
@@ -1679,7 +1678,7 @@ export class RawServiceMeshRuntime {
     if (
       expected !== undefined &&
       (expected.meshName !== descriptor.meshName ||
-        expected.nodeRoutingId !== descriptor.nodeRoutingId)
+        !routingIdsEqual(expected.nodeRoutingId, descriptor.nodeRoutingId))
     ) {
       await this.sendControl(received.sourceRid, ServiceWireCommand.reject, [
         encodeServiceRecord(rejectCommand, { reason: RejectReason.REJECT_REASON_IDENTITY_MISMATCH })
@@ -2040,7 +2039,7 @@ export class RawServiceMeshRuntime {
   private applySelectedRouteSnapshot(): { changes: number; selected: string[] } {
     const router = this.router;
     if (router === undefined || this.closed) return { changes: 0, selected: [] };
-    const observed = new Map<string, bigint>();
+    const observed = new RoutingIdMap<bigint>();
     for (const route of router.routesSnapshot()) {
       observed.set(route.routingId, route.routeGeneration);
     }
@@ -2133,7 +2132,7 @@ export class RawServiceMeshRuntime {
     });
     let selectedTargetNodeRoutingId = targetNodeRoutingId;
     if (
-      selectedTargetNodeRoutingId !== this.descriptor.nodeRoutingId &&
+      !routingIdsEqual(selectedTargetNodeRoutingId, this.descriptor.nodeRoutingId) &&
       !this.isPeerRouteReady(selectedTargetNodeRoutingId)
     ) {
       // Channel selection happens before native admission. If that selection
@@ -2142,22 +2141,24 @@ export class RawServiceMeshRuntime {
       // operation and correlation keeps this recovery pre-admission and
       // cannot duplicate an application request.
       if (channelName !== undefined) {
-        const excludedTargets = new Set([selectedTargetNodeRoutingId]);
+        const excludedTargets = new Set([routingIdKey(selectedTargetNodeRoutingId)]);
         for (;;) {
           const alternate = this.topology.selectChannel(channelName, (peer) => {
             const candidate = peer.descriptor.nodeRoutingId;
-            return !excludedTargets.has(candidate) && this.isPeerRouteReady(candidate);
+            return (
+              !excludedTargets.has(routingIdKey(candidate)) && this.isPeerRouteReady(candidate)
+            );
           });
           if (alternate === undefined) break;
           selectedTargetNodeRoutingId = alternate.descriptor.nodeRoutingId;
           if (this.isPeerRouteReady(selectedTargetNodeRoutingId)) {
             break;
           }
-          excludedTargets.add(selectedTargetNodeRoutingId);
+          excludedTargets.add(routingIdKey(selectedTargetNodeRoutingId));
         }
       }
     }
-    if (selectedTargetNodeRoutingId === this.descriptor.nodeRoutingId) {
+    if (routingIdsEqual(selectedTargetNodeRoutingId, this.descriptor.nodeRoutingId)) {
       if (requestOperation?.nodeRequestStartedMs !== undefined)
         requestOperation.localDispatchMs = performance.now();
       const encodedPayload =
@@ -2184,7 +2185,7 @@ export class RawServiceMeshRuntime {
           if (!pending.isPending()) return;
           const applicationJob = applicationJobOwner.acquire('application');
           const accepted = this.mailbox.tryEnqueue({
-            owner: `node:${this.descriptor.nodeRoutingId}`,
+            owner: `node:${routingIdKey(this.descriptor.nodeRoutingId)}`,
             domain: 'application',
             command: ServiceWireCommand[command],
             payloadDescriptor: payload,
@@ -2630,7 +2631,7 @@ function channelSendSubmitResult(accepted: boolean): SubmitResult {
 }
 
 function controlSendKey(target: string, command: number): string {
-  return `${command}:${target}`;
+  return `${command}:${routingIdKey(target)}`;
 }
 
 function routeConnectionId(generation: bigint): string {

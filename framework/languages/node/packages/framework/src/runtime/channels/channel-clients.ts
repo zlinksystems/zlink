@@ -1,3 +1,4 @@
+import { RoutingIdMap } from '../routing-id';
 import { resolveRequestCallArguments } from '../messaging/request-call-arguments';
 import type { Type } from '../../contracts/Common/CoreTypes';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
@@ -225,7 +226,7 @@ export class DefaultZLinkRouteClient implements ZLinkRouteClient {
 
   sendToNode(meshName: string, targetNodeRid: string, message: unknown): ZLinkSendCall {
     let targets = this.nodeSends.get(meshName);
-    if (targets === undefined) this.nodeSends.set(meshName, (targets = new Map()));
+    if (targets === undefined) this.nodeSends.set(meshName, (targets = new RoutingIdMap()));
     let prepared = targets.get(targetNodeRid);
     if (prepared === undefined) {
       prepared = {
@@ -244,7 +245,7 @@ export class DefaultZLinkRouteClient implements ZLinkRouteClient {
 
   requestToNode(meshName: string, targetNodeRid: string, request: unknown): ZLinkRequestCall {
     let targets = this.nodeRequests.get(meshName);
-    if (targets === undefined) this.nodeRequests.set(meshName, (targets = new Map()));
+    if (targets === undefined) this.nodeRequests.set(meshName, (targets = new RoutingIdMap()));
     let prepared = targets.get(targetNodeRid);
     if (prepared === undefined) {
       prepared = {

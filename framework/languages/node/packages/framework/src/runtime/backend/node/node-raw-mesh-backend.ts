@@ -7,9 +7,14 @@ import type {
 import type { MeshOperationSubmission } from '../mesh-completion-table';
 import type { RequestRuntime } from '../../foundation/request-runtime';
 import type { PendingOperation } from '../../foundation/operation-registry';
-import { routingIdsEqual } from '../../routing-id';
 import { requestDurableService } from '../../foundation/durable-service-request';
-import { encodeRoutingIdStorageHex, toBackendRoutingId } from '../../routing-id';
+import {
+  RoutingIdMap,
+  routingIdsEqual,
+  routingIdKey,
+  encodeRoutingIdStorageHex,
+  toBackendRoutingId
+} from '../../routing-id';
 import {
   decodeStreamWireFrame,
   decodeStreamWireHeader,
@@ -391,7 +396,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       stableType,
       (candidate) =>
         excluded?.(candidate.nodeRoutingId, candidate.lifecycleGeneration) !== true &&
-        (candidate.nodeRoutingId === localNodeRid ||
+        (routingIdsEqual(candidate.nodeRoutingId, localNodeRid) ||
           runtime.isPeerRouteReady(candidate.nodeRoutingId))
     );
     if (status !== 'available') return { kind: status };
@@ -531,7 +536,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       onPeerNotRequired: (nodeRoutingId, endpoint) => {
         for (const [intent, peer] of this.peerIntents) {
           if (
-            (peer.nodeRoutingId === undefined || peer.nodeRoutingId === nodeRoutingId) &&
+            (peer.nodeRoutingId === undefined ||
+              routingIdsEqual(peer.nodeRoutingId, nodeRoutingId)) &&
             peer.endpoint === endpoint
           ) {
             this.peerIntents.delete(intent);
@@ -680,13 +686,13 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   }): Promise<bigint> {
     const runtime = this.requireRuntime();
     const nodeRoutingId =
-      options.expectedRid === undefined ? undefined : String(options.expectedRid);
+      options.expectedRid === undefined ? undefined : toBackendRoutingId(options.expectedRid);
     const securityIdentity =
       options.expectedSecurityIdentity ?? runtime.topology.localDescriptor().securityIdentity;
     for (const [id, existing] of this.peerIntents) {
       if (existing.endpoint !== options.endpoint) continue;
       if (
-        existing.nodeRoutingId === nodeRoutingId &&
+        routingIdsEqual(existing.nodeRoutingId, nodeRoutingId) &&
         existing.securityIdentity === securityIdentity &&
         existing.lifecycleGeneration === options.expectedLifecycleGeneration
       ) {
@@ -768,7 +774,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   }
 
   disconnectPeer(peerRid: unknown, lifecycleGeneration: bigint): void {
-    const nodeRoutingId = String(peerRid);
+    const nodeRoutingId = toBackendRoutingId(peerRid);
     const runtime = this.runtime;
     const admitted = runtime?.topology.peer(nodeRoutingId);
     if (admitted !== undefined && admitted.descriptor.lifecycleGeneration !== lifecycleGeneration) {
@@ -777,7 +783,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     const admittedEndpoint = admitted?.descriptor.advertisedEndpoint;
     const found = [...this.peerIntents.entries()].find(
       ([, intent]) =>
-        (intent.nodeRoutingId === nodeRoutingId &&
+        (routingIdsEqual(intent.nodeRoutingId, nodeRoutingId) &&
           (intent.lifecycleGeneration === undefined ||
             intent.lifecycleGeneration === lifecycleGeneration)) ||
         (intent.nodeRoutingId === undefined &&
@@ -822,7 +828,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   }
 
   isObjectClientNodeDirectTarget(targetRid: unknown): boolean {
-    return this.requireRuntime().isObjectClientNodeDirectTarget(String(targetRid));
+    return this.requireRuntime().isObjectClientNodeDirectTarget(toBackendRoutingId(targetRid));
   }
 
   waitForPeerRoute(
@@ -832,7 +838,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     signal?: AbortSignal
   ): Promise<void> {
     return this.requireRuntime().waitForPeerRoute(
-      String(targetRid),
+      toBackendRoutingId(targetRid),
       lifecycleGeneration,
       deadlineUnixMs,
       signal
@@ -840,11 +846,11 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   }
 
   observePeerRoute(targetRid: unknown) {
-    return this.requireRuntime().observePeerRoute(String(targetRid));
+    return this.requireRuntime().observePeerRoute(toBackendRoutingId(targetRid));
   }
 
   hasPeerRouteOrConnectionIntent(targetRid: unknown, endpoint: string): boolean {
-    const rid = String(targetRid);
+    const rid = toBackendRoutingId(targetRid);
     return (
       this.requireRuntime().hasSelectedPeerRoute(rid) || this.hasPeerConnectionIntent(rid, endpoint)
     );
@@ -853,7 +859,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   private hasPeerConnectionIntent(rid: string, endpoint: string | undefined): boolean {
     for (const intent of this.peerIntents.values()) {
       if (
-        intent.nodeRoutingId === rid ||
+        routingIdsEqual(intent.nodeRoutingId, rid) ||
         (intent.nodeRoutingId === undefined && intent.endpoint === endpoint)
       )
         return true;
@@ -862,7 +868,10 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   }
 
   isPeerRouteReady(targetRid: unknown, lifecycleGeneration?: bigint): boolean {
-    return this.requireRuntime().isPeerRouteReady(String(targetRid), lifecycleGeneration);
+    return this.requireRuntime().isPeerRouteReady(
+      toBackendRoutingId(targetRid),
+      lifecycleGeneration
+    );
   }
 
   sendToNode(
@@ -870,7 +879,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     parts: MessageLike | readonly MessageLike[]
   ): SubmitResultValue | Promise<SubmitResultValue> {
     const submitted = this.requireRuntime().sendToNode(
-      String(targetRid),
+      toBackendRoutingId(targetRid),
       prepareMultipartApplicationFrame(parts)
     );
     return submitted instanceof Promise
@@ -895,9 +904,10 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     const runtime = this.requireRuntime();
     const sourceRoutingId = runtime.topology.localDescriptor().nodeRoutingId;
     const parts = frames.map((frame) => Buffer.from(frame));
-    const accepted = routingIdsEqual(String(targetRid), sourceRoutingId)
+    const target = toBackendRoutingId(targetRid);
+    const accepted = routingIdsEqual(target, sourceRoutingId)
       ? runtime.receiveLocalInfrastructureControl(parts)
-      : await runtime.sendService(String(targetRid), parts);
+      : await runtime.sendService(target, parts);
     return accepted ? SubmitResult.Ok : SubmitResult.NotConnected;
   }
 
@@ -919,7 +929,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     if (options?.requestOperation !== undefined) {
       return requestDurableService(
         runtime,
-        String(targetRid),
+        toBackendRoutingId(targetRid),
         frames,
         pending,
         'relocation control',
@@ -937,7 +947,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     };
     void requestDurableService(
       runtime,
-      String(targetRid),
+      toBackendRoutingId(targetRid),
       frames,
       pending,
       'relocation control',
@@ -960,7 +970,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     completion?: import('../mesh-completion-table').ZLinkMeshCompletionHandler
   ): MeshOperationId {
     const pending = this.requireRuntime().requestToNode(
-      String(targetRid),
+      toBackendRoutingId(targetRid),
       prepareMultipartApplicationFrame(parts),
       options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
       options?.onAdmitted,
@@ -1040,7 +1050,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   }
 
   markManualPeerRoutingId(nodeRoutingId: string): void {
-    this.manualPeerRids.add(nodeRoutingId);
+    this.manualPeerRids.add(routingIdKey(nodeRoutingId));
   }
 
   onMonitoringStateChanged(listener: () => void): () => void {
@@ -1054,11 +1064,11 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     if (
       this.liveDiscoveryPeers !== undefined &&
       this.liveDiscoveryPeers.size === liveNodeRids.size &&
-      [...liveNodeRids].every((rid) => this.liveDiscoveryPeers!.has(rid))
+      [...liveNodeRids].every((rid) => this.liveDiscoveryPeers!.has(routingIdKey(rid)))
     ) {
       return;
     }
-    this.liveDiscoveryPeers = new Set(liveNodeRids);
+    this.liveDiscoveryPeers = new Set([...liveNodeRids].map(routingIdKey));
     for (const listener of [...this.monitoringStateChangedListeners]) {
       listener();
     }
@@ -1068,11 +1078,11 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     if (
       source === RouteMeshPeerSource.Admitted ||
       this.liveDiscoveryPeers === undefined ||
-      this.manualPeerRids.has(rid)
+      this.manualPeerRids.has(routingIdKey(rid))
     ) {
       return true;
     }
-    return this.liveDiscoveryPeers.has(rid);
+    return this.liveDiscoveryPeers.has(routingIdKey(rid));
   }
 
   peers(): MeshPeerEntry[] {
@@ -1106,7 +1116,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       .sort((left, right) => {
         const leftRid = String(left.entry.routingId);
         const rightRid = String(right.entry.routingId);
-        const ridOrder = leftRid.localeCompare(rightRid);
+        const ridOrder = routingIdKey(leftRid).localeCompare(routingIdKey(rightRid));
         return ridOrder !== 0
           ? ridOrder
           : compareRouteMeshPeerOrder(
@@ -1188,7 +1198,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       }
     });
     unconnected.sort((left, right) => {
-      const ridOrder = left.rid.localeCompare(right.rid);
+      const ridOrder = routingIdKey(left.rid).localeCompare(routingIdKey(right.rid));
       return ridOrder !== 0
         ? ridOrder
         : compareRouteMeshPeerOrder(
@@ -1207,11 +1217,11 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     for (const row of unconnected) {
       if (
         previousUnconnectedRid === undefined ||
-        row.rid.localeCompare(previousUnconnectedRid) !== 0
+        routingIdKey(row.rid).localeCompare(routingIdKey(previousUnconnectedRid)) !== 0
       )
         unconnectedRank = 0;
       unconnectedRanks.set(
-        row.source === RouteMeshPeerSource.Disconnected ? row.id : row.rid,
+        row.source === RouteMeshPeerSource.Disconnected ? row.id : routingIdKey(row.rid),
         unconnectedRank++
       );
       previousUnconnectedRid = row.rid;
@@ -1224,17 +1234,22 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       currentIntent = intentId;
       rank = 0;
       let end = first;
-      for (; end < order.length && order[end]!.nodeRid.localeCompare(rid) === 0; end++) {
+      for (
+        ;
+        end < order.length &&
+        routingIdKey(order[end]!.nodeRid).localeCompare(routingIdKey(rid)) === 0;
+        end++
+      ) {
         const candidate = order[end]!.nodeRid;
         // Distinct public rows can have the same RID. Look up each RID once.
         let earlier = first;
-        while (earlier < end && order[earlier]!.nodeRid !== candidate) earlier++;
+        while (earlier < end && !routingIdsEqual(order[earlier]!.nodeRid, candidate)) earlier++;
         if (earlier === end) topology?.visitPeerDescriptorsByRid(candidate, countEarlierDescriptor);
       }
       if (source === RouteMeshPeerSource.Disconnected) {
         rank += unconnectedRanks.get(intentId) ?? 0;
       } else if (source === RouteMeshPeerSource.LocationOnly) {
-        rank += unconnectedRanks.get(rid) ?? 0;
+        rank += unconnectedRanks.get(routingIdKey(rid)) ?? 0;
       }
       const position = first + rank < end ? first + rank : -1;
       const state = this.monitoredPeerState(rid, this.routeMeshPeerState(rid, source, descriptor));
@@ -1304,7 +1319,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     ) => {
       if (
         first === 0n &&
-        (intent.nodeRoutingId === rid ||
+        (routingIdsEqual(intent.nodeRoutingId, rid) ||
           (intent.nodeRoutingId === undefined && intent.endpoint === endpoint))
       )
         first = id;
@@ -1340,7 +1355,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     )
       return false;
     for (const intent of this.peerIntents.values()) {
-      if (intent.nodeRoutingId === rid) return false;
+      if (routingIdsEqual(intent.nodeRoutingId, rid)) return false;
     }
     return true;
   }
@@ -1557,7 +1572,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
 
   discardRelocatedActor(actor: ZLinkBackendActorRef): void {
     this.requireStateful().discardRelocatedActor({
-      nodeRid: String(actor.nodeRid),
+      nodeRid: toBackendRoutingId(actor.nodeRid),
       actorId: actor.actorId,
       generation: actor.generation
     });
@@ -1614,11 +1629,11 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   ): void {
     this.requireStateful().restoreActorSessionBinding(
       {
-        nodeRid: String(actor.nodeRid),
+        nodeRid: toBackendRoutingId(actor.nodeRid),
         actorId: actor.actorId,
         generation: actor.generation
       },
-      String(sessionNodeRid),
+      toBackendRoutingId(sessionNodeRid),
       toBackendRoutingId(sessionRid),
       bindingGeneration,
       sessionOwner
@@ -1818,7 +1833,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       OperationKind.ActorJoin,
       this.requireStateful().joinActor(
         actor,
-        String(targetNodeRid),
+        toBackendRoutingId(targetNodeRid),
         { spotId: String(targetSpotId), generation: targetSpotGeneration },
         targetSpotGeneration,
         request,
@@ -1845,7 +1860,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       OperationKind.ActorJoin,
       this.requireStateful().joinActorCanonical(
         actor,
-        String(targetNodeRid),
+        toBackendRoutingId(targetNodeRid),
         { spotId: String(targetSpotId), generation: targetSpotGeneration },
         targetSpotGeneration,
         request,
@@ -1863,7 +1878,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
     targetFence?: ServiceSpotRouteFence
   ): MeshOperationId {
-    const target = String(targetNodeRid);
+    const target = toBackendRoutingId(targetNodeRid);
     return this.observeStateful(
       OperationKind.ActorJoin,
       this.requireStateful().joinActorEntrySpot(actor, target, request, timeoutMs, targetFence)
@@ -1883,7 +1898,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
     targetFence?: ServiceSpotRouteFence
   ): MeshOperationId {
-    const target = String(targetNodeRid);
+    const target = toBackendRoutingId(targetNodeRid);
     return this.observeStateful(
       OperationKind.ActorJoin,
       this.requireStateful().joinActorEntrySpotCanonical(
@@ -2646,11 +2661,14 @@ class RawServiceSpot implements ServiceSpot {
     entrySpot: boolean | undefined
   ): ServiceDirectSpotRouteFence | undefined {
     if (routeFence === undefined && entrySpot === true) {
-      return this.backend.entrySpotRouteFence(String(targetNodeRid), String(targetSpotId));
+      return this.backend.entrySpotRouteFence(
+        toBackendRoutingId(targetNodeRid),
+        String(targetSpotId)
+      );
     }
     return requireDirectSpotRouteFence(
       routeFence,
-      String(targetNodeRid),
+      toBackendRoutingId(targetNodeRid),
       String(targetSpotId),
       targetSpotGeneration
     );
@@ -2673,7 +2691,7 @@ function requireDirectSpotRouteFence(
 ): ServiceDirectSpotRouteFence {
   if (
     route === undefined ||
-    route.targetNodeRid !== targetNodeRid ||
+    !routingIdsEqual(route.targetNodeRid, targetNodeRid) ||
     route.spot.spotId !== targetSpotId ||
     route.spot.generation !== targetSpotGeneration
   ) {
@@ -2685,7 +2703,7 @@ function requireDirectSpotRouteFence(
 class RawStreamSessionService implements StreamSessionService {
   private state: StreamSessionRuntimeState = StreamSessionRuntimeState.Created;
   private closed = false;
-  private readonly sessionTargets = new Map<string, RoutingId>();
+  private readonly sessionTargets = new RoutingIdMap<RoutingId>();
 
   constructor(
     private readonly stateful: ServiceStatefulRuntime,
@@ -2742,7 +2760,7 @@ class RawStreamSessionService implements StreamSessionService {
     activation?: SessionBindingActivation
   ): MeshOperationId {
     this.requireStarted();
-    const sessionKey = String(sessionRid);
+    const sessionKey = toBackendRoutingId(sessionRid);
     this.sessionTargets.set(sessionKey, sessionRid);
     return this.observe(
       OperationKind.StreamBind,
@@ -3661,7 +3679,8 @@ function routeMeshPeerLowerBound(
   let end = peers.length;
   while (first < end) {
     const middle = first + Math.floor((end - first) / 2);
-    if (peers[middle]!.nodeRid.localeCompare(rid) < 0) first = middle + 1;
+    if (routingIdKey(peers[middle]!.nodeRid).localeCompare(routingIdKey(rid)) < 0)
+      first = middle + 1;
     else end = middle;
   }
   return first;

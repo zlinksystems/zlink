@@ -1,3 +1,4 @@
+import { routingIdsEqual } from '../routing-id';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
@@ -179,7 +180,7 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
           if (
             index < 0 ||
             index >= previous.peers.length ||
-            oldPeer.nodeRid !== nodeRid ||
+            !routingIdsEqual(oldPeer.nodeRid, nodeRid) ||
             oldPeer.state !== state ||
             oldPeer.unavailableReason !== unavailableReason
           )

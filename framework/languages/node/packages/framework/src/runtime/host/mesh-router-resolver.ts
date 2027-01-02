@@ -59,8 +59,8 @@ export class MeshRouterResolver {
     const targetNodeRid = normalizeRuntimeRoutingId(sourceNodeRid);
     if (
       previousRoute?.routerChannelId === routerChannelId &&
-      previousRoute.targetNodeRid === targetNodeRid &&
-      previousRoute.spotId === targetNodeRid
+      routingIdsEqual(previousRoute.targetNodeRid, targetNodeRid) &&
+      routingIdsEqual(previousRoute.spotId, targetNodeRid)
     ) {
       return previousRoute;
     }

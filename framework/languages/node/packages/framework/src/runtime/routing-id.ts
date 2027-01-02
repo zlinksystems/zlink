@@ -1,6 +1,12 @@
 import type { RoutingId } from '../contracts';
 
 class ZLinkOpaqueRoutingId {
+  private storageKey?: string;
+
+  key(): string {
+    return (this.storageKey ??= opaqueKey(this.hex));
+  }
+
   constructor(
     private readonly text: string,
     private readonly hex: string
@@ -84,6 +90,7 @@ export function encodeRoutingIdStorageHex(routingId: RoutingId): string {
 }
 
 export function toBackendRoutingId(routingId: unknown): RoutingId {
+  if (routingId instanceof ZLinkOpaqueRoutingId) return routingId as unknown as RoutingId;
   if (typeof routingId === 'string') {
     return routingId;
   }
@@ -134,4 +141,66 @@ export function routingIdsEqual(
     return a.equals(b);
   }
   return encodeRoutingIdStorageHex(left) === encodeRoutingIdStorageHex(right);
+}
+
+// Text RIDs cannot contain NUL. Keep text keys allocation-free and reserve
+// a separate namespace for bytes that cannot be represented as text.
+export function routingIdKey(rid: string): string {
+  if (typeof rid === 'string') return rid;
+  const value: unknown = rid;
+  return value instanceof ZLinkOpaqueRoutingId
+    ? value.key()
+    : opaqueKey(encodeRoutingIdStorageHex(rid));
+}
+
+function opaqueKey(hex: string): string {
+  // A native handle can carry printable UTF-8, which the wire decodes as text.
+  const decoded = decodeRoutingId('', hex);
+  return typeof decoded === 'string' ? decoded : '\0' + hex;
+}
+
+export function routingIdFromKey(key: string): string {
+  return key.startsWith('\0') ? decodeRoutingId('', key.slice(1)) : key;
+}
+
+// Iteration must return the original transport RID (for sends and callbacks).
+// Retain one representative per opaque byte sequence only while it is present.
+export class RoutingIdMap<V> extends Map<string, V> {
+  private opaque?: Map<string, string>;
+
+  private representative(rid: string): string {
+    if (typeof rid === 'string') return rid;
+    const key = routingIdKey(rid);
+    return this.opaque?.get(key) ?? key;
+  }
+
+  override set(rid: string, value: V): this {
+    if (typeof rid === 'string') return super.set(rid, value);
+    const key = routingIdKey(rid);
+    if (!key.startsWith('\0')) return super.set(key, value);
+    const ids = (this.opaque ??= new Map());
+    const existing = ids.get(key);
+    if (existing !== undefined) return super.set(existing, value);
+    ids.set(key, rid);
+    return super.set(rid, value);
+  }
+
+  override get(rid: string): V | undefined {
+    return super.get(this.representative(rid));
+  }
+
+  override has(rid: string): boolean {
+    return super.has(this.representative(rid));
+  }
+
+  override delete(rid: string): boolean {
+    const current = this.representative(rid);
+    if (typeof rid !== 'string') this.opaque?.delete(routingIdKey(rid));
+    return super.delete(current);
+  }
+
+  override clear(): void {
+    this.opaque?.clear();
+    super.clear();
+  }
 }

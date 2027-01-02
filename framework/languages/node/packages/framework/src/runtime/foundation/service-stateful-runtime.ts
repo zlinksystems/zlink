@@ -1,3 +1,4 @@
+import { toBackendRoutingId } from '../routing-id';
 import { parseStrictRfc3339Ms } from '../channels/channel-deadline-parser';
 import { materializeRecordPayload, type RecordPayloadWriter } from './record-envelope';
 import { COMMANDS } from '../protocol/generated/service_wire_validator.generated';
@@ -910,7 +911,10 @@ export class ServiceStatefulRuntime {
   ): ServiceSpotState {
     this.requireOpen();
     return this.registry.createSpot(
-      routingId ?? `spot-${this.nodeRid}-${this.nextSpotId++}`,
+      routingId ??
+        (typeof this.nodeRid === 'string'
+          ? `spot-${this.nodeRid}-${this.nextSpotId++}`
+          : `spot-rid:${encodeRoutingIdStorageHex(this.nodeRid)}:${this.nextSpotId++}`),
       kind,
       stableType
     );
@@ -8307,7 +8311,7 @@ function sessionDeliveryKey(
   >
 ): string {
   return (
-    `${actorKey(binding.actor)}\0${binding.sessionOwnerNodeRid}\0${encodeRoutingIdStorageHex(binding.sessionRid)}` +
+    `${actorKey(binding.actor)}\0${encodeRoutingIdStorageHex(binding.sessionOwnerNodeRid)}\0${encodeRoutingIdStorageHex(binding.sessionRid)}` +
     `\0${binding.sessionOwnerNodeGeneration ?? ''}` +
     `\0${binding.sessionOwnerId ?? ''}` +
     `\0${binding.bindingGeneration}`
@@ -8332,7 +8336,7 @@ function replacementNoticeKey(
   record: Extract<ServiceStatefulWireRecord, { readonly kind: ExactRetiredBindingCommand }>
 ): string {
   return (
-    `${actorKey(record.actorAuthority.actor)}\0${record.retiredSession.sessionOwnerNodeRid}` +
+    `${actorKey(record.actorAuthority.actor)}\0${encodeRoutingIdStorageHex(record.retiredSession.sessionOwnerNodeRid)}` +
     `\0${record.actorAuthority.targetNodeGeneration}` +
     `\0${record.actorAuthority.authorityOwnerGeneration}` +
     `\0${record.actorAuthority.ownerLeaseGeneration}` +
@@ -8498,7 +8502,7 @@ export function instanceRouteFromAuthority(
   return {
     targetSpotId: spotId,
     objectGeneration: authority.objectGeneration,
-    targetNodeRid: String(authority.allocation.descriptor.rid),
+    targetNodeRid: toBackendRoutingId(authority.allocation.descriptor.rid),
     targetNodeGeneration: authority.allocation.descriptorLifecycleGeneration,
     ownerId: authority.ownerId,
     authorityOwnerGeneration: authority.authorityOwnerGeneration,
@@ -8626,7 +8630,7 @@ function instanceOperationKey(
   record: Extract<ServiceStatefulWireRecord, { readonly kind: 'instanceSpot' }>
 ): string {
   return (
-    `${record.sourceNodeRid}\0${record.sourceNodeGeneration}\0` +
+    `${encodeRoutingIdStorageHex(record.sourceNodeRid)}\0${record.sourceNodeGeneration}\0` +
     `${record.operation.high}\0${record.operation.low}`
   );
 }

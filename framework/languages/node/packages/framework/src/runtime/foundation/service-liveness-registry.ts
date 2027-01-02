@@ -1,3 +1,4 @@
+import { RoutingIdMap } from '../routing-id';
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
 export interface ServiceProbe {
   readonly nodeRoutingId: string;
@@ -115,7 +116,7 @@ const NO_LIVENESS_WORK: ServiceLivenessTick = Object.freeze({
 });
 
 export class ServiceLivenessRegistry {
-  readonly peers = new Map<string, ServiceLivenessConnection>();
+  readonly peers = new RoutingIdMap<ServiceLivenessConnection>();
   private nextProbeId = 1n;
   /**
    * The earliest probe or timeout among admitted peers. Received traffic only
