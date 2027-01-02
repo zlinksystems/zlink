@@ -571,7 +571,15 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                         }
                         catch (Exception error) when (reply is not null)
                         {
-                            reply.TrySetException(error);
+                            reply.TrySetException(
+                                error
+                                    is ZLinkInstanceSpotActivationTarget.MaterializationFailure
+                                    {
+                                        InnerException: { } cause
+                                    }
+                                    ? cause
+                                    : error
+                            );
                         }
                     }
                 )
