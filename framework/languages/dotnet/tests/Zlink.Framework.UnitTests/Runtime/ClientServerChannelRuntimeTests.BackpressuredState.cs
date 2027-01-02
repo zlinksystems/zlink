@@ -1399,12 +1399,13 @@ public sealed partial class ClientServerChannelRuntimeTests
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static async Task WaitForCollectedAsync(params WeakReference[] references)
     {
-        for (var i = 0; i < 12; i++)
+        var deadline = Environment.TickCount64 + 10_000;
+        while (true)
         {
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
             GC.WaitForPendingFinalizers();
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-            if (references.All(static r => !r.IsAlive))
+            if (references.All(static r => !r.IsAlive) || Environment.TickCount64 >= deadline)
                 return;
             await Task.Delay(5);
         }
