@@ -50,8 +50,10 @@ async function startHost(t) {
   });
   t.after(() => app.close());
   const outbound = app.get(nestjs.ZLINK_SPOT_OUTBOUND);
-  const location = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME).locationOwner.currentRuntime;
+  const runtime = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME);
+  const location = runtime.locationOwner.currentRuntime;
   return {
+    runtime,
     made,
     room,
     ping: (spotId) =>
@@ -85,3 +87,39 @@ test('a local request gets the failure of making the application again', async (
   assert.deepEqual(await host.ping('room-3'), { number: 2 });
   assert.deepEqual(await host.ping('room-1'), { number: 3 });
 });
+
+test(
+  'host shutdown ends an unanswered Instance Ready write at its deadline',
+  { timeout: 10000 },
+  async (t) => {
+    const { runtime, ping } = await startHost(t);
+    const store = runtime.locationOwner.currentStores.locationStore;
+    const entered = Promise.withResolvers();
+    const reply = Promise.withResolvers();
+    const commit = store.commit.bind(store);
+    t.mock.method(store, 'commit', async (request, signal) => {
+      entered.resolve(signal);
+      await reply.promise;
+      return commit(request, signal);
+    });
+
+    const request = assert.rejects(ping('held'));
+    const signal = await entered.promise;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const deadlineMs = 1000;
+    const shutdown = runtime.shutdown({ deadlineMs });
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(signal.aborted, false);
+      t.mock.timers.tick(deadlineMs);
+      assert.equal(signal.aborted, true);
+      t.mock.timers.reset();
+      const result = await shutdown;
+      assert.equal(result.reason, framework.ZLinkFrameworkTerminationReason.DeadlineExceeded);
+      await request;
+    } finally {
+      // Let a broken host finish teardown even when the deadline assertion fails.
+      reply.resolve();
+    }
+  }
+);
