@@ -54,18 +54,16 @@ internal static class ZLinkStreamFrameWriter
             payload
         );
         var message = Message.From(frame);
-        if (!WriteRaw(stream, message))
-            throw new InvalidOperationException(failureMessage);
-    }
-
-    private static bool WriteRaw(IZLinkStream stream, Message message)
-    {
         if (stream is ZLinkManagedStream managedStream)
-            return managedStream.WriteRaw(message);
+        {
+            managedStream.WriteObservedRaw(message, "stream-control");
+            return;
+        }
 
         try
         {
-            return stream.Write(ZLinkMessage.From(message.ToArray()));
+            if (!stream.Write(ZLinkMessage.From(message.ToArray())))
+                throw new InvalidOperationException(failureMessage);
         }
         finally
         {

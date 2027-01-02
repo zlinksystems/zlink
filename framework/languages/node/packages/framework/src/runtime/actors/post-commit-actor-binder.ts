@@ -65,6 +65,8 @@ export class ZLinkPostCommitActorBinder {
   private completeBindCore(actorId: string, actorRef: ActorRef): boolean {
     if (this.desiredRefs.get(actorId) !== actorRef) return false;
     this.desiredRefs.delete(actorId);
+    // Retire the task in the same turn so the next generation can start before finally runs.
+    this.tasks.delete(actorId);
     return true;
   }
 }

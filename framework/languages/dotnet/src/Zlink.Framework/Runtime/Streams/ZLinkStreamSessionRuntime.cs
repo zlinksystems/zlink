@@ -148,7 +148,12 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         _requireConnectionReady = requireConnectionReady;
         _markLivenessDue = markLivenessDue;
         _handlerInstances = new ZLinkScopedHandlerInstanceOwner(scope.ServiceProvider);
-        Stream = new ZLinkManagedStream(socket, routingId, _runtime.Registration.Codecs);
+        Stream = new ZLinkManagedStream(
+            socket,
+            routingId,
+            _runtime.Registration.Codecs,
+            _runtime.ErrorSink
+        );
         _flow = new ZLinkMessageFlowTracer(
             _runtime.Registration.DispatchOptions,
             ZLinkMessageFlowTracer.GetLogger(scope.ServiceProvider),
@@ -1187,6 +1192,12 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
     internal ZLinkMessageFlowReason? EgressStopReason =>
         Volatile.Read(ref _terminalClose)?.EgressStopReason;
 
+    internal ZlinkStreamCloseReason? TerminalCloseReason =>
+        Volatile.Read(ref _terminalClose)?.Reason;
+
+    internal bool TerminalDisposeOwnsClose =>
+        Volatile.Read(ref _terminalClose)?.DisposeOwnsClose ?? false;
+
     private static ZLinkMessageFlowReason GetEgressStopReason(
         ZlinkStreamCloseReason reason,
         bool socketClose = false
@@ -1565,17 +1576,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             ZLinkRuntimeMetrics.RecordStreamClosed(_transport, reason);
     }
 
-    private static bool IsClosedReplyFailure(Exception exception)
-    {
-        return exception is ObjectDisposedException or ZlinkCloseException
-            || exception
-                is ZlinkSubmitException
-                {
-                    Result: ZlinkSubmitException.ErrorCode.NotConnected
-                        or ZlinkSubmitException.ErrorCode.Terminated
-                        or ZlinkSubmitException.ErrorCode.InvalidHandle
-                };
-    }
+    private static bool IsClosedReplyFailure(Exception exception) =>
+        ZLinkManagedStream.IsClosedFailure(exception);
 
     private sealed record TerminalClose(
         ZlinkStreamCloseReason Reason,

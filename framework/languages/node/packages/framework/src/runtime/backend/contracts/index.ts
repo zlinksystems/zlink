@@ -39,7 +39,6 @@ import type { ZLinkSubmitResult } from '../../messaging/submission-result';
 import type { ZLinkMeshCompletionHandler } from '../mesh-completion-table';
 import type { Message } from '../../../contracts/Common/Message';
 import type { ZLinkBoundSessionSubmission } from '../../streams/bound-session-response-target';
-import type { ServiceBoundSessionSubmissionReservation } from '../../foundation/service-stateful-runtime';
 import type {
   ServiceSpotMessageFollowSeal,
   ServiceUserSpotOperationHandler,
@@ -103,10 +102,6 @@ export interface ZLinkBackendMeshNode {
     resume: () => void
   ): boolean;
   readonly sessionOrder?: import('../../foundation/bound-session-order').BoundSessionOrder;
-  takeRelocatedTerminalReservation?(operation: {
-    readonly high: bigint;
-    readonly low: bigint;
-  }): ServiceBoundSessionSubmissionReservation | undefined;
   waitForSessionBindingEgress?(request: ServiceSessionRelocationSeal): Promise<void> | undefined;
   setTargetCandidateEligibility?(
     eligible: (nodeRoutingId: string, generation: bigint) => boolean
