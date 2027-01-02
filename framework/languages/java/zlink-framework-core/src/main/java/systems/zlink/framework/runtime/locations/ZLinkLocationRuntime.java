@@ -2115,8 +2115,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                                 throw new CompletionException(
                                                                         new TimeoutException(
                                                                                 "host shutdown"
-                                                                                    + " deadline"
-                                                                                    + " expired"));
+                                                                                        + " deadline"
+                                                                                        + " expired"));
                                                             return null;
                                                         }));
         cleanup.whenComplete(
@@ -2511,7 +2511,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                 Level.WARNING,
                                                 () ->
                                                         "location.authority_isolation_cleanup_failed"
-                                                            + " keys="
+                                                                + " keys="
                                                                 + String.join(",", keys)
                                                                         .replace("\0", "\\0"),
                                                 unwrap(failure));
