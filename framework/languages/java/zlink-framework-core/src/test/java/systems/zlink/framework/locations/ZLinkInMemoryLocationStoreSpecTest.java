@@ -306,7 +306,7 @@ final class ZLinkInMemoryLocationStoreSpecTest {
         var step = new AtomicLong();
         var store =
                 ZLinkInMemoryLocationStoreTestAccess.create(
-                        () -> Instant.EPOCH, () -> monotonic.getAndAdd(step.get()));
+                        () -> Instant.EPOCH, () -> monotonic.getAndAdd(step.getAndSet(0L)));
         step.set(Duration.ofSeconds(5).toNanos());
         var first =
                 assertInstanceOf(
@@ -318,7 +318,6 @@ final class ZLinkInMemoryLocationStoreSpecTest {
         assertNotNull(first.nextCursor());
 
         assertEquals(Instant.EPOCH, first.storeNow());
-        step.set(0L);
         monotonic.addAndGet(Duration.ofSeconds(59).toNanos());
         var second =
                 assertInstanceOf(

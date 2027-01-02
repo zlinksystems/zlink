@@ -205,7 +205,7 @@ public sealed class InMemoryLocationStoreSpecTests
 
     private sealed class ScanTimeProvider : TimeProvider
     {
-        public TimeSpan Step { get; set; }
+        public TimeSpan AdvanceAfterRead { get; set; }
         public TimeSpan Elapsed { get; set; }
 
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch;
@@ -215,7 +215,8 @@ public sealed class InMemoryLocationStoreSpecTests
         public override long GetTimestamp()
         {
             var sampled = Elapsed.Ticks;
-            Elapsed += Step;
+            Elapsed += AdvanceAfterRead;
+            AdvanceAfterRead = TimeSpan.Zero;
             return sampled;
         }
     }
@@ -225,14 +226,13 @@ public sealed class InMemoryLocationStoreSpecTests
     {
         var clock = new ScanTimeProvider();
         var store = new ZLinkInMemoryLocationStore(clock);
-        clock.Step = TimeSpan.FromSeconds(5);
+        clock.AdvanceAfterRead = TimeSpan.FromSeconds(5);
         var first = Assert
             .IsType<ZLinkStoreScanResult.Page>(await store.ScanAsync(new(string.Empty, null, 1)))
             .Value;
         Assert.NotNull(first.NextCursor);
 
         Assert.Equal(DateTimeOffset.UnixEpoch, first.StoreNow);
-        clock.Step = TimeSpan.Zero;
         clock.Elapsed += TimeSpan.FromSeconds(59);
         var second = Assert
             .IsType<ZLinkStoreScanResult.Page>(
