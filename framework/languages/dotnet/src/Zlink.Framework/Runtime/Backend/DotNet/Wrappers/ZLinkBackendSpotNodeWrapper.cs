@@ -495,8 +495,21 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         CancellationToken cancellationToken,
         ZLinkRequestAdmission? requestAdmission = null
     ) =>
-        ZLinkCompletionDispatcher.DeliverLifecycle(
-            ActivateInstanceSpotCoreAsync(
+        request
+            ? ZLinkCompletionDispatcher.DeliverLifecycle(
+                ActivateInstanceSpotCoreAsync(
+                    target,
+                    sourceSpotId,
+                    parts,
+                    request,
+                    deadlineUnixMs,
+                    timeout,
+                    metadata,
+                    cancellationToken,
+                    requestAdmission
+                )
+            )
+            : ActivateInstanceSpotCoreAsync(
                 target,
                 sourceSpotId,
                 parts,
@@ -506,8 +519,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 metadata,
                 cancellationToken,
                 requestAdmission
-            )
-        );
+            );
 
     private async ValueTask<IReadOnlyList<Message>> ActivateInstanceSpotCoreAsync(
         InstanceSpotActivationTarget target,

@@ -94,6 +94,8 @@ public sealed class FrameworkHostDisposeRouteMeshTests
             var ownerMeshNode = GetManagedMeshNode(ownerState.SpotNodes.Values.Single().Node);
             using var monitor = ownerMeshNode.OpenMonitor(MeshMonitorEventMask.All);
 
+            Assert.False(IsWaitingToReceive(ownerMeshNode));
+
             // Simulate shutdown disposing ApplicationJobQueue before SpotNodes.DisposeAsync(),
             // then send a message so unread data raises PollIn on the raw socket.
             ownerState.ApplicationJobQueue.Dispose();
@@ -104,7 +106,7 @@ public sealed class FrameworkHostDisposeRouteMeshTests
                 .Timeout(TimeSpan.FromMilliseconds(300))
                 .Async<Ack>();
 
-            await Task.Delay(150);
+            await WaitUntilAsync(() => IsWaitingToReceive(ownerMeshNode), Timeout);
 
             var events = DrainMonitorEvents(monitor);
             Assert.DoesNotContain(events, evt => evt.Kind == MeshMonitorEventKind.ProtocolError);
@@ -134,35 +136,45 @@ public sealed class FrameworkHostDisposeRouteMeshTests
     {
         var backing = new ZLinkInMemoryProviderLocationStore();
         var tracker = new EntrySpotCleanupTracker();
-        using var owner = BuildServerHost(backing, tracker);
+        var owner = BuildServerHost(backing, tracker);
         await owner.StartAsync();
+        try
+        {
+            var ownerEndpoint = owner
+                .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                .GetListenerStatus(ZLinkListenerKind.RouteMesh, MeshName)
+                .Endpoint;
 
-        var ownerEndpoint = owner
-            .Services.GetRequiredService<IZLinkFrameworkRuntime>()
-            .GetListenerStatus(ZLinkListenerKind.RouteMesh, MeshName)
-            .Endpoint;
+            var gateway = BuildClientHost(backing, ownerEndpoint);
+            await gateway.StartAsync();
+            await WaitForReadyPeerAsync(gateway);
 
-        using var gateway = BuildClientHost(backing, ownerEndpoint);
-        await gateway.StartAsync();
-        await WaitForReadyPeerAsync(gateway);
+            var actorId = "actor-" + Guid.NewGuid().ToString("N");
+            var ownerManager = owner.Services.GetRequiredService<IZLinkActorManager>();
+            var gatewayActors = gateway.Services.GetRequiredService<IZLinkActorClient>();
 
-        var actorId = "actor-" + Guid.NewGuid().ToString("N");
-        var ownerManager = owner.Services.GetRequiredService<IZLinkActorManager>();
-        var gatewayActors = gateway.Services.GetRequiredService<IZLinkActorClient>();
+            await ownerManager
+                .GetOrCreate(actorId, "actor")
+                .InMesh(MeshName)
+                .Request(new Ping())
+                .Timeout(Timeout)
+                .Async();
 
-        await ownerManager
-            .GetOrCreate(actorId, "actor")
-            .InMesh(MeshName)
-            .Request(new Ping())
-            .Timeout(Timeout)
-            .Async();
-
-        var ack = await gatewayActors
-            .RequestToActor(actorId, new Ping())
-            .Timeout(Timeout)
-            .Async<Ack>();
-        Assert.NotNull(ack);
-        // Intentionally exit without StopAsync() so using var calls Host.Dispose() synchronously.
+            await Task.Run(async () =>
+                {
+                    var ack = await gatewayActors
+                        .RequestToActor(actorId, new Ping())
+                        .Timeout(Timeout)
+                        .Async<Ack>();
+                    Assert.NotNull(ack);
+                    gateway.Dispose();
+                })
+                .WaitAsync(Timeout);
+        }
+        finally
+        {
+            await Task.Run(() => owner.Dispose()).WaitAsync(Timeout);
+        }
     }
 
     [Fact]
@@ -170,33 +182,42 @@ public sealed class FrameworkHostDisposeRouteMeshTests
     {
         var backing = new ZLinkInMemoryProviderLocationStore();
         var tracker = new EntrySpotCleanupTracker();
-        using var owner = BuildServerHost(backing, tracker);
+        var owner = BuildServerHost(backing, tracker);
         await owner.StartAsync();
+        try
+        {
+            var ownerEndpoint = owner
+                .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                .GetListenerStatus(ZLinkListenerKind.RouteMesh, MeshName)
+                .Endpoint;
 
-        var ownerEndpoint = owner
-            .Services.GetRequiredService<IZLinkFrameworkRuntime>()
-            .GetListenerStatus(ZLinkListenerKind.RouteMesh, MeshName)
-            .Endpoint;
+            var gateway = BuildClientHost(backing, ownerEndpoint);
+            await gateway.StartAsync();
+            await WaitForReadyPeerAsync(gateway);
 
-        using var gateway = BuildClientHost(backing, ownerEndpoint);
-        await gateway.StartAsync();
-        await WaitForReadyPeerAsync(gateway);
+            var gatewayRuntime = gateway.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+            var gatewayState = await gatewayRuntime.GetStartedStateForRoutingAsync(
+                CancellationToken.None
+            );
+            var gatewayMeshNode = GetManagedMeshNode(gatewayState.SpotNodes.Values.Single().Node);
+            var pending = gatewayMeshNode.Completions.RegisterSend(new MeshOperationId(9001, 1));
+            var admission = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            pending.Observe(admission.Task);
+            _ = Task.Run(() => admission.SetResult());
 
-        var gatewayRuntime = gateway.Services.GetRequiredService<ZLinkFrameworkRuntime>();
-        var gatewayState = await gatewayRuntime.GetStartedStateForRoutingAsync(
-            CancellationToken.None
-        );
-        var gatewayMeshNode = GetManagedMeshNode(gatewayState.SpotNodes.Values.Single().Node);
-        var pending = gatewayMeshNode.Completions.RegisterSend(new MeshOperationId(9001, 1));
-        var admission = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        pending.Observe(admission.Task);
-        _ = Task.Run(() => admission.SetResult());
-
-        await pending.Completion;
-        // Intentionally exit without StopAsync() so using var calls Host.Dispose() synchronously
-        // on the send completion continuation thread.
+            await Task.Run(async () =>
+                {
+                    await pending.Completion;
+                    gateway.Dispose();
+                })
+                .WaitAsync(Timeout);
+        }
+        finally
+        {
+            await Task.Run(() => owner.Dispose()).WaitAsync(Timeout);
+        }
     }
 
     [Fact]
@@ -204,39 +225,50 @@ public sealed class FrameworkHostDisposeRouteMeshTests
     {
         var backing = new ZLinkInMemoryProviderLocationStore();
         var tracker = new EntrySpotCleanupTracker();
-        using var owner = BuildServerHost(backing, tracker);
+        var owner = BuildServerHost(backing, tracker);
         await owner.StartAsync();
+        try
+        {
+            var ownerEndpoint = owner
+                .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                .GetListenerStatus(ZLinkListenerKind.RouteMesh, MeshName)
+                .Endpoint;
 
-        var ownerEndpoint = owner
-            .Services.GetRequiredService<IZLinkFrameworkRuntime>()
-            .GetListenerStatus(ZLinkListenerKind.RouteMesh, MeshName)
-            .Endpoint;
+            var gateway = BuildClientHost(
+                backing,
+                ownerEndpoint,
+                services => services.AddSingleton<YieldingAsyncDisposable>()
+            );
+            await gateway.StartAsync();
+            _ = gateway.Services.GetRequiredService<YieldingAsyncDisposable>();
+            await WaitForReadyPeerAsync(gateway);
 
-        using var gateway = BuildClientHost(
-            backing,
-            ownerEndpoint,
-            services => services.AddSingleton<YieldingAsyncDisposable>()
-        );
-        await gateway.StartAsync();
-        _ = gateway.Services.GetRequiredService<YieldingAsyncDisposable>();
-        await WaitForReadyPeerAsync(gateway);
+            var actorId = "actor-" + Guid.NewGuid().ToString("N");
+            var ownerManager = owner.Services.GetRequiredService<IZLinkActorManager>();
+            var gatewayActors = gateway.Services.GetRequiredService<IZLinkActorClient>();
 
-        var actorId = "actor-" + Guid.NewGuid().ToString("N");
-        var ownerManager = owner.Services.GetRequiredService<IZLinkActorManager>();
-        var gatewayActors = gateway.Services.GetRequiredService<IZLinkActorClient>();
+            await ownerManager
+                .GetOrCreate(actorId, "actor")
+                .InMesh(MeshName)
+                .Request(new Ping())
+                .Timeout(Timeout)
+                .Async();
 
-        await ownerManager
-            .GetOrCreate(actorId, "actor")
-            .InMesh(MeshName)
-            .Request(new Ping())
-            .Timeout(Timeout)
-            .Async();
-
-        var ack = await gatewayActors
-            .RequestToActor(actorId, new Ping())
-            .Timeout(Timeout)
-            .Async<Ack>();
-        Assert.NotNull(ack);
+            await Task.Run(async () =>
+                {
+                    var ack = await gatewayActors
+                        .RequestToActor(actorId, new Ping())
+                        .Timeout(Timeout)
+                        .Async<Ack>();
+                    Assert.NotNull(ack);
+                    gateway.Dispose();
+                })
+                .WaitAsync(Timeout);
+        }
+        finally
+        {
+            await Task.Run(() => owner.Dispose()).WaitAsync(Timeout);
+        }
     }
 
     private static async Task AssertHostDisposeWithoutStopAsync(bool asynchronous)
@@ -335,6 +367,27 @@ public sealed class FrameworkHostDisposeRouteMeshTests
         );
         Assert.NotNull(field);
         return Assert.IsType<ZLinkManagedMeshNode>(field.GetValue(wrapper));
+    }
+
+    private static bool IsWaitingToReceive(ZLinkManagedMeshNode meshNode)
+    {
+        var field = typeof(ZLinkManagedMeshNode).GetField(
+            "_waitsToReceive",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic
+        );
+        Assert.NotNull(field);
+        return Assert.IsType<bool>(field.GetValue(meshNode));
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (!condition())
+        {
+            if (DateTime.UtcNow >= deadline)
+                throw new TimeoutException("Condition was not satisfied before the timeout.");
+            await Task.Delay(10);
+        }
     }
 
     private static List<MeshMonitorEvent> DrainMonitorEvents(IMeshNodeMonitor monitor)

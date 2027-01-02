@@ -1,6 +1,7 @@
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Service;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -744,6 +745,37 @@ public sealed class MeshCompletionTableConvergenceTests
             releaseSolo.Set();
             await soloFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
+    }
+
+    [Fact]
+    public async Task PendingOperationDeliversMapperExceptionToCallerAndReleasesReservation()
+    {
+        var table = new ZLinkMeshCompletionTable();
+        table.ReserveDispatcher();
+        var mapperFailure = new InvalidOperationException("Failure mapper threw.");
+        var operation = new ZLinkManagedMeshNode.PendingOperation<int>(
+            new MeshOperationId(20, 1),
+            MeshOperationKind.NodeRequest,
+            default,
+            static _ => 0,
+            mapFailure: _ => throw mapperFailure
+        )
+        {
+            DispatcherOwner = table,
+        };
+
+        Assert.True(
+            operation.DispatchCompletion(
+                default,
+                new InvalidOperationException("Original failure.")
+            )
+        );
+
+        var observed = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            operation.Completion.WaitAsync(TimeSpan.FromSeconds(5))
+        );
+        Assert.Same(mapperFailure, observed);
+        await table.CompletionDrained.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     private static async Task WarmTerminalPathsAsync()

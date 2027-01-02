@@ -16721,7 +16721,16 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         {
             var failure = _completionFailure;
             if (failure is not null && _mapFailure is not null)
-                failure = _mapFailure(failure);
+            {
+                try
+                {
+                    failure = _mapFailure(failure);
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                }
+            }
             var caller = _caller!;
             var result = _completionResult!;
             _caller = null;
