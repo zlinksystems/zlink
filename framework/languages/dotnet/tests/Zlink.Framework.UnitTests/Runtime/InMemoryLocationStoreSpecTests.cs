@@ -258,6 +258,102 @@ public sealed class InMemoryLocationStoreSpecTests
         );
     }
 
+    [Fact]
+    public async Task PublicConstructorSeedsOnlyCounterKeys()
+    {
+        var store = new ZLinkInMemoryLocationStore();
+
+        var scan = Assert
+            .IsType<ZLinkStoreScanResult.Page>(await store.ScanAsync(new(string.Empty, null, 100)))
+            .Value;
+        Assert.Null(scan.NextCursor);
+        Assert.Equal(2, scan.Items.Count);
+        Assert.Equal(OwnerCounterKey, scan.Items[0].Key.Value);
+        Assert.True(
+            long.Parse(
+                Encoding.UTF8.GetString(scan.Items[0].Value.Bytes.Span),
+                CultureInfo.InvariantCulture
+            ) >= 1
+        );
+        Assert.Null(scan.Items[0].Value.ExpiresAt);
+        Assert.Equal(GenerationFloorKey, scan.Items[1].Key.Value);
+        Assert.True(
+            long.Parse(
+                Encoding.UTF8.GetString(scan.Items[1].Value.Bytes.Span),
+                CultureInfo.InvariantCulture
+            ) >= 1
+        );
+        Assert.Null(scan.Items[1].Value.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task FailedWriteWithOverflowingRetentionDoesNotPartiallyApply()
+    {
+        var store = new ZLinkInMemoryLocationStore();
+        var firstKey = new ZLinkStoreKey("spec.atomic/first");
+        var secondKey = new ZLinkStoreKey("spec.atomic/second");
+
+        await Assert.ThrowsAnyAsync<Exception>(async () =>
+            await store.WriteAsync(
+                new(
+                    [],
+                    [
+                        new ZLinkStoreMutation.Put(firstKey, "first"u8.ToArray(), null),
+                        new ZLinkStoreMutation.Put(
+                            secondKey,
+                            "second"u8.ToArray(),
+                            TimeSpan.MaxValue
+                        ),
+                    ]
+                )
+            )
+        );
+
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(firstKey));
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(secondKey));
+    }
+
+    [Fact]
+    public async Task ScanRejectsUnissuableCursorOffsetsWithoutInvalidatingSnapshot()
+    {
+        var store = new ZLinkInMemoryLocationStore();
+        var prefix = "spec.cursor/";
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await store.WriteAsync(
+                new(
+                    [],
+                    [
+                        new ZLinkStoreMutation.Put(new(prefix + "a"), "1"u8.ToArray(), null),
+                        new ZLinkStoreMutation.Put(new(prefix + "b"), "2"u8.ToArray(), null),
+                    ]
+                )
+            )
+        );
+
+        var firstPage = Assert
+            .IsType<ZLinkStoreScanResult.Page>(await store.ScanAsync(new(prefix, null, 1)))
+            .Value;
+        Assert.NotNull(firstPage.NextCursor);
+        var cursorValue = firstPage.NextCursor.Value.Value;
+        var snapshotId = cursorValue[..cursorValue.LastIndexOf(':')];
+
+        Assert.IsType<ZLinkStoreScanResult.Expired>(
+            await store.ScanAsync(new(prefix, new ZLinkStoreScanCursor($"{snapshotId}:0"), 1))
+        );
+        Assert.IsType<ZLinkStoreScanResult.Expired>(
+            await store.ScanAsync(new(prefix, new ZLinkStoreScanCursor($"{snapshotId}:2"), 1))
+        );
+
+        var secondPage = Assert
+            .IsType<ZLinkStoreScanResult.Page>(
+                await store.ScanAsync(new(prefix, firstPage.NextCursor, 1))
+            )
+            .Value;
+        Assert.Null(secondPage.NextCursor);
+        Assert.Single(secondPage.Items);
+        Assert.Equal(prefix + "b", secondPage.Items[0].Key.Value);
+    }
+
     private static async Task<ulong> ReserveActorGenerationAsync(
         ZLinkProviderLocationRepository repo,
         string actorId

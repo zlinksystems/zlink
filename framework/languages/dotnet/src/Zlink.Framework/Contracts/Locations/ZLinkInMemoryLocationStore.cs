@@ -142,21 +142,30 @@ public sealed class ZLinkInMemoryLocationStore : IZLinkLocationStore
                 (counterPuts ??= []).Add(add.Key, put);
             }
 
-            var versions = new Dictionary<ZLinkStoreKey, ZLinkStoreVersion>();
-            foreach (var mutation in request.Mutations)
+            var preparedExpiries = new DateTimeOffset?[request.Mutations.Count];
+            for (var i = 0; i < request.Mutations.Count; i++)
             {
+                var resolved = request.Mutations[i] is ZLinkStoreMutation.Add add
+                    ? counterPuts![add.Key]
+                    : request.Mutations[i];
+                if (resolved is ZLinkStoreMutation.Put { Retention: { } retention })
+                {
+                    preparedExpiries[i] =
+                        now
+                        + TimeSpan.FromMilliseconds(ZLinkStoreRetention.ToMilliseconds(retention));
+                }
+            }
+
+            var versions = new Dictionary<ZLinkStoreKey, ZLinkStoreVersion>();
+            for (var i = 0; i < request.Mutations.Count; i++)
+            {
+                var mutation = request.Mutations[i];
                 switch (mutation is ZLinkStoreMutation.Add add ? counterPuts![add.Key] : mutation)
                 {
                     case ZLinkStoreMutation.Put put:
                     {
-                        var expiresAt = put.Retention is { } retention
-                            ? now
-                                + TimeSpan.FromMilliseconds(
-                                    ZLinkStoreRetention.ToMilliseconds(retention)
-                                )
-                            : (DateTimeOffset?)null;
                         var version = NextVersion();
-                        PutEntryNoLock(put.Key, put.Bytes.ToArray(), version, expiresAt);
+                        PutEntryNoLock(put.Key, put.Bytes.ToArray(), version, preparedExpiries[i]);
                         versions.Add(put.Key, version);
                         break;
                     }
@@ -215,7 +224,8 @@ public sealed class ZLinkInMemoryLocationStore : IZLinkLocationStore
                     )
                     || !_snapshots.TryGetValue(cursorValue[..separator], out var node)
                     || !string.Equals(node.Value.Prefix, prefix, StringComparison.Ordinal)
-                    || offset > node.Value.Items.Count
+                    || offset <= 0
+                    || offset >= node.Value.Items.Count
                 )
                 {
                     return new ZLinkStoreScanResult.Expired();

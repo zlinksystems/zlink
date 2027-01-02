@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -30,6 +31,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -398,6 +400,141 @@ final class ZLinkInMemoryLocationStoreSpecTest {
                 store.scan(new ZLinkStoreScanRequest(prefix, abandoned.nextCursor(), 1), ACTIVE)
                         .toCompletableFuture()
                         .get());
+    }
+
+    @Test
+    void publicConstructorSeedsOnlyCounterKeys() throws Exception {
+        var store = new ZLinkInMemoryLocationStore();
+
+        var scan =
+                assertInstanceOf(
+                                ZLinkStoreScanPageResult.class,
+                                store.scan(new ZLinkStoreScanRequest("", null, 100), ACTIVE)
+                                        .toCompletableFuture()
+                                        .get())
+                        .value();
+        assertNull(scan.nextCursor());
+        assertEquals(2, scan.items().size());
+        assertEquals(OWNER_COUNTER_KEY, scan.items().get(0).key().value());
+        assertTrue(
+                Long.parseLong(
+                                new String(
+                                        scan.items().get(0).value().bytes(),
+                                        StandardCharsets.UTF_8))
+                        >= 1L);
+        assertNull(scan.items().get(0).value().expiresAt());
+        assertEquals(GENERATION_FLOOR_KEY, scan.items().get(1).key().value());
+        assertTrue(
+                Long.parseLong(
+                                new String(
+                                        scan.items().get(1).value().bytes(),
+                                        StandardCharsets.UTF_8))
+                        >= 1L);
+        assertNull(scan.items().get(1).value().expiresAt());
+    }
+
+    @Test
+    void failedWriteWithOverflowingRetentionDoesNotPartiallyApply() throws Exception {
+        var store = new ZLinkInMemoryLocationStore();
+        var firstKey = new ZLinkStoreKey("spec.atomic/first");
+        var secondKey = new ZLinkStoreKey("spec.atomic/second");
+
+        assertThrows(
+                ExecutionException.class,
+                () ->
+                        store.write(
+                                        new ZLinkStoreWriteRequest(
+                                                List.of(),
+                                                List.of(
+                                                        new ZLinkStorePut(
+                                                                firstKey,
+                                                                "first"
+                                                                        .getBytes(
+                                                                                StandardCharsets
+                                                                                        .UTF_8),
+                                                                null),
+                                                        new ZLinkStorePut(
+                                                                secondKey,
+                                                                "second"
+                                                                        .getBytes(
+                                                                                StandardCharsets
+                                                                                        .UTF_8),
+                                                                Duration.ofSeconds(
+                                                                        Long.MAX_VALUE)))),
+                                        ACTIVE)
+                                .toCompletableFuture()
+                                .get());
+
+        assertInstanceOf(
+                ZLinkStoreReadMissing.class,
+                store.read(firstKey, ACTIVE).toCompletableFuture().get());
+        assertInstanceOf(
+                ZLinkStoreReadMissing.class,
+                store.read(secondKey, ACTIVE).toCompletableFuture().get());
+    }
+
+    @Test
+    void scanRejectsUnissuableCursorOffsetsWithoutInvalidatingSnapshot() throws Exception {
+        var store = new ZLinkInMemoryLocationStore();
+        String prefix = "spec.cursor/";
+        assertInstanceOf(
+                ZLinkStoreWriteApplied.class,
+                store.write(
+                                new ZLinkStoreWriteRequest(
+                                        List.of(),
+                                        List.of(
+                                                new ZLinkStorePut(
+                                                        new ZLinkStoreKey(prefix + "a"),
+                                                        new byte[] {1},
+                                                        null),
+                                                new ZLinkStorePut(
+                                                        new ZLinkStoreKey(prefix + "b"),
+                                                        new byte[] {2},
+                                                        null))),
+                                ACTIVE)
+                        .toCompletableFuture()
+                        .get());
+
+        var firstPage =
+                assertInstanceOf(
+                                ZLinkStoreScanPageResult.class,
+                                store.scan(new ZLinkStoreScanRequest(prefix, null, 1), ACTIVE)
+                                        .toCompletableFuture()
+                                        .get())
+                        .value();
+        assertNotNull(firstPage.nextCursor());
+        String snapshotId = firstPage.nextCursor().value().split(":", 2)[0];
+
+        assertInstanceOf(
+                ZLinkStoreScanExpired.class,
+                store.scan(
+                                new ZLinkStoreScanRequest(
+                                        prefix, new ZLinkStoreScanCursor(snapshotId + ":0"), 1),
+                                ACTIVE)
+                        .toCompletableFuture()
+                        .get());
+        assertInstanceOf(
+                ZLinkStoreScanExpired.class,
+                store.scan(
+                                new ZLinkStoreScanRequest(
+                                        prefix, new ZLinkStoreScanCursor(snapshotId + ":2"), 1),
+                                ACTIVE)
+                        .toCompletableFuture()
+                        .get());
+
+        var secondPage =
+                assertInstanceOf(
+                                ZLinkStoreScanPageResult.class,
+                                store.scan(
+                                                new ZLinkStoreScanRequest(
+                                                        prefix, firstPage.nextCursor(), 1),
+                                                ACTIVE)
+                                        .toCompletableFuture()
+                                        .get())
+                        .value();
+        assertNull(secondPage.nextCursor());
+        assertEquals(1, secondPage.items().size());
+        assertEquals(prefix + "b", secondPage.items().get(0).key().value());
     }
 
     private static long reserveActorGeneration(ZLinkProviderLocationRepository repo, String actorId)

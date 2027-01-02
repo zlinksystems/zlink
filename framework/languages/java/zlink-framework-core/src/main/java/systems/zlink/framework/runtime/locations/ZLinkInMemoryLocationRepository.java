@@ -3,7 +3,6 @@ package systems.zlink.framework.runtime.locations;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
-import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkLocationPage;
 import systems.zlink.framework.locations.ZLinkObjectCapability;
 import systems.zlink.framework.locations.ZLinkPageRequest;
@@ -32,7 +31,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkCreationTerminalR
 import systems.zlink.framework.runtime.internal.locations.ZLinkDescriptorWriteIntent;
 import systems.zlink.framework.runtime.internal.locations.ZLinkFanoutPublisherDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkFanoutPublisherDescriptorKey;
-import systems.zlink.framework.runtime.internal.locations.ZLinkInMemoryLocationStoreFactory;
+import systems.zlink.framework.runtime.internal.locations.ZLinkInMemoryLocationStoreCore;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
@@ -87,7 +86,7 @@ public final class ZLinkInMemoryLocationRepository
     private final Clock clock;
     private final ZLinkOwnerLeaseWaitTracker ownerLeaseWait;
     final ZLinkInMemoryAuthorityStore authority;
-    private final ZLinkInMemoryLocationStore opaque;
+    private final ZLinkInMemoryLocationStoreCore opaque;
     private final Map<String, LeaseRow> leases = new HashMap<>();
     private long ownerLeaseGeneration;
     private final RowTable<ZLinkMeshNodeDescriptor> meshNodes = new RowTable<>();
@@ -107,7 +106,7 @@ public final class ZLinkInMemoryLocationRepository
             Clock clock, LongSupplier monotonicNanos, Duration releaseWait) {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.ownerLeaseWait = new ZLinkOwnerLeaseWaitTracker(monotonicNanos, releaseWait);
-        this.opaque = ZLinkInMemoryLocationStoreFactory.createEmpty(clock);
+        this.opaque = new ZLinkInMemoryLocationStoreCore(clock, false);
         this.authority =
                 new ZLinkInMemoryAuthorityStore(
                         stateLane,

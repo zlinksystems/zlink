@@ -9,7 +9,7 @@ import systems.zlink.framework.actors.*;
 import systems.zlink.framework.channels.ZLinkRouteClient;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.spring.*;
 
@@ -110,7 +110,7 @@ public final class RoomWithdrawalCheck {
         ZLinkFrameworkConfigurer framework(NodeConfig config) {
             return options -> {
                 options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
-                options.addLocationStore(new ZLinkInMemoryLocationRepository());
+                options.addLocationStore(new ZLinkInMemoryLocationStore());
                 options.addHandlersFromPackageOf(Matchmaking.class);
                 options.addRouteMesh(Names.MESH)
                         .listen(config.meshEndpoint())

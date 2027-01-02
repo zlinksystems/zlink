@@ -1,9 +1,9 @@
 package systems.zlink.framework.locations;
 
+import systems.zlink.framework.runtime.internal.locations.ZLinkInMemoryLocationStoreCore;
+
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
-import java.util.Objects;
 import java.util.concurrent.CompletionStage;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -15,26 +15,22 @@ public final class ZLinkInMemoryLocationStoreTestAccess {
     private ZLinkInMemoryLocationStoreTestAccess() {}
 
     public static ZLinkInMemoryLocationStore create(Clock clock) {
-        Objects.requireNonNull(clock, "clock");
-        Instant base = clock.instant();
-        return new ZLinkInMemoryLocationStore(
-                () -> base, () -> Duration.between(base, clock.instant()).toNanos(), true);
+        return new ZLinkInMemoryLocationStore(new ZLinkInMemoryLocationStoreCore(clock, true));
     }
 
     public static ZLinkInMemoryLocationStore create(
             Supplier<Instant> wallClock, LongSupplier monotonicNanos) {
-        return new ZLinkInMemoryLocationStore(wallClock, monotonicNanos, true);
+        return new ZLinkInMemoryLocationStore(
+                new ZLinkInMemoryLocationStoreCore(wallClock, monotonicNanos, true));
     }
 
     public static ZLinkInMemoryLocationStore createEmpty() {
-        return new ZLinkInMemoryLocationStore(Instant::now, System::nanoTime, false);
+        return new ZLinkInMemoryLocationStore(
+                new ZLinkInMemoryLocationStoreCore(Instant::now, System::nanoTime, false));
     }
 
     public static ZLinkInMemoryLocationStore createEmpty(Clock clock) {
-        Objects.requireNonNull(clock, "clock");
-        Instant base = clock.instant();
-        return new ZLinkInMemoryLocationStore(
-                () -> base, () -> Duration.between(base, clock.instant()).toNanos(), false);
+        return new ZLinkInMemoryLocationStore(new ZLinkInMemoryLocationStoreCore(clock, false));
     }
 
     public static CompletionStage<Integer> expiryIndexSize(ZLinkInMemoryLocationStore store) {
