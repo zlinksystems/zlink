@@ -1,7 +1,9 @@
 'use strict';
 
 require('reflect-metadata');
-const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
+const {
+  createEmptyInMemoryLocationStoreForTesting
+} = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
