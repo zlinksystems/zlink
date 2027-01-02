@@ -2115,8 +2115,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                                 throw new CompletionException(
                                                                         new TimeoutException(
                                                                                 "host shutdown"
-                                                                                        + " deadline"
-                                                                                        + " expired"));
+                                                                                    + " deadline"
+                                                                                    + " expired"));
                                                             return null;
                                                         }));
         cleanup.whenComplete(
@@ -2511,7 +2511,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                 Level.WARNING,
                                                 () ->
                                                         "location.authority_isolation_cleanup_failed"
-                                                                + " keys="
+                                                            + " keys="
                                                                 + String.join(",", keys)
                                                                         .replace("\0", "\\0"),
                                                 unwrap(failure));
@@ -2953,50 +2953,88 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         if (old != null && left.isEmpty()) {
             // The requester may already have fenced this execution out of the Store. Local
             // disposal then belongs to target admission, not to the earlier Store fence.
-            return systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(
-                            () -> locationStore().read(authorityKey, () -> false))
-                    .handle(
-                            (current, failure) ->
-                                    failure == null
-                                            && (current instanceof ZLinkAuthorityMissing
-                                                    || (current
-                                                                    instanceof
-                                                                    ZLinkAuthoritySnapshot live
-                                                            && live.objectGeneration()
-                                                                    > old.objectGeneration())))
+            return authorityReplaced(authorityKey, old)
                     .thenCompose(
                             newer ->
                                     newer
                                             ? CompletableFuture.completedFuture(null)
                                             : settleEndedRecord(
-                                                    authorityKey, owner, left, discarded));
+                                                    authorityKey, owner, left, discarded, old));
         }
-        return settleEndedRecord(authorityKey, owner, left, discarded);
+        return settleEndedRecord(authorityKey, owner, left, discarded, null);
+    }
+
+    private CompletionStage<Boolean> authorityReplaced(
+            String authorityKey, ZLinkAuthoritySnapshot old) {
+        return systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(
+                        () -> locationStore().read(authorityKey, () -> false))
+                .handle(
+                        (current, failure) ->
+                                failure == null
+                                        && (current instanceof ZLinkAuthorityMissing
+                                                || (current instanceof ZLinkAuthoritySnapshot live
+                                                        && live.objectGeneration()
+                                                                > old.objectGeneration())));
     }
 
     private CompletionStage<Void> settleEndedRecord(
             String authorityKey,
             ZLinkLocationOwnerToken owner,
             List<ZLinkObjectReservation> left,
-            Execution discarded) {
+            Execution discarded,
+            ZLinkAuthoritySnapshot old) {
         var cleanups = new ArrayList<CompletableFuture<?>>();
         for (var reservation : left)
             cleanups.add(cleanupReservation(reservation, owner).toCompletableFuture());
-        if (discarded != null && discarded.localCompletion.isDone())
+        boolean started = discarded != null && discarded.localCompletion.isDone();
+        if (started)
             cleanups.add(
                     cleanupExecution(discarded, owner)
                             .handle((done, failure) -> null)
                             .toCompletableFuture());
         return CompletableFuture.allOf(cleanups.toArray(CompletableFuture[]::new))
-                .thenAccept(
+                .thenCompose(
                         ignored -> {
-                            if (left.stream().anyMatch(endedReservations::contains)
-                                    || discarded != null
-                                            && executions.get(authorityKey) == discarded)
-                                throw new ZLinkFrameworkException(
-                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                        "An ended object of this ID is still in the Store.");
+                            if (left.stream().anyMatch(endedReservations::contains))
+                                return endedUnavailable();
+                            if (discarded == null || executions.get(authorityKey) != discarded)
+                                return CompletableFuture.completedFuture(null);
+                            if (old == null) return endedUnavailable();
+                            return recheckEndedExecution(
+                                    authorityKey, old, discarded, owner, started);
                         });
+    }
+
+    // The first read may predate the Store fence. Never wait for our own running handler.
+    private CompletionStage<Void> recheckEndedExecution(
+            String key,
+            ZLinkAuthoritySnapshot old,
+            Execution discarded,
+            ZLinkLocationOwnerToken owner,
+            boolean cleanupStarted) {
+        return authorityReplaced(key, old)
+                .thenCompose(
+                        replaced -> {
+                            if (replaced || executions.get(key) != discarded)
+                                return CompletableFuture.completedFuture(null);
+                            if (cleanupStarted || !discarded.localCompletion.isDone())
+                                return endedUnavailable();
+                            return cleanupExecution(discarded, owner)
+                                    .handle((done, failure) -> (Void) null)
+                                    .thenCompose(
+                                            done ->
+                                                    executions.get(key) == discarded
+                                                            ? endedUnavailable()
+                                                            : CompletableFuture.completedFuture(
+                                                                    null));
+                        });
+    }
+
+    private static CompletionStage<Void> endedUnavailable() {
+        return CompletableFuture.failedFuture(
+                new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        "An ended object of this ID is still in the Store."));
     }
 
     private static boolean isReservedAs(

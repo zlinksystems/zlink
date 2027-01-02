@@ -1566,6 +1566,87 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void settlementRechecksAuthorityBeforeRefusing(boolean finishLocally) throws Exception {
+        String id = RetainedHost.INSTANCE;
+        String key = RetainedHost.key(id);
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            f.create(id);
+            var old =
+                    assertInstanceOf(
+                            ZLinkAuthoritySnapshot.class, get(f.provider.read(key, () -> false)));
+            var handling = f.holdNext(f.state.handling);
+            var running = f.start(id, CompletableFuture.completedFuture(null));
+            get(handling.started());
+            var ended = f.locations.currentOwnerToken();
+            f.endLease();
+            var renewal = f.locations.renewOwnerLeaseOnce();
+            var readReply = new CompletableFuture<Void>();
+            var cleanupStarted = new CompletableFuture<Void>();
+            var allowCleanup = new CompletableFuture<Void>();
+            try {
+                RetainedHost.awaitCondition(
+                        "old execution still attached",
+                        () ->
+                                f.locations.isOwnerAdmissionOpen()
+                                        && !f.locations.currentOwnerToken().equals(ended)
+                                        && !f.isLocal(id)
+                                        && f.locations.localGenerationCount() == 0);
+                var read = new CompletableFuture<Void>();
+                var reads = new AtomicInteger();
+                f.calls =
+                        (host, method, arguments, call) -> {
+                            if (method.equals("cleanupDiscarded") && key.equals(arguments[0])) {
+                                cleanupStarted.complete(null);
+                                return allowCleanup.thenCompose(ignored -> call.get());
+                            }
+                            if (method.equals("read") && key.equals(arguments[0])) {
+                                if (reads.incrementAndGet() != (finishLocally ? 2 : 1))
+                                    return call.get();
+
+                                return call.get()
+                                        .thenCompose(
+                                                value -> {
+                                                    read.complete(null);
+                                                    return readReply.thenApply(ignored -> value);
+                                                });
+                            }
+                            return call.get();
+                        };
+                var settlement = f.locations.settleEndedCreation(key);
+                get(read);
+                if (finishLocally) {
+                    handling.release().complete(null);
+                    get(running.handle((value, failure) -> null));
+                    get(cleanupStarted);
+                } else {
+                    assertTrue(
+                            get(
+                                    f.provider.cleanupDiscarded(
+                                            key,
+                                            old,
+                                            f.locations.currentOwnerToken(),
+                                            () -> false)));
+                    f.assertRecordRemoved(id);
+                }
+                readReply.complete(null);
+                if (finishLocally) {
+                    assertFalse(settlement.toCompletableFuture().isDone());
+                    allowCleanup.complete(null);
+                }
+                get(settlement);
+                assertEquals(2, reads.get());
+            } finally {
+                allowCleanup.complete(null);
+                readReply.complete(null);
+                handling.release().complete(null);
+            }
+            get(running.handle((reply, failure) -> null));
+            get(renewal);
+        }
+    }
+
     /** While local cleanup of a discarded object still runs, settling its ID fails at once. */
     @Test
     void settleEndedCreationRefusesAtOnceWhileLocalCleanupRuns() throws Exception {
