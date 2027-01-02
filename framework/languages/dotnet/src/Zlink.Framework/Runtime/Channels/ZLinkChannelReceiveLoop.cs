@@ -63,7 +63,10 @@ internal sealed class ZLinkChannelReceiveLoop(
             (work, token) => dispatchContext.DispatchAsync(work, token),
             work => dispatchContext.Reject(work),
             maximumConcurrentTurns: Execution.ZLinkProcessExecutionPool.ApplicationWorkerCount,
-            replyGate: replyGate
+            replyGate: replyGate,
+            sharedInvocationOrigin: clientServerDispatcher.HasFilters
+                ? null
+                : ZLinkApplicationJobOrigin.Remote
         );
         dispatchContext = new ClientServerChannelDispatchContext(
             clientServerDispatcher,
@@ -624,22 +627,54 @@ internal sealed class ZLinkChannelReceiveLoop(
         {
             try
             {
-                using var invocation = ZLinkApplicationJobQueueInvocation.Enter(work.Admission);
-                await dispatcher
-                    .DispatchAsync(
-                        channelName,
-                        router,
-                        work.Received,
-                        replyGate,
-                        cancellationToken,
-                        work.Envelope,
-                        work.ReceivedAt,
-                        identity,
-                        _resolvePeerAddress,
-                        acceptedAtReceive: work.Accepted,
-                        receivedTimestamp: work.ReceivedTimestamp
-                    )
-                    .ConfigureAwait(false);
+                if (dispatcher.HasFilters)
+                {
+                    using var invocation = ZLinkApplicationJobQueueInvocation.Enter(work.Admission);
+                    await dispatcher
+                        .DispatchAsync(
+                            channelName,
+                            router,
+                            work.Received,
+                            replyGate,
+                            cancellationToken,
+                            work.Envelope,
+                            work.ReceivedAt,
+                            identity,
+                            _resolvePeerAddress,
+                            acceptedAtReceive: work.Accepted,
+                            receivedTimestamp: work.ReceivedTimestamp
+                        )
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    using var fallbackTurn = ZLinkApplicationJobQueueInvocation.IsActive
+                        ? default
+                        : ZLinkApplicationJobQueueInvocation.EnterActiveTurn(work.Admission.Origin);
+                    try
+                    {
+                        await dispatcher
+                            .DispatchAsync(
+                                channelName,
+                                router,
+                                work.Received,
+                                replyGate,
+                                cancellationToken,
+                                work.Envelope,
+                                work.ReceivedAt,
+                                identity,
+                                _resolvePeerAddress,
+                                acceptedAtReceive: work.Accepted,
+                                receivedTimestamp: work.ReceivedTimestamp,
+                                admission: work.Admission
+                            )
+                            .ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        work.Admission.Dispose();
+                    }
+                }
             }
             finally
             {
