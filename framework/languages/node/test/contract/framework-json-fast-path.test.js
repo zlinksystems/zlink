@@ -458,8 +458,6 @@ test('single-pass stringify observes dynamic prototype toJSON additions and larg
   assert.throws(() => nodeJson.stringifyFrameworkJsonV1(bigCycle), TypeError);
 });
 
-
-
 test('utf8 single-pass encoder matches JSON.stringify and stringifyFrameworkJsonV1 bytes across all edge cases', () => {
   const allControls = Array.from({ length: 0x20 }, (_, c) => String.fromCharCode(c)).join('');
   const specials = [
@@ -596,13 +594,10 @@ test('utf8 single-pass encoder matches JSON.stringify and stringifyFrameworkJson
     name: 'TypeError',
     message: /custom toJSON/
   });
-  assert.throws(
-    () => nodeJson.withBorrowedFrameworkJsonV1Utf8(withToJson, undefined, () => {}),
-    {
-      name: 'TypeError',
-      message: /custom toJSON/
-    }
-  );
+  assert.throws(() => nodeJson.withBorrowedFrameworkJsonV1Utf8(withToJson, undefined, () => {}), {
+    name: 'TypeError',
+    message: /custom toJSON/
+  });
 
   const shallowCycle = {};
   shallowCycle.self = shallowCycle;
@@ -715,4 +710,123 @@ test('utf8 single-pass encoder handles re-entrant getters, mutating getters, shr
     assert.deepEqual(Buffer.from(afterError), Buffer.from('{"ok":"recovered"}', 'utf8'));
     assert.equal(afterError.buffer.byteLength, 65_536);
   });
+});
+
+test('compact-length and schema fast paths match scanner results and errors on valid and malformed inputs', () => {
+  const protoOpts = { rejectPropertyName: isPrototypeKey };
+  const schema = Object.freeze({
+    type: 'object',
+    properties: Object.freeze({
+      id: Object.freeze({ type: 'int32' }),
+      count: Object.freeze({ type: 'uint32' }),
+      big: Object.freeze({ type: 'int64' }),
+      ubig: Object.freeze({ type: 'uint64' }),
+      raw: Object.freeze({ type: 'bytes' }),
+      mode: Object.freeze({ type: 'enum', names: Object.freeze(['FAST', 'SAFE']) }),
+      note: Object.freeze({ type: 'nullable', value: Object.freeze({ type: 'string' }) }),
+      tags: Object.freeze({ type: 'array', items: Object.freeze({ type: 'string' }) }),
+      meta: Object.freeze({ type: 'record', values: Object.freeze({ type: 'int32' }) })
+    }),
+    required: Object.freeze(['id']),
+    additionalProperties: false
+  });
+  const looseSchema = Object.freeze({
+    type: 'object',
+    properties: Object.freeze({
+      id: Object.freeze({ type: 'int32' }),
+      raw: Object.freeze({ type: 'bytes' }),
+      big: Object.freeze({ type: 'int64' })
+    }),
+    required: Object.freeze(['id'])
+  });
+
+  function capture(codec, text, opts, s) {
+    try {
+      return { ok: true, value: codec.parseFrameworkJsonV1(text, opts, s) };
+    } catch (error) {
+      return { ok: false, name: error.name, message: error.message };
+    }
+  }
+
+  const validCases = [
+    // Compact integers (including boundaries 999, 1000, -999, -1000, -0, scientific, floats)
+    [
+      '{"id":0,"a":9,"b":99,"c":999,"d":1000,"e":12345,"f":-9,"g":-99,"h":-999,"i":-1000,"j":-12345}',
+      protoOpts,
+      undefined
+    ],
+    ['{"z":-0,"f":1.25,"s":1e3,"big":1000000000}', protoOpts, undefined],
+    // Multi-byte UTF-8, emoji surrogate pairs, and large payloads
+    [JSON.stringify({ text: '한글😀☃é', payload: 'A'.repeat(65536) }), protoOpts, undefined],
+    // Escapes with colons and quotes
+    [String.raw`{"a":"x:y\"z\\","b":"\u0041\n\t","c":[true,false,null,{}]}`, protoOpts, undefined],
+    // Pretty-printed JSON with whitespace
+    ['{ "id" : 1 , "arr" : [ 1 , 2 , 3 ] }', protoOpts, undefined],
+    // Schema-validated compact, escaped, and unknown-property stripping
+    [
+      '{"id":42,"count":7,"big":"-9223372036854775808","ubig":"18446744073709551615","raw":"AQID","mode":"FAST","note":null,"tags":["a","b"],"meta":{"k":1}}',
+      protoOpts,
+      schema
+    ],
+    ['{"raw":"AQID","extra":1,"id":5,"big":"123","extra2":"drop"}', protoOpts, looseSchema],
+    [String.raw`{"\u0069d":7,"raw":"AQID","big":"9"}`, protoOpts, looseSchema]
+  ];
+
+  const invalidCases = [
+    // UTF-8 BOM
+    ['\ufeff{"id":1}', protoOpts, undefined],
+    ['\ufeff{"id":1}', protoOpts, schema],
+    // Duplicate keys (plain, nested, escaped alias, scientific-length trick, empty key)
+    ['{"a":1,"a":2}', protoOpts, undefined],
+    ['{"a":1,"a":1e3}', protoOpts, undefined],
+    ['{"a":1,"a":1e9}', protoOpts, undefined],
+    ['{"a":1,"a":1.5}', protoOpts, undefined],
+    ['{"a":1,"a":12345}', protoOpts, undefined],
+    ['{"":1,"":2}', protoOpts, undefined],
+    ['{"outer":{"k":1,"k":2}}', protoOpts, undefined],
+    ['{"arr":[{"k":1,"k":2}]}', protoOpts, undefined],
+    [String.raw`{"id":1,"\u0069d":2}`, protoOpts, schema],
+    ['{"id":1,"id":2}', protoOpts, schema],
+    // Forbidden prototype keys (top-level, nested, escaped, with and without schema)
+    ['{"__proto__":1}', protoOpts, undefined],
+    ['{"prototype":1}', protoOpts, undefined],
+    ['{"constructor":1}', protoOpts, undefined],
+    ['{"nested":{"__proto__":1}}', protoOpts, undefined],
+    ['{"arr":[{"constructor":1}]}', protoOpts, undefined],
+    ['{"a":1000,"__proto__":1}', protoOpts, undefined],
+    [String.raw`{"\u005f_proto__":1}`, protoOpts, undefined],
+    ['{"id":1,"__proto__":1}', protoOpts, schema],
+    ['{"id":1,"constructor":1}', protoOpts, schema],
+    // Non-finite numbers
+    ['{"a":1e309}', protoOpts, undefined],
+    ['{"a":1000,"b":-1e309}', protoOpts, undefined],
+    ['{"id":1,"x":1e309}', protoOpts, schema],
+    // Invalid escapes and syntax errors
+    ['{"a":"bad\\x"}', protoOpts, undefined],
+    ['{"a":"unterminated', protoOpts, undefined],
+    ['{"a":1} trailing', protoOpts, undefined],
+    ['{"a":1,}', protoOpts, undefined],
+    ['{"bad\nkey":1}', protoOpts, undefined],
+    // Schema type, range, base64, required, and additionalProperties errors
+    ['{}', protoOpts, schema],
+    ['{"id":"not-int"}', protoOpts, schema],
+    ['{"id":2147483648}', protoOpts, schema],
+    ['{"id":1,"count":-1}', protoOpts, schema],
+    ['{"id":1,"big":"01"}', protoOpts, schema],
+    ['{"id":1,"ubig":"18446744073709551616"}', protoOpts, schema],
+    ['{"id":1,"raw":"AB=="}', protoOpts, schema],
+    ['{"id":1,"mode":"UNKNOWN"}', protoOpts, schema],
+    ['{"id":1,"tags":[123]}', protoOpts, schema],
+    ['{"id":1,"meta":{"k":"bad"}}', protoOpts, schema],
+    ['{"id":1,"unknown":true}', protoOpts, schema]
+  ];
+
+  for (const [, codec] of codecs) {
+    for (const [text, opts, s] of [...validCases, ...invalidCases]) {
+      const fastResult = capture(codec, text, opts, s);
+      // Boxed String bypasses the typeof === 'string' fast path and runs JsonPropertyScanner.
+      const scannerResult = capture(codec, new String(text), opts, s);
+      assert.deepEqual(fastResult, scannerResult, `Mismatch for input: ${text.slice(0, 80)}`);
+    }
+  }
 });

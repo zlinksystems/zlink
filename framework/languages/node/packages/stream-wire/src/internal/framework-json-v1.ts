@@ -328,6 +328,10 @@ function frameworkJsonV1Value(source: unknown, item: unknown, policy: JsonValueP
 
 const DEFAULT_PARSE_OPTIONS = Object.freeze({});
 
+const COMPACT_LENGTH_UNKNOWN = -1;
+// Synchronous counter populated by minCompactLength when it visits the whole tree.
+let lastCompactKeyCount = 0;
+
 export function parseFrameworkJsonV1(
   text: string,
   options: FrameworkJsonParseOptions = DEFAULT_PARSE_OPTIONS,
@@ -338,8 +342,9 @@ export function parseFrameworkJsonV1(
   if (text.charCodeAt(0) === 0xfeff) {
     throw new SyntaxError('framework-json-v1 does not allow a UTF-8 BOM.');
   }
+  let fastParsed: unknown;
+  let fastOk = false;
   if (
-    schema === undefined &&
     reviver === undefined &&
     typeof text === 'string' &&
     options.onDuplicateProperty === undefined &&
@@ -347,28 +352,50 @@ export function parseFrameworkJsonV1(
   ) {
     try {
       const value: unknown = JSON.parse(text);
-      const firstColon = text.indexOf(':');
-      if (firstColon === -1) {
-        if (countParsedKeys(value, options.rejectPropertyName) === 0) {
-          return value;
-        }
-      } else if (text.indexOf('\\') === -1) {
-        // Without escapes, every ':' in valid JSON is either a member separator or
-        // verbatim inside a string. Any duplicate drops at least one key and never
-        // increases surviving string colons, so equality proves no duplicates exist.
-        if (
-          countParsedColons(value, options.rejectPropertyName === isPrototypeKey) ===
-          countColons(text, firstColon)
-        ) {
-          return value;
-        }
-      } else {
-        const keyCount = countJsonKeys(text);
-        // A duplicate, even an escaped alias, removes at least one key from the
-        // parsed tree. Non-finite numbers and rejected property names return
-        // -Infinity so they fall back to the wire-order scanner below.
-        if (countParsedKeys(value, options.rejectPropertyName) === keyCount) {
-          return value;
+      const checkProto = options.rejectPropertyName === isPrototypeKey;
+      // Every surviving JSON token consumes at least its compact unescaped length in text.
+      // Matching text.length proves zero duplicates, zero escapes, zero forbidden keys, and
+      // finite numbers without re-scanning text or any string contents.
+      lastCompactKeyCount = 0;
+      const compactLen = minCompactLength(value, checkProto);
+      if (compactLen === text.length) {
+        fastParsed = value;
+        fastOk = true;
+      } else if (compactLen !== Number.NEGATIVE_INFINITY) {
+        const firstColon = text.indexOf(':');
+        if (firstColon === -1) {
+          const parsedKeys =
+            compactLen >= 0
+              ? lastCompactKeyCount
+              : countParsedKeys(value, options.rejectPropertyName);
+          if (parsedKeys === 0) {
+            fastParsed = value;
+            fastOk = true;
+          }
+        } else {
+          const firstEscape = text.indexOf('\\');
+          if (firstEscape === -1) {
+            // Without escapes, every ':' in valid JSON is either a member separator or
+            // verbatim inside a string. Any duplicate drops at least one key and never
+            // increases surviving string colons, so equality proves no duplicates exist.
+            if (countParsedColons(value, checkProto) === countColons(text, firstColon)) {
+              fastParsed = value;
+              fastOk = true;
+            }
+          } else {
+            const keyCount = countJsonKeys(text, firstEscape);
+            // A duplicate, even an escaped alias, removes at least one key from the
+            // parsed tree. Non-finite numbers and rejected property names return
+            // -Infinity so they fall back to the wire-order scanner below.
+            const parsedKeys =
+              compactLen >= 0
+                ? lastCompactKeyCount
+                : countParsedKeys(value, options.rejectPropertyName);
+            if (parsedKeys === keyCount) {
+              fastParsed = value;
+              fastOk = true;
+            }
+          }
         }
       }
     } catch (error) {
@@ -381,9 +408,121 @@ export function parseFrameworkJsonV1(
     }
     // Replay malformed or ambiguous input in wire order so the earliest failure wins.
   }
+  if (fastOk) {
+    return schema === undefined
+      ? fastParsed
+      : visitJsonWireValue(fastParsed, schema, '$', decodeBytes, true);
+  }
   new JsonPropertyScanner(text, options).scan(schema);
   const parsed = JSON.parse(text, reviver);
-  return schema === undefined ? parsed : visitJsonWireValue(parsed, schema, '$', decodeBytes);
+  return schema === undefined
+    ? parsed
+    : visitJsonWireValue(parsed, schema, '$', decodeBytes, reviver === undefined);
+}
+
+function minCompactNumberLength(value: number): number {
+  if (!Number.isFinite(value)) return Number.NEGATIVE_INFINITY;
+  if (Number.isInteger(value)) {
+    if (value >= 0) {
+      if (value < 10) return 1;
+      if (value < 100) return 2;
+      if (value < 1000) return 3;
+      if (value < 1_000_000_000 && value % 10 !== 0) {
+        if (value < 10_000) return 4;
+        if (value < 100_000) return 5;
+        if (value < 1_000_000) return 6;
+        if (value < 10_000_000) return 7;
+        if (value < 100_000_000) return 8;
+        return 9;
+      }
+      return COMPACT_LENGTH_UNKNOWN;
+    }
+    if (value > -10) return 2;
+    if (value > -100) return 3;
+    if (value > -1000) return 4;
+    if (value > -1_000_000_000 && value % 10 !== 0) {
+      if (value > -10_000) return 5;
+      if (value > -100_000) return 6;
+      if (value > -1_000_000) return 7;
+      if (value > -10_000_000) return 8;
+      if (value > -100_000_000) return 9;
+      return 10;
+    }
+  }
+  return COMPACT_LENGTH_UNKNOWN;
+}
+
+function minCompactLength(value: unknown, checkProto: boolean): number {
+  if (value === null) return 4;
+  const type = typeof value;
+  if (type === 'string') return (value as string).length + 2;
+  if (type === 'number') return minCompactNumberLength(value as number);
+  if (type === 'boolean') return value === true ? 4 : 5;
+  if (type !== 'object') return COMPACT_LENGTH_UNKNOWN;
+  if (Array.isArray(value)) {
+    const len = value.length;
+    if (len === 0) return 2;
+    let total = len + 1;
+    for (let i = 0; i < len; i++) {
+      const item = value[i];
+      if (item === null) {
+        total += 4;
+      } else {
+        const itemType = typeof item;
+        if (itemType === 'string') {
+          total += (item as string).length + 2;
+        } else if (itemType === 'number') {
+          const n = minCompactNumberLength(item as number);
+          if (n < 0) return n;
+          total += n;
+        } else if (itemType === 'boolean') {
+          total += item === true ? 4 : 5;
+        } else if (itemType === 'object') {
+          const sub = minCompactLength(item, checkProto);
+          if (sub < 0) return sub;
+          total += sub;
+        } else {
+          return COMPACT_LENGTH_UNKNOWN;
+        }
+      }
+    }
+    return total;
+  }
+  const record = value as Record<string, unknown>;
+  let total = 2;
+  let count = 0;
+  for (const name in record) {
+    if (!hasOwn.call(record, name)) continue;
+    if (checkProto && (name === '__proto__' || name === 'prototype' || name === 'constructor')) {
+      return Number.NEGATIVE_INFINITY;
+    }
+    count++;
+    lastCompactKeyCount++;
+    total += name.length + 3;
+    const item = record[name];
+    if (item === null) {
+      total += 4;
+    } else {
+      const itemType = typeof item;
+      if (itemType === 'string') {
+        total += (item as string).length + 2;
+      } else if (itemType === 'number') {
+        const n = minCompactNumberLength(item as number);
+        if (n < 0) return n;
+        total += n;
+      } else if (itemType === 'boolean') {
+        total += item === true ? 4 : 5;
+      } else if (itemType === 'object') {
+        const sub = minCompactLength(item, checkProto);
+        if (sub < 0) return sub;
+        total += sub;
+      } else {
+        return COMPACT_LENGTH_UNKNOWN;
+      }
+    }
+  }
+  if (count > 1) total += count - 1;
+  return total;
 }
 
 function countColons(text: string, startIndex: number): number {
@@ -448,9 +587,8 @@ function countParsedColons(value: unknown, checkProto: boolean): number {
   return count;
 }
 
-function countJsonKeys(text: string): number {
-  if (text.indexOf(':') === -1) return 0;
-  let nextEscape = text.indexOf('\\');
+function countJsonKeys(text: string, firstEscape: number): number {
+  let nextEscape = firstEscape;
   const len = text.length;
   let keys = 0;
   let pos = text.indexOf('"');
@@ -520,17 +658,27 @@ const INT32_MIN = -2_147_483_648;
 const INT32_MAX = 2_147_483_647;
 const UINT32_MAX = 4_294_967_295;
 
-function validateJsonWireValue(value: unknown, schema: JsonWireSchema, path: string): unknown {
+function formatWirePath(path: string, segment?: string | number): string {
+  if (segment === undefined) return path;
+  return typeof segment === 'number' ? `${path}[${segment}]` : `${path}.${segment}`;
+}
+
+function validateJsonWireValue(
+  value: unknown,
+  schema: JsonWireSchema,
+  path: string,
+  segment?: string | number
+): unknown {
   switch (schema.type) {
     case 'boolean':
-      if (typeof value !== 'boolean') schemaFailure(path, 'a boolean');
+      if (typeof value !== 'boolean') schemaFailure(formatWirePath(path, segment), 'a boolean');
       return value;
     case 'string':
-      if (typeof value !== 'string') schemaFailure(path, 'a string');
+      if (typeof value !== 'string') schemaFailure(formatWirePath(path, segment), 'a string');
       return value;
     case 'number':
       if (typeof value !== 'number' || !Number.isFinite(value))
-        schemaFailure(path, 'a finite number');
+        schemaFailure(formatWirePath(path, segment), 'a finite number');
       return value;
     case 'int32':
       if (
@@ -538,37 +686,37 @@ function validateJsonWireValue(value: unknown, schema: JsonWireSchema, path: str
         (value as number) < INT32_MIN ||
         (value as number) > INT32_MAX
       ) {
-        schemaFailure(path, 'an int32 JSON number');
+        schemaFailure(formatWirePath(path, segment), 'an int32 JSON number');
       }
       return value;
     case 'uint32':
       if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > UINT32_MAX) {
-        schemaFailure(path, 'a uint32 JSON number');
+        schemaFailure(formatWirePath(path, segment), 'a uint32 JSON number');
       }
       return value;
     case 'int64':
-      return validateDecimalInteger(value, path, true);
+      return validateDecimalInteger(value, formatWirePath(path, segment), true);
     case 'uint64':
-      return validateDecimalInteger(value, path, false);
+      return validateDecimalInteger(value, formatWirePath(path, segment), false);
     case 'bytes': {
       if (typeof value !== 'string' || !BASE64_PATTERN.test(value)) {
-        schemaFailure(path, 'padded RFC 4648 base64');
+        schemaFailure(formatWirePath(path, segment), 'padded RFC 4648 base64');
       }
       if (!hasCanonicalBase64Padding(value as string))
-        schemaFailure(path, 'canonical padded RFC 4648 base64');
+        schemaFailure(formatWirePath(path, segment), 'canonical padded RFC 4648 base64');
       return value;
     }
     case 'enum':
       if (typeof value !== 'string' || !schema.names.includes(value)) {
-        schemaFailure(path, `one of ${schema.names.join(', ')}`);
+        schemaFailure(formatWirePath(path, segment), `one of ${schema.names.join(', ')}`);
       }
       return value;
     case 'array':
-      if (!Array.isArray(value)) schemaFailure(path, 'an array');
+      if (!Array.isArray(value)) schemaFailure(formatWirePath(path, segment), 'an array');
       return value;
     case 'record':
     case 'object':
-      if (!isJsonObject(value)) schemaFailure(path, 'an object');
+      if (!isJsonObject(value)) schemaFailure(formatWirePath(path, segment), 'an object');
       return value;
   }
 }
@@ -577,12 +725,16 @@ function visitJsonWireValue(
   value: unknown,
   schema: ZLinkJsonSchema,
   path: string,
-  decodeBytes?: (value: string) => Uint8Array
+  decodeBytes?: (value: string) => Uint8Array,
+  inPlace = false,
+  segment?: string | number
 ): unknown {
   if (schema.type === 'nullable') {
-    return value === null ? null : visitJsonWireValue(value, schema.value, path, decodeBytes);
+    return value === null
+      ? null
+      : visitJsonWireValue(value, schema.value, path, decodeBytes, inPlace, segment);
   }
-  const validated = validateJsonWireValue(value, schema, path);
+  const validated = validateJsonWireValue(value, schema, path, segment);
   switch (schema.type) {
     case 'bytes':
       // The selected decoder returns fresh storage owned by this value.
@@ -590,45 +742,137 @@ function visitJsonWireValue(
     case 'int64':
     case 'uint64':
       return decodeBytes === undefined ? value : validated;
-    case 'array':
-      return (value as unknown[]).map((item, index) =>
-        visitJsonWireValue(item, schema.items, `${path}[${index}]`, decodeBytes)
-      );
+    case 'array': {
+      const items = value as unknown[];
+      const currentPath = formatWirePath(path, segment);
+      if (inPlace) {
+        for (let index = 0; index < items.length; index++) {
+          const item = items[index];
+          const visited = visitJsonWireValue(
+            item,
+            schema.items,
+            currentPath,
+            decodeBytes,
+            true,
+            index
+          );
+          if (visited !== item) items[index] = visited;
+        }
+        return items;
+      }
+      const result = new Array<unknown>(items.length);
+      for (let index = 0; index < items.length; index++) {
+        result[index] = visitJsonWireValue(
+          items[index],
+          schema.items,
+          currentPath,
+          decodeBytes,
+          false,
+          index
+        );
+      }
+      return result;
+    }
     case 'record': {
+      const input = value as Record<string, unknown>;
+      const currentPath = formatWirePath(path, segment);
+      if (inPlace) {
+        for (const name in input) {
+          if (!hasOwn.call(input, name)) continue;
+          const item = input[name];
+          const visited = visitJsonWireValue(
+            item,
+            schema.values,
+            currentPath,
+            decodeBytes,
+            true,
+            name
+          );
+          if (visited !== item) input[name] = visited;
+        }
+        return input;
+      }
       const result: Record<string, unknown> = {};
-      for (const [name, item] of Object.entries(value as Record<string, unknown>)) {
-        result[name] = visitJsonWireValue(item, schema.values, `${path}.${name}`, decodeBytes);
+      for (const name in input) {
+        if (!hasOwn.call(input, name)) continue;
+        result[name] = visitJsonWireValue(
+          input[name],
+          schema.values,
+          currentPath,
+          decodeBytes,
+          false,
+          name
+        );
       }
       return result;
     }
     case 'object': {
       const input = value as Record<string, unknown>;
+      const currentPath = formatWirePath(path, segment);
       const properties = schema.properties;
       const required = schema.required;
       for (let index = 0; index < required.length; index++) {
         const name = required[index]!;
-        if (!Object.prototype.hasOwnProperty.call(input, name)) {
-          throw requiredPropertyError(path, name);
+        if (!hasOwn.call(input, name)) {
+          throw requiredPropertyError(currentPath, name);
         }
       }
+      if (inPlace) {
+        let result: Record<string, unknown> | undefined;
+        for (const name in input) {
+          if (!hasOwn.call(input, name)) continue;
+          const hasPropertySchema = hasOwn.call(properties, name);
+          const propertySchema: unknown = hasPropertySchema ? properties[name] : undefined;
+          if (!hasPropertySchema || propertySchema === undefined) {
+            if (schema.additionalProperties === false) {
+              throw additionalPropertyError(`${currentPath}.${name}`);
+            }
+            if (result === undefined) {
+              result = {};
+              for (const prev in input) {
+                if (prev === name) break;
+                if (hasOwn.call(input, prev) && hasOwn.call(properties, prev)) {
+                  result[prev] = input[prev];
+                }
+              }
+            }
+            continue;
+          }
+          const orig = input[name];
+          const visited = visitJsonWireValue(
+            orig,
+            propertySchema as ZLinkJsonSchema,
+            currentPath,
+            decodeBytes,
+            true,
+            name
+          );
+          if (result !== undefined) {
+            result[name] = visited;
+          } else if (visited !== orig) {
+            input[name] = visited;
+          }
+        }
+        return result ?? input;
+      }
       const result: Record<string, unknown> = {};
-      const entries = Object.entries(input);
-      for (let index = 0; index < entries.length; index++) {
-        const entry = entries[index]!;
-        const name = entry[0];
-        const hasPropertySchema = Object.prototype.hasOwnProperty.call(properties, name);
+      for (const name in input) {
+        if (!hasOwn.call(input, name)) continue;
+        const hasPropertySchema = hasOwn.call(properties, name);
         const propertySchema: unknown = hasPropertySchema ? properties[name] : undefined;
         if (!hasPropertySchema || propertySchema === undefined) {
           if (schema.additionalProperties === false) {
-            throw additionalPropertyError(`${path}.${name}`);
+            throw additionalPropertyError(`${currentPath}.${name}`);
           }
           continue;
         }
         result[name] = visitJsonWireValue(
-          entry[1],
+          input[name],
           propertySchema as ZLinkJsonSchema,
-          `${path}.${name}`,
-          decodeBytes
+          currentPath,
+          decodeBytes,
+          false,
+          name
         );
       }
       return result;
