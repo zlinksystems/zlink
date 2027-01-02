@@ -1,32 +1,5 @@
 services:
   location:
-    # The only place that names the image and its version.
-    image: &location-image ghcr.io/zlinksystems/zlink-location:0.37.0
+    image: ghcr.io/zlinksystems/zlink-location:0.37.0
     ports:
-      - "127.0.0.1::2379"
-  node-image:
-    profiles: [docker]
-    image: ${COMPOSE_PROJECT_NAME}-node
-    build:
-      context: ${MY_GAME_BUILD_CONTEXT:-.}
-      target: node
-  runner:
-    profiles: [docker]
-    image: ${COMPOSE_PROJECT_NAME}-runner
-    user: "${MY_GAME_RUNNER_USER:-0:0}"
-    group_add:
-      - "${MY_GAME_DOCKER_GID:-0}"
-    build:
-      context: ${MY_GAME_BUILD_CONTEXT:-.}
-      target: runner
-    environment:
-      DOCKER_CONFIG: /template/.logs/docker-config
-      MY_GAME_DOCKER_PROJECT: ${COMPOSE_PROJECT_NAME}
-      MY_GAME_NODE_IMAGE: ${COMPOSE_PROJECT_NAME}-node
-      MY_GAME_LOCATION_IMAGE: *location-image
-      MY_GAME_RUNNER_CONTAINER: ${COMPOSE_PROJECT_NAME}-control
-    labels:
-      my-game.e2e: ${COMPOSE_PROJECT_NAME}
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - ./.logs:/template/.logs
+      - "127.0.0.1:2379:2379"
