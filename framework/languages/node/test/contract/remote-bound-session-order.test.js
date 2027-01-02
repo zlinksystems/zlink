@@ -781,3 +781,41 @@ test('a same-owner bound request keeps its direct Core result and reserves no re
   assert.equal(node.sessionOrder.lanes.size, 0);
   assert.equal(node.boundRequests.size, 0);
 });
+
+test("channel pushes bypass a held reliable submission and retain channel order", async (t) => {
+  const { ZLinkStateLane } = require('../../packages/framework/dist/runtime/execution/state-lane');
+  const node = owner(t, 'session');
+  const actor = install(node);
+  const binding = node.registry.binding(actor);
+  const events = [];
+  const delivery = {
+    binding,
+    egress: new ZLinkStateLane(),
+    async deliver(rid, packet, channel) {
+      events.push([channel, packet.payload[0]]);
+      return true;
+    }
+  };
+  node.sessionDeliveries.set(actor.actorId + '\0' + actor.generation, delivery);
+  const held = barrier();
+  const entered = barrier();
+  const first = node.enqueueBoundSessionSubmission(delivery, () => {
+    entered.open();
+    return held.promise;
+  });
+  await entered.promise;
+  const push = (value, channel) => node.submitBoundSessionPush(
+    'owner', actor.actorId, binding.bindingGeneration,
+    { ...response, payload: Buffer.from([value]) }, delivery, channel
+  );
+  const reliable = push(1);
+  const pushes = [push(2, 0), push(3, 0)];
+  try {
+    await new Promise(setImmediate);
+    assert.deepEqual(events, [[0, 2], [0, 3]]);
+  } finally {
+    held.open();
+    await Promise.all([first, reliable, ...pushes]);
+  }
+  assert.deepEqual(events.at(-1), [undefined, 1]);
+});

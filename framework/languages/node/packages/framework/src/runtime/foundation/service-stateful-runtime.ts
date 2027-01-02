@@ -5424,23 +5424,23 @@ export class ServiceStatefulRuntime {
     delivery: ServiceSessionDelivery | undefined,
     channel?: number
   ): Promise<boolean> {
-    if (
-      delivery?.binding.bindingGeneration === expectedBindingGeneration &&
-      (await this.enqueueBoundSessionSubmission(
-        delivery,
-        () =>
-          this.submitBoundSessionPushNow(
-            sourceRid,
-            actorId,
-            expectedBindingGeneration,
-            payload,
-            delivery,
-            channel
-          ),
-        () => Promise.resolve(false)
-      ))
-    ) {
-      return true;
+    if (delivery?.binding.bindingGeneration === expectedBindingGeneration) {
+      const submit = () =>
+        this.submitBoundSessionPushNow(
+          sourceRid,
+          actorId,
+          expectedBindingGeneration,
+          payload,
+          delivery,
+          channel
+        );
+      if (channel !== undefined) {
+        if (this.closed) throw new ZLinkBackendResultError("submit", SubmitResult.Terminated);
+        return startOutsideStateLane(submit);
+      }
+      if (await this.enqueueBoundSessionSubmission(delivery, submit, () => Promise.resolve(false))) {
+        return true;
+      }
     }
     this.traceRejectedBoundSessionSend(sourceRid, actorId, payload);
     return false;
