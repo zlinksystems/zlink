@@ -301,6 +301,37 @@ final class ZLinkInMemoryLocationStoreSpecTest {
     }
 
     @Test
+    void scanRetentionStartsAfterBuildingTheFirstPage() throws Exception {
+        var monotonic = new AtomicLong();
+        var step = new AtomicLong();
+        var store =
+                ZLinkInMemoryLocationStoreTestAccess.create(
+                        () -> Instant.EPOCH, () -> monotonic.getAndAdd(step.get()));
+        step.set(Duration.ofSeconds(5).toNanos());
+        var first =
+                assertInstanceOf(
+                                ZLinkStoreScanPageResult.class,
+                                store.scan(new ZLinkStoreScanRequest("", null, 1), ACTIVE)
+                                        .toCompletableFuture()
+                                        .get())
+                        .value();
+        assertNotNull(first.nextCursor());
+
+        assertEquals(Instant.EPOCH, first.storeNow());
+        step.set(0L);
+        monotonic.addAndGet(Duration.ofSeconds(59).toNanos());
+        var second =
+                assertInstanceOf(
+                                ZLinkStoreScanPageResult.class,
+                                store.scan(new ZLinkStoreScanRequest("", first.nextCursor(), 1), ACTIVE)
+                                        .toCompletableFuture()
+                                        .get())
+                        .value();
+        assertEquals(first.storeNow(), second.storeNow());
+        assertNull(second.nextCursor());
+    }
+
+    @Test
     void scanSnapshotsAreRetainedOnlyWhenPaginatedAndEvictedAfterOneMinute() throws Exception {
         var wall = Instant.ofEpochMilli(1_700_000_000_000L);
         var monotonic = new AtomicLong(0L);

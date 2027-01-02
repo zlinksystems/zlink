@@ -203,6 +203,46 @@ public sealed class InMemoryLocationStoreSpecTests
         Assert.Equal(0, await store.GetExpiryIndexCountForTestingAsync());
     }
 
+    private sealed class ScanTimeProvider : TimeProvider
+    {
+        public TimeSpan Step { get; set; }
+        public TimeSpan Elapsed { get; set; }
+
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp()
+        {
+            var sampled = Elapsed.Ticks;
+            Elapsed += Step;
+            return sampled;
+        }
+    }
+
+    [Fact]
+    public async Task ScanRetentionStartsAfterBuildingTheFirstPage()
+    {
+        var clock = new ScanTimeProvider();
+        var store = new ZLinkInMemoryLocationStore(clock);
+        clock.Step = TimeSpan.FromSeconds(5);
+        var first = Assert
+            .IsType<ZLinkStoreScanResult.Page>(await store.ScanAsync(new(string.Empty, null, 1)))
+            .Value;
+        Assert.NotNull(first.NextCursor);
+
+        Assert.Equal(DateTimeOffset.UnixEpoch, first.StoreNow);
+        clock.Step = TimeSpan.Zero;
+        clock.Elapsed += TimeSpan.FromSeconds(59);
+        var second = Assert
+            .IsType<ZLinkStoreScanResult.Page>(
+                await store.ScanAsync(new(string.Empty, first.NextCursor, 1))
+            )
+            .Value;
+        Assert.Equal(first.StoreNow, second.StoreNow);
+        Assert.Null(second.NextCursor);
+    }
+
     [Fact]
     public async Task ScanSnapshotsAreRetainedOnlyWhenPaginatedAndEvictedAfterOneMinute()
     {
