@@ -42,68 +42,14 @@
 #include <thread>
 #include <vector>
 
+#include "target_reservation_fixture.hpp"
+
 namespace
 {
-using namespace std::chrono_literals;
-using namespace zlink::framework;
-using namespace zlink::framework::runtime;
-
-location_owner_token_t make_owner (std::string id = "owner-1", std::int64_t gen = 1)
-{
-    return {std::move (id), gen};
-}
-
-object_creation_key_t actor_key (std::string id = "actor-1")
-{
-    return {placement_object_kind_t::actor, std::move (id)};
-}
-
-authority_snapshot_t make_creating_snapshot (const std::string &actor_id,
-                                             const std::string &reservation_id,
-                                             const std::string &store_version = "v1",
-                                             std::uint64_t obj_gen = 1,
-                                             std::uint64_t owner_gen = 1,
-                                             location_owner_token_t owner = make_owner ())
-{
-    authority_snapshot_t snap;
-    snap.store_version = store_version;
-    snap.object_generation = obj_gen;
-    snap.authority_owner_generation = owner_gen;
-    snap.owner = owner;
-    snap.allocation.object_kind = placement_object_kind_t::actor;
-    snap.allocation.state = placement_allocation_state_t::reserved;
-    snap.allocation.stable_type = "player";
-    snap.allocation.target = {"mesh", node_rid_t::from_string ("node-1"), 7, owner};
-    snap.allocation.capacity_bundle = {.actor_slots = 1};
-    snap.pending_creation = pending_object_creation_t{reservation_id};
-    (void) actor_id;
-    return snap;
-}
-
-object_reserve_request_t make_reserve_request (const std::string &actor_id = "actor-1",
-                                               location_owner_token_t owner = make_owner ())
-{
-    object_reserve_request_t req;
-    req.key = actor_key (actor_id);
-    req.intent = {.stable_type = "player"};
-    req.target = {"mesh", node_rid_t::from_string ("node-1"), 7, owner};
-    req.capacity_bundle = {.actor_slots = 1};
-    return req;
-}
-
-creation_operation_identity_t make_operation (std::uint64_t low = 42)
-{
-    return {node_rid_t::from_string ("source-1"), 3, {1, low}};
-}
-
+using namespace zlink::framework::test::target_reservation;
 creation_terminal_record_t make_terminal (const creation_operation_identity_t &op)
 {
     return {op, {std::byte{0x08}, std::byte{0x01}}, std::chrono::system_clock::now () + 5min};
-}
-
-task_t<void> completed_void ()
-{
-    co_return;
 }
 
 TEST (TargetReservationTest, RenewalCleanupSkipsInFlightReservationUntilProcessingFinishes)
@@ -329,61 +275,6 @@ TEST (TargetReservationTest, ReserveConflictReadsAuthorityThenTerminal)
     EXPECT_EQ (sequence[0], "reserve");
     EXPECT_EQ (sequence[1], "read_authority");
     EXPECT_EQ (sequence[2], "read_terminal");
-}
-
-TEST (TargetReservationTest, AmbiguousReserveMissingRetriesWithBoundedBackoff)
-{
-    std::vector<std::chrono::milliseconds> delays;
-    std::vector<std::string> ids;
-    int attempt = 0;
-    const auto base = std::chrono::steady_clock::now ();
-    target_reservation_ops_t ops;
-    ops.now = [base] { return base; };
-    ops.new_reservation_id = [] { return std::string ("res-retry"); };
-    ops.owns_live = [] { return true; };
-    ops.delay = [&delays] (std::chrono::milliseconds d, std::stop_token) -> task_t<void> {
-        delays.push_back (d);
-        return completed_void ();
-    };
-    ops.reserve = [&attempt, &ids] (const object_reserve_request_t &,
-                                    const std::string &res_id) -> task_t<target_reserve_result_t> {
-        ids.push_back (res_id);
-        ++attempt;
-        if (attempt <= 3)
-            throw framework_exception_t (framework_error_kind_t::unavailable, "lost answer");
-        const auto snap = make_creating_snapshot ("actor-1", res_id);
-        object_reservation_fence_t fence{res_id,
-                                         snap.store_version,
-                                         snap.object_generation,
-                                         snap.authority_owner_generation,
-                                         snap.allocation.target,
-                                         snap.allocation.capacity_bundle};
-        co_return target_reserve_result_t{object_reserved_t{fence, snap}};
-    };
-    ops.read_authority = [] (const authority_key_t &) -> task_t<authority_read_result_t> {
-        co_return authority_read_result_t{authority_missing_t{}};
-    };
-    ops.read_creation_terminal = [] (const creation_operation_identity_t &)
-      -> task_t<std::optional<creation_terminal_record_t>> { co_return std::nullopt; };
-
-    const auto outcome = reserve_target_creation ({ops,
-                                                   unconfirmed_reservation_tracker_t::create (),
-                                                   make_reserve_request (),
-                                                   make_operation (),
-                                                   base + 10s,
-                                                   {}})
-                           .result ()
-                           .value ();
-    EXPECT_TRUE (std::holds_alternative<object_reserved_t> (outcome.result));
-    ASSERT_EQ (ids.size (), 4u);
-    for (const auto &id : ids)
-        EXPECT_EQ (id, "res-retry");
-    ASSERT_EQ (delays.size (), 3u);
-    EXPECT_EQ (delays[0], 10ms);
-    EXPECT_EQ (delays[1], 20ms);
-    EXPECT_EQ (delays[2], 40ms);
-    EXPECT_EQ (next_creation_retry_delay (500ms), 1000ms);
-    EXPECT_EQ (next_creation_retry_delay (1000ms), 1000ms);
 }
 
 TEST (TargetReservationTest, SettlementRetriesAcrossCapacityConflictWithoutDeadline)
@@ -762,231 +653,142 @@ TEST (LocalCreationAdmissionTest, MapsRelocatingRelocatedAndDrainingPerSpec)
     EXPECT_EQ (state.host_relocation_admission_rejection (), framework_error_kind_t::shutting_down);
 }
 
-namespace
-{
-class recording_location_store_t final : public location_store_t
-{
-  public:
-    explicit recording_location_store_t (std::shared_ptr<location_store_t> inner) :
-        _inner (std::move (inner))
-    {
-    }
-
-    task_t<store_read_result_t> read (store_key_t key) override
-    {
-        read_keys.push_back (key.value);
-        return _inner->read (std::move (key));
-    }
-
-    task_t<store_write_result_t> write (store_write_request_t request) override
-    {
-        last_write_conditions = request.conditions;
-        if (auto hook = std::exchange (before_write, std::function<void ()>{}))
-            hook ();
-        for (const auto &mutation : request.mutations) {
-            if (const auto *put = std::get_if<store_put_t> (&mutation)) {
-                if (put->key.value.starts_with (std::string ("creation-request") + '\0'))
-                    saw_creation_request_write = true;
-                if (put->key.value.starts_with (std::string ("creation-terminal") + '\0'))
-                    saw_creation_terminal_write = true;
-            }
-        }
-        return _inner->write (std::move (request));
-    }
-
-    task_t<store_scan_result_t> scan (store_scan_request_t request) override
-    {
-        return _inner->scan (std::move (request));
-    }
-
-    std::vector<std::string> read_keys;
-    std::function<void ()> before_write;
-    std::vector<store_condition_t> last_write_conditions;
-    bool saw_creation_request_write = false;
-    bool saw_creation_terminal_write = false;
-
-  private:
-    std::shared_ptr<location_store_t> _inner;
-};
-
-mesh_node_descriptor_t
-make_node_descriptor (const location_owner_token_t &owner,
-                      const std::string &rid_text = "node-1",
-                      placement_object_kind_t kind = placement_object_kind_t::user_spot,
-                      const std::string &stable_type = "room")
-{
-    mesh_node_descriptor_t desc;
-    desc.mesh_name = "mesh";
-    desc.rid = zlink::routing_id_t::from (rid_text);
-    desc.lifecycle_generation = 1;
-    desc.descriptor_revision = 1;
-    desc.endpoint = "tcp://127.0.0.1:1";
-    desc.application_version = 1;
-    desc.object_capabilities.push_back ({.object_kind = kind,
-                                         .stable_type = stable_type,
-                                         .policy = maintenance_policy_kind_t::recreate});
-    desc.object_role = object_role_t::server;
-    desc.capacity.actors = {.limit = 16};
-    desc.capacity.spots = {.limit = 16};
-    if (kind == placement_object_kind_t::user_spot
-        || kind == placement_object_kind_t::instance_spot)
-        desc.capacity.spot_types.push_back ({kind, stable_type, {0, 0, 16}});
-    desc.state = framework_runtime_state_t::serving;
-    desc.security_identity = "test";
-    desc.owner_id = owner.owner_id;
-    desc.lease_generation = owner.lease_generation;
-    return desc;
-}
-
-std::vector<std::byte> make_user_spot_payload (user_spot_authority_state_t state,
-                                               const std::string &spot_id,
-                                               const location_owner_token_t &owner)
-{
-    return encode_user_spot_authority_payload (
-      {.state = state,
-       .stable_type = "room",
-       .spot_id = spot_id,
-       .owner_id = owner.owner_id,
-       .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
-       .mesh_name = "mesh",
-       .node_rid = node_rid_t::from_string ("node-1"),
-       .node_generation = 1});
-}
 } // namespace
 
-class TargetReservationCleanup : public ::testing::Test
+namespace zlink::framework::test::target_reservation
 {
-  protected:
-    void check_cleanup (bool before_abort,
-                        bool reply = false,
-                        bool close_host = false,
-                        bool renew_during_read = false)
-    {
-        auto backing = std::make_shared<in_memory_location_store_t> ();
-        auto store = std::make_shared<recording_location_store_t> (backing);
-        provider_location_repository_t repo (*store);
-        const auto claim = [&] {
-            return std::get<owner_lease_claimed_t> (
-                     repo.claim_owner_lease ("owner", 30s).result ().value ())
-              .token;
-        };
-        const auto owner = claim ();
-        ASSERT_EQ (
-          repo.update_mesh_node (make_node_descriptor (owner), location_write_intent_t::new_claim)
-            .result ()
-            .value ()
-            .status,
-          location_write_status_t::stored);
-        object_reserve_request_t request;
-        request.key = {placement_object_kind_t::user_spot, "room-1"};
-        request.intent = {.stable_type = "room"};
-        request.target = {"mesh", node_rid_t::from_string ("node-1"), 1, owner};
-        request.creating_payload =
-          make_user_spot_payload (user_spot_authority_state_t::creating, "room-1", owner);
-        request.capacity_bundle = {
-          0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
-        request.operation = make_operation ();
-        const auto reserved =
-          std::get<object_reserved_t> (repo.reserve (request).result ().value ());
-        const auto key = spot_authority_key ("room-1");
-        const auto tracker = unconfirmed_reservation_tracker_t::create ();
-        auto tracked = tracker->track (request.key, key, reserved.fence.reservation_id, owner);
-        auto write = tracked.write_submitted ();
-        ASSERT_TRUE (write);
-        write->answered ();
-        ASSERT_TRUE (tracked.try_continue ());
+void TargetReservationCleanup::check_cleanup (bool before_abort,
+                                              bool reply,
+                                              bool close_host,
+                                              bool renew_during_read)
+{
+    auto backing = std::make_shared<in_memory_location_store_t> ();
+    auto store = std::make_shared<recording_location_store_t> (backing);
+    provider_location_repository_t repo (*store);
+    const auto claim = [&] {
+        return std::get<owner_lease_claimed_t> (
+                 repo.claim_owner_lease ("owner", 30s).result ().value ())
+          .token;
+    };
+    const auto owner = claim ();
+    ASSERT_EQ (
+      repo.update_mesh_node (make_node_descriptor (owner), location_write_intent_t::new_claim)
+        .result ()
+        .value ()
+        .status,
+      location_write_status_t::stored);
+    object_reserve_request_t request;
+    request.key = {placement_object_kind_t::user_spot, "room-1"};
+    request.intent = {.stable_type = "room"};
+    request.target = {"mesh", node_rid_t::from_string ("node-1"), 1, owner};
+    request.creating_payload =
+      make_user_spot_payload (user_spot_authority_state_t::creating, "room-1", owner);
+    request.capacity_bundle = {
+      0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
+    request.operation = make_operation ();
+    const auto reserved = std::get<object_reserved_t> (repo.reserve (request).result ().value ());
+    const auto key = spot_authority_key ("room-1");
+    const auto tracker = unconfirmed_reservation_tracker_t::create ();
+    auto tracked = tracker->track (request.key, key, reserved.fence.reservation_id, owner);
+    auto write = tracked.write_submitted ();
+    ASSERT_TRUE (write);
+    write->answered ();
+    ASSERT_TRUE (tracked.try_continue ());
 
-        bool live = true;
-        const auto end = [&] {
-            repo.release_owner_lease (owner).result ().value ();
-            live = false;
-        };
-        if (before_abort)
-            end ();
-        else
-            store->before_write = end;
-        target_reservation_ops_t ops;
-        ops.owns_live = [&] { return live; };
-        ops.abort = [&] (const object_abort_request_t &abort) {
-            EXPECT_FALSE (before_abort);
-            return repo.abort (abort);
-        };
-        EXPECT_FALSE (abort_reservation_without_terminal (ops, tracked, request.key, reserved.fence)
-                        .result ()
-                        .value ());
-        ASSERT_FALSE (live);
-        ASSERT_EQ (1u, tracker->size ());
-        ASSERT_TRUE (std::holds_alternative<authority_snapshot_t> (
-          repo.read_authority (key).result ().value ()));
+    bool live = true;
+    const auto end = [&] {
+        repo.release_owner_lease (owner).result ().value ();
+        live = false;
+    };
+    if (before_abort)
+        end ();
+    else
+        store->before_write = end;
+    target_reservation_ops_t ops;
+    ops.owns_live = [&] { return live; };
+    ops.abort = [&] (const object_abort_request_t &abort) {
+        EXPECT_FALSE (before_abort);
+        return repo.abort (abort);
+    };
+    EXPECT_FALSE (abort_reservation_without_terminal (ops, tracked, request.key, reserved.fence)
+                    .result ()
+                    .value ());
+    ASSERT_FALSE (live);
+    ASSERT_EQ (1u, tracker->size ());
+    ASSERT_TRUE (
+      std::holds_alternative<authority_snapshot_t> (repo.read_authority (key).result ().value ()));
 
-        const auto next = claim ();
-        ASSERT_NE (owner.lease_generation, next.lease_generation);
-        if (reply) {
-            std::vector<discarded_reservation_t> watched;
-            int reads = 0;
-            ops.cleanup_discarded_reservation = [&] (discarded_reservation_t item) {
-                watched.push_back (std::move (item));
-                return completed_void ();
-            };
-            task_completion_source_t<void> read_started;
-            task_completion_source_t<void> resume_read;
-            ops.read_creation_terminal = [&] (const creation_operation_identity_t &operation)
-              -> task_t<std::optional<creation_terminal_record_t>> {
-                ++reads;
-                read_started.complete (result_t<void>::success ());
-                co_await resume_read.task ();
-                co_return make_terminal (operation);
-            };
-            bool active = true;
-            auto serving = next;
-            ops.target_owner = [&] { return active ? std::optional{serving} : std::nullopt; };
-            auto pending =
-              confirm_remote_abort (ops, tracked, request.key, reserved.fence, make_operation (),
-                                    std::chrono::steady_clock::now () + 5s);
-            ASSERT_EQ (1u, watched.size ());
-            EXPECT_FALSE (pending.await_ready ());
-            EXPECT_EQ (0, reads);
-            const auto remaining = repo.cleanup_reservations (watched, next).result ().value ();
-            ASSERT_TRUE (remaining.empty ());
-            const auto started = read_started.task ().result_for (1s);
-            EXPECT_TRUE (started && *started);
-            EXPECT_EQ (1, reads);
-            EXPECT_FALSE (pending.await_ready ());
-            active = !close_host;
-            if (renew_during_read)
-                ++serving.lease_generation;
-            resume_read.complete (result_t<void>::success ());
-            const auto outcome = pending.result ().value ();
-            if (close_host || renew_during_read) {
-                EXPECT_FALSE (outcome);
-                EXPECT_EQ (0u, tracker->size ());
-                return;
-            }
-            const auto &answer = outcome;
-            ASSERT_TRUE (answer);
-            ASSERT_TRUE (answer.value ());
-            EXPECT_EQ (make_terminal (make_operation ()).terminal_envelope,
-                       answer.value ()->terminal_envelope);
-            EXPECT_EQ (1, reads);
+    const auto next = claim ();
+    ASSERT_NE (owner.lease_generation, next.lease_generation);
+    if (reply) {
+        std::vector<discarded_reservation_t> watched;
+        int reads = 0;
+        ops.cleanup_discarded_reservation = [&] (discarded_reservation_t item) {
+            watched.push_back (std::move (item));
+            return completed_void ();
+        };
+        task_completion_source_t<void> read_started;
+        task_completion_source_t<void> resume_read;
+        ops.read_creation_terminal = [&] (const creation_operation_identity_t &operation)
+          -> task_t<std::optional<creation_terminal_record_t>> {
+            ++reads;
+            read_started.complete (result_t<void>::success ());
+            co_await resume_read.task ();
+            co_return make_terminal (operation);
+        };
+        bool active = true;
+        auto serving = next;
+        ops.target_owner = [&] { return active ? std::optional{serving} : std::nullopt; };
+        auto pending =
+          confirm_remote_abort (ops, tracked, request.key, reserved.fence, make_operation (),
+                                std::chrono::steady_clock::now () + 5s);
+        ASSERT_EQ (1u, watched.size ());
+        EXPECT_FALSE (pending.await_ready ());
+        EXPECT_EQ (0, reads);
+        const auto remaining = repo.cleanup_reservations (watched, next).result ().value ();
+        ASSERT_TRUE (remaining.empty ());
+        const auto started = read_started.task ().result_for (1s);
+        EXPECT_TRUE (started && *started);
+        EXPECT_EQ (1, reads);
+        EXPECT_FALSE (pending.await_ready ());
+        active = !close_host;
+        if (renew_during_read)
+            ++serving.lease_generation;
+        resume_read.complete (result_t<void>::success ());
+        const auto outcome = pending.result ().value ();
+        if (close_host || renew_during_read) {
+            EXPECT_FALSE (outcome);
             EXPECT_EQ (0u, tracker->size ());
             return;
         }
-        tracker
-          ->settle_on_renewal_checked (
-            [&] (const discarded_reservation_t &item) -> task_t<bool> {
-                std::vector<discarded_reservation_t> items{item};
-                const auto left = co_await repo.cleanup_reservations (std::move (items), next);
-                co_return left.empty ();
-            },
-            [&] { return std::optional{next}; })
-          .result ()
-          .value ();
+        const auto &answer = outcome;
+        ASSERT_TRUE (answer);
+        ASSERT_TRUE (answer.value ());
+        EXPECT_EQ (make_terminal (make_operation ()).terminal_envelope,
+                   answer.value ()->terminal_envelope);
+        EXPECT_EQ (1, reads);
         EXPECT_EQ (0u, tracker->size ());
-        EXPECT_TRUE (std::holds_alternative<authority_missing_t> (
-          repo.read_authority (key).result ().value ()));
+        return;
     }
-};
+    tracker
+      ->settle_on_renewal_checked (
+        [&] (const discarded_reservation_t &item) -> task_t<bool> {
+            std::vector<discarded_reservation_t> items{item};
+            const auto left = co_await repo.cleanup_reservations (std::move (items), next);
+            co_return left.empty ();
+        },
+        [&] { return std::optional{next}; })
+      .result ()
+      .value ();
+    EXPECT_EQ (0u, tracker->size ());
+    EXPECT_TRUE (
+      std::holds_alternative<authority_missing_t> (repo.read_authority (key).result ().value ()));
+}
 
+} // namespace zlink::framework::test::target_reservation
+
+namespace
+{
 TEST_F (TargetReservationCleanup, LocationSectionSeven)
 {
     check_cleanup (true, true, true);

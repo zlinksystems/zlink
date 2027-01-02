@@ -325,6 +325,7 @@ bool unconfirmed_reservation_tracker_t::handle_t::try_continue ()
     if (_entry->state != state_t::processing)
         return false;
     // The handle still owns the reservation until creation or its cleanup finishes.
+    _entry->stored = true;
     _entry->state = state_t::continued;
     if (_entry->in_flight_writes == 0 && _entry->unanswered_writes == 0)
         tracker->_entries.erase (_entry->reservation_id);
@@ -339,6 +340,24 @@ void unconfirmed_reservation_tracker_t::handle_t::mark_creation_finished ()
     std::lock_guard lock (tracker->_mutex);
     _entry->state = state_t::resolved;
     tracker->_entries.erase (_entry->reservation_id);
+}
+
+unconfirmed_reservation_tracker_t::creation_scope_t::~creation_scope_t ()
+{
+    _handle.release_continued ();
+}
+
+void unconfirmed_reservation_tracker_t::handle_t::release_continued ()
+{
+    const auto tracker = _tracker.lock ();
+    if (!tracker || !_entry)
+        return;
+    std::lock_guard lock (tracker->_mutex);
+    if (_entry->state != state_t::continued)
+        return;
+    _entry->processing_ended = true;
+    if (_entry->in_flight_writes == 0)
+        tracker->resolve_or_await_cleanup_locked (_entry);
 }
 
 void unconfirmed_reservation_tracker_t::handle_t::finish_processing ()
@@ -405,7 +424,7 @@ void unconfirmed_reservation_tracker_t::resolve_or_await_cleanup_locked (
 {
     if (entry->state == state_t::cleaning || entry->state == state_t::resolved)
         return;
-    if (entry->unanswered_writes > 0) {
+    if (entry->stored || entry->unanswered_writes > 0) {
         entry->state = state_t::awaiting_cleanup;
     } else {
         entry->state = state_t::resolved;
@@ -499,7 +518,7 @@ task_t<void> unconfirmed_reservation_tracker_t::settle_on_renewal_checked (
             item.authority_key = entry->authority_key;
             item.reservation_id = entry->reservation_id;
             item.owner = entry->owner;
-            item.stored = false;
+            item.stored = entry->stored;
             const auto result = co_await await_result (cleanup (item));
             if (result) {
                 resolved = result.value ();

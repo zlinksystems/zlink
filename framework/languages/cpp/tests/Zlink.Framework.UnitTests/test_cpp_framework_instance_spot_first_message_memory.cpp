@@ -208,6 +208,10 @@ class first_message_host_t
                 throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
                                                  "room factory refused");
             preparation = [this] (bool ready) -> fw::task_t<void> {
+                if (!ready && discard_gate) {
+                    discarding = true;
+                    co_await discard_gate->task ();
+                }
                 local_prepared_results.push_back (ready);
                 co_return;
             };
@@ -364,6 +368,9 @@ class first_message_host_t
     std::atomic_bool fail_prepare_ready{false};
     std::atomic_int factories{0};
     std::atomic_int handled{0};
+    std::shared_ptr<gate_t> discard_gate;
+    std::atomic_bool discarding{false};
+    void hold_discard () { discard_gate = std::make_shared<gate_t> (); }
     std::shared_ptr<gate_t> held;
     std::uint64_t last_deadline = 0;
     // Reservations that the node left to its owner lease renewal.
@@ -878,6 +885,44 @@ TEST (InstanceSpotFirstMessageStoreAnswer, AStoredReadyRecordWhoseAnswerIsLostRu
     }
 }
 
+TEST (InstanceSpotFirstMessageStoreAnswer, RenewalPreservesReadyAfterLostReply)
+{
+    first_message_world_t world{true};
+    const auto host = world.start ("host");
+    world.hold (&interrupted_location_store_t::commits);
+    world.lose (&interrupted_location_store_t::commits, 2, true, false);
+    const auto reply = host->submit ();
+    ASSERT_TRUE (host->pump_until ([&] { return world.opaque->waiting.load () == 1; }));
+    const auto creating = world.authority ();
+    ASSERT_TRUE (creating.pending_creation);
+    fw::discarded_reservation_t item;
+    item.key = {fw::placement_object_kind_t::instance_spot, spot};
+    item.authority_key = rt::spot_authority_key (spot);
+    item.reservation_id = creating.pending_creation->reservation_id;
+    item.owner = host->owner;
+    item.stored = true;
+    world.release ();
+    EXPECT_EQ (std::nullopt, host->finish (reply));
+    const auto ready = world.stored_record ();
+    EXPECT_TRUE (world.renew (item, host->owner));
+    EXPECT_EQ (ready, world.stored_record ());
+    EXPECT_EQ (fw::placement_allocation_state_t::active, world.authority ().allocation.state);
+}
+
+TEST (InstanceSpotFirstMessageStoreAnswer, LocalDiscardPrecedesReservationRemoval)
+{
+    first_message_world_t world{true};
+    const auto host = world.start ("host", 1, true);
+    host->hold_discard ();
+    const auto reply = host->submit ();
+    ASSERT_TRUE (host->pump_until ([&] { return host->discarding.load (); }));
+    EXPECT_TRUE (host->discarded.empty ());
+    EXPECT_TRUE (world.authority ().pending_creation.has_value ());
+    host->discard_gate->complete (fw::result_t<void>::success ());
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, host->finish (reply));
+    EXPECT_TRUE (world.missing ());
+}
+
 TEST (InstanceSpotFirstMessageStoreAnswer, AFailedReadyRecordFailsEveryWaitingMessage)
 {
     first_message_world_t world{true};
@@ -929,6 +974,8 @@ TEST (InstanceSpotFirstMessageStoreAnswer, ADeadlineAfterTheReadySubmissionDoesN
     const auto deadline = host->last_deadline;
     ASSERT_TRUE (host->pump_until ([&] { return world.opaque->waiting.load () == 1; }));
     framework_instance_spot_activation_fixture::advance_activation_deadline (deadline).get ();
+    EXPECT_TRUE (host->discarded.empty ());
+    EXPECT_EQ (fw::placement_allocation_state_t::reserved, world.authority ().allocation.state);
     EXPECT_EQ (0, host->handled);
     world.release ();
     EXPECT_TRUE (host->pump_until ([&] { return host->handled.load () == 1; }));
