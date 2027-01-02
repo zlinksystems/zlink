@@ -562,7 +562,7 @@ export class ZLinkUserSpotCreationCoordinator {
     const ownsLive = () => {
       const currentOwner = host.owner();
       return (
-        !host.shutdownSignal?.aborted &&
+        host.shutdownSignal?.aborted !== true &&
         currentOwner !== undefined &&
         currentOwner.ownerId === owner.ownerId &&
         currentOwner.leaseGeneration === owner.leaseGeneration &&

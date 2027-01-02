@@ -881,7 +881,7 @@ export function createTargetSettlementStopSignal(
 ): { readonly signal: AbortSignal; dispose(): void } {
   const controller = new AbortController();
   const check = () => {
-    if (!ownsLive() || stopSignal?.aborted) controller.abort();
+    if (!ownsLive() || stopSignal?.aborted === true) controller.abort();
   };
   const unsubscribe = subscribe?.(check);
   stopSignal?.addEventListener('abort', check, { once: true });
