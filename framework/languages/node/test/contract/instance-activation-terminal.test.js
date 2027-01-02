@@ -228,6 +228,8 @@ for (const kind of ['deadline', 'rejected', 'shutdown']) {
         runtime.activateMissingInstanceAsync(
           {
             target: { targetSpotId: 'room', targetMeshName: 'mesh', stableType: 'Room' },
+            sourceNodeRid: 'source',
+            sourceNodeGeneration: 1n,
             operation: { high: 1n, low: 1n }
           },
           () => assert.fail('Failed activation was admitted.')
