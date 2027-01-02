@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Locations;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
@@ -382,6 +383,9 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 is ZLinkPlacementObjectKind.UserSpot
                     or ZLinkPlacementObjectKind.InstanceSpot
         );
+        var interval = new ZLinkSourceSettlementInterval(
+            registration.Locations.Options.PollingInterval
+        );
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -461,7 +465,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 throw new ZLinkCanonicalRelocationDurablyAbortedException(
                     "The source Preserve fence won before the target commit."
                 );
-            await Task.Delay(registration.Locations.Options.PollingInterval, cancellationToken)
+            await Task.Delay(interval.Next(), registration.TimeProvider, cancellationToken)
                 .ConfigureAwait(false);
         }
 

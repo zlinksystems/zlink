@@ -963,6 +963,85 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         ZLinkMeshNodeDescriptor Target
     );
 
+    [Theory]
+    [InlineData(1, 1000)]
+    [InlineData(7, 1000)]
+    [InlineData(3, 5)]
+    [InlineData(4, 1000, true)]
+    public async Task SourceSettlementPollsUntilCommit(
+        int failures,
+        int pollingMs,
+        bool switchRoute = false
+    )
+    {
+        var inner = new ZLinkInMemoryLocationRepository();
+        var source = await PrepareCapturedSourceAsync(inner);
+        var store = new LostStoredResponseAuthorityStore(inner);
+        store.FailNextReads(failures);
+        var clock = new ControllableTimeProvider();
+        var submissions = 0;
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ZLinkPeerRouteObservation ObserveRoute() =>
+            changed.Task.IsCompleted ? new(2, 2, NoRouteChange) : new(1, 1, changed.Task);
+
+        var settlement = ZLinkStandaloneActorRelocationRuntime
+            .SettleSourceAsync(
+                store,
+                source.Key,
+                source.Steady,
+                source.RelocationId,
+                source.Target,
+                TimeSpan.MaxValue,
+                static () => true,
+                async token =>
+                {
+                    submissions++;
+                    if (switchRoute && submissions == 1)
+                        return;
+                    var coordinator = new ZLinkStandaloneActorRelocationPrecommitCoordinator(inner);
+                    await coordinator.CommitTargetAsync(
+                        source.Captured,
+                        source.Envelope,
+                        source.Prepare,
+                        source.TargetAuthority,
+                        token
+                    );
+                },
+                TimeSpan.FromMilliseconds(pollingMs),
+                CancellationToken.None,
+                ObserveRoute,
+                CancellationToken.None,
+                (
+                    null!,
+                    static () => throw new InvalidOperationException(),
+                    static () => throw new InvalidOperationException(),
+                    clock
+                )
+            )
+            .AsTask();
+
+        int[] delays = switchRoute ? [10, 20, 40, 10] : [10, 20, 40, 80, 160, 250, 250];
+        TimeSpan DelayAt(int index) => TimeSpan.FromMilliseconds(Math.Min(delays[index], pollingMs));
+
+        for (var i = 0; i < failures; i++)
+        {
+            var delay = DelayAt(i);
+            Assert.True(clock.HasTimerDueIn(delay));
+            Assert.Equal(i + 1, store.ReadCount);
+            var scheduled = i + 1 < failures
+                ? clock.WaitForNextTimerAsync(DelayAt(i + 1))
+                : Task.CompletedTask;
+            if (switchRoute && i == 2)
+                changed.SetResult();
+            else
+                clock.Advance(delay);
+            await scheduled.WaitAsync(ReadBarrierTimeout);
+        }
+        var result = await settlement.WaitAsync(ReadBarrierTimeout);
+        Assert.Equal(ZLinkSourceSettlement.TargetCommitted, result.Outcome);
+        Assert.Equal(switchRoute ? 2 : 1, submissions);
+    }
+
     [Fact]
     public async Task Source_settlement_retains_through_uncertain_reads_and_preserves_at_the_restore_deadline()
     {
