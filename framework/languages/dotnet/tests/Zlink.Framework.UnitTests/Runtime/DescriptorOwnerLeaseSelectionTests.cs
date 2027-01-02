@@ -1357,7 +1357,7 @@ public sealed partial class EntrySpotActorDispatchTests
     ) => new(runtime.Registration.Locations.StoreInstance!);
 
     private static IZLinkLocationRepository PeerRepository(ZLinkFrameworkRuntime runtime) =>
-        runtime.Registration.Locations.ResolveStore() is ZLinkInMemoryLocationStore inMemory
+        runtime.Registration.Locations.ResolveStore() is ZLinkInMemoryLocationRepository inMemory
             ? inMemory
             : PeerLocationStore(runtime);
 

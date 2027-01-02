@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
@@ -30,7 +30,7 @@ final class ZLinkSuspendedHandlerWorkerTest {
         try (var workers = Executors.newFixedThreadPool(2)) {
             var options = new DefaultZLinkFrameworkOptions();
             options.useHandlerExecutor(workers);
-            options.addLocationStore(new ZLinkInMemoryLocationStore());
+            options.addLocationStore(new ZLinkInMemoryLocationRepository());
             options.addRouteMesh("suspended-workers")
                     .listen("tcp://127.0.0.1:0")
                     .objects()

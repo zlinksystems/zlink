@@ -11,11 +11,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -200,8 +200,7 @@ final class ZLinkInfrastructureShutdownDeadlineTest {
 
     private static final class UnresponsiveCleanupStore
             implements ZLinkLocationStore, AutoCloseable {
-        private final ZLinkInMemoryProviderLocationStore inner =
-                new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkInMemoryLocationStore inner = new ZLinkInMemoryLocationStore();
         private final AtomicInteger calls = new AtomicInteger();
         private final AtomicInteger disposals = new AtomicInteger();
         private final CompletableFuture<Void> entered = new CompletableFuture<>();

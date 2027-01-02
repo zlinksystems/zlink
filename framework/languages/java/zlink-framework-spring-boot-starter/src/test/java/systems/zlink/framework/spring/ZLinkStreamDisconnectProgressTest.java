@@ -21,7 +21,7 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
@@ -216,7 +216,7 @@ final class ZLinkStreamDisconnectProgressTest {
             return options -> {
                 options.setDefaultRequestTimeout(Duration.ofSeconds(2));
                 options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
-                options.addLocationStore(new ZLinkInMemoryLocationStore());
+                options.addLocationStore(new ZLinkInMemoryLocationRepository());
                 var node = options.addRouteMesh("game");
                 node.listen("tcp://127.0.0.1:0");
                 node.objects()

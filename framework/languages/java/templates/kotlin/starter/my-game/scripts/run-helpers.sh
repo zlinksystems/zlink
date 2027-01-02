@@ -25,6 +25,13 @@ local_java() {
 server_running() {
   local java
   [[ -f .logs/server.json ]] || return 1
-  java=$(local_java) || return 1
+  java=$(local_java 2>/dev/null) || return 1
   "$java" -cp "$e2e_classpath" MyGame.e2e.ServerHost --is-running
+}
+
+assert_no_running_server() {
+  if server_running; then
+    echo "A server is already running. Stop it with Ctrl+C in its terminal before building." >&2
+    exit 1
+  fi
 }

@@ -216,17 +216,25 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                             idleTimeoutNanos = timeoutNanos;
                             ScheduledFuture<?> previous = idleCheck;
                             idleCheck = null;
+                            if (closeStarted() || resourcesClosed) {
+                                return new IdleSchedule(previous, 0L);
+                            }
                             return new IdleSchedule(previous, idleTimeoutNanos);
                         });
         if (schedule.previous() != null) {
             schedule.previous().cancel(false);
         }
-        scheduleIdleCheck(schedule.delayNanos());
+        if (schedule.delayNanos() > 0L) {
+            scheduleIdleCheck(schedule.delayNanos());
+        }
     }
 
     private void scheduleIdleCheck(long delayNanos) {
         ScheduledFuture<?> scheduled =
                 host.scheduleInstanceSpotIdleCheck(this::idleTimerFired, Math.max(1L, delayNanos));
+        if (scheduled == null) {
+            return;
+        }
         ScheduledFuture<?> discarded =
                 inStateLane(
                         () -> {

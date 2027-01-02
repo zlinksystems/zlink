@@ -23,7 +23,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescripto
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 
@@ -138,7 +137,8 @@ public final class ZLinkDescriptorLeaseTestFixture {
 
     private static ZLinkLocationRepository corruptLeaseRepository(String ownerId) {
         var provider =
-                new ZLinkInMemoryProviderLocationStore(Clock.fixed(STORE_NOW, ZoneOffset.UTC));
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.createEmpty(
+                        Clock.fixed(STORE_NOW, ZoneOffset.UTC));
         var valid = new ZLinkProviderLocationRepository(provider);
         ZLinkLocationOwnerToken token =
                 ((ZLinkOwnerLeaseClaimed)

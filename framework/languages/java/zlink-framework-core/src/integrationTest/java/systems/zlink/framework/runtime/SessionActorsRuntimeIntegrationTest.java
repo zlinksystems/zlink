@@ -35,7 +35,7 @@ import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.*;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
@@ -110,7 +110,7 @@ final class SessionActorsRuntimeIntegrationTest {
     })
     void destroyCompletesAfterSessionBindingHasClosed(boolean remote, boolean cleanupCompleted)
             throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -255,7 +255,7 @@ final class SessionActorsRuntimeIntegrationTest {
         "true,true"
     })
     void actorHandlerClosesPhysicalBoundSession(boolean remote, boolean join) throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var ownerOptions = new DefaultZLinkFrameworkOptions();
         ownerOptions
                 .configureDispatch()
@@ -392,7 +392,7 @@ final class SessionActorsRuntimeIntegrationTest {
 
     @Test
     void remoteBindingAcknowledgesTheSessionAndPushesUnreliablyToItsClient() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var targetOptions = new DefaultZLinkFrameworkOptions();
         targetOptions.addLocationStore(locations);
         targetOptions
@@ -603,7 +603,7 @@ final class SessionActorsRuntimeIntegrationTest {
     private static ZLinkFrameworkRuntime startGatewayRuntime() {
         Zlink.version();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         {
             var node = options.addRouteMesh("game");
             node.listen("inproc://play-" + System.nanoTime())
@@ -636,7 +636,7 @@ final class SessionActorsRuntimeIntegrationTest {
     private static ZLinkFrameworkRuntime startLocalManagedStreamRuntime() {
         Zlink.version();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         {
             var node = options.addRouteMesh("game");
             node.listen("inproc://local-play-" + System.nanoTime())
@@ -670,7 +670,7 @@ final class SessionActorsRuntimeIntegrationTest {
         Zlink.version();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         String suffix = Long.toString(System.nanoTime());
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         {
             var node = options.addRouteMesh("game");
             node.listen("inproc://play-router-" + suffix).setRoutingId(RoutingId.from("play-node"));
@@ -695,7 +695,7 @@ final class SessionActorsRuntimeIntegrationTest {
     private static ZLinkFrameworkRuntime startChannelJoinRuntime() {
         Zlink.version();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         {
             var channel = options.addClientServerChannel("play").server().listen();
             options.addClientServerChannel("play").client();

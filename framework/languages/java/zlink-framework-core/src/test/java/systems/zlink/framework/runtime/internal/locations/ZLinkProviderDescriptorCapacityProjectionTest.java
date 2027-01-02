@@ -9,10 +9,10 @@ import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 
 import java.nio.charset.StandardCharsets;
@@ -25,7 +25,7 @@ import java.util.Optional;
 final class ZLinkProviderDescriptorCapacityProjectionTest {
     @Test
     void providerCountsFollowReservationCommitAndRelease() {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var writer = new ZLinkProviderLocationRepository(provider);
         var reader = new ZLinkProviderLocationRepository(provider);
         var owner =
@@ -118,7 +118,7 @@ final class ZLinkProviderDescriptorCapacityProjectionTest {
 
     @Test
     void missingCapacityZeroesUsageAndPreservesDescriptorPagesAndLimits() {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var writer = new ZLinkProviderLocationRepository(provider);
         var reader = new ZLinkProviderLocationRepository(provider);
         var owner =
@@ -159,7 +159,7 @@ final class ZLinkProviderDescriptorCapacityProjectionTest {
 
     @Test
     void projectsCommittedAndReservedCapacityAboveTheCurrentLimit() {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner =
                 assertInstanceOf(
@@ -185,7 +185,7 @@ final class ZLinkProviderDescriptorCapacityProjectionTest {
 
     @Test
     void malformedCapacityRecordRemainsDecoderFailureWithMetrics() {
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner =
                 assertInstanceOf(
@@ -215,7 +215,7 @@ final class ZLinkProviderDescriptorCapacityProjectionTest {
     }
 
     private static void putActorCounts(
-            ZLinkInMemoryProviderLocationStore provider,
+            ZLinkInMemoryLocationStore provider,
             ZLinkMeshNodeDescriptor descriptor,
             String active,
             String pending) {

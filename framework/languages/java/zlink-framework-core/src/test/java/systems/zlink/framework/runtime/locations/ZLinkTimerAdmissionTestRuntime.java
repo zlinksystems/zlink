@@ -55,7 +55,7 @@ public final class ZLinkTimerAdmissionTestRuntime {
 
     public static ZLinkLocationRuntime createWithClock(String owner, LongSupplier clock) {
         return new ZLinkLocationRuntime(
-                ZLinkRegisteredLocationStores.fromUnified(new ZLinkInMemoryLocationStore()),
+                ZLinkRegisteredLocationStores.fromUnified(new ZLinkInMemoryLocationRepository()),
                 owner,
                 Duration.ofSeconds(30),
                 RENEW_INTERVAL,
@@ -67,7 +67,7 @@ public final class ZLinkTimerAdmissionTestRuntime {
 
     public static ZLinkLocationRuntime create(AtomicLong now) {
         return new ZLinkLocationRuntime(
-                ZLinkRegisteredLocationStores.fromUnified(new ZLinkInMemoryLocationStore()),
+                ZLinkRegisteredLocationStores.fromUnified(new ZLinkInMemoryLocationRepository()),
                 "timer-owner",
                 Duration.ofSeconds(30),
                 RENEW_INTERVAL,

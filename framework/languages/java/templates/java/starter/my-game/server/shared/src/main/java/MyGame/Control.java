@@ -5,7 +5,9 @@ import java.time.Duration;
 public final class Control {
     private Control() {}
 
-    public static final String DRAIN = "drain",
+    public static final String PING = "ping",
+            PONG = "PONG ",
+            DRAIN = "drain",
             SHUTDOWN = "shutdown",
             READY = "READY ",
             RELOCATION_REQUESTED = "RELOCATION_REQUESTED",

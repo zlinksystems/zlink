@@ -10,7 +10,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData(true)]
     public async Task ReservationRechecksCapacityOnlyIfAuthorityStillMatches(bool changeDescriptor)
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new InspectAuthorityBatchLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "capacity-conflict-owner");

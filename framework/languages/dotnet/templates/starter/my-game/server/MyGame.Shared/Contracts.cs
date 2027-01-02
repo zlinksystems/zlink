@@ -2,11 +2,21 @@ namespace MyGame.Shared;
 
 public static class GameNames
 {
-    public const string WorldMesh = "world";
-    public const string SessionStream = "session";
+    public const string GameMesh = "game";
+    public const string PlayersStream = "players";
+    public const string ApiChannel = "api";
 }
 
-public sealed record NodeReady(string Id, string MeshEndpoint, string? StreamEndpoint);
+public sealed record PingRequest(string Message);
+
+public sealed record PingResponse(string Message);
+
+public sealed record NodeReady(
+    string Id,
+    string? MeshEndpoint,
+    string? ApiEndpoint,
+    string? StreamEndpoint
+);
 
 public static class NodeProtocol
 {
@@ -32,6 +42,8 @@ public static class NodeProtocol
     }
 
     public static readonly string ReadyPrefix = Marker("READY ", prefix: true);
+    public static readonly string PongPrefix = Marker("PONG ", prefix: true);
+    public const string Ping = "ping";
     public const string Drain = "drain";
     public const string Shutdown = "shutdown";
     public static readonly string RelocationRequested = Marker("RELOCATION_REQUESTED");

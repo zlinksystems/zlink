@@ -78,6 +78,127 @@ std::vector<bool> tracing_modes (const json &fixture)
     return modes;
 }
 
+void append_varint64 (std::string &out, std::uint64_t value)
+{
+    while (value >= 0x80u) {
+        out.push_back (static_cast<char> ((value & 0x7fu) | 0x80u));
+        value >>= 7u;
+    }
+    out.push_back (static_cast<char> (value));
+}
+
+void append_length_delimited (std::string &out, std::uint32_t field_number, std::string_view text)
+{
+    append_varint64 (out, (static_cast<std::uint64_t> (field_number) << 3u) | 2u);
+    append_varint64 (out, text.size ());
+    out.append (text.data (), text.size ());
+}
+
+std::string build_flow_origin_header_bytes (std::int64_t raw_flow_origin, bool use_coded_fallback)
+{
+    std::string bytes;
+    if (use_coded_fallback) {
+        // Unknown empty group (field 99, wire types 3 and 4) forces CodedInputStream fallback.
+        append_varint64 (bytes, (99u << 3u) | 3u);
+        append_varint64 (bytes, (99u << 3u) | 4u);
+    }
+    append_varint64 (bytes, (1u << 3u) | 0u);
+    append_varint64 (bytes, 1u); // message_kind_t::request
+    append_length_delimited (bytes, 2u, "orders");
+    append_length_delimited (bytes, 3u, "CreateOrder");
+    append_length_delimited (bytes, 4u, "application/json");
+    append_length_delimited (bytes, 5u, "corr-1");
+    append_length_delimited (bytes, 9u, "01960000-0000-7000-8000-000000000001");
+    append_varint64 (bytes, (10u << 3u) | 0u);
+    append_varint64 (bytes, static_cast<std::uint64_t> (raw_flow_origin));
+    return bytes;
+}
+
+bool verify_flow_origin_range (const envelope_codec_t &codec)
+{
+    bool ok = true;
+    constexpr std::string_view kFlowId = "01960000-0000-7000-8000-000000000001";
+    constexpr std::int64_t valid_values[] = {1, 2, 3, 4};
+    constexpr std::int64_t invalid_values[] = {257, -1, 0, 5};
+
+    for (const bool use_fallback : {false, true}) {
+        const char *path_name = use_fallback ? "fallback" : "fast";
+        for (const std::int64_t raw : valid_values) {
+            const auto bytes = build_flow_origin_header_bytes (raw, use_fallback);
+            const auto span = std::span<const std::byte> (
+              reinterpret_cast<const std::byte *> (bytes.data ()), bytes.size ());
+            const auto message = zlink::message_t::from (bytes);
+            const auto expected_origin = static_cast<zlink::framework::flow_origin_t> (raw);
+
+            for (const bool capture_flow : {true, false}) {
+                const auto decoded = codec.decode_header (span, capture_flow);
+                const auto viewed = codec.decode_header_view (message, capture_flow);
+                if (!decoded || !viewed || !same_header (decoded.value (), viewed.value ())) {
+                    std::cerr << "flow_origin valid failed: path=" << path_name << " raw=" << raw
+                              << " capture_flow=" << capture_flow << "\n";
+                    ok = false;
+                    continue;
+                }
+                if (capture_flow) {
+                    if (!decoded.value ().flow_id || *decoded.value ().flow_id != kFlowId
+                        || decoded.value ().flow_origin != expected_origin) {
+                        std::cerr << "flow_origin valid mismatch: path=" << path_name
+                                  << " raw=" << raw << "\n";
+                        ok = false;
+                    }
+                } else {
+                    if (decoded.value ().flow_id.has_value ()
+                        || decoded.value ().flow_origin.has_value ()) {
+                        std::cerr << "flow_origin uncaptured leak: path=" << path_name
+                                  << " raw=" << raw << "\n";
+                        ok = false;
+                    }
+                }
+            }
+        }
+
+        for (const std::int64_t raw : invalid_values) {
+            const auto bytes = build_flow_origin_header_bytes (raw, use_fallback);
+            const auto span = std::span<const std::byte> (
+              reinterpret_cast<const std::byte *> (bytes.data ()), bytes.size ());
+            const auto message = zlink::message_t::from (bytes);
+
+            std::optional<envelope_header_t> rejected_owned;
+            std::optional<envelope_header_t> rejected_view;
+            const auto decoded = codec.decode_header (span, true, &rejected_owned);
+            const auto viewed = codec.decode_header_view (message, true, &rejected_view);
+            if (decoded || viewed
+                || decoded.error_kind () != zlink::framework::framework_error_kind_t::protocol_error
+                || viewed.error_kind () != zlink::framework::framework_error_kind_t::protocol_error
+                || std::string_view (decoded.error ()->what ())
+                     != "ZLink envelope flow origin is invalid"
+                || std::string_view (viewed.error ()->what ())
+                     != "ZLink envelope flow origin is invalid"
+                || !rejected_owned || !rejected_view || !same_header (*rejected_owned, *rejected_view)
+                || rejected_owned->correlation_id != "corr-1"
+                || rejected_owned->flow_id.has_value ()
+                || rejected_owned->flow_origin.has_value ()) {
+                std::cerr << "flow_origin invalid not rejected: path=" << path_name
+                          << " raw=" << raw << "\n";
+                ok = false;
+            }
+
+            const auto uncaptured_owned = codec.decode_header (span, false);
+            const auto uncaptured_view = codec.decode_header_view (message, false);
+            if (!uncaptured_owned || !uncaptured_view
+                || !same_header (uncaptured_owned.value (), uncaptured_view.value ())
+                || uncaptured_owned.value ().correlation_id != "corr-1"
+                || uncaptured_owned.value ().flow_id.has_value ()
+                || uncaptured_owned.value ().flow_origin.has_value ()) {
+                std::cerr << "flow_origin uncaptured invalid failed: path=" << path_name
+                          << " raw=" << raw << "\n";
+                ok = false;
+            }
+        }
+    }
+    return ok;
+}
+
 } // namespace
 
 int main (int, char **)
@@ -191,6 +312,8 @@ int main (int, char **)
             }
         }
     }
+    if (!verify_flow_origin_range (codec))
+        all_passed = false;
     assert (all_passed);
     return 0;
 }

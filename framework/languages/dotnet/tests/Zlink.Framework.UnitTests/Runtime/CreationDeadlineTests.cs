@@ -22,7 +22,7 @@ public sealed class CreationDeadlineTests
     [InlineData("spot")]
     public async Task A_deadline_that_passes_on_the_owner_ends_with_DeadlineExceeded(string kind)
     {
-        var store = new SilentStore(new ZLinkInMemoryProviderLocationStore());
+        var store = new SilentStore(new ZLinkInMemoryLocationStore());
         await using var host = await DestroyHost.StartAsync(store);
         var results = new Exception?[Creations];
 

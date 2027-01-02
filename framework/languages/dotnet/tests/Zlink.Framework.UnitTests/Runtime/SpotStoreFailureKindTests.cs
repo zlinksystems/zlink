@@ -104,7 +104,7 @@ public sealed partial class EntrySpotActorDispatchTests
         Action? beforeFailure = null
     ) : IZLinkLocationStore
     {
-        private readonly ZLinkInMemoryProviderLocationStore _inner = new();
+        private readonly ZLinkInMemoryLocationStore _inner = new();
 
         public ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,

@@ -31,7 +31,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
@@ -81,7 +81,8 @@ final class JoinRequestContentTypeIntegrationTest {
 
     @Test
     void sameNodeRoomReceivesTheProtobufRequest() throws Exception {
-        try (var node = start(ACTOR_NODE, new ZLinkInMemoryLocationStore(), null, true, false)) {
+        try (var node =
+                start(ACTOR_NODE, new ZLinkInMemoryLocationRepository(), null, true, false)) {
             createActor(node);
             createRoom(node);
             requestJoin(node, actor -> actor.joinSpot(ROOM_ID, TICKET));
@@ -94,7 +95,7 @@ final class JoinRequestContentTypeIntegrationTest {
     @Test
     void registeredMessagePackCodecDecodesBeforeTheServerHandler() throws Exception {
         try (var node =
-                start(ACTOR_NODE, new ZLinkInMemoryLocationStore(), null, true, false, true)) {
+                start(ACTOR_NODE, new ZLinkInMemoryLocationRepository(), null, true, false, true)) {
             createActor(node);
 
             assertEquals(
@@ -109,7 +110,8 @@ final class JoinRequestContentTypeIntegrationTest {
 
     @Test
     void sameNodeReceivedRequestKeepsItsCodecOnTheNextJoin() throws Exception {
-        try (var node = start(ACTOR_NODE, new ZLinkInMemoryLocationStore(), null, true, false)) {
+        try (var node =
+                start(ACTOR_NODE, new ZLinkInMemoryLocationRepository(), null, true, false)) {
             joinResult = ZLinkSpotActorJoinResult.reject();
             createActor(node);
             createRoom(node);
@@ -280,7 +282,7 @@ final class JoinRequestContentTypeIntegrationTest {
 
     private static ZLinkFrameworkRuntime start(
             RoutingId rid,
-            ZLinkInMemoryLocationStore locations,
+            ZLinkInMemoryLocationRepository locations,
             String peerEndpoint,
             boolean hostsRoom,
             boolean applicationCodec) {
@@ -289,7 +291,7 @@ final class JoinRequestContentTypeIntegrationTest {
 
     private static ZLinkFrameworkRuntime start(
             RoutingId rid,
-            ZLinkInMemoryLocationStore locations,
+            ZLinkInMemoryLocationRepository locations,
             String peerEndpoint,
             boolean hostsRoom,
             boolean applicationCodec,
@@ -334,7 +336,8 @@ final class JoinRequestContentTypeIntegrationTest {
      * records the descriptor it receives.
      */
     private static final class TwoNodes implements AutoCloseable {
-        private final ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        private final ZLinkInMemoryLocationRepository locations =
+                new ZLinkInMemoryLocationRepository();
         private final ZLinkFrameworkRuntime actor;
         private final ZLinkFrameworkRuntime room;
 

@@ -8,7 +8,7 @@ import org.springframework.context.annotation.Configuration
 import org.springframework.context.support.beans
 import systems.zlink.framework.locationprovider.ZLinkLocationStore
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository
 import systems.zlink.framework.spring.EnableZLinkFramework
 import systems.zlink.framework.spring.ZLinkFrameworkAutoConfiguration
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer
@@ -40,7 +40,7 @@ class SpringStoreRegistrationTest {
     @Configuration(proxyBeanMethods = false) @EnableZLinkFramework class EnabledConfig
 
     class CountingStore(private val closes: AtomicInteger) :
-        ZLinkLocationStore by ZLinkInMemoryLocationStore(), AutoCloseable {
+        ZLinkLocationStore by ZLinkInMemoryLocationRepository(), AutoCloseable {
         override fun close() {
             closes.incrementAndGet()
         }

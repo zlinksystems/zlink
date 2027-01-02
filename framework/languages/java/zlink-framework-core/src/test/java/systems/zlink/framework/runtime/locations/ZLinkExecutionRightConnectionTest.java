@@ -482,7 +482,7 @@ final class ZLinkExecutionRightConnectionTest {
         volatile boolean available = true;
         private final AtomicLong nanos = new AtomicLong();
         private final ZLinkLocationStore inner =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         new ZLinkMonotonicClock(Instant.parse("2026-01-01T00:00:00Z"), nanos::get));
 
         void advance(Duration elapsed) {

@@ -20,7 +20,7 @@ public record ZLinkFanoutPublisherDescriptor(
     public ZLinkFanoutPublisherDescriptor {
         //  Write-time normalization (endpoint notation policy §2.3): see
         //  ZLinkMeshNodeDescriptor. Endpoint blank/null validation stays
-        //  external (ZLinkInMemoryLocationStore.validateFanoutDescriptor)
+        //  external (ZLinkInMemoryLocationRepository.validateFanoutDescriptor)
         //  since this record never validated on its own; normalize() is a
         //  no-op passthrough for null/blank input.
         endpoint = ZLinkEndpointNotation.normalize(endpoint);

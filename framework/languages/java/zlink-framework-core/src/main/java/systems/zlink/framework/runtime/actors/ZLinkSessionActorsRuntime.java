@@ -1647,7 +1647,15 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
      */
     public CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed>
             applyRelocationSealCommand(ZLinkServiceM6BWireCodec.SessionRelocationSeal command) {
-        return onStateLane(() -> applyRelocationSealCommandCore(command))
+        return applyRelocationSealCommand(command, () -> {});
+    }
+
+    public CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed>
+            applyRelocationSealCommand(
+                    ZLinkServiceM6BWireCodec.SessionRelocationSeal command,
+                    Runnable onSealInstalled) {
+        Objects.requireNonNull(onSealInstalled, "onSealInstalled");
+        return onStateLane(() -> applyRelocationSealCommandCore(command, onSealInstalled))
                 .thenCompose(stage -> stage);
     }
 
@@ -1660,7 +1668,9 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     }
 
     private CompletionStage<ZLinkServiceM6BWireCodec.SessionRelocationSealed>
-            applyRelocationSealCommandCore(ZLinkServiceM6BWireCodec.SessionRelocationSeal command) {
+            applyRelocationSealCommandCore(
+                    ZLinkServiceM6BWireCodec.SessionRelocationSeal command,
+                    Runnable onSealInstalled) {
         Objects.requireNonNull(command, "command");
         String actorId = command.actor().actor().actorId();
         SealTerminal recorded = sealTerminals.get(sealKey(command));
@@ -1724,6 +1734,12 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         sealTerminals.put(sealKey(command), installed);
         installed.armDeadline(() -> expireRelocationSeal(installed), sessionRelocationSealTimeout);
         logRelocationSeal(installed, "seal_installed");
+        try {
+            onSealInstalled.run();
+        } catch (RuntimeException failure) {
+            LOGGER.log(
+                    Level.FINE, "Session relocation seal install hook failed: " + actorId, failure);
+        }
         if (ingressDrainedCore(command)) {
             installed.completeSealed();
         }

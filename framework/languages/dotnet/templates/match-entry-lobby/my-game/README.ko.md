@@ -25,31 +25,75 @@ flowchart LR
 
 이 템플릿은 참고용입니다. 새 게임을 개발할 때는 새 프로젝트를 만들고, 이 템플릿의 구조와 규칙을 참고해 해당 게임의 노드, Spot, Actor, 메시지를 설계합니다. 템플릿의 이름이나 내용을 바꿔 게임 프로젝트로 사용하지 않습니다.
 
-## 요구 사항과 빌드
+## 준비
 
-Linux 컨테이너를 실행할 수 있는 Docker Compose v2를 설치합니다. Bash 또는 Windows용 PowerShell 7에서 스크립트를 실행합니다. 호스트에서 서버를 실행하거나 디버깅하려면 .NET 8 SDK를 설치합니다. `Directory.Packages.props`는 공개 Framework와 STREAM connector 0.35.0, binding 1.27.0을 사용합니다. NuGet.org에서 복원하며 저장소 checkout 없이 빌드할 수 있습니다.
+.NET 8 SDK를 설치합니다. Bash 또는 Windows용 PowerShell 7에서 스크립트를 실행합니다. Docker Compose v2는 여러 대 구성에서 etcd를 띄울 때(`docker compose up -d location` 또는 `./run-e2e.sh --multi`)만 필요합니다. `Directory.Packages.props`는 공개 Framework와 STREAM connector 0.35.0, binding 1.27.0을 사용합니다. NuGet.org에서 복원하며 저장소 checkout 없이 빌드할 수 있습니다.
 
-```bash
-./run-e2e.sh --build-only
-```
+## 한 대로 실행 (Docker 없음)
 
-```powershell
-.\run-e2e.cmd -BuildOnly
-```
-
-Docker 빌드는 `server/MyGame.sln`의 프로젝트를 빌드합니다. 확인 후 이미지 태그를 지우고 재사용 가능한 빌드 계층은 유지합니다.
-
-## 로컬 서버 실행
+인자 없이 스크립트나 실행 파일을 바로 실행합니다.
 
 ```bash
 ./run-server.sh
 ```
 
+Windows:
+
 ```powershell
 .\run-server.cmd
 ```
 
-서버를 빌드한 뒤 Location server는 Docker에서, 게임 노드는 로컬 프로세스로 시작합니다. `Server ready`에 표시되는 WebSocket 주소를 클라이언트에서 사용합니다. HTTP API가 있는 구성은 API 주소도 표시합니다. Ctrl+C로 노드와 Location server를 종료합니다. 서버가 실행 중이면 두 번째 시작을 거부합니다.
+직접 실행:
+
+```bash
+dotnet run --project server/MyGame.Server
+```
+
+시작하면 고른 구성, 저장소 종류, 등록한 역할, 여는 주소를 로그 한 줄로 찍습니다.
+
+```text
+Started layout=single store=in-memory roles=match,players listeners=my-game-arena=tcp://127.0.0.1:...,players=ws://0.0.0.0:7000
+```
+
+모르는 구성 이름을 주면 시작하지 않고 오류를 냅니다.
+
+```bash
+dotnet run --project server/MyGame.Server -- unknown
+```
+
+## 여러 대로 실행
+
+etcd 위치 저장소를 띄운 뒤(예: `docker compose up -d location`) `HOST_IP`를 지정해 같은 실행 파일로 각 구성을 실행합니다.
+
+```bash
+HOST_IP=127.0.0.1 NODE_ID=matchA MESH_PORT=7101 dotnet run --project server/MyGame.Server -- match
+HOST_IP=127.0.0.1 NODE_ID=matchB MESH_PORT=7103 BOOTSTRAP_MATCHMAKING=false dotnet run --project server/MyGame.Server -- match
+HOST_IP=127.0.0.1 NODE_ID=session MESH_PORT=7102 dotnet run --project server/MyGame.Server -- session
+```
+
+`STREAM_BIND`(기본 `ws://0.0.0.0:7000`), `ETCD_ENDPOINT`(기본 `http://127.0.0.1:2379`), `NODE_ID`(기본 구성 이름), `MESH_PORT`, `ROOM_CAPACITY`, `BOOTSTRAP_MATCHMAKING`(기본 `true`)은 환경 변수로 바꿀 수 있습니다.
+
+## 로컬 E2E
+
+기본 `./run-e2e.sh`는 Docker 없이 한 대 구성(`hit`, `wall`, `input`, `reconnect`)을 검증합니다. `--multi`를 주면 etcd(`zlink-location`)와 여러 노드로 `update` 재배치까지 모두 검증합니다.
+
+```bash
+./run-e2e.sh
+./run-e2e.sh --multi
+./run-e2e.sh --build-only
+./run-e2e.sh --check-structure
+./run-e2e.sh --check-domain
+```
+
+PowerShell:
+
+```powershell
+.\run-e2e.cmd
+.\run-e2e.cmd -Multi
+.\run-e2e.cmd -BuildOnly
+.\run-e2e.cmd -CheckStructure
+.\run-e2e.cmd -CheckDomain
+```
 
 ## 클라이언트 연결
 
@@ -151,11 +195,11 @@ await Task.WhenAll(QueueAsync("guide-player-a"), QueueAsync("guide-player-b"));
 ## Framework 동작
 
 - **DB 또는 파일 I/O** 일반 async 호출은 Spot 실행 권한을 유지합니다. Yield는 기다리는 동안 다른 handler의 실행을 허용합니다. [Guide](https://docs.zlink.systems/dotnet/guide/server/32-execution-model/#io-worker-wait)
-- **생성 기한** 생성 기한 초과와 호출자의 취소는 별도의 결과입니다. [Guide](https://docs.zlink.systems/dotnet/guide/server/22-actor/#creation-deadline) [server/MyGame.Session/PlayerSession.cs:46](server/MyGame.Session/PlayerSession.cs)
+- **생성 기한** 생성 기한 초과와 호출자의 취소는 별도의 결과입니다. [Guide](https://docs.zlink.systems/dotnet/guide/server/22-actor/#creation-deadline) [server/MyGame.Server/PlayerSession.cs:46](server/MyGame.Server/PlayerSession.cs)
 - **생성 기한** 생성 기한 초과와 호출자의 취소는 별도의 결과입니다. [Guide](https://docs.zlink.systems/dotnet/guide/server/25-location/#creation-load)
-- **송신 부하** 송신은 수용 공간을 기다리며 애플리케이션에는 최종 결과가 전달됩니다. [Guide](https://docs.zlink.systems/dotnet/guide/server/33-backpressure/#send-backpressure) [server/MyGame.Match/Infrastructure/ZLink/Handlers.cs:76](server/MyGame.Match/Infrastructure/ZLink/Handlers.cs)
+- **송신 부하** 송신은 수용 공간을 기다리며 애플리케이션에는 최종 결과가 전달됩니다. [Guide](https://docs.zlink.systems/dotnet/guide/server/33-backpressure/#send-backpressure) [server/MyGame.Server/Infrastructure/ZLink/Handlers.cs:76](server/MyGame.Server/Infrastructure/ZLink/Handlers.cs)
 - **중복 로그인** 기본 bind는 다른 Session을 받아들입니다. 거부 정책은 Actor callback에서 정합니다. [Guide](https://docs.zlink.systems/dotnet/guide/server/39-session-binding/#duplicate-session-bind)
-- **ObjectGeneration** ObjectGeneration은 같은 ID의 논리 인스턴스를 식별합니다. 데이터 버전이나 쓰기 권한은 별도 계약을 따릅니다. [Guide](https://docs.zlink.systems/dotnet/guide/server/34-activation-lifetime/#object-generation) [server/MyGame.Session/PlayerSession.cs:64](server/MyGame.Session/PlayerSession.cs)
+- **ObjectGeneration** ObjectGeneration은 같은 ID의 논리 인스턴스를 식별합니다. 데이터 버전이나 쓰기 권한은 별도 계약을 따릅니다. [Guide](https://docs.zlink.systems/dotnet/guide/server/34-activation-lifetime/#object-generation) [server/MyGame.Server/PlayerSession.cs:64](server/MyGame.Server/PlayerSession.cs)
 - **READY와 Serving** Framework가 공개 런타임의 Serving을 확인한 뒤 READY를 출력합니다. [Guide](https://docs.zlink.systems/dotnet/guide/server/12-operations/#wait-for-serving) [server/MyGame.Shared/NodeControl.cs:19](server/MyGame.Shared/NodeControl.cs) [server/MyGame.Shared/NodeControl.cs:46](server/MyGame.Shared/NodeControl.cs)
 
 ## 검증 대상 버전
@@ -166,7 +210,7 @@ await Task.WhenAll(QueueAsync("guide-player-a"), QueueAsync("guide-player-b"));
 
 Location server, match A, match B, Session 순으로 시작합니다. match A가 공개 GetOrCreate로 고정 Matchmaking Spot을 생성하고 READY를 표시한 뒤 match B를 시작합니다. play node 두 개는 같은 stable type과 relocation adapter를 등록합니다.
 
-server/config/*.json에 접근 가능한 Location server, mesh, STREAM 주소와 배포별 LocationNamespace를 설정합니다. 노드 실행 파일에 --config <경로>를 전달하고 READY를 확인합니다. 교체 대상 표준 입력에 drain을 보내고 RELOCATION_REQUESTED, RELOCATED, SAFE_TO_SHUTDOWN을 확인한 뒤 shutdown을 보내 종료를 기다립니다. 교체 노드는 같은 논리 노드 설정으로 시작합니다. 배포 전에 플레이어 인증과 접근 가능한 listener를 구성합니다. Framework가 배치, bind, membership, 라우팅과 relocation 완료를 관리합니다.
+etcd Location server(`docker compose up -d location`)를 띄우고, 같은 `MyGame.Server` 실행 파일에 구성 이름(`match`, `session`)과 환경 변수(`HOST_IP`, `NODE_ID`, `ETCD_ENDPOINT`, `MESH_PORT`, `STREAM_BIND`, `BOOTSTRAP_MATCHMAKING`)를 넘겨 실행한 뒤 READY를 확인합니다. 교체 대상 표준 입력에 drain을 보내고 RELOCATION_REQUESTED, RELOCATED, SAFE_TO_SHUTDOWN을 확인한 뒤 shutdown을 보내 종료를 기다립니다. 교체 노드는 같은 논리 노드 설정으로 시작합니다. 배포 전에 플레이어 인증과 접근 가능한 listener를 구성합니다. Framework가 배치, bind, membership, 라우팅과 relocation 완료를 관리합니다.
 
 ## 알려진 문제
 

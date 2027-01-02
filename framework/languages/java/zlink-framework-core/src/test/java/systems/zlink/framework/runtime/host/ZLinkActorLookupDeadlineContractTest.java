@@ -10,10 +10,10 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.*;
 import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
@@ -62,7 +62,7 @@ final class ZLinkActorLookupDeadlineContractTest {
     }
 
     static final class HeldStore implements ZLinkLocationStore {
-        final ZLinkLocationStore inner = new ZLinkInMemoryProviderLocationStore();
+        final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
         final CompletableFuture<Void> entered = new CompletableFuture<>();
         final CompletableFuture<Void> release = new CompletableFuture<>();
         final CompletableFuture<Void> returned = new CompletableFuture<>();
