@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
 public final class ZLinkSpotIdValidator {
     private static final Pattern FRAMEWORK_ENTRY_SPOT_ID =
             Pattern.compile(
-                    ".+-entry-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}"
+                    "[A-Za-z0-9._-]{1,64}-entry-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}"
                             + "-[89ab][0-9a-f]{3}-[0-9a-f]{12}");
 
     private ZLinkSpotIdValidator() {}

@@ -8,7 +8,7 @@ internal readonly record struct ZLinkSpotId
     private readonly string? _value;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly Regex ReservedEntrySpotId = new(
-        @"^.+-entry-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        @"^[A-Za-z0-9._-]{1,64}-entry-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z",
         RegexOptions.CultureInvariant | RegexOptions.Compiled
     );
 

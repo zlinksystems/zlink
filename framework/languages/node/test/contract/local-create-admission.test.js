@@ -856,8 +856,20 @@ test('reserved Entry Spot ids fail before User creation or Instance route lookup
     resolver: () => assert.fail('unexpected store lookup')
   });
   const invalid = (error) => error.kind === ZLinkFrameworkErrorKind.InvalidOperation;
-  assert.doesNotThrow(() => manager.getOrCreate(id.replace('-4000-', '-3000-'), 'room'));
-  assert.doesNotThrow(() => manager.getOrCreate(id.replace('-8000-', '-A000-'), 'room'));
-  assert.throws(() => manager.getOrCreate(id, 'room'), invalid);
+  const suffix = id.slice('host'.length);
+  for (const prefix of ['host', 'a'.repeat(64), 'a-entry-b']) {
+    assert.throws(() => manager.getOrCreate(prefix + suffix, 'room'), invalid);
+  }
+  for (const allowed of [
+    suffix,
+    'a'.repeat(65) + suffix,
+    'a/b' + suffix,
+    'a\nb' + suffix,
+    id + '\n',
+    id.replace('-4000-', '-3000-'),
+    id.replace('-8000-', '-A000-')
+  ]) {
+    assert.doesNotThrow(() => manager.getOrCreate(allowed, 'room'));
+  }
   await assert.rejects(transport.sendToSpotAddress(id, {}, { instanceSpot: true }), invalid);
 });

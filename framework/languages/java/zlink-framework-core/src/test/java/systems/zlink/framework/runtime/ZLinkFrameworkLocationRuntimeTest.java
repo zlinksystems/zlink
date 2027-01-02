@@ -60,16 +60,25 @@ class ZLinkFrameworkLocationRuntimeTest {
 
         try (ZLinkFrameworkRuntime runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(options, new MinimalBackend())) {
-            String id = "host-entry-00000000-0000-4000-8000-000000000001";
-            runtime.spotManager()
-                    .getOrCreate("host-entry-00000000-0000-3000-8000-000000000001", "room");
-            runtime.spotManager()
-                    .getOrCreate("host-entry-00000000-0000-4000-A000-000000000001", "room");
-            var error =
-                    assertThrows(
-                            ZLinkFrameworkException.class,
-                            () -> runtime.spotManager().getOrCreate(id, "room"));
-            assertEquals(ZLinkFrameworkErrorKind.INVALID_OPERATION, error.kind());
+            String suffix = "-entry-00000000-0000-4000-8000-000000000001";
+            for (String prefix : List.of("host", "a".repeat(64), "a-entry-b")) {
+                var error =
+                        assertThrows(
+                                ZLinkFrameworkException.class,
+                                () -> runtime.spotManager().getOrCreate(prefix + suffix, "room"));
+                assertEquals(ZLinkFrameworkErrorKind.INVALID_OPERATION, error.kind());
+            }
+            for (String id :
+                    List.of(
+                            suffix,
+                            "a".repeat(65) + suffix,
+                            "a/b" + suffix,
+                            "a\nb" + suffix,
+                            "host" + suffix + "\n",
+                            "host-entry-00000000-0000-3000-8000-000000000001",
+                            "host-entry-00000000-0000-4000-A000-000000000001")) {
+                runtime.spotManager().getOrCreate(id, "room");
+            }
         }
     }
 

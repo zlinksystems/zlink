@@ -48,8 +48,12 @@ spot_id_t new_entry_spot_id (std::string_view diagnostic_prefix)
 bool is_framework_entry_spot_id (std::string_view value) noexcept
 {
     const auto marker = value.rfind (entry_spot_marker);
-    if (marker == 0 || marker == std::string_view::npos
+    if (marker == 0 || marker > 64
         || value.size () - marker - entry_spot_marker.size () != uuid_text_length)
+        return false;
+    constexpr std::string_view allowed =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-";
+    if (value.substr (0, marker).find_first_not_of (allowed) != std::string_view::npos)
         return false;
     const auto uuid = value.substr (marker + entry_spot_marker.size ());
     if (!is_lowercase_uuid_text (uuid))
