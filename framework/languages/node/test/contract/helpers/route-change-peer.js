@@ -4,27 +4,20 @@ const { setImmediate: turn } = require('node:timers/promises');
 
 const waitBoundMs = 10_000;
 
-async function routeChangePeers({
-  sourceRid = 'a-source',
-  targetRid = 'z-target',
-  sourceGeneration = 1n,
-  targetGeneration = 1n,
-  runtimeRoot = require('node:path').resolve(__dirname, '../../../packages/framework/dist/runtime')
-} = {}) {
-  const { RawServiceMeshRuntime } = require(runtimeRoot + '/foundation/raw-service-mesh-runtime');
-  const { ZLinkNodeRawBindingPort } = require(runtimeRoot + '/backend/node/node-raw-binding-port');
-  const { ApplicationJobQueue, resolveApplicationJobQueueConfiguration } = require(
-    runtimeRoot + '/host/application-job-queue'
-  );
-  const { SERVICE_WIRE_REQUIRED_CAPABILITY } = require(
-    runtimeRoot + '/foundation/service-wire-constants'
-  );
+async function createRouteChangeProxy() {
   const sockets = new Set();
   const held = [];
   let holding = false;
   let heldBytes = 0;
   let destination;
   const server = net.createServer((client) => {
+    if (!destination) {
+      client.on('error', (error) => {
+        if (error.code !== 'ECONNRESET' && error.code !== 'EPIPE') throw error;
+      });
+      client.destroy();
+      return;
+    }
     const address = new URL(destination);
     const upstream = net.connect(Number(address.port), address.hostname);
     for (const socket of [client, upstream]) {
@@ -49,7 +42,45 @@ async function routeChangePeers({
     });
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const proxyEndpoint = `tcp://127.0.0.1:${server.address().port}`;
+  return {
+    endpoint: `tcp://127.0.0.1:${server.address().port}`,
+    forwardTo(endpoint) {
+      destination = endpoint;
+    },
+    hold() {
+      holding = true;
+    },
+    held: () => heldBytes > 0,
+    release() {
+      holding = false;
+      for (const [client, bytes] of held.splice(0)) {
+        if (client.writable && !client.writableEnded) client.write(bytes);
+      }
+    },
+    async close() {
+      for (const socket of sockets) socket.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  };
+}
+
+async function routeChangePeers({
+  sourceRid = 'a-source',
+  targetRid = 'z-target',
+  sourceGeneration = 1n,
+  targetGeneration = 1n,
+  runtimeRoot = require('node:path').resolve(__dirname, '../../../packages/framework/dist/runtime')
+} = {}) {
+  const { RawServiceMeshRuntime } = require(runtimeRoot + '/foundation/raw-service-mesh-runtime');
+  const { ZLinkNodeRawBindingPort } = require(runtimeRoot + '/backend/node/node-raw-binding-port');
+  const { ApplicationJobQueue, resolveApplicationJobQueueConfiguration } = require(
+    runtimeRoot + '/host/application-job-queue'
+  );
+  const { SERVICE_WIRE_REQUIRED_CAPABILITY } = require(
+    runtimeRoot + '/foundation/service-wire-constants'
+  );
+  const proxy = await createRouteChangeProxy();
+  const proxyEndpoint = proxy.endpoint;
   function peer(rid, advertisedEndpoint, lifecycleGeneration) {
     let router;
     const port = new ZLinkNodeRawBindingPort();
@@ -92,7 +123,7 @@ async function routeChangePeers({
     return { raw, router, descriptor: raw.topology.localDescriptor() };
   }
   const source = peer(sourceRid, () => proxyEndpoint, sourceGeneration);
-  destination = source.router.localEndpoint();
+  proxy.forwardTo(source.router.localEndpoint());
   const target = peer(targetRid, undefined, targetGeneration);
   const events = [];
   let targetRequests = 0;
@@ -154,16 +185,9 @@ async function routeChangePeers({
       await this.untilTargetOnly(changed, 'Core selects replacement before source observes it');
       await target.raw.observeSelectedRoutes();
     },
-    hold() {
-      holding = true;
-    },
-    held: () => heldBytes > 0,
-    release() {
-      holding = false;
-      for (const [client, bytes] of held.splice(0)) {
-        if (client.writable && !client.writableEnded) client.write(bytes);
-      }
-    },
+    hold: () => proxy.hold(),
+    held: () => proxy.held(),
+    release: () => proxy.release(),
     async switchRoute(forceReplacement = false) {
       const before = [
         source.raw.observePeerRoute(targetRid).generation,
@@ -183,9 +207,8 @@ async function routeChangePeers({
     async close() {
       source.raw.close();
       target.raw.close();
-      for (const socket of sockets) socket.destroy();
-      await new Promise((resolve) => server.close(resolve));
+      await proxy.close();
     }
   };
 }
-module.exports = { routeChangePeers };
+module.exports = { createRouteChangeProxy, routeChangePeers };
