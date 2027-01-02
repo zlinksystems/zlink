@@ -1285,13 +1285,14 @@ TEST_F (LocationOutageDuringCreation, ActorReservationReplaysRejection)
     const fw::actor_ref_t actor{fw::actor_id_t (created_actor), 7, creation_mesh,
                                 fw::node_rid_t::from_string (first_rid)};
     // The rejection becomes visible when the authority disappears.
-    store->retain_actor_result (
-      rt::mesh_node_host_service_detail::actor_terminal_envelope (
-        rt::protocol::service_wire::pb::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
-        rt::protocol::actor_create_result_t::rejected, actor, std::nullopt),
-      true);
+    store->retain_actor_result (rt::mesh_node_host_service_detail::actor_terminal_envelope (
+                                  rt::protocol::service_wire::pb::REQUEST_TERMINAL_RESULT_OK,
+                                  std::nullopt, rt::protocol::actor_create_result_t::rejected,
+                                  actor, std::nullopt),
+                                true);
     const auto before = gate->instances.load ();
-    const auto result = caller ().get_required<fw::actor_manager_t> ()
+    const auto result = caller ()
+                          .get_required<fw::actor_manager_t> ()
                           .get_or_create (fw::actor_id_t (created_actor), actor_type)
                           .timeout (creation_timeout)
                           .async ()
@@ -1307,12 +1308,13 @@ TEST_F (LocationOutageDuringCreation, ActorReplayUsesTargetNode)
     ASSERT_NO_FATAL_FAILURE (start_hosts (false));
     const fw::actor_ref_t actor{fw::actor_id_t (created_actor), 7, creation_mesh,
                                 fw::node_rid_t::from_string (first_rid)};
-    store->retain_actor_result (
-      rt::mesh_node_host_service_detail::actor_terminal_envelope (
-        rt::protocol::service_wire::pb::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
-        rt::protocol::actor_create_result_t::created, actor, std::nullopt),
-      false);
-    const auto result = caller ().get_required<fw::actor_manager_t> ()
+    store->retain_actor_result (rt::mesh_node_host_service_detail::actor_terminal_envelope (
+                                  rt::protocol::service_wire::pb::REQUEST_TERMINAL_RESULT_OK,
+                                  std::nullopt, rt::protocol::actor_create_result_t::created, actor,
+                                  std::nullopt),
+                                false);
+    const auto result = caller ()
+                          .get_required<fw::actor_manager_t> ()
                           .get_or_create (fw::actor_id_t (created_actor), actor_type)
                           .timeout (creation_timeout)
                           .async ()
