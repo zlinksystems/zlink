@@ -354,6 +354,9 @@ high-water의 대상과 상한은 언어별 문서가 정한다.
   위해 완료 dispatcher와 application worker pool을 별도 풀로 분리해 교착을 막아야 하는 runtime은, 단일
   공유 풀 대신 나뉜 각 풀에 최소 2개씩 배분하며, 각 풀의 최소 2개 하한을 맞추는 동안은 기본 활성 worker 합이
   위 상한을 넘을 수 있다.
+  .NET은 이 상한의 예외다. 수신과 application turn은 프로세스에 하나뿐인 고정 풀에서 실행하고 완료 callback은
+  CLR `ThreadPool`에 넘기며, application worker의 기본값은 `max(2, 가용 CPU 수)`다. 위 상한을 적용하면
+  `request` 처리량이 크게 내려가기 때문이다. S2와 S3는 .NET에도 그대로 적용한다.
 - **S2 — 배치 게시·완료 전달 깨우기 상한**: 배치 게시나 완료 전달 시 이미 깨어 작업 중인 worker가 충분하면
   추가 idle worker를 연쇄적으로 깨우지 않는다. 한 번의 배치 게시로 깨우는 추가 worker 수는 현재 대기 중인
   독립 실행 단위(gate·owner) 수와 남은 가용 CPU 예산을 넘지 않는다.

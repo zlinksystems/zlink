@@ -394,6 +394,10 @@ completion dispatcher and application worker pools) follow three shared rules.
   ([Submit And Completion "11"](01-submit-and-completion.en.md#11-the-execution-turn-of-the-completion-callback-implementation)),
   it allocates at least 2 dedicated workers to each split pool; while meeting this per-pool
   minimum of 2, the combined default active worker sum may exceed the cap above.
+  .NET is an exception to this cap. It runs receive and application turns on one fixed pool per
+  process and hands completion callbacks to the CLR `ThreadPool`, and its default application worker
+  count is `max(2, available_cpus)`, because applying the cap substantially lowers `request`
+  throughput. S2 and S3 still apply to .NET.
 - **S2 — Bounded batch and completion wake-up**: When publishing a batch or delivering completions,
   do not cascade-wake additional idle workers while already-awake workers are sufficient. The number
   of additional workers woken by one publication must not exceed the number of pending independent
