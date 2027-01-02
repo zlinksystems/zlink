@@ -1342,6 +1342,18 @@ export class ZLinkFrameworkRuntimeHost
             );
           }
           await this.rollbackRetiring(deadlineMs);
+          if (
+            this.isRelocationShutdownRequested(stopStartingSignal) ||
+            this.shutdownOperation !== undefined
+          ) {
+            return this.resetBlockedRelocation(
+              blockedRelocation(
+                mode,
+                effectiveTargetApplicationVersion,
+                ZLinkFrameworkRelocationReason.ShutdownRequested
+              )
+            );
+          }
           return this.resetBlockedRelocation(
             blockedRelocation(
               mode,
@@ -1365,7 +1377,10 @@ export class ZLinkFrameworkRuntimeHost
         }
         if (recheckBlocker !== undefined) {
           await this.rollbackRetiring(deadlineMs);
-          if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+          if (
+            this.isRelocationShutdownRequested(stopStartingSignal) ||
+            this.shutdownOperation !== undefined
+          ) {
             return this.resetBlockedRelocation(
               blockedRelocation(
                 mode,
@@ -1481,20 +1496,49 @@ export class ZLinkFrameworkRuntimeHost
                 ? ZLinkFrameworkRelocationReason.RelocationDisabled
                 : ZLinkFrameworkRelocationReason.RelocationFailed
       );
-      if (error instanceof ZLinkRetiringRollbackError) {
-        return this.completeRelocation(result);
-      }
       if (shuttingDown) {
         this.clearRetiringPrepared();
         return this.resetBlockedRelocation(result);
       }
+      if (error instanceof ZLinkRetiringRollbackError) {
+        return await this.failRelocationRollback(result, remainingDeadlineMs(), stopStartingSignal);
+      }
       try {
         await this.rollbackRetiring(deadlineMs);
       } catch (rollbackError) {
+        if (
+          this.isRelocationShutdownRequested(stopStartingSignal) ||
+          this.shutdownOperation !== undefined
+        ) {
+          this.clearRetiringPrepared();
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.ShutdownRequested
+            )
+          );
+        }
         if (rollbackError instanceof ZLinkRetiringRollbackError) {
-          return this.completeRelocation(result);
+          return await this.failRelocationRollback(
+            result,
+            remainingDeadlineMs(),
+            stopStartingSignal
+          );
         }
         throw rollbackError;
+      }
+      if (
+        this.isRelocationShutdownRequested(stopStartingSignal) ||
+        this.shutdownOperation !== undefined
+      ) {
+        return this.resetBlockedRelocation(
+          blockedRelocation(
+            mode,
+            effectiveTargetApplicationVersion,
+            ZLinkFrameworkRelocationReason.ShutdownRequested
+          )
+        );
       }
       return this.resetBlockedRelocation(result);
     }
@@ -1515,9 +1559,45 @@ export class ZLinkFrameworkRuntimeHost
     await coordinator.rollbackHostRetire?.(deadlineMs);
   }
 
+  private async failRelocationRollback(
+    result: ZLinkFrameworkRelocationResult,
+    deadlineMs: number,
+    stopStartingSignal: AbortSignal
+  ): Promise<ZLinkFrameworkRelocationResult> {
+    if (
+      this.isRelocationShutdownRequested(stopStartingSignal) ||
+      this.shutdownOperation !== undefined
+    ) {
+      this.clearRetiringPrepared();
+      return this.resetBlockedRelocation(
+        blockedRelocation(
+          result.mode,
+          result.effectiveTargetApplicationVersion,
+          ZLinkFrameworkRelocationReason.ShutdownRequested
+        )
+      );
+    }
+    this.runtimeRelocationResult = result;
+    this.relocationDeadline = undefined;
+    this.relocationTargetApplicationVersion = undefined;
+    this.recordRelocationResult(result);
+    this.shutdownOperationStartedAt = performance.now();
+    const teardown = this.teardown.operation;
+    this.shutdownOperation = this.runShutdown(Math.max(deadlineMs, 2_000), teardown, {
+      forcedReason: ZLinkFrameworkTerminationReason.TeardownFailed,
+      awaitRelocation: false
+    });
+    await this.shutdownOperation;
+    return result;
+  }
+
   private async runShutdown(
     deadlineMs: number,
-    teardown?: Promise<void>
+    teardown?: Promise<void>,
+    options?: {
+      forcedReason?: ZLinkFrameworkTerminationReason;
+      awaitRelocation?: boolean;
+    }
   ): Promise<ZLinkFrameworkTerminationResult> {
     const operation = async (shutdownDeadline: HostShutdownDeadline) => {
       const deadlineAtMs = shutdownDeadline.at;
@@ -1538,7 +1618,7 @@ export class ZLinkFrameworkRuntimeHost
             }
             this.setRuntimeState(ZLinkFrameworkRuntimeState.Draining);
             if (teardown === undefined) {
-              if (this.relocationOperation !== undefined) {
+              if (options?.awaitRelocation !== false && this.relocationOperation !== undefined) {
                 await step('host.await_relocation', () => this.relocationOperation!.promise!);
               }
               // Seal application admission before the public status reports that the
@@ -1603,7 +1683,9 @@ export class ZLinkFrameworkRuntimeHost
             ? ZLinkFrameworkTerminationReason.DeadlineExceeded
             : ZLinkFrameworkTerminationReason.TeardownFailed;
         }
-        if (this.hasStoreHandoff()) {
+        if (options?.forcedReason !== undefined) {
+          reason = options.forcedReason;
+        } else if (this.hasStoreHandoff()) {
           reason = ZLinkFrameworkTerminationReason.TeardownFailed;
         } else if (shutdownSignal.aborted || performance.now() >= deadlineAtMs) {
           reason = ZLinkFrameworkTerminationReason.DeadlineExceeded;

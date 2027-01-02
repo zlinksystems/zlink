@@ -93,14 +93,12 @@ public final class ZLinkStoreSpotHandleResolver
 
     @Override
     public CompletionStage<Optional<SpotTransportAddress>> resolve(String spotId) {
-        return resolveSpotHandle(spotId)
-                .thenCompose(
-                        handle ->
-                                handle.map(this::resolve)
-                                        .orElseGet(
-                                                () ->
-                                                        CompletableFuture.completedFuture(
-                                                                Optional.empty())));
+        return flowAware(addresses.resolveSpot(spotId))
+                .thenApply(
+                        row ->
+                                row == null
+                                        ? Optional.empty()
+                                        : Optional.of(SpotTransportAddress.fromRoute(row)));
     }
 
     @Override

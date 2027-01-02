@@ -107,12 +107,12 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
   ) {}
   complete(value: T): boolean {
     if (this.promise !== undefined) this.observer = undefined;
-    return this.registry.complete(this.id, value);
+    return this.registry.completeEntry(this, value);
   }
   reply(value: T): boolean {
     if (!this.isPending()) return false;
     if (this.promise === undefined || this.observer === undefined)
-      return this.registry.complete(this.id, value);
+      return this.registry.completeEntry(this, value);
     const observer = this.observer;
     this.observer = this;
     observer.operationCompleted(this.id, value, this.context);
@@ -178,10 +178,13 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
     return this.registry.fail(this.id, reason);
   }
   takeFailure(reason: unknown): boolean {
-    return this.registry.takeFailure(this.id, reason);
+    return this.registry.takeFailureEntry(this, reason);
   }
   isPending(): boolean {
-    return this.registry.isPending(this.id);
+    return (
+      (this.resolve !== undefined || this.observer !== undefined) &&
+      this.registry.hasEntry(this.id)
+    );
   }
   markSent(): void {
     if (!this.isPending()) return;
@@ -342,11 +345,26 @@ export class OperationRegistry<T, Context = unknown> {
   takeFailure(id: bigint, reason: unknown): boolean {
     const entry = this.take(id);
     if (entry === undefined) return false;
+    return this.finishTakeFailure(entry, reason);
+  }
+
+  /** @internal */
+  takeFailureEntry(entry: Entry<T, Context>, reason: unknown): boolean {
+    if (!this.takeEntry(entry)) return false;
+    return this.finishTakeFailure(entry, reason);
+  }
+
+  private finishTakeFailure(entry: Entry<T, Context>, reason: unknown): boolean {
     entry.failureDispatcher = undefined;
     entry.observer = undefined;
     entry.context = undefined;
     entry.rejectCaller(this.terminalError(reason));
     return true;
+  }
+
+  /** @internal */
+  hasEntry(id: bigint): boolean {
+    return this.entries.has(id);
   }
 
   /** The time the next expiry pass has work, as a lower bound (spec 08 §4.2). */
@@ -370,10 +388,20 @@ export class OperationRegistry<T, Context = unknown> {
   complete(id: bigint, value: T): boolean {
     const entry = this.take(id);
     if (entry === undefined) return false;
+    return this.finishComplete(entry, value);
+  }
+
+  /** @internal */
+  completeEntry(entry: Entry<T, Context>, value: T): boolean {
+    if (!this.takeEntry(entry)) return false;
+    return this.finishComplete(entry, value);
+  }
+
+  private finishComplete(entry: Entry<T, Context>, value: T): boolean {
     entry.failureDispatcher = undefined;
     const observer = entry.observer;
     entry.observer = undefined;
-    if (observer !== undefined) observer.operationCompleted(id, value, entry.context);
+    if (observer !== undefined) observer.operationCompleted(entry.id, value, entry.context);
     else entry.resolveCaller(value);
     entry.context = undefined;
     return true;
@@ -386,13 +414,23 @@ export class OperationRegistry<T, Context = unknown> {
   fail(id: bigint, reason: unknown): boolean {
     const entry = this.take(id);
     if (entry === undefined) return false;
+    return this.finishFail(entry, reason);
+  }
+
+  /** @internal */
+  failEntry(entry: Entry<T, Context>, reason: unknown): boolean {
+    if (!this.takeEntry(entry)) return false;
+    return this.finishFail(entry, reason);
+  }
+
+  private finishFail(entry: Entry<T, Context>, reason: unknown): boolean {
     reason = this.terminalError(reason);
     const dispatch = entry.failureDispatcher;
     entry.failureDispatcher = undefined;
     dispatch?.(reason);
     const observer = entry.observer;
     entry.observer = undefined;
-    observer?.operationFailed(id, reason, entry.context);
+    observer?.operationFailed(entry.id, reason, entry.context);
     entry.context = undefined;
     entry.rejectCaller(reason);
     return true;
@@ -443,7 +481,7 @@ export class OperationRegistry<T, Context = unknown> {
   }
 
   failAll(reason: unknown): void {
-    for (const id of this.entries.keys()) this.fail(id, reason);
+    for (const entry of this.entries.values()) this.failEntry(entry, reason);
   }
 
   get size(): number {
@@ -465,7 +503,12 @@ export class OperationRegistry<T, Context = unknown> {
   private take(id: bigint): Entry<T, Context> | undefined {
     const entry = this.pendingEntry(id);
     if (entry === undefined) return undefined;
-    this.entries.delete(id);
+    return this.takeEntry(entry) ? entry : undefined;
+  }
+
+  private takeEntry(entry: Entry<T, Context>): boolean {
+    if (entry.resolve === undefined && entry.observer === undefined) return false;
+    if (!this.entries.delete(entry.id)) return false;
     if (this.entries.size === 0) {
       this.deadlines[0] = undefined;
       this.reservedVisitMs = Infinity;
@@ -475,7 +518,7 @@ export class OperationRegistry<T, Context = unknown> {
     entry.endAdmission();
     if (entry.sent) this.sentRequests.end();
     if (this.entries.size === 0) this.onPendingChanged?.();
-    return entry;
+    return true;
   }
 
   private scheduleDeadline(entry: Entry<T, Context>): boolean {

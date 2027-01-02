@@ -860,12 +860,14 @@ serial_execution_queue_t::execution_admission_t
 location_runtime_t::execution_policy (std::shared_ptr<execution_state_t> execution)
 {
     const auto created_in = execution->right.decision ().term;
-    return [execution = std::move (execution), created_in] (const serial_execution_queue_t &) {
+    return [execution = std::move (execution), created_in] (const serial_execution_queue_t &queue) {
         using status_t = serial_execution_queue_t::execution_status_t;
         if (!execution->governed.load (std::memory_order_acquire))
             return status_t::allowed;
-        switch (execution->right.check (created_in)) {
+        std::chrono::steady_clock::time_point opened;
+        switch (execution->right.check (created_in, &opened)) {
             case execution_right_t::admission_t::allowed:
+                queue.observe_reopening (opened);
                 return status_t::allowed;
             case execution_right_t::admission_t::paused:
                 return status_t::stopped;
@@ -883,9 +885,15 @@ serial_execution_queue_t::execution_admission_t location_runtime_t::execution_po
 
 serial_execution_queue_t::execution_admission_t location_runtime_t::host_execution_policy () const
 {
-    return [execution = _execution] (const serial_execution_queue_t &) {
-        return execution->open () ? serial_execution_queue_t::execution_status_t::allowed
-                                  : serial_execution_queue_t::execution_status_t::stopped;
+    return [execution = _execution] (const serial_execution_queue_t &queue) {
+        using status_t = serial_execution_queue_t::execution_status_t;
+        if (!execution->governed.load (std::memory_order_acquire))
+            return status_t::allowed;
+        const auto decision = execution->right.decision ();
+        if (decision.state != execution_right_t::state_t::open)
+            return status_t::stopped;
+        queue.observe_reopening (decision.last_opened_at);
+        return status_t::allowed;
     };
 }
 

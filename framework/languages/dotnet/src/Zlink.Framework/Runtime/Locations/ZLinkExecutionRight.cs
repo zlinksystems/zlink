@@ -30,7 +30,13 @@ internal sealed class ZLinkExecutionRight
     /// <param name="ValidUntil">
     /// The earliest time at which the clock alone can change the judgment, if it can.
     /// </param>
-    internal sealed record Judgment(bool IsOpen, long Term, ZLinkElapsedPoint? ValidUntil);
+    /// <param name="LastOpenedAt">The latest transition into the open state, retained while paused.</param>
+    internal sealed record Judgment(
+        bool IsOpen,
+        long Term,
+        ZLinkElapsedPoint? ValidUntil,
+        ZLinkElapsedPoint? LastOpenedAt = null
+    );
 
     /// <summary>One claim or renewal request.</summary>
     internal readonly record struct Attempt(long Number, ZLinkElapsedPoint StartedAt);
@@ -196,6 +202,10 @@ internal sealed class ZLinkExecutionRight
         lock (_gate)
             _stoppingWaiters = false;
     }
+
+    internal bool ExpiredAtReopening(TimeSpan deadline, TimeProvider clock) =>
+        Current is { IsOpen: true, LastOpenedAt: { } opened }
+        && ElapsedSinceZero(opened, clock) >= deadline;
 
     /// <summary>The judgment now, made again if its <see cref="Judgment.ValidUntil"/> passed.</summary>
     internal Judgment Current
@@ -484,7 +494,13 @@ internal sealed class ZLinkExecutionRight
             Judge(now);
             change(now);
             Judge(now);
-            var after = new Judgment(IsOpen(), _term, NextDeadline());
+            var open = IsOpen();
+            var after = new Judgment(
+                open,
+                _term,
+                NextDeadline(),
+                open && !before.IsOpen ? now : before.LastOpenedAt
+            );
             if (after.IsOpen && !before.IsOpen)
                 _openEpoch++;
             _judgment = after;

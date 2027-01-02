@@ -149,11 +149,11 @@ class s2s_spot_to_channel_send_send_echo_scenario_t
     void run (const loops_t &loops)
     {
         spawn_stream_loops (loops, _role,
-                            [this, loops] (int stream) { return loop (stream, loops); });
+                            [this] (int stream) { return loop (stream); });
     }
 
   private:
-    fw::task_t<void> loop (int stream, const loops_t &loops)
+    fw::task_t<void> loop (int stream)
     {
         auto &measurement = _role.measurement;
         auto &route = _role.service<fw::route_client_t> ();
@@ -188,10 +188,14 @@ class s2s_spot_to_channel_send_send_echo_scenario_t
                   "UnknownCorrelation", "The started drive registered no correlation.")));
             co_return;
         }
-        loops->spawn (complete_echo (entry, driver_started, driver_finished),
-                      [this] (std::exception_ptr error) {
-                          _role.measurement.record_diagnostic (std::move (error));
-                      });
+        // Await echo completion (or existing call deadline expiry) before this stream issues the next
+        // local driver call (§4.3, §10.6, §13).
+        try {
+            co_await complete_echo (entry, driver_started, driver_finished);
+        }
+        catch (...) {
+            _role.measurement.record_diagnostic (std::current_exception ());
+        }
     }
 
     fw::task_t<void> complete_echo (send_send_correlation_t::entry_ptr_t entry,

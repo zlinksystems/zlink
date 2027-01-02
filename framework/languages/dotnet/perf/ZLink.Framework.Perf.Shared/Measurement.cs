@@ -8,6 +8,7 @@ public sealed class Measurement : IDisposable
 {
     private readonly RoleConfig config;
     private readonly bool primary;
+    private readonly Func<long>? clock;
     private readonly object gate = new();
     private readonly object errorGate = new();
     private readonly ProcessSampler sampler = new();
@@ -27,10 +28,11 @@ public sealed class Measurement : IDisposable
     private readonly Dictionary<string, PerfTriggerReply> starts = [];
     private Task phaseTask = Task.CompletedTask;
 
-    public Measurement(RoleConfig config, bool primary)
+    public Measurement(RoleConfig config, bool primary, Func<long>? clock = null)
     {
         this.config = config;
         this.primary = primary;
+        this.clock = clock;
         Pattern = new(config.workload.payloadSize);
         localCounters = new(() =>
         {
@@ -104,6 +106,7 @@ public sealed class Measurement : IDisposable
     public string ResetSeq => Volatile.Read(ref current).ResetSeq;
     public long EndTicks => Volatile.Read(ref current).End;
     public long StartTicks => Volatile.Read(ref current).Start;
+    public long Now => clock is null ? PerfClock.Now : clock();
     public Task PhaseTask
     {
         get
@@ -113,7 +116,7 @@ public sealed class Measurement : IDisposable
         }
     }
 
-    public long CallDeadlineTicks() => CallDeadlineTicks(PerfClock.Now);
+    public long CallDeadlineTicks() => CallDeadlineTicks(Now);
 
     private long CallDeadlineTicks(long nowTicks)
     {
@@ -145,7 +148,7 @@ public sealed class Measurement : IDisposable
 
     public TimeSpan CallTimeout(bool driver = false)
     {
-        var now = PerfClock.Now;
+        var now = Now;
         return RemainingTimeout(
             CallDeadlineTicks(now),
             now,
@@ -189,7 +192,7 @@ public sealed class Measurement : IDisposable
         get
         {
             var window = Volatile.Read(ref current);
-            return !window.Sealed && window.Start != 0 && PerfClock.Now < window.End;
+            return !window.Sealed && window.Start != 0 && Now < window.End;
         }
     }
     public bool HasErrors
@@ -245,7 +248,7 @@ public sealed class Measurement : IDisposable
             clientId = stream,
             sequence = DecimalText.Of(sequence),
             correlationId = $"{config.cellId}/{requestPhase}/{stream}/{sequence}",
-            sentTicks = DecimalText.Of(PerfClock.Now),
+            sentTicks = DecimalText.Of(Now),
             clockDomainId = PerfClock.Domain,
             returnSpotId = null,
             returnChannel = null,
@@ -309,7 +312,7 @@ public sealed class Measurement : IDisposable
                 || (trigger.phase == "warmup" ? current.Phase != "setup" : current.Phase != "reset")
             )
                 return Ack(trigger, false, "rejected", "Previous phase has not drained and reset.");
-            var start = PerfClock.Now;
+            var start = Now;
             var seconds = trigger.phase == "warmup"
                 ? config.workload.warmupSeconds
                 : config.workload.durationSeconds;
@@ -374,7 +377,7 @@ public sealed class Measurement : IDisposable
                 publicStateSamples.Add(initialPublicState);
         while (true)
         {
-            var remaining = window.End - PerfClock.Now;
+            var remaining = window.End - Now;
             if (remaining <= 0)
                 break;
             await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(100, remaining / 1e6)))
@@ -411,7 +414,7 @@ public sealed class Measurement : IDisposable
             using var barrier = new CounterBarrier(shards);
             var drained =
                 phaseTask.IsCompleted
-                && (current.Start == 0 || PerfClock.Now >= current.End)
+                && (current.Start == 0 || Now >= current.End)
                 && IsDrained();
             if (
                 request.runId == config.runId
@@ -481,7 +484,7 @@ public sealed class Measurement : IDisposable
 
     public bool BeginOperation(out long started, string direction = "request")
     {
-        started = PerfClock.Now;
+        started = Now;
         return BeginOperation(started, direction);
     }
 
@@ -518,7 +521,7 @@ public sealed class Measurement : IDisposable
         long? completedTicks = null
     )
     {
-        var completed = completedTicks ?? PerfClock.Now;
+        var completed = completedTicks ?? Now;
         var shard = localCounters.Value!;
         lock (shard)
         {
@@ -563,14 +566,14 @@ public sealed class Measurement : IDisposable
     }
 
     public void RecordReply(PerfEchoRequest request) =>
-        RecordApplicationCall(request, "reply", PerfClock.Now);
+        RecordApplicationCall(request, "reply", Now);
 
     public void RecordReply(PerfEchoRequest request, long receivedTicks) =>
         RecordApplicationCall(request, "reply", receivedTicks);
 
     // A public call this process starts (send) or a typed reply it returns, counted once inside its own window.
     public void RecordApplicationCall(PerfEchoRequest request, string direction) =>
-        RecordApplicationCall(request, direction, PerfClock.Now);
+        RecordApplicationCall(request, direction, Now);
 
     public void RecordApplicationCall(
         PerfEchoRequest request,
@@ -784,7 +787,7 @@ public sealed class Measurement : IDisposable
                 );
             }
             var seconds = start == 0 ? (double?)null : (end - start) / 1e9;
-            if (primary && end > start && PerfClock.Now >= end)
+            if (primary && end > start && Now >= end)
                 metrics["load.inflight.mean"] = (double)inflightArea / (end - start);
             else
                 MetricCatalog.Null(

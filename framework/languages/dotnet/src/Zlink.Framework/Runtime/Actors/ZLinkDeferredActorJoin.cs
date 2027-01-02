@@ -322,7 +322,7 @@ internal sealed class ZLinkDeferredActorJoin(
                     )
                         completion = new ZLinkActorJoinCompletion.Failed(
                             _operationId,
-                            ZLinkFrameworkErrorKind.DeadlineExceeded
+                            settlement.PreserveFailureKind
                         );
                 }
                 catch (Locations.ZLinkAuthorityUnsettledAtStopException exception)
@@ -340,7 +340,7 @@ internal sealed class ZLinkDeferredActorJoin(
                         )
                             completion = new ZLinkActorJoinCompletion.Failed(
                                 _operationId,
-                                ZLinkFrameworkErrorKind.DeadlineExceeded
+                                exception.PreserveFailureKind
                             );
                         if (runtime.Flow.DispatchErrorsEnabled)
                             runtime.Flow.TraceDispatchError(

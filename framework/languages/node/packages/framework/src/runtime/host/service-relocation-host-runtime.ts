@@ -3584,6 +3584,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         Awaited<ReturnType<ZLinkHostServiceRelocationRuntime['settleSourceAuthority']>> | undefined;
     let failure: { readonly error: unknown } | undefined;
     let window: SourceCutoverWindow | undefined;
+    let relayReadyAccepted = false;
     try {
       try {
         const prepare = {
@@ -3655,6 +3656,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           },
           this.options.diagnosticLease?.()
         );
+        relayReadyAccepted = true;
         actorJoinProfile?.relayReady();
 
         const boundaryBatch: Array<{
@@ -3777,10 +3779,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
                 actorJoinProfile.completionRequested &&
                 actorJoinProfile.sourcePreservedNotified !== true
               ) {
+                const preserveFailureKind =
+                  !relayReadyAccepted && failure !== undefined
+                    ? classifyPreReadyUnknownActorJoinFailure(failure.error)
+                    : ZLinkFrameworkErrorKind.DeadlineExceeded;
                 await notifySourcePreservedActorJoinFailure(
                   actorJoinProfile,
                   failure,
-                  (level, message, details) => this.diagnostic(level, message, details)
+                  (level, message, details) => this.diagnostic(level, message, details),
+                  preserveFailureKind
                 );
               }
               // Source restoration is authorized: captured queue, timers and held records
@@ -10238,6 +10245,37 @@ function relocationReplyIdentity(
   };
 }
 
+export function classifyPreReadyUnknownActorJoinFailure(error: unknown): ZLinkFrameworkErrorKind {
+  const seen = new Set<unknown>();
+  let frameworkFallback: ZLinkFrameworkErrorKind | undefined;
+  let current: unknown = error;
+  while (current !== undefined && current !== null && !seen.has(current)) {
+    seen.add(current);
+    if (current instanceof ZLinkBackendResultError) {
+      if (current.operation === 'request') {
+        return current.result === RequestResult.NotConnected ||
+          current.result === RequestResult.NotFound
+          ? ZLinkFrameworkErrorKind.Unavailable
+          : ZLinkFrameworkErrorKind.DeadlineExceeded;
+      }
+      return current.result === SubmitResult.NotConnected ||
+        current.result === SubmitResult.NotFound
+        ? ZLinkFrameworkErrorKind.Unavailable
+        : ZLinkFrameworkErrorKind.DeadlineExceeded;
+    }
+    if (current instanceof ZLinkFrameworkException && frameworkFallback === undefined) {
+      frameworkFallback = current.kind;
+    }
+    current =
+      typeof current === 'object' && 'cause' in current
+        ? (current as { cause?: unknown }).cause
+        : undefined;
+  }
+  return frameworkFallback === ZLinkFrameworkErrorKind.Unavailable
+    ? ZLinkFrameworkErrorKind.Unavailable
+    : ZLinkFrameworkErrorKind.DeadlineExceeded;
+}
+
 async function notifySourcePreservedActorJoinFailure(
   actorJoinProfile: Pick<
     SourceActorJoinProfile,
@@ -10248,7 +10286,8 @@ async function notifySourcePreservedActorJoinFailure(
     level: 'info' | 'warn',
     message: string,
     details: { readonly detail: { readonly actorId: string }; readonly error: unknown }
-  ) => void
+  ) => void,
+  kind: ZLinkFrameworkErrorKind = ZLinkFrameworkErrorKind.DeadlineExceeded
 ): Promise<void> {
   actorJoinProfile.sourcePreservedNotified = true;
   try {
@@ -10263,7 +10302,7 @@ async function notifySourcePreservedActorJoinFailure(
       await actorJoinProfile.actor.onJoinCompleted?.({
         status: 'failed',
         operationId: actorJoinProfile.operationId,
-        kind: ZLinkFrameworkErrorKind.DeadlineExceeded
+        kind
       });
     } catch (callbackError) {
       diagnostic('warn', '[zlink.runtime.relocation.source_join_completion_failed]', {

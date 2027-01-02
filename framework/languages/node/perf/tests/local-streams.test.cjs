@@ -40,7 +40,7 @@ for (const [file, name] of scenarios) {
   });
 }
 
-test('local send/send driver terminal does not wait for the remote echo', async () => {
+test('local send/send driver terminal waits for the remote echo', async () => {
   const {
     S2sSpotToChannelSendSendEchoScenario: Scenario
   } = require('../build/spot-server/s2s-spot-to-channel-send-send-echo-scenario.js');
@@ -97,7 +97,8 @@ test('local send/send driver terminal does not wait for the remote echo', async 
   release({ error: undefined, completedTicks: 1n });
   await running;
   await turn();
-  assert.equal(endedBeforeEcho, true);
+  assert.equal(endedBeforeEcho, false);
+  assert.equal(driverEnded, true);
   assert.equal(completedBeforeEcho, 0);
   assert.equal(completed, 1);
   assert.deepEqual(errors, []);

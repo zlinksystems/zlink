@@ -3,6 +3,7 @@
         <TargetFrameworks>$(ZLinkFrameworkTargetFrameworks)</TargetFrameworks>
         <IsPackable>false</IsPackable>
         <IsTestProject>true</IsTestProject>
+        <GenerateProgramFile>false</GenerateProgramFile>
         <!-- Allocation comparisons require a fixed JIT code version throughout all windows.
              Tier promotion can remove allocations between the baseline and comparison. -->
         <TieredCompilation>false</TieredCompilation>
@@ -156,6 +157,7 @@
         <Compile Include="Runtime/SpotPublishRelocationTests.cs"/>
         <Compile Include="Runtime/SpotMemberRelayRelocationTests.cs"/>
         <Compile Include="Runtime/SpotRelocationSettlementTests.cs"/>
+        <Compile Include="Runtime/SpotRelocationSettlementTests.ImmediatePreserve.cs"/>
         <Compile Include="Runtime/SpotTargetRelocationReleaseTests.cs"/>
         <Compile Include="Runtime/UserSpotStagingIngressTests.cs"/>
         <Compile Include="Runtime/SpotActorDispatchErrorReasonTests.cs"/>
@@ -226,6 +228,7 @@
         <Compile Include="Runtime/MeshMailboxReadinessTests.cs"/>
         <Compile Include="Runtime/MeshPermitHandoffTests.cs"/>
         <Compile Include="Runtime/IsolatedTestProcess.cs"/>
+        <Compile Include="Runtime/IsolatedTestProcessTests.cs"/>
         <Compile Include="Runtime/TestUnderlyingSocketPoller.cs"/>
         <Compile Include="Runtime/MeshReceiveWakeTests.cs"/>
         <Compile Include="Runtime/ReceiveClaimCostTests.cs"/>

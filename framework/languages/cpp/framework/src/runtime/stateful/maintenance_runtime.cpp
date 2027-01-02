@@ -290,6 +290,22 @@ struct maintenance_runtime_t::relocation_terminal_state_t
     std::optional<std::vector<protocol::relocation_data_t>> records;
     std::optional<relocation_result_t> result;
     bool prepare_reply_unknown = false;
+    std::unique_ptr<std::atomic<int>> first_unknown_failure_kind =
+      std::make_unique<std::atomic<int>> (-1);
+
+    void record_first_unknown_failure_kind (framework_error_kind_t kind) noexcept
+    {
+        int expected = -1;
+        first_unknown_failure_kind->compare_exchange_strong (expected, static_cast<int> (kind),
+                                                             std::memory_order_acq_rel);
+    }
+
+    framework_error_kind_t resolve_preserve_failure_kind () const noexcept
+    {
+        const int recorded = first_unknown_failure_kind->load (std::memory_order_acquire);
+        return recorded < 0 ? framework_error_kind_t::deadline_exceeded
+                            : static_cast<framework_error_kind_t> (recorded);
+    }
     std::optional<protocol::relocation_cutover_t> cutover_record;
     std::uint64_t submitted_route_generation = 0;
     /* S1 (cutover submit terminal), on the source clock. Used as the start
@@ -534,8 +550,13 @@ void maintenance_runtime_t::release_transfer_budget (std::uint64_t bytes) noexce
 task_t<bool> maintenance_runtime_t::relocate_send_state_chunks (
   std::shared_ptr<relocation_terminal_state_t> state, std::function<bool ()> target_failed)
 {
-    if (!state->context.send_state_chunk)
+    if (!state->context.send_state_chunk && !state->context.send_state_chunk_result)
         co_return false;
+    const auto record_chunk_failure = [&state, &target_failed] (framework_error_kind_t kind) {
+        if (target_failed && target_failed ())
+            return;
+        state->record_first_unknown_failure_kind (kind);
+    };
     const auto &participants = state->seal_attempt.seal.participants;
     const auto found = std::find_if (
       participants.begin (), participants.end (), [] (const frozen_object_state_t &candidate) {
@@ -555,10 +576,31 @@ task_t<bool> maintenance_runtime_t::relocate_send_state_chunks (
           state->effective_chunk_limit);
         bool sent = false;
         try {
-            sent = co_await state->context.send_state_chunk (chunk);
+            if (state->context.send_state_chunk_result) {
+                const auto submit = co_await state->context.send_state_chunk_result (chunk);
+                sent = submit == zlink::submit_result_t::ok;
+                if (!sent) {
+                    const auto kind = (submit == zlink::submit_result_t::not_connected
+                                       || submit == zlink::submit_result_t::not_found)
+                                        ? framework_error_kind_t::unavailable
+                                        : framework_error_kind_t::deadline_exceeded;
+                    record_chunk_failure (kind);
+                }
+            } else {
+                sent = co_await state->context.send_state_chunk (chunk);
+                if (!sent)
+                    record_chunk_failure (framework_error_kind_t::deadline_exceeded);
+            }
+        }
+        catch (const framework_exception_t &error) {
+            sent = false;
+            record_chunk_failure (error.kind () == framework_error_kind_t::unavailable
+                                    ? framework_error_kind_t::unavailable
+                                    : framework_error_kind_t::deadline_exceeded);
         }
         catch (...) {
             sent = false;
+            record_chunk_failure (framework_error_kind_t::deadline_exceeded);
         }
         if (!sent)
             co_return false;
@@ -1019,7 +1061,10 @@ maintenance_runtime_t::relocate_source_cleanup (std::shared_ptr<relocation_termi
         // §9: no boundary or cutover may be submitted without a matching Ready.
         state->permit.reset ();
         const std::vector<object_ref_t> participants{state->source};
-        const auto settled = co_await settle_relocation (state, participants);
+        auto settled = co_await settle_relocation (state, participants);
+        if (settled.outcome == relocation_authority_t::source_preserved) {
+            settled.preserve_failure_kind = state->resolve_preserve_failure_kind ();
+        }
         if (settled.outcome == relocation_authority_t::target_committed
             || settled.outcome == relocation_authority_t::source_lease_expired
             || settled.outcome == relocation_authority_t::data_lost) {
@@ -1192,6 +1237,9 @@ maintenance_runtime_t::relocate_prepare_target (std::shared_ptr<relocation_termi
         // An Actor Join with no matching failure still needs a Store decision (§9).
         if (!prepared.value ().failure_code && state->context.observe_target_actor_leave) {
             state->prepare_reply_unknown = true;
+            state->record_first_unknown_failure_kind (
+              prepared.value ().unknown_failure_kind.value_or (
+                framework_error_kind_t::deadline_exceeded));
             co_return false;
         }
         const auto resumed = co_await abort_relocation_before_cutover (
