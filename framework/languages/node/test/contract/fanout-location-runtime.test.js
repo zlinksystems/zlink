@@ -809,3 +809,120 @@ test('fanout closes an unregistered socket when opening triggers stop', async (t
   await stopping;
   assert.deepEqual(calls, ['open', 'close']);
 });
+
+async function delayedPublisher(t, renew = false) {
+  const store = new internal.ZLinkInMemoryLocationStore();
+  const stores = locationStores(store);
+  const local = new internal.ZLinkLocationRuntime({ stores, ownerId: 'publisher' });
+  await local.start('publisher-node');
+  const registration = internal.createFrameworkRegistration({
+    channels: { events: { routingId: 'events-publisher', publisher: {} } },
+    locations: { useInMemoryStores: true }
+  });
+  let endpoint = 'tcp://127.0.0.1:45101';
+  const runtime = new ZLinkFanoutLocationRuntime(
+    registration,
+    { publisher() {}, fanoutPublisherEndpoint: () => endpoint },
+    local,
+    stores,
+    { pollingIntervalMs: 60_000 },
+    () => async () => {}
+  );
+  t.after(async () => {
+    await runtime.stop();
+    await local.stop();
+  });
+  if (renew) await runtime.start();
+  const update = store.updateFanoutPublisher.bind(store);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  store.updateFanoutPublisher = async (...args) => {
+    store.updateFanoutPublisher = update;
+    const result = await update(...args);
+    assert.equal(result.status, 'stored');
+    entered.resolve();
+    await release.promise;
+    return result;
+  };
+  const starting = renew ? runtime.tick() : runtime.start();
+  await entered.promise;
+  await runtime.stop();
+  endpoint = 'tcp://127.0.0.1:45102';
+  return { runtime, store, starting, release, endpoint };
+}
+
+test('fanout removes a claim acknowledged after stop', { timeout: 3000 }, async (t) => {
+  const { store, starting, release } = await delayedPublisher(t);
+  release.resolve();
+  await starting;
+  assert.deepEqual((await store.listFanoutPublishers('events')).items, []);
+});
+
+test('fanout restarts at a new endpoint after a late claim', { timeout: 3000 }, async (t) => {
+  const { runtime, store, starting, release, endpoint } = await delayedPublisher(t);
+  release.resolve();
+  await starting;
+  await runtime.start();
+  assert.deepEqual(
+    (await store.listFanoutPublishers('events')).items.map((row) => row.endpoint),
+    [endpoint]
+  );
+});
+
+test(
+  'fanout cancellation releases a restart waiting on a previous claim',
+  { timeout: 3000 },
+  async (t) => {
+    const { runtime, starting, release } = await delayedPublisher(t);
+    try {
+      const controller = new AbortController();
+      const cancelled = runtime.start(controller.signal);
+      controller.abort();
+      await assert.rejects(cancelled, { name: 'AbortError' });
+      const restart = runtime.start();
+      await runtime.stop();
+      await restart;
+    } finally {
+      release.resolve();
+      await starting;
+    }
+  }
+);
+
+test(
+  'fanout retries failed late removal before a changed endpoint claim',
+  { timeout: 3000 },
+  async (t) => {
+    const { runtime, store, starting, release, endpoint } = await delayedPublisher(t);
+    const remove = store.removeFanoutPublisher.bind(store);
+    store.removeFanoutPublisher = async (...args) => {
+      store.removeFanoutPublisher = remove;
+      throw new Error('late removal failed');
+    };
+    const restarting = runtime.start();
+    release.resolve();
+    await assert.rejects(starting, /late removal failed/);
+    await restarting;
+    assert.deepEqual(
+      (await store.listFanoutPublishers('events')).items.map((row) => row.endpoint),
+      [endpoint]
+    );
+  }
+);
+
+test(
+  'fanout leaves the restarted publisher intact after a delayed renewal',
+  { timeout: 3000 },
+  async (t) => {
+    const { runtime, store, starting, release, endpoint } = await delayedPublisher(t, true);
+    assert.deepEqual((await store.listFanoutPublishers('events')).items, []);
+    const restart = runtime.start();
+    release.resolve();
+    await Promise.all([starting, restart]);
+    const page = await store.listFanoutPublishers('events');
+    assert.deepEqual(
+      page.items.map((row) => row.endpoint),
+      [endpoint]
+    );
+  }
+);

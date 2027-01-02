@@ -1,3 +1,4 @@
+import { awaitWithAbort, throwIfAborted } from '../abort';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { randomUUID } from 'node:crypto';
 import {
@@ -48,6 +49,12 @@ export class ZLinkFanoutLocationRuntime {
   >();
   private readonly targets = new Map<string, FanoutTarget>();
   private generation = 0;
+  private publisherStop = new AbortController();
+  private publisherWrite?: Promise<void>;
+  private pendingRemoval?: {
+    descriptor: ZLinkFanoutPublisherDescriptor;
+    owner: ZLinkLocationOwnerToken;
+  };
   private controller?: AbortController;
   private timer?: ReturnType<typeof scheduleDeadline>;
 
@@ -99,6 +106,8 @@ export class ZLinkFanoutLocationRuntime {
 
   async stop(signal?: AbortSignal): Promise<void> {
     this.generation++;
+    this.publisherStop.abort();
+    this.publisherStop = new AbortController();
     const timer = await this.lane.run(() => {
       this.controller?.abort();
       this.controller = undefined;
@@ -150,10 +159,80 @@ export class ZLinkFanoutLocationRuntime {
     return subscriber !== undefined && (subscriber.manualConnections?.length ?? 0) === 0;
   }
 
+  // Removal is fenced by owner lease, not by runtime generation. A later claim
+  // must not overtake cleanup of a previous claim under the same lease.
+  private async serializePublisherWrite(
+    generation: number,
+    signal: AbortSignal | undefined,
+    work: () => Promise<void>
+  ): Promise<void> {
+    const stopped = this.publisherStop.signal;
+    while (this.publisherWrite !== undefined) {
+      try {
+        await awaitWithAbort(
+          this.publisherWrite,
+          signal ? AbortSignal.any([signal, stopped]) : stopped
+        );
+      } catch (error) {
+        if (stopped.aborted) return;
+        throw error;
+      }
+    }
+    if (generation !== this.generation) return;
+    throwIfAborted(signal);
+    const next = this.runPublisherWrite(generation, signal, work);
+    this.publisherWrite = next.then(
+      () => undefined,
+      () => undefined
+    );
+    try {
+      await next;
+    } finally {
+      this.publisherWrite = undefined;
+    }
+  }
+
+  private async runPublisherWrite(
+    generation: number,
+    signal: AbortSignal | undefined,
+    work: () => Promise<void>
+  ): Promise<void> {
+    const pending = this.pendingRemoval;
+    if (pending !== undefined) {
+      await this.removePublisher(pending.descriptor, pending.owner, signal);
+      this.pendingRemoval = undefined;
+    }
+    if (generation === this.generation) await work();
+  }
+
+  private async recordPublication(
+    generation: number,
+    descriptor: ZLinkFanoutPublisherDescriptor,
+    owner: ZLinkLocationOwnerToken
+  ): Promise<void> {
+    const recorded = await this.lane.run(() => {
+      if (generation !== this.generation) return false;
+      this.localDescriptors.set(descriptor.channelName, descriptor);
+      return true;
+    });
+    if (recorded) return;
+    this.pendingRemoval = { descriptor, owner };
+    await this.removePublisher(descriptor, owner);
+    this.pendingRemoval = undefined;
+  }
+
   async reclaimOwnerRows(signal?: AbortSignal): Promise<void> {
+    const generation = this.generation;
+    await this.serializePublisherWrite(generation, signal, () =>
+      this.reclaimPublishers(generation, signal)
+    );
+  }
+
+  private async reclaimPublishers(generation: number, signal?: AbortSignal): Promise<void> {
     const owner = this.requireOwnerToken();
     const descriptors = await this.lane.run(() => [...this.localDescriptors]);
     for (const [channelName, current] of descriptors) {
+      if (generation !== this.generation) return;
       if (current.ownerId === owner.ownerId && current.leaseGeneration === owner.leaseGeneration) {
         continue;
       }
@@ -176,16 +255,21 @@ export class ZLinkFanoutLocationRuntime {
           `Fanout publisher '${channelName}' descriptor recovery was fenced.`
         );
       }
-      await this.lane.run(() =>
-        this.localDescriptors.set(channelName, {
-          ...candidate,
-          updatedAt: result.updatedAt
-        })
+      await this.recordPublication(
+        generation,
+        { ...candidate, updatedAt: result.updatedAt },
+        owner
       );
     }
   }
 
   private async publishLocalPublishers(generation: number, signal?: AbortSignal): Promise<void> {
+    await this.serializePublisherWrite(generation, signal, () =>
+      this.publishDescriptors(generation, signal)
+    );
+  }
+
+  private async publishDescriptors(generation: number, signal?: AbortSignal): Promise<void> {
     const owner = this.requireOwnerToken();
     for (const [channelName, channel] of this.registration.channels) {
       if (generation !== this.generation) return;
@@ -205,6 +289,8 @@ export class ZLinkFanoutLocationRuntime {
             this.store.updateFanoutPublisher(current, ZLinkLocationWriteIntent.Renew, writeSignal),
           signal
         );
+        // Renew cannot recreate a removed row. Stop owns the registered descriptor.
+        if (generation !== this.generation) return;
         if (result.status !== ZLinkLocationWriteStatus.Stored) {
           throw new ZLinkConfigurationException(
             `Fanout publisher '${channelName}' descriptor renewal was fenced.`
@@ -261,13 +347,10 @@ export class ZLinkFanoutLocationRuntime {
           `Fanout publisher '${channelName}' descriptor claim failed with '${result.status}'.`
         );
       }
-      await this.lane.run(
-        () =>
-          generation === this.generation &&
-          this.localDescriptors.set(channelName, {
-            ...descriptor,
-            updatedAt: result.updatedAt
-          })
+      await this.recordPublication(
+        generation,
+        { ...descriptor, updatedAt: result.updatedAt },
+        owner
       );
     }
   }
@@ -506,6 +589,15 @@ export class ZLinkFanoutLocationRuntime {
     return this.stores.ownerLeaseStore.readOwnerLease(ownerId, signal);
   }
 
+  private async removePublisher(
+    descriptor: ZLinkFanoutPublisherDescriptor,
+    owner: ZLinkLocationOwnerToken,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const { channelName, publisherRid } = descriptor;
+    await this.store.removeFanoutPublisher({ channelName, publisherRid }, owner, signal);
+  }
+
   private async removeLocalPublishers(signal?: AbortSignal): Promise<void> {
     const owner = this.locationRuntime.currentOwnerToken;
     if (owner === undefined) return;
@@ -513,16 +605,7 @@ export class ZLinkFanoutLocationRuntime {
     try {
       await closeResources(
         descriptors.map((descriptor) => ({
-          close: async () => {
-            await this.store.removeFanoutPublisher(
-              {
-                channelName: descriptor.channelName,
-                publisherRid: descriptor.publisherRid
-              },
-              owner,
-              signal
-            );
-          }
+          close: () => this.removePublisher(descriptor, owner, signal)
         }))
       );
     } finally {

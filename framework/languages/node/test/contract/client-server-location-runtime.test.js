@@ -610,7 +610,7 @@ test('ClientServer creation cleanup retains only the failed dealer', async () =>
   assert.equal(dealerCloseAttempts, 2);
 });
 
-test('ClientServer server publishes its concrete endpoint then drains and removes its descriptor', async () => {
+async function automaticServerFixture() {
   const store = new internal.ZLinkInMemoryLocationStore();
   const runtime = new internal.ZLinkLocationRuntime({
     stores: stores(store),
@@ -660,6 +660,40 @@ test('ClientServer server publishes its concrete endpoint then drains and remove
     { pollingIntervalMs: 60_000 }
   );
 
+  return { store, runtime, discovery, dealerCalls, sockets };
+}
+
+test(
+  'ClientServer stop removes a server even when its claim is still returning',
+  { timeout: 3000 },
+  async () => {
+    const { store, runtime, discovery } = await automaticServerFixture();
+    const update = store.updateClientServer.bind(store);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    store.updateClientServer = async (...args) => {
+      store.updateClientServer = update;
+      const result = await update(...args);
+      entered.resolve();
+      await release.promise;
+      return result;
+    };
+    try {
+      const starting = discovery.start();
+      await entered.promise;
+      const stopping = discovery.stop();
+      release.resolve();
+      await Promise.all([starting, stopping]);
+      assert.deepEqual((await store.listClientServers('orders')).items, []);
+    } finally {
+      await discovery.stop();
+      await runtime.stop();
+    }
+  }
+);
+
+test('ClientServer server publishes its concrete endpoint then drains and removes its descriptor', async () => {
+  const { store, runtime, discovery, dealerCalls, sockets } = await automaticServerFixture();
   await discovery.start();
   const published = await store.listClientServers('orders');
   assert.equal(published.items.length, 1);
