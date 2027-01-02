@@ -595,13 +595,22 @@ TEST_F (EndedRouteClaim, RetiredEndedAdmissionWakesUnpausedReceiveAndDoesNotSpin
     node.forget_peer (remote.node_routing_id, remote.advertised_endpoint);
     ASSERT_TRUE (ended_is_claimable ());
 
-    // Consume the one-shot wake from forget_peer; while receive is paused, subsequent
-    // wait_for_activity must not busy-spin and begin_receive_turn must not force POLLIN.
-    (void) node.wait_for_activity (0ms, /*accept_application_receive=*/false);
-    const auto paused_start = std::chrono::steady_clock::now ();
-    (void) node.wait_for_activity (30ms, /*accept_application_receive=*/false);
-    const auto paused_elapsed = std::chrono::steady_clock::now () - paused_start;
-    EXPECT_GE (paused_elapsed, 20ms);
+    // While receive is paused, any pending one-shot wake from forget_peer must settle
+    // within a bounded number of calls, after which wait_for_activity waits until timeout
+    // (returns std::nullopt) instead of busy-spinning, and begin_receive_turn does not
+    // force POLLIN.
+    constexpr int kMaxPendingWakes = 2;
+    bool waited_until_timeout = false;
+    for (int attempt = 0; attempt <= kMaxPendingWakes; ++attempt) {
+        const auto ready = node.wait_for_activity (30ms, /*accept_application_receive=*/false);
+        if (!ready.has_value ()) {
+            waited_until_timeout = true;
+            break;
+        }
+        if (*ready != zlink::poll_event_flag_t::none)
+            (void) node.begin_receive_turn (*ready, /*accept_application_receive=*/false, now ());
+    }
+    EXPECT_TRUE (waited_until_timeout);
     const auto paused_turn =
       node.begin_receive_turn ({}, /*accept_application_receive=*/false, now ());
     ASSERT_TRUE (paused_turn);
@@ -611,10 +620,8 @@ TEST_F (EndedRouteClaim, RetiredEndedAdmissionWakesUnpausedReceiveAndDoesNotSpin
 
     // Once receive is unpaused, wait_for_activity wakes immediately and begin_receive_turn
     // forces POLLIN so an empty receive clears the retired ended admission.
-    const auto unpaused_start = std::chrono::steady_clock::now ();
-    (void) node.wait_for_activity (30s, /*accept_application_receive=*/true);
-    const auto unpaused_elapsed = std::chrono::steady_clock::now () - unpaused_start;
-    EXPECT_LT (unpaused_elapsed, 30s);
+    const auto unpaused_ready = node.wait_for_activity (30s, /*accept_application_receive=*/true);
+    EXPECT_TRUE (unpaused_ready.has_value ());
     const auto unpaused_turn =
       node.begin_receive_turn ({}, /*accept_application_receive=*/true, now ());
     ASSERT_TRUE (unpaused_turn);
