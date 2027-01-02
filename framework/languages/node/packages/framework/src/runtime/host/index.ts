@@ -1149,7 +1149,10 @@ export class ZLinkFrameworkRuntimeHost
     this.relocationOperation = operation;
     operation.promise = (async () => {
       await Promise.resolve();
-      const endSpotTracking = this.spotManager?.beginRelocationDiscardTracking();
+      const endSpotTracking =
+        typeof this.spotManager?.beginRelocationDiscardTracking === 'function'
+          ? this.spotManager.beginRelocationDiscardTracking()
+          : undefined;
       const endDiscardTracking =
         typeof this.actorManager?.beginRelocationDiscardTracking === 'function'
           ? this.actorManager.beginRelocationDiscardTracking()

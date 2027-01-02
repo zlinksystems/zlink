@@ -328,6 +328,7 @@ class spot_node_builder_state_t
     };
     std::map<std::string, actor_cleanup_t> actor_cleanups;
     std::size_t relocation_discard_tracking_depth = 0;
+    bool relocation_spot_discarded = false;
     std::set<std::pair<std::string, std::uint64_t>> relocation_discarded_actors;
     bool actor_disposed (const std::string &key) const;
     /* The destroy of this incarnation that has not left the node, if any. Lane only. */

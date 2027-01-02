@@ -247,11 +247,12 @@ public sealed class RelocationClosingRaceTests
     [InlineData(ObjectKind.InstanceSpot, false)]
     public async Task Spot_execution_loss_during_relocation_fails_the_unit(
         ObjectKind kind,
-        bool beforeInventory
+        bool duringActorCapture
     )
     {
         var rawStore = new ZLinkInMemoryLocationStore();
         await using var source = await RaceHost.StartAsync("source", rawStore);
+        var blocker = duringActorCapture ? await source.CreateObjectAsync(ObjectKind.Actor) : null;
         var subject = await source.CreateObjectAsync(kind);
         var activation = Assert.Single(source.Catalog.Spots, spot => spot.SpotId == subject.Id);
         await using var target = await RaceHost.StartAsync("target", rawStore);
@@ -259,11 +260,8 @@ public sealed class RelocationClosingRaceTests
 
         var entered = Signal();
         var release = Signal();
-        if (!beforeInventory)
-            source.Store.HoldNextWrite(subject.AuthorityKey, entered, release);
-        var relocation = beforeInventory
-            ? source.Store.RunWithScanHold(entered, release, () => source.RelocateAsync())
-            : source.RelocateAsync();
+        source.Probe.HoldCapture(blocker?.Id ?? subject.Id, entered, release);
+        var relocation = source.RelocateAsync();
         try
         {
             await entered.Task.WaitAsync(Wait);
@@ -281,7 +279,10 @@ public sealed class RelocationClosingRaceTests
         var result = await relocation.WaitAsync(Wait);
         Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
         Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, result.Reason);
-        Assert.Equal(ZLinkFrameworkRuntimeState.Serving, source.State);
+        Assert.Equal(
+            duringActorCapture ? ZLinkFrameworkRuntimeState.Error : ZLinkFrameworkRuntimeState.Serving,
+            source.State
+        );
         Assert.DoesNotContain(activation, source.Catalog.Spots);
     }
 

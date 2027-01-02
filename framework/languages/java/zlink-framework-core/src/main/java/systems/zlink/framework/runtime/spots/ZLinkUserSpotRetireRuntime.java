@@ -35,6 +35,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -540,7 +541,7 @@ public final class ZLinkUserSpotRetireRuntime {
                         });
         ZLinkStoreCancellation cancellation = () -> !Instant.now().isBefore(deadline);
         var sourceOwner = actors == null ? null : actors.currentOwnerToken();
-        var discardedSpot = spots.beginSpotDiscardTracking();
+        var discardedSpots = spots.beginSpotDiscardTracking();
         var discardTracking = actors == null ? null : actors.beginRelocationDiscardTracking();
         var checks = new HashMap<RelocationUnit, Consumer<List<ZLinkMeshNodeDescriptor>>>();
         CompletionStage<Void> stage =
@@ -564,9 +565,9 @@ public final class ZLinkUserSpotRetireRuntime {
                         .run()
                         .thenCompose(
                                 units -> {
-                                    if (discardedSpot.get() != null) {
+                                    if (!discardedSpots.isEmpty()) {
                                         return CompletableFuture.failedFuture(
-                                                discardedSpotFailure(discardedSpot.get(), sourceOwner));
+                                                discardedSpotFailure(sourceOwner));
                                     }
                                     if (actors != null) {
                                         var discarded = actors.snapshotDiscardedDuringRelocation();
@@ -593,10 +594,10 @@ public final class ZLinkUserSpotRetireRuntime {
                                                                     plan,
                                                                     stopBeforeNextUnit,
                                                                     spot ->
-                                                                            spot.id().equals(discardedSpot.get())
+                                                                            discardedSpots.contains(spot.activation())
                                                                                     ? CompletableFuture.failedFuture(
                                                                                             discardedSpotFailure(
-                                                                                                    spot.id(), sourceOwner))
+                                                                                                    sourceOwner))
                                                                                     : relocateOne(
                                                                                             spot,
                                                                                             deadline,
@@ -616,12 +617,12 @@ public final class ZLinkUserSpotRetireRuntime {
                                                                                     plan
                                                                                             .shellSpotIds(),
                                                                                     deadline),
-                                                                    discardedSpot));
+                                                                    discardedSpots));
                                 })
                         .handle(
                                 (ignored, failure) -> {
-                                    if (failure == null && discardedSpot.get() != null) {
-                                        throw discardedSpotFailure(discardedSpot.get(), sourceOwner);
+                                    if (failure == null && !discardedSpots.isEmpty()) {
+                                        throw discardedSpotFailure(sourceOwner);
                                     }
                                     if (failure == null && actors != null) {
                                         var discarded = actors.snapshotDiscardedDuringRelocation();
@@ -651,7 +652,7 @@ public final class ZLinkUserSpotRetireRuntime {
                                 });
         return stage.whenComplete(
                 (ignored, failure) -> {
-                    spots.endSpotDiscardTracking(discardedSpot);
+                    spots.endSpotDiscardTracking(discardedSpots);
                     if (discardTracking != null) {
                         try {
                             discardTracking.close();
@@ -969,7 +970,7 @@ public final class ZLinkUserSpotRetireRuntime {
             RelocationOperation<S> spotRelocation,
             RelocationOperation<String> actorRelocation,
             Supplier<CompletionStage<Void>> onActorBatchComplete,
-            AtomicReference<String> discardedSpot) {
+            Set<SpotActivationBase<?>> discardedSpots) {
         Objects.requireNonNull(plan, "plan");
         Objects.requireNonNull(stopBeforeNextUnit, "stopBeforeNextUnit");
         CompletionStage<Void> completion = CompletableFuture.completedFuture(null);
@@ -984,10 +985,10 @@ public final class ZLinkUserSpotRetireRuntime {
             completion =
                     completion.thenCompose(ignored -> batch.execute(stopBeforeNextUnit, committed));
         }
-        if (discardedSpot == null) return completion;
+        if (discardedSpots == null) return completion;
         return completion.thenRun(
                 () -> {
-                    if (discardedSpot.get() != null && committed.get() > 0) {
+                    if (!discardedSpots.isEmpty() && committed.get() > 0) {
                         throw new RelocationAuthorityErrorException(
                                 "Spot discarded after another unit committed");
                     }
@@ -1070,9 +1071,8 @@ public final class ZLinkUserSpotRetireRuntime {
     }
 
     private RuntimeException discardedSpotFailure(
-            String spotId,
             systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken sourceOwner) {
-        String message = "Spot " + spotId + " lost its execution right during relocation";
+        String message = "Spot lost its execution right during relocation";
         return actors != null && actors.isSourceOwnerLeaseLost(sourceOwner)
                 ? new RelocationAuthorityErrorException(message)
                 : new RelocationDiscardedObjectException(message);

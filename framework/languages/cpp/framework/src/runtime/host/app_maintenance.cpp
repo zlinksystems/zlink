@@ -1429,6 +1429,12 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                                                       spot_source, authority);
                   },
                   closed);
+                if (co_await spot_runtime.has_discarded_for_relocation ()) {
+                    terminal.reason = relocation_reason_t::relocation_failed;
+                    co_await complete_shared_relocation (
+                      completion, terminal, is_source_owner_lease_lost (source_descriptor));
+                    co_return;
+                }
                 if (status == relocation_source_state_t::missing) {
                     terminal.reason = relocation_reason_t::relocation_failed;
                     co_await complete_shared_relocation (completion, terminal, true);

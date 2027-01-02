@@ -246,7 +246,7 @@ import { ZLINK_PROVIDER_MAX_PAGE_SIZE } from '../../contracts/Locations/Stores';
 import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
 import type { ZLinkTrackedInstanceAuthority } from '../locations/spot-location-claims';
 import { decodeRoutingId, encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
-import { DefaultZLinkSpotManager } from '../spots';
+import type { DefaultZLinkSpotManager } from '../spots';
 import type { ZLinkSpotActivation } from '../spots/spot-activation-state';
 import type { ZLinkSpotRouteTarget } from '../spots/spot-routing-internal';
 import { createProviderInstance } from '../spots/spot-provider';
@@ -1093,15 +1093,17 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       return { targetCommittedCount: 0 };
     }
     const sourceOwner = this.options.currentOwner();
-    const tracking = spotManager instanceof DefaultZLinkSpotManager ? spotManager : undefined;
+    const tracking = spotManager as Partial<
+      Pick<DefaultZLinkSpotManager, 'hasRelocationDiscard' | 'discardedAggregateMembers'>
+    >;
     const checkSpotDiscards = () => {
-      if (tracking?.hasRelocationDiscard(meshName) === true) {
+      if (tracking.hasRelocationDiscard?.(meshName) === true) {
         throw new ServiceRelocationDiscardedObjectError(
           'Spot was discarded after execution right loss during relocation.'
         );
       }
     };
-    const groupedActorIds = tracking?.discardedAggregateMembers(meshName) ?? new Set<string>();
+    const groupedActorIds = tracking.discardedAggregateMembers?.(meshName) ?? new Set<string>();
     const shells: Array<Pick<ServiceRelocationUnit, 'id' | 'relocate'>> = [];
     const actors: typeof shells = [];
     const aggregates: typeof shells = [];
@@ -1234,7 +1236,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const unitCount = shells.length + actors.length + aggregates.length;
     if (unitCount === 0) {
       if (
-        tracking?.hasRelocationDiscard(meshName) === true &&
+        tracking.hasRelocationDiscard?.(meshName) === true &&
         this.isSourceOwnerLeaseLost(sourceOwner)
       ) {
         throw new ServiceRelocationAuthorityError('Source lease lost after Spot discard.');
@@ -1311,7 +1313,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         value.status === 'rejected' && value.reason instanceof ServiceRelocationDiscardedObjectError
     );
     if (
-      tracking?.hasRelocationDiscard(meshName) === true &&
+      tracking.hasRelocationDiscard?.(meshName) === true &&
       (targetSide > 0 || this.isSourceOwnerLeaseLost(sourceOwner))
     ) {
       throw new ServiceRelocationAuthorityError(
@@ -7860,20 +7862,26 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     activation: ZLinkSpotActivation,
     signal?: AbortSignal
   ): Promise<'active' | 'skipped'> {
-    const spotManager = this.options.spotManager();
-    if (spotManager?.wasDiscardedDuringRelocation(activation) === true) {
-      throw new ServiceRelocationDiscardedObjectError(
-        'Spot was discarded after execution right loss during relocation.'
-      );
-    }
+    const options = this.options as Partial<Pick<ZLinkHostRelocationOptions, 'spotManager'>>;
+    const manager = options.spotManager?.() as
+      | Partial<
+          Pick<DefaultZLinkSpotManager, 'resolveRelocationActivation' | 'wasDiscardedDuringRelocation'>
+        >
+      | undefined;
+    const checkDiscard = () => {
+      if (manager?.wasDiscardedDuringRelocation?.(activation) === true) {
+        throw new ServiceRelocationDiscardedObjectError(
+          'Spot was discarded after execution right loss during relocation.'
+        );
+      }
+    };
+    checkDiscard();
     if (this.isCapturedSpotClosed(activation)) return 'skipped';
     if (await this.awaitSpotCloseDecision(meshName, activation.spotId, signal)) {
       return 'skipped';
     }
+    checkDiscard();
     if (this.isCapturedSpotClosed(activation)) return 'skipped';
-    const options = this.options as Partial<Pick<ZLinkHostRelocationOptions, 'spotManager'>>;
-    const manager = options.spotManager?.() as
-      Partial<Pick<DefaultZLinkSpotManager, 'resolveRelocationActivation'>> | undefined;
     if (typeof manager?.resolveRelocationActivation === 'function') {
       const current = manager.resolveRelocationActivation(meshName, activation.spotId);
       if (current !== activation) {

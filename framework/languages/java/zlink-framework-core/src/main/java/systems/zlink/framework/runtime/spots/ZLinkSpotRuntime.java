@@ -182,22 +182,22 @@ import java.util.stream.Stream;
 public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         implements ZLinkSpotManager, AutoCloseable {
     // Execution loss detaches the activation before relocation can collect it.
-    private volatile AtomicReference<String> relocationDiscardedSpot;
+    private volatile Set<SpotActivationBase<?>> relocationDiscardedSpots;
 
-    AtomicReference<String> beginSpotDiscardTracking() {
-        var tracking = new AtomicReference<String>();
-        relocationDiscardedSpot = tracking;
+    Set<SpotActivationBase<?>> beginSpotDiscardTracking() {
+        var tracking = ConcurrentHashMap.<SpotActivationBase<?>>newKeySet();
+        relocationDiscardedSpots = tracking;
         return tracking;
     }
 
-    void endSpotDiscardTracking(AtomicReference<String> tracking) {
-        if (relocationDiscardedSpot == tracking) relocationDiscardedSpot = null;
+    void endSpotDiscardTracking(Set<SpotActivationBase<?>> tracking) {
+        if (relocationDiscardedSpots == tracking) relocationDiscardedSpots = null;
     }
 
     private void recordSpotDiscard(SpotActivationBase<?> activation) {
-        var tracking = relocationDiscardedSpot;
+        var tracking = relocationDiscardedSpots;
         if (tracking != null && !activation.hasCommittedClose()) {
-            tracking.compareAndSet(null, activation.context.spotId());
+            tracking.add(activation);
         }
     }
 
@@ -6966,7 +6966,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 // not left behind on the discarded Spot.
                 markDetached -> {
                     var current = spotLifecycle.spotActivationFor(context.spotId());
-                    if (relocationDiscardedSpot != null
+                    if (relocationDiscardedSpots != null
                             && current != null
                             && current.context == context
                             && !ZLinkSpotCloseCallAccess.relocated(context.serials.spotQueue)) {
@@ -7027,7 +7027,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 () -> null,
                 markDetached -> {
                     var current = instanceSpotActivations.get(context.spotId());
-                    if (relocationDiscardedSpot != null
+                    if (relocationDiscardedSpots != null
                             && current != null
                             && current.context == context
                             && !ZLinkSpotCloseCallAccess.relocated(context.ownerQueue())) {

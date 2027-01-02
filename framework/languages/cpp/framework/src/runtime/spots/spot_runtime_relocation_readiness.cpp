@@ -335,6 +335,9 @@ spot_node_runtime_t::isolate_location_execution (isolated_authorities_t isolated
                     queue->cancel_pending (status_t::ownership_lost);
                     cleanup->handlers.push_back (queue->started_handlers_ended ());
                 }
+                if (state.relocation_discard_tracking_depth > 0 && !spot->closed
+                    && !spot->relocated_out)
+                    state.relocation_spot_discarded = true;
                 cleanup->spots->push_back ({spot, {}, status_t::ownership_lost});
             }
             for (const auto &[id, type] : state.actor_types_by_id) {
@@ -671,6 +674,9 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
                       if (discarded.status != status_t::ownership_lost)
                           continue;
                       auto &spot = *discarded.spot;
+                      if (state->relocation_discard_tracking_depth > 0 && !spot.closed
+                          && !spot.relocated_out)
+                          state->relocation_spot_discarded = true;
                       auto &retired = spot.discarded_membership;
                       const auto id = std::string (spot.spot_id);
                       for (const auto &member : retired->members)
@@ -950,8 +956,10 @@ spot_node_runtime_t::closed_before_relocation (const actor_ref_t &actor,
 void spot_node_runtime_t::begin_relocation_discard_tracking () const
 {
     _state->lane.run_sync ([state = _state] {
-        if (state->relocation_discard_tracking_depth == 0)
+        if (state->relocation_discard_tracking_depth == 0) {
             state->relocation_discarded_actors.clear ();
+            state->relocation_spot_discarded = false;
+        }
         ++state->relocation_discard_tracking_depth;
     });
 }
@@ -962,8 +970,10 @@ void spot_node_runtime_t::end_relocation_discard_tracking () const
         if (state->relocation_discard_tracking_depth == 0)
             return;
         --state->relocation_discard_tracking_depth;
-        if (state->relocation_discard_tracking_depth == 0)
+        if (state->relocation_discard_tracking_depth == 0) {
             state->relocation_discarded_actors.clear ();
+            state->relocation_spot_discarded = false;
+        }
     });
 }
 
@@ -983,7 +993,9 @@ task_t<bool> spot_node_runtime_t::discarded_for_relocation (const actor_ref_t &a
 task_t<bool> spot_node_runtime_t::has_discarded_for_relocation () const
 {
     co_return co_await _state->lane.run_task (
-      [state = _state] { return !state->relocation_discarded_actors.empty (); });
+      [state = _state] {
+          return state->relocation_spot_discarded || !state->relocation_discarded_actors.empty ();
+      });
 }
 
 bool spot_node_runtime_t::relocation_discard_tracking_active () const

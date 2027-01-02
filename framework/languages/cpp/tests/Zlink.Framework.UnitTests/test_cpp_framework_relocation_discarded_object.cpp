@@ -179,7 +179,7 @@ class RelocationDiscardedObjectTest : public testing::Test
     {
         // Start source first and create actors while source is the sole server.
         configure (source, source_evidence, first_rid, source_store, source_follow_duration, 0,
-                   false, entry_kind_t::member, std::nullopt, std::chrono::hours (1));
+                   ids.empty (), entry_kind_t::member, std::nullopt, std::chrono::hours (1));
         source.start ();
         ASSERT_TRUE (ready_with_manual_lease_renewal (source));
 
@@ -200,7 +200,7 @@ class RelocationDiscardedObjectTest : public testing::Test
         }
 
         configure (target, target_evidence, second_rid, raw_store, source_follow_duration, 0,
-                   false, entry_kind_t::member, std::nullopt, std::chrono::hours (1));
+                   ids.empty (), entry_kind_t::member, std::nullopt, std::chrono::hours (1));
         target.start ();
         ASSERT_TRUE (ready_with_manual_lease_renewal (target));
 
@@ -616,6 +616,12 @@ TEST_F (RelocationDiscardedObjectTest,
 TEST_F (RelocationDiscardedObjectTest,
         SpotDiscardedDuringAuthorityReadWithValidLeaseFailsRelocation)
 {
+    auto gate = source_evidence->ordinary_spot = std::make_shared<ordinary_spot_observation_t> ();
+    struct release_t
+    {
+        std::shared_ptr<ordinary_spot_observation_t> gate;
+        ~release_t () { gate->release.complete (fw::result_t<void>::success ()); }
+    } release{gate};
     ASSERT_NO_FATAL_FAILURE (start_cluster_with_actors_on_source ({}));
     auto source_services = source.app.advanced ().services ().build_provider ();
     auto &location = source_services.get_required<rt::location_runtime_t> ();
@@ -631,10 +637,17 @@ TEST_F (RelocationDiscardedObjectTest,
     rt::lease_access::heartbeat (location, std::chrono::steady_clock::time_point (
                                              std::chrono::steady_clock::duration (mono_ticks.load ())));
 
-    source_store->hold_read (std::string ("authority\0spot\0", 15) + local_spot,
-                             while_source_relocating (source_services));
     auto relocating = source.app.relocate (
       {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
+    ASSERT_TRUE (rt::eventually (while_source_relocating (source_services)));
+    auto client = source.app.advanced ().zlink ().route_client (
+      source_services.get_required<fw::serializer_registry_t> ());
+    auto sent = client.send_to_spot (fw::spot_id_t (local_spot), ready_t{}).async ().result_for (wait_budget);
+    ASSERT_TRUE (sent && *sent);
+    ASSERT_TRUE (gate->entered.task ().result_for (wait_budget));
+    source_store->hold_read (std::string ("authority\0spot\0", 15) + local_spot,
+                             while_source_relocating (source_services));
+    gate->release.complete (fw::result_t<void>::success ());
     ASSERT_TRUE (source_store->read_entered ().result_for (wait_budget));
 
     ASSERT_NO_FATAL_FAILURE (trigger_solo_isolation_discard_with_valid_lease (

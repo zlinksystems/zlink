@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Diagnostics;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
@@ -723,6 +724,11 @@ internal sealed class ZLinkSpotRetireScheduler(
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"relocation_stage_begin spot={activation.SpotId} aggregate={aggregateId:N}"
                 );
+                if (activation.ExecutionStatus == ZLinkObjectExecutionStatus.OwnershipLost)
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.Unavailable,
+                        "Spot execution ended before relocation staging."
+                    );
                 published = new ZLinkAggregateRelocationPublished(
                     new ZLinkAggregateFence(aggregateId, 1),
                     staging.Envelope
@@ -880,7 +886,10 @@ internal sealed class ZLinkSpotRetireScheduler(
                         DiscardStagingAsync,
                         async () =>
                         {
-                            if (seal is not null)
+                            if (
+                                seal is not null
+                                && activation.ExecutionStatus != ZLinkObjectExecutionStatus.OwnershipLost
+                            )
                             {
                                 await activation
                                     .CompleteRelocationReadyBeforeAbortAsync(seal, sourceStopToken)
