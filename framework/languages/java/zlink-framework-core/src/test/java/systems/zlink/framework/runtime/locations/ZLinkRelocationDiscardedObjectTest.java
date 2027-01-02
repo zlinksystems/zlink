@@ -225,6 +225,217 @@ final class ZLinkRelocationDiscardedObjectTest {
 
             assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome());
             assertEquals(ZLinkFrameworkRelocationReason.RELOCATION_FAILED, result.reason());
+            assertEquals(ZLinkFrameworkRuntimeState.SERVING, hostState);
+            assertFalse(cluster.source.hasLocalActor(actorId), "discarded actor must not be revived");
+            String freshActorId = "zl252-fresh-" + UUID.randomUUID().toString().substring(0, 8);
+            get(cluster.source.host.actorManager().create(freshActorId, ACTOR_TYPE).inMesh(cluster.mesh).submit());
+            assertTrue(cluster.source.hasLocalActor(freshActorId), "host in SERVING must create new actor");
+        }
+    }
+
+    @Test
+    void case3bRule3DiscardWithValidLeaseAfterAnotherActorCommittedMustEnterError() throws Exception {
+        String actor1 = "zl252-c1-" + UUID.randomUUID().toString().substring(0, 8);
+        String actor2 = "zl252-c2-" + UUID.randomUUID().toString().substring(0, 8);
+        try (var cluster = Cluster.start(actor1, actor2)) {
+            var locations = cluster.source.locations;
+            var ownerBefore = locations.currentOwnerToken();
+            assertNotNull(ownerBefore);
+            get(locations.renewOwnerLeaseOnce());
+
+            // In Java, preflight reads each actor first, then executePlan relocates actors in parallel.
+            // Hold actor2 on its SECOND read (prepare) so preflight passes and actor1 commits on target.
+            var readEntered = new CompletableFuture<Void>();
+            var readRelease = new CompletableFuture<Void>();
+            cluster.sourceControl.holdNthRead(
+                    actorProviderAuthorityKey(actor2), 2, readEntered, readRelease);
+
+            var relocation =
+                    cluster.source.host
+                            .relocate(
+                                    new ZLinkFrameworkRelocationOptions(
+                                            ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
+                                            null,
+                                            Duration.ofMinutes(5)))
+                            .toCompletableFuture();
+            readEntered.get(LIMIT.toSeconds(), TimeUnit.SECONDS);
+            awaitCondition(
+                    "actor1 did not commit on target and retire on source",
+                    () -> cluster.target.hasLocalActor(actor1)
+                            && !cluster.source.hasLocalActor(actor1));
+
+            cluster.sourceControl.unavailable = true;
+            cluster.closeTarget();
+            awaitCondition(
+                    "source did not observe target peer disconnect",
+                    () -> cluster.source.readyPeerCount() == 0);
+            for (int elapsed = 0; elapsed < 100_000; elapsed += 5_000) {
+                cluster.sourceMonoNanos.addAndGet(Duration.ofSeconds(5).toNanos());
+                locations.isOwnerAdmissionOpen();
+                try {
+                    get(locations.renewOwnerLeaseOnce());
+                } catch (Exception ignored) {
+                }
+            }
+            awaitCondition(
+                    "actor2 was not discarded by Rule 3",
+                    () -> !cluster.source.hasLocalActor(actor2));
+
+            cluster.sourceControl.unavailable = false;
+            assertTrue(get(locations.renewOwnerLeaseOnce()));
+            assertEquals(ownerBefore.leaseGeneration(), locations.currentOwnerToken().leaseGeneration());
+            readRelease.complete(null);
+
+            var result = relocation.get(LIMIT.toSeconds(), TimeUnit.SECONDS);
+            var hostState = cluster.source.host.status().state();
+            System.out.println(
+                    "[ZL-252 Java Case 3b observed] outcome="
+                            + result.outcome()
+                            + " reason="
+                            + result.reason()
+                            + " hostState="
+                            + hostState);
+            assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome());
+            assertEquals(ZLinkFrameworkRelocationReason.RELOCATION_FAILED, result.reason());
+            assertEquals(ZLinkFrameworkRuntimeState.ERROR, hostState);
+        }
+    }
+
+    @Test
+    void case4AlreadyDiscardedActorWhoseAuthorityBecomesMissingWithValidLeaseMustReturnServing()
+            throws Exception {
+        String actorId = "zl252-miss-" + UUID.randomUUID().toString().substring(0, 8);
+        try (var cluster = Cluster.start(actorId)) {
+            var locations = cluster.source.locations;
+            var ownerBefore = locations.currentOwnerToken();
+            assertNotNull(ownerBefore);
+            get(locations.renewOwnerLeaseOnce());
+
+            var readEntered = new CompletableFuture<Void>();
+            var readRelease = new CompletableFuture<Void>();
+            String authKey = actorProviderAuthorityKey(actorId);
+            cluster.sourceControl.holdRead(authKey, readEntered, readRelease);
+
+            var relocation =
+                    cluster.source.host
+                            .relocate(
+                                    new ZLinkFrameworkRelocationOptions(
+                                            ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
+                                            null,
+                                            Duration.ofMinutes(5)))
+                            .toCompletableFuture();
+            readEntered.get(LIMIT.toSeconds(), TimeUnit.SECONDS);
+
+            cluster.sourceControl.unavailable = true;
+            cluster.closeTarget();
+            awaitCondition(
+                    "source did not observe target peer disconnect",
+                    () -> cluster.source.readyPeerCount() == 0);
+            for (int elapsed = 0; elapsed < 100_000; elapsed += 5_000) {
+                cluster.sourceMonoNanos.addAndGet(Duration.ofSeconds(5).toNanos());
+                locations.isOwnerAdmissionOpen();
+                try {
+                    get(locations.renewOwnerLeaseOnce());
+                } catch (Exception ignored) {
+                }
+            }
+            awaitCondition(
+                    "actor was not discarded by Rule 3",
+                    () -> !cluster.source.hasLocalActor(actorId));
+
+            // Delete authority row in Store while lease remains valid.
+            get(cluster.rawStore.write(
+                    new ZLinkStoreWriteRequest(
+                            java.util.List.of(),
+                            java.util.List.of(
+                                    new systems.zlink.framework.locationprovider.ZLinkStoreDelete(
+                                            new ZLinkStoreKey(authKey)))),
+                    () -> false));
+            var afterDelete =
+                    get(cluster.rawStore.read(new ZLinkStoreKey(authKey), () -> false));
+            assertTrue(
+                    afterDelete instanceof systems.zlink.framework.locationprovider.ZLinkStoreReadMissing,
+                    "authority must be Missing after deletion");
+
+            cluster.sourceControl.unavailable = false;
+            assertTrue(get(locations.renewOwnerLeaseOnce()));
+            assertEquals(ownerBefore.leaseGeneration(), locations.currentOwnerToken().leaseGeneration());
+            readRelease.complete(null);
+
+            var result = relocation.get(LIMIT.toSeconds(), TimeUnit.SECONDS);
+            var hostState = cluster.source.host.status().state();
+            System.out.println(
+                    "[ZL-252 Java Case 4 observed] outcome="
+                            + result.outcome()
+                            + " reason="
+                            + result.reason()
+                            + " hostState="
+                            + hostState);
+            assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome());
+            assertEquals(ZLinkFrameworkRelocationReason.RELOCATION_FAILED, result.reason());
+            assertEquals(ZLinkFrameworkRuntimeState.SERVING, hostState);
+        }
+    }
+
+    @Test
+    void case5DiscardedActorThenOwnerLeaseLostDuringJudgmentMustEnterError() throws Exception {
+        String actorId = "zl252-j1-" + UUID.randomUUID().toString().substring(0, 8);
+        try (var cluster = Cluster.start(actorId)) {
+            var locations = cluster.source.locations;
+            get(locations.renewOwnerLeaseOnce());
+
+            var readEntered = new CompletableFuture<Void>();
+            var readRelease = new CompletableFuture<Void>();
+            cluster.sourceControl.holdRead(
+                    actorProviderAuthorityKey(actorId), readEntered, readRelease);
+
+            var relocation =
+                    cluster.source.host
+                            .relocate(
+                                    new ZLinkFrameworkRelocationOptions(
+                                            ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
+                                            null,
+                                            Duration.ofMinutes(5)))
+                            .toCompletableFuture();
+            readEntered.get(LIMIT.toSeconds(), TimeUnit.SECONDS);
+
+            cluster.sourceControl.unavailable = true;
+            cluster.closeTarget();
+            awaitCondition(
+                    "source did not observe target peer disconnect",
+                    () -> cluster.source.readyPeerCount() == 0);
+            for (int elapsed = 0; elapsed < 100_000; elapsed += 5_000) {
+                cluster.sourceMonoNanos.addAndGet(Duration.ofSeconds(5).toNanos());
+                locations.isOwnerAdmissionOpen();
+                try {
+                    get(locations.renewOwnerLeaseOnce());
+                } catch (Exception ignored) {
+                }
+            }
+            awaitCondition(
+                    "actor was not discarded by Rule 3",
+                    () -> !cluster.source.hasLocalActor(actorId));
+
+            cluster.sourceControl.unavailable = false;
+            assertTrue(get(locations.renewOwnerLeaseOnce()));
+            var owner = locations.currentOwnerToken();
+            var repo = new ZLinkProviderLocationRepository(cluster.rawStore);
+            get(repo.releaseOwnerLease(owner, () -> false));
+            get(locations.renewOwnerLeaseOnce());
+
+            readRelease.complete(null);
+            var result = relocation.get(LIMIT.toSeconds(), TimeUnit.SECONDS);
+            var hostState = cluster.source.host.status().state();
+            System.out.println(
+                    "[ZL-252 Java Case 5 observed] outcome="
+                            + result.outcome()
+                            + " reason="
+                            + result.reason()
+                            + " hostState="
+                            + hostState);
+            assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome());
+            assertEquals(ZLinkFrameworkRelocationReason.RELOCATION_FAILED, result.reason());
+            assertEquals(ZLinkFrameworkRuntimeState.ERROR, hostState);
         }
     }
 
@@ -252,8 +463,20 @@ final class ZLinkRelocationDiscardedObjectTest {
             this.inner = inner;
         }
 
+        private final java.util.concurrent.atomic.AtomicInteger holdReadSkip =
+                new java.util.concurrent.atomic.AtomicInteger();
+
         void holdRead(
                 String key, CompletableFuture<Void> entered, CompletableFuture<Void> release) {
+            holdNthRead(key, 1, entered, release);
+        }
+
+        void holdNthRead(
+                String key,
+                int nth,
+                CompletableFuture<Void> entered,
+                CompletableFuture<Void> release) {
+            this.holdReadSkip.set(nth - 1);
             this.holdReadKey = key;
             this.readEntered = entered;
             this.readRelease = release;
@@ -270,6 +493,9 @@ final class ZLinkRelocationDiscardedObjectTest {
                 ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
             String held = holdReadKey;
             if (held != null && held.equals(key.value())) {
+                if (holdReadSkip.getAndDecrement() > 0) {
+                    return inner.read(key, cancellation);
+                }
                 holdReadKey = null;
                 var entered = readEntered;
                 var release = readRelease;
@@ -485,9 +711,9 @@ final class ZLinkRelocationDiscardedObjectTest {
             this.target = target;
         }
 
-        static Cluster start(String actorId) throws Exception {
+        static Cluster start(String... actorIds) throws Exception {
             String mesh = "zl252-repro-" + UUID.randomUUID().toString().substring(0, 8);
-            var sourceMonoNanos = new AtomicLong(System.nanoTime());
+            var sourceMonoNanos = new AtomicLong(System.nanoTime() - Duration.ofMinutes(5).toNanos());
             var targetMonoNanos = new AtomicLong(System.nanoTime());
             var rawStore =
                     new ZLinkInMemoryProviderLocationStore(
@@ -495,8 +721,10 @@ final class ZLinkRelocationDiscardedObjectTest {
             var sourceControl = new ControlledStore(rawStore);
 
             var source = NodeHost.start("source", mesh, sourceControl, sourceMonoNanos, null);
-            get(source.host.actorManager().create(actorId, ACTOR_TYPE).inMesh(mesh).submit());
-            assertTrue(source.hasLocalActor(actorId), "actor must be hosted on source");
+            for (String actorId : actorIds) {
+                get(source.host.actorManager().create(actorId, ACTOR_TYPE).inMesh(mesh).submit());
+                assertTrue(source.hasLocalActor(actorId), "actor must be hosted on source");
+            }
 
             var target =
                     NodeHost.start("target", mesh, rawStore, targetMonoNanos, source.endpoint());

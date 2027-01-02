@@ -54,7 +54,8 @@ async function waitForPeer(app, mesh, peerRid) {
   assert.fail(`Peer route to ${peerRid} did not become ready.`);
 }
 
-async function createCluster(t, actorId) {
+async function createCluster(t, actorIds) {
+  const initialActorIds = Array.isArray(actorIds) ? actorIds : [actorIds];
   const nonce = randomUUID().slice(0, 8);
   const mesh = `zl252-repro-${nonce}`;
   let storeUtc = Date.now();
@@ -154,11 +155,13 @@ async function createCluster(t, actorId) {
     () => sourceRuntime.status.state === ZLinkFrameworkRuntimeState.Serving,
     "source did not reach Serving"
   );
-  await source.get(nest.ZLINK_ACTOR_MANAGER).getOrCreate(actorId, "Worker").inMesh(mesh).submit();
-  assert.ok(
-    sourceRuntime.actorManager.getState(actorId) !== undefined,
-    "actor must be hosted on source"
-  );
+  for (const id of initialActorIds) {
+    await source.get(nest.ZLINK_ACTOR_MANAGER).getOrCreate(id, "Worker").inMesh(mesh).submit();
+    assert.ok(
+      sourceRuntime.actorManager.getState(id) !== undefined,
+      `actor ${id} must be hosted on source`
+    );
+  }
 
   const target = await start("target", undefined);
   const targetRuntime = target.get(nest.ZLINK_FRAMEWORK_RUNTIME);
@@ -339,5 +342,189 @@ test(
 
     assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
     assert.equal(result.reason, ZLinkFrameworkRelocationReason.RelocationFailed);
+    assert.equal(hostState, ZLinkFrameworkRuntimeState.Serving);
+    assert.equal(
+      cluster.sourceRuntime.actorManager.getState(actorId),
+      undefined,
+      "discarded actor must not be revived"
+    );
+    const freshActorId = `zl252-fresh-${randomUUID().slice(0, 8)}`;
+    await cluster.source.get(nest.ZLINK_ACTOR_MANAGER).getOrCreate(freshActorId, "Worker").inMesh(cluster.mesh).submit();
+    assert.ok(
+      cluster.sourceRuntime.actorManager.getState(freshActorId) !== undefined,
+      "host returned to Serving must accept new actor creation"
+    );
+  }
+);
+
+test(
+  "ZL-252 Case 3b (Node): Rule 3 discard with valid lease after another actor committed on target must enter Error",
+  { timeout: 30_000 },
+  async (t) => {
+    const actor1 = `zl252-commit-${randomUUID().slice(0, 8)}`;
+    const actor2 = `zl252-split-${randomUUID().slice(0, 8)}`;
+    const cluster = await createCluster(t, [actor1, actor2]);
+
+    cluster.sourceControl.holdReadKey = actorProviderAuthorityKey(actor2);
+    cluster.sourceControl.readEntered = deferred();
+    cluster.sourceControl.readRelease = deferred();
+
+    const relocation = cluster.sourceRuntime.relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 300_000
+    });
+    await cluster.sourceControl.readEntered.promise;
+    const targetRuntime = cluster.target.get(nest.ZLINK_FRAMEWORK_RUNTIME);
+    await until(
+      () => targetRuntime.actorManager.getState(actor1) !== undefined,
+      "actor1 did not commit on target"
+    );
+
+    const location = cluster.sourceRuntime.locationOwner.currentRuntime;
+    const ownerBefore = location.currentOwnerToken;
+    await location.renewOwnerLeaseOnce();
+    await until(() => location.executionRight.otherObjectHosts === true, "otherObjectHosts not set");
+    cluster.sourceControl.unavailable = true;
+    await cluster.target.close();
+    await until(() => location.executionRight.readyPeers.size === 0, "target disconnect not observed");
+    for (let elapsed = 0; elapsed < 100_000; elapsed += 5_000) {
+      cluster.advanceHostNow(5_000);
+      location.ownerAdmissionOpen;
+      await location.renewOwnerLeaseOnce();
+    }
+    await until(
+      () => cluster.sourceRuntime.actorManager.getState(actor2) === undefined,
+      "actor2 was not discarded by Rule 3"
+    );
+    cluster.sourceControl.unavailable = false;
+    const renewed = await location.renewOwnerLeaseOnce();
+    assert.equal(renewed, true);
+    assert.equal(location.currentOwnerToken.leaseGeneration, ownerBefore.leaseGeneration);
+
+    cluster.sourceControl.readRelease.resolve();
+    const result = await relocation;
+    const hostState = cluster.sourceRuntime.status.state;
+    console.log(
+      `[ZL-252 Node Case 3b observed] outcome=${result.outcome} reason=${result.reason} hostState=${hostState}`
+    );
+    assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+    assert.equal(result.reason, ZLinkFrameworkRelocationReason.RelocationFailed);
+    assert.equal(hostState, ZLinkFrameworkRuntimeState.Error);
+  }
+);
+
+test(
+  "ZL-252 Case 4 (Node): already-discarded actor whose authority becomes Missing with valid lease must return Serving",
+  { timeout: 30_000 },
+  async (t) => {
+    const actorId = `zl252-missing-${randomUUID().slice(0, 8)}`;
+    const cluster = await createCluster(t, actorId);
+
+    cluster.sourceControl.holdReadKey = actorProviderAuthorityKey(actorId);
+    cluster.sourceControl.readEntered = deferred();
+    cluster.sourceControl.readRelease = deferred();
+
+    const relocation = cluster.sourceRuntime.relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 300_000
+    });
+    await cluster.sourceControl.readEntered.promise;
+
+    const location = cluster.sourceRuntime.locationOwner.currentRuntime;
+    const ownerBefore = location.currentOwnerToken;
+    await location.renewOwnerLeaseOnce();
+    await until(() => location.executionRight.otherObjectHosts === true, "otherObjectHosts not set");
+    cluster.sourceControl.unavailable = true;
+    await cluster.target.close();
+    await until(() => location.executionRight.readyPeers.size === 0, "target disconnect not observed");
+    for (let elapsed = 0; elapsed < 100_000; elapsed += 5_000) {
+      cluster.advanceHostNow(5_000);
+      location.ownerAdmissionOpen;
+      await location.renewOwnerLeaseOnce();
+    }
+    await until(
+      () => cluster.sourceRuntime.actorManager.getState(actorId) === undefined,
+      "actor was not discarded by Rule 3"
+    );
+
+    // Delete the authority row in the Store while lease remains valid.
+    const key = { value: actorProviderAuthorityKey(actorId) };
+    const existing = await cluster.baseProvider.read(key);
+    assert.ok(existing && existing.value !== undefined, "authority must exist before deletion");
+    await cluster.baseProvider.write({
+      conditions: [],
+      mutations: [{ kind: "delete", key }]
+    });
+    const afterDelete = await cluster.baseProvider.read(key);
+    assert.equal(afterDelete.value, undefined, "authority must be Missing after deletion");
+
+    cluster.sourceControl.unavailable = false;
+    const renewed = await location.renewOwnerLeaseOnce();
+    assert.equal(renewed, true);
+    assert.equal(location.currentOwnerToken.leaseGeneration, ownerBefore.leaseGeneration);
+
+    cluster.sourceControl.readRelease.resolve();
+    const result = await relocation;
+    const hostState = cluster.sourceRuntime.status.state;
+    console.log(
+      `[ZL-252 Node Case 4 observed] outcome=${result.outcome} reason=${result.reason} hostState=${hostState}`
+    );
+    assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+    assert.equal(result.reason, ZLinkFrameworkRelocationReason.RelocationFailed);
+    assert.equal(hostState, ZLinkFrameworkRuntimeState.Serving);
+  }
+);
+
+test(
+  "ZL-252 Case 5 (Node): actor discarded with valid lease then owner lease lost during judgment must enter Error",
+  { timeout: 30_000 },
+  async (t) => {
+    const actorId = `zl252-j1-${randomUUID().slice(0, 8)}`;
+    const cluster = await createCluster(t, actorId);
+
+    cluster.sourceControl.holdReadKey = actorProviderAuthorityKey(actorId);
+    cluster.sourceControl.readEntered = deferred();
+    cluster.sourceControl.readRelease = deferred();
+
+    const relocation = cluster.sourceRuntime.relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 300_000
+    });
+    await cluster.sourceControl.readEntered.promise;
+
+    const location = cluster.sourceRuntime.locationOwner.currentRuntime;
+    await location.renewOwnerLeaseOnce();
+    await until(() => location.executionRight.otherObjectHosts === true, "otherObjectHosts not set");
+    cluster.sourceControl.unavailable = true;
+    await cluster.target.close();
+    await until(() => location.executionRight.readyPeers.size === 0, "target disconnect not observed");
+    for (let elapsed = 0; elapsed < 100_000; elapsed += 5_000) {
+      cluster.advanceHostNow(5_000);
+      location.ownerAdmissionOpen;
+      await location.renewOwnerLeaseOnce();
+    }
+    await until(
+      () => cluster.sourceRuntime.actorManager.getState(actorId) === undefined,
+      "actor was not discarded by Rule 3"
+    );
+
+    // Recover store with valid lease first, then lose owner lease before judgment finishes.
+    cluster.sourceControl.unavailable = false;
+    assert.equal(await location.renewOwnerLeaseOnce(), true);
+    await new Promise((r) => setTimeout(r, 20));
+    const owner = location.currentOwnerToken;
+    const repo = new internal.ZLinkLocationStoreRepository(cluster.baseProvider, () => new Date());
+    await repo.releaseOwnerLease(owner);
+    await location.renewOwnerLeaseOnce();
+
+    cluster.sourceControl.readRelease.resolve();
+    const result = await relocation;
+    const hostState = cluster.sourceRuntime.status.state;
+    console.log(
+      `[ZL-252 Node Case 5 observed] outcome=${result.outcome} reason=${result.reason} hostState=${hostState}`
+    );
+    assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+    assert.equal(result.reason, ZLinkFrameworkRelocationReason.RelocationFailed);
+    assert.equal(hostState, ZLinkFrameworkRuntimeState.Error);
   }
 );

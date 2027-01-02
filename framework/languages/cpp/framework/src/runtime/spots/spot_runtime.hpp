@@ -324,8 +324,11 @@ class spot_node_builder_state_t
         // A rolled-back transfer never installed authority and must leave ingress retryable.
         std::optional<framework_error_kind_t> disposal;
         bool destroyed = false;
+        bool execution_discarded = false;
     };
     std::map<std::string, actor_cleanup_t> actor_cleanups;
+    std::size_t relocation_discard_tracking_depth = 0;
+    std::set<std::pair<std::string, std::uint64_t>> relocation_discarded_actors;
     bool actor_disposed (const std::string &key) const;
     /* The destroy of this incarnation that has not left the node, if any. Lane only. */
     std::shared_ptr<actor_destroy_t> actor_destroy (const std::string &key,
@@ -1559,6 +1562,9 @@ class spot_node_runtime_t
                                            std::chrono::steady_clock::time_point deadline) const;
     task_t<bool> closed_before_relocation (const actor_ref_t &actor,
                                            std::chrono::steady_clock::time_point deadline) const;
+    void begin_relocation_discard_tracking () const;
+    void end_relocation_discard_tracking () const;
+    task_t<bool> discarded_for_relocation (const actor_ref_t &actor) const;
     task_t<bool> has_inflight_relocation_work_async () const;
     task_t<relocation_units_t> relocation_units () const;
     task_t<relocation_units_t>

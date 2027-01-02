@@ -186,6 +186,233 @@ public sealed class RelocationDiscardedObjectTests(ITestOutputHelper output)
 
         Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
         Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, result.Reason);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Serving, hostState);
+        Assert.False(cluster.Source.Runtime.TryGetActorState(actorId, out _));
+        var freshActorId = $"zl252-fresh-{Guid.NewGuid():N}"[..22];
+        await cluster.Source.Actors.GetOrCreate(freshActorId, ActorType).InMesh(cluster.Mesh).Async();
+        Assert.True(cluster.Source.Runtime.TryGetActorState(freshActorId, out _));
+    }
+
+    [Fact]
+    public async Task Case3b_Rule3DiscardWithValidLeaseAfterAnotherActorCommittedMustEnterError()
+    {
+        var actor1 = $"zl252-c1-{Guid.NewGuid():N}"[..20];
+        var actor2 = $"zl252-c2-{Guid.NewGuid():N}"[..20];
+        await using var cluster = await Cluster.StartAsync(actor1, actor2);
+
+        var location = cluster.Source.Location;
+        var ownerBefore = await location.GetOwnerTokenAsync();
+        _ = await location.RenewOwnerLeaseOnceAsync();
+
+        var readEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cluster.SourceControl.HoldRead(
+            ZLinkProviderLocationRepository.AuthorityMetaKey(
+                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor2)
+            ),
+            readEntered,
+            readRelease,
+            () => cluster.Source.Framework.Status.State == ZLinkFrameworkRuntimeState.Relocating
+        );
+
+        var relocation = cluster.Source.Framework.RelocateAsync(
+            new ZLinkFrameworkRelocationOptions
+            {
+                Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                Deadline = TimeSpan.FromMinutes(5),
+            }
+        );
+        await readEntered.Task.WaitAsync(Limit);
+        await UntilAsync(
+            () => cluster.Target.Runtime.TryGetActorState(actor1, out var targetState)
+                && targetState.Actor is not null
+                && (!cluster.Source.Runtime.TryGetActorState(actor1, out var sourceState)
+                    || sourceState.Actor is null),
+            "actor1 did not commit on target and retire on source"
+        );
+
+        cluster.SourceControl.Unavailable = true;
+        await cluster.CloseTargetAsync();
+        await cluster.Source.WaitForReadyPeerCountAsync(
+            static count => count == 0,
+            "source did not observe target peer disconnect"
+        );
+        for (var elapsed = 0; elapsed < 100_000; elapsed += 5_000)
+        {
+            cluster.SourceClock.Advance(TimeSpan.FromSeconds(5));
+            _ = location.IsOwnerAdmissionOpen;
+            try
+            {
+                _ = await location.RenewOwnerLeaseOnceAsync();
+            }
+            catch
+            {
+            }
+        }
+        await UntilAsync(
+            () => !cluster.Source.Runtime.TryGetActorState(actor2, out _),
+            "actor2 was not discarded by Rule 3"
+        );
+
+        cluster.SourceControl.Unavailable = false;
+        _ = await location.RenewOwnerLeaseOnceAsync();
+        var ownerAfter = await location.GetOwnerTokenAsync();
+        Assert.Equal(ownerBefore.LeaseGeneration, ownerAfter.LeaseGeneration);
+        readRelease.TrySetResult();
+
+        var result = await relocation.AsTask().WaitAsync(Limit);
+        var hostState = cluster.Source.Framework.Status.State;
+        output.WriteLine(
+            $"[ZL-252 .NET Case 3b observed] outcome={result.Outcome} reason={result.Reason} hostState={hostState}"
+        );
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, result.Reason);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Error, hostState);
+    }
+
+    [Fact]
+    public async Task Case4_AlreadyDiscardedActorWhoseAuthorityBecomesMissingWithValidLeaseMustReturnServing()
+    {
+        var actorId = $"zl252-miss-{Guid.NewGuid():N}"[..20];
+        await using var cluster = await Cluster.StartAsync(actorId);
+
+        var location = cluster.Source.Location;
+        var ownerBefore = await location.GetOwnerTokenAsync();
+        _ = await location.RenewOwnerLeaseOnceAsync();
+
+        var readEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var authKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+        );
+        cluster.SourceControl.HoldRead(authKey, readEntered, readRelease);
+
+        var relocation = cluster.Source.Framework.RelocateAsync(
+            new ZLinkFrameworkRelocationOptions
+            {
+                Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                Deadline = TimeSpan.FromMinutes(5),
+            }
+        );
+        await readEntered.Task.WaitAsync(Limit);
+
+        cluster.SourceControl.Unavailable = true;
+        await cluster.CloseTargetAsync();
+        await cluster.Source.WaitForReadyPeerCountAsync(
+            static count => count == 0,
+            "source did not observe target peer disconnect"
+        );
+        for (var elapsed = 0; elapsed < 100_000; elapsed += 5_000)
+        {
+            cluster.SourceClock.Advance(TimeSpan.FromSeconds(5));
+            _ = location.IsOwnerAdmissionOpen;
+            try
+            {
+                _ = await location.RenewOwnerLeaseOnceAsync();
+            }
+            catch
+            {
+            }
+        }
+        await UntilAsync(
+            () => !cluster.Source.Runtime.TryGetActorState(actorId, out _),
+            "actor was not discarded by Rule 3"
+        );
+
+        // Delete the authority row in the Store while lease remains valid.
+        await cluster.RawStore.WriteAsync(
+            new ZLinkStoreWriteRequest(
+                Array.Empty<ZLinkStoreCondition>(),
+                [new ZLinkStoreMutation.Delete(authKey)]
+            )
+        );
+        var afterDelete = await cluster.RawStore.ReadAsync(authKey);
+        Assert.IsType<ZLinkStoreReadResult.Missing>(afterDelete);
+
+        cluster.SourceControl.Unavailable = false;
+        _ = await location.RenewOwnerLeaseOnceAsync();
+        var ownerAfter = await location.GetOwnerTokenAsync();
+        Assert.Equal(ownerBefore.LeaseGeneration, ownerAfter.LeaseGeneration);
+        readRelease.TrySetResult();
+
+        var result = await relocation.AsTask().WaitAsync(Limit);
+        var hostState = cluster.Source.Framework.Status.State;
+        output.WriteLine(
+            $"[ZL-252 .NET Case 4 observed] outcome={result.Outcome} reason={result.Reason} hostState={hostState}"
+        );
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, result.Reason);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Serving, hostState);
+    }
+
+    [Fact]
+    public async Task Case5_DiscardedActorThenOwnerLeaseLostDuringJudgmentMustEnterError()
+    {
+        var actorId = $"zl252-j1-{Guid.NewGuid():N}"[..20];
+        await using var cluster = await Cluster.StartAsync(actorId);
+
+        var location = cluster.Source.Location;
+        _ = await location.RenewOwnerLeaseOnceAsync();
+
+        var readEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cluster.SourceControl.HoldRead(
+            ZLinkProviderLocationRepository.AuthorityMetaKey(
+                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+            ),
+            readEntered,
+            readRelease
+        );
+
+        var relocation = cluster.Source.Framework.RelocateAsync(
+            new ZLinkFrameworkRelocationOptions
+            {
+                Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                Deadline = TimeSpan.FromMinutes(5),
+            }
+        );
+        await readEntered.Task.WaitAsync(Limit);
+
+        cluster.SourceControl.Unavailable = true;
+        await cluster.CloseTargetAsync();
+        await cluster.Source.WaitForReadyPeerCountAsync(
+            static count => count == 0,
+            "source did not observe target peer disconnect"
+        );
+        for (var elapsed = 0; elapsed < 100_000; elapsed += 5_000)
+        {
+            cluster.SourceClock.Advance(TimeSpan.FromSeconds(5));
+            _ = location.IsOwnerAdmissionOpen;
+            try
+            {
+                _ = await location.RenewOwnerLeaseOnceAsync();
+            }
+            catch
+            {
+            }
+        }
+        await UntilAsync(
+            () => !cluster.Source.Runtime.TryGetActorState(actorId, out _),
+            "actor was not discarded by Rule 3"
+        );
+
+        // Recover store with valid lease first, then lose owner lease before judgment finishes.
+        cluster.SourceControl.Unavailable = false;
+        _ = await location.RenewOwnerLeaseOnceAsync();
+        var owner = await location.GetOwnerTokenAsync();
+        var repo = new ZLinkProviderLocationRepository(cluster.RawStore);
+        await repo.ReleaseOwnerLeaseAsync(owner);
+        _ = await location.RenewOwnerLeaseOnceAsync();
+
+        readRelease.TrySetResult();
+        var result = await relocation.AsTask().WaitAsync(Limit);
+        var hostState = cluster.Source.Framework.Status.State;
+        output.WriteLine(
+            $"[ZL-252 .NET Case 5 observed] outcome={result.Outcome} reason={result.Reason} hostState={hostState}"
+        );
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, result.Reason);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Error, hostState);
     }
 
     private static async Task UntilAsync(Func<bool> predicate, string message)
@@ -219,6 +446,7 @@ public sealed class RelocationDiscardedObjectTests(ITestOutputHelper output)
     private sealed class ControlledStore(IZLinkLocationStore inner) : IZLinkLocationStore
     {
         private ZLinkStoreKey? _holdReadKey;
+        private Func<bool>? _holdReadWhen;
         private TaskCompletionSource? _readEntered;
         private TaskCompletionSource? _readRelease;
 
@@ -227,9 +455,11 @@ public sealed class RelocationDiscardedObjectTests(ITestOutputHelper output)
         internal void HoldRead(
             ZLinkStoreKey key,
             TaskCompletionSource entered,
-            TaskCompletionSource release
+            TaskCompletionSource release,
+            Func<bool>? when = null
         )
         {
+            _holdReadWhen = when;
             _holdReadKey = key;
             _readEntered = entered;
             _readRelease = release;
@@ -246,7 +476,7 @@ public sealed class RelocationDiscardedObjectTests(ITestOutputHelper output)
             CancellationToken cancellationToken = default
         )
         {
-            if (_holdReadKey is { } held && key.Value == held.Value)
+            if (_holdReadKey is { } held && key.Value == held.Value && (_holdReadWhen?.Invoke() ?? true))
             {
                 _holdReadKey = null;
                 _readEntered?.TrySetResult();
@@ -428,7 +658,7 @@ public sealed class RelocationDiscardedObjectTests(ITestOutputHelper output)
         internal NodeHost Source { get; }
         internal NodeHost Target { get; }
 
-        internal static async Task<Cluster> StartAsync(string actorId)
+        internal static async Task<Cluster> StartAsync(params string[] actorIds)
         {
             var mesh = $"zl252-repro-{Guid.NewGuid():N}"[..24];
             var storeClock = new AdvancingTimeProvider();
@@ -436,14 +666,17 @@ public sealed class RelocationDiscardedObjectTests(ITestOutputHelper output)
             var rawStore = new ZLinkInMemoryProviderLocationStore(storeClock);
             var sourceControl = new ControlledStore(rawStore);
 
-            // Start source first and create actor so placement on source is deterministic.
+            // Start source first and create actors so placement on source is deterministic.
             var source = await NodeHost.StartAsync("source", mesh, sourceControl, sourceClock);
             await UntilAsync(
                 () => source.Framework.Status.State == ZLinkFrameworkRuntimeState.Serving,
                 "source did not reach Serving"
             );
-            await source.Actors.GetOrCreate(actorId, ActorType).InMesh(mesh).Async();
-            Assert.True(source.Runtime.TryGetActorState(actorId, out _));
+            foreach (var actorId in actorIds)
+            {
+                await source.Actors.GetOrCreate(actorId, ActorType).InMesh(mesh).Async();
+                Assert.True(source.Runtime.TryGetActorState(actorId, out _));
+            }
 
             var target = await NodeHost.StartAsync("target", mesh, rawStore, null);
             await source.WaitForReadyPeerCountAsync(static count => count >= 1, "source peer not ready");

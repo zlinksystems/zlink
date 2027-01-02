@@ -145,9 +145,15 @@ final class ZLinkRelocationPreflight<U> {
         return checks;
     }
 
-    // A unit that ended or changed during its check says nothing about the current workload.
+    // A unit that ended or changed during its check says nothing about the current workload,
+    // except when the unit was discarded after execution-right loss during relocation.
     private CompletionStage<Void> ignoreIfGone(
             U unit, Throwable failure, Supplier<CompletionStage<List<U>>> current) {
+        Throwable cause = SpotActivationBase.unwrapCompletion(failure);
+        if (cause instanceof ZLinkUserSpotRetireRuntime.RelocationAuthorityErrorException
+                || cause instanceof ZLinkUserSpotRetireRuntime.RelocationDiscardedObjectException) {
+            return CompletableFuture.failedFuture(failure);
+        }
         return start(current)
                 .thenCompose(
                         units ->

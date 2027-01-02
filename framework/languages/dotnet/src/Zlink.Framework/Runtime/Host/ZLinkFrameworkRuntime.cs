@@ -87,6 +87,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private readonly ZLinkStateLane _stateLane = new();
     private readonly ZLinkLocationLifecycle? _locationLifecycle;
     private readonly ZLinkLocationRuntime? _locationRuntime;
+    internal ZLinkLocationRuntime? LocationRuntime => _locationRuntime;
     private readonly ZLinkRelocationInterruptionObserver _relocationInterruption;
     private readonly IZLinkAutoConnectTopologyQuery? _topologyQuery;
     private readonly ZLinkSpotRouteRouterDispatcher _spotRouteRouter;
@@ -478,20 +479,23 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal async ValueTask<ZLinkRelocationWorkloadDrainResult> DrainRelocationWorkloadsAsync(
         ZLinkRelocationWorkloadDrainControl control
-    ) =>
-        await new ZLinkRelocationWorkloadCoordinator(
-            (phase, token) =>
-                TryDrainSpotsAsync(
-                    relocate: true,
-                    hostShutdown: false,
-                    phase,
-                    control.AbsoluteDeadline,
-                    token
-                ),
-            DrainActorsAsync
-        )
+    )
+    {
+        using var discardTracking = _actorSessionManager.BeginRelocationDiscardTracking();
+        return await new ZLinkRelocationWorkloadCoordinator(
+                (phase, token) =>
+                    TryDrainSpotsAsync(
+                        relocate: true,
+                        hostShutdown: false,
+                        phase,
+                        control.AbsoluteDeadline,
+                        token
+                    ),
+                DrainActorsAsync
+            )
             .DrainAsync(control)
             .ConfigureAwait(false);
+    }
 
     internal async ValueTask<bool> QuiesceServingChannelsForDrainAsync(
         ZLinkLocationAutoConnectHost? autoConnect,

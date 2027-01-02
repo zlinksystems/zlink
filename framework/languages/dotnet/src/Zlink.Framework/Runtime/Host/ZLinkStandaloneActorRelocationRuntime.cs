@@ -67,13 +67,48 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
     internal string[] SnapshotPendingAttemptNames() =>
         _targetAttempts.Keys.Select(static key => key.ToString()).ToArray();
 
+    private bool IsSourceOwnerLeaseLost(ZLinkLocationOwnerToken? sourceOwner)
+    {
+        var locations = runtime.LocationRuntime;
+        if (locations is null)
+            return false;
+        if (sourceOwner is { } expected)
+            return !locations.IsOwnerLeaseValid(expected);
+        return !locations.HasOwnerLease;
+    }
+
+    private ZLinkActorRelocationFailureException CreateDiscardedActorFailure(
+        ZLinkActorRuntimeState actorState,
+        ZLinkLocationOwnerToken? sourceOwner
+    ) =>
+        new(
+            ZLinkFrameworkRelocationReason.RelocationFailed,
+            ZLinkRelocationCommitKnowledge.NotCommitted,
+            true,
+            new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                $"Actor '{actorState.ActorId}' was discarded after execution right loss during relocation."
+            ),
+            authorityError: IsSourceOwnerLeaseLost(sourceOwner),
+            discardedByExecutionRightLoss: true
+        );
+
     internal async ValueTask<ZLinkStandaloneActorRelocationResult> RelocateSourceAsync(
         ZLinkActorRuntimeState actorState,
         ZLinkMeshNodeDescriptor target,
         DateTimeOffset absoluteDeadline,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkLocationOwnerToken? sourceOwner = null
     )
     {
+        var effectiveSourceOwner =
+            sourceOwner
+            ?? actorState.Context?.SourceOwnerToken
+            ?? (runtime.LocationRuntime?.TryGetLiveOwnerToken(out var liveOwner) == true
+                ? liveOwner
+                : (ZLinkLocationOwnerToken?)null);
+        if (actorState.IsDiscardedByExecutionRightLoss)
+            throw CreateDiscardedActorFailure(actorState, effectiveSourceOwner);
         var deadline = Stopwatch.GetElapsedTime(0) + (absoluteDeadline - DateTimeOffset.UtcNow);
         var sourceActivation = actorState.LiveActivation;
         var actor = actorState.Actor;
@@ -85,11 +120,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         //  통과한 후보가 여기서 전부 거부된다. 어느 쪽인지 남긴다.
         if (actor is null || sourceRef is null || string.IsNullOrWhiteSpace(actorType))
         {
-            if (
-                await actorState
-                    .WaitForRelocationDecisionAsync(cancellationToken)
-                    .ConfigureAwait(false) == ZLinkRelocationEligibility.Skip
-            )
+            var initialDecision = await actorState
+                .WaitForRelocationDecisionAsync(cancellationToken)
+                .ConfigureAwait(false);
+            if (initialDecision == ZLinkRelocationEligibility.Discarded)
+                throw CreateDiscardedActorFailure(actorState, effectiveSourceOwner);
+            if (initialDecision == ZLinkRelocationEligibility.Skip)
                 return ZLinkStandaloneActorRelocationResult.Skipped;
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"relocation_target_rejected reason=incomplete_actor_state actor={actorState.ActorId}"
@@ -115,10 +151,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 $"Relocation is disabled for Actor '{actorState.ActorId}'."
             );
 
-        if (
-            await actorState.WaitForRelocationDecisionAsync(cancellationToken).ConfigureAwait(false)
-            == ZLinkRelocationEligibility.Skip
-        )
+        var beforeReadDecision = await actorState
+            .WaitForRelocationDecisionAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (beforeReadDecision == ZLinkRelocationEligibility.Discarded)
+            throw CreateDiscardedActorFailure(actorState, effectiveSourceOwner);
+        if (beforeReadDecision == ZLinkRelocationEligibility.Skip)
             return ZLinkStandaloneActorRelocationResult.Skipped;
         var authorityStore =
             registration.Locations.ResolveStore()
@@ -131,11 +169,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 cancellationToken
             )
             .ConfigureAwait(false);
-        if (
-            await actorState
-                .WaitForRelocationDecisionAsync(cancellationToken, read)
-                .ConfigureAwait(false) == ZLinkRelocationEligibility.Skip
-        )
+        var afterReadDecision = await actorState
+            .WaitForRelocationDecisionAsync(cancellationToken, read)
+            .ConfigureAwait(false);
+        if (afterReadDecision == ZLinkRelocationEligibility.Discarded)
+            throw CreateDiscardedActorFailure(actorState, effectiveSourceOwner);
+        if (afterReadDecision == ZLinkRelocationEligibility.Skip)
             return ZLinkStandaloneActorRelocationResult.Skipped;
         if (
             read is not ZLinkAuthorityReadResult.Found found
@@ -284,6 +323,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                             cancellationToken
                         )
                         .ConfigureAwait(false);
+                if (actorState.IsDiscardedByExecutionRightLoss)
+                    throw CreateDiscardedActorFailure(actorState, effectiveSourceOwner);
                 return ZLinkStandaloneActorRelocationResult.Skipped;
             }
             relocationMetric.Start();

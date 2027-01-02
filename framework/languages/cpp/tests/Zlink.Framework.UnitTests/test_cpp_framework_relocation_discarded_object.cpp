@@ -6,13 +6,16 @@
 #include "../support/stateful_object_runtime_test_access.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework.hpp>
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace zlink::framework::test::actor_maintenance_join
 {
@@ -40,12 +43,13 @@ class gated_location_store_t final : public fw::location_store_t
 
     std::atomic_bool unavailable = false;
 
-    void hold_read (std::string key)
+    void hold_read (std::string key, std::function<bool ()> predicate = {})
     {
         std::lock_guard lock (_mutex);
         _hold_read_key = std::move (key);
-        _read_entered = rt::task_completion_source_t<void> ();
-        _read_release = rt::task_completion_source_t<void> ();
+        _hold_read_predicate = std::move (predicate);
+        _read_entered = fw::task_completion_source_t<void> ();
+        _read_release = fw::task_completion_source_t<void> ();
     }
 
     fw::task_t<void> read_entered ()
@@ -57,7 +61,7 @@ class gated_location_store_t final : public fw::location_store_t
     void release_read ()
     {
         std::lock_guard lock (_mutex);
-        _read_release.try_set_value ();
+        _read_release.complete (fw::result_t<void>::success ());
     }
 
     void release_all ()
@@ -71,33 +75,38 @@ class gated_location_store_t final : public fw::location_store_t
         std::optional<fw::task_t<void>> wait_release;
         {
             std::lock_guard lock (_mutex);
-            if (_hold_read_key && key.value == *_hold_read_key) {
+            if (_hold_read_key && key.value == *_hold_read_key
+                && (!_hold_read_predicate || _hold_read_predicate ())) {
                 _hold_read_key.reset ();
-                _read_entered.try_set_value ();
+                _hold_read_predicate = {};
+                _read_entered.complete (fw::result_t<void>::success ());
                 wait_release = _read_release.task ();
             }
         }
         if (wait_release)
             co_await std::move (*wait_release);
         if (unavailable.load ())
-            co_return rt::failure_result<fw::store_read_result_t> (
-              fw::framework_error_kind_t::unavailable);
+            co_return co_await fw::task_t<fw::store_read_result_t> (
+              fw::result_t<fw::store_read_result_t>::failure (
+                fw::framework_error_kind_t::unavailable, "injected store failure"));
         co_return co_await _inner->read (std::move (key));
     }
 
     fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
     {
         if (unavailable.load ())
-            co_return rt::failure_result<fw::store_write_result_t> (
-              fw::framework_error_kind_t::unavailable);
+            co_return co_await fw::task_t<fw::store_write_result_t> (
+              fw::result_t<fw::store_write_result_t>::failure (
+                fw::framework_error_kind_t::unavailable, "injected store failure"));
         co_return co_await _inner->write (std::move (request));
     }
 
     fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
     {
         if (unavailable.load ())
-            co_return rt::failure_result<fw::store_scan_result_t> (
-              fw::framework_error_kind_t::unavailable);
+            co_return co_await fw::task_t<fw::store_scan_result_t> (
+              fw::result_t<fw::store_scan_result_t>::failure (
+                fw::framework_error_kind_t::unavailable, "injected store failure"));
         co_return co_await _inner->scan (std::move (request));
     }
 
@@ -105,8 +114,9 @@ class gated_location_store_t final : public fw::location_store_t
     std::shared_ptr<rt::in_memory_location_store_t> _inner;
     std::mutex _mutex;
     std::optional<std::string> _hold_read_key;
-    rt::task_completion_source_t<void> _read_entered;
-    rt::task_completion_source_t<void> _read_release;
+    std::function<bool ()> _hold_read_predicate;
+    fw::task_completion_source_t<void> _read_entered;
+    fw::task_completion_source_t<void> _read_release;
 };
 
 class RelocationDiscardedObjectTest : public testing::Test
@@ -114,7 +124,7 @@ class RelocationDiscardedObjectTest : public testing::Test
   protected:
     std::shared_ptr<observations_t> source_evidence = std::make_shared<observations_t> ();
     std::shared_ptr<observations_t> target_evidence = std::make_shared<observations_t> ();
-    rt::location_reclaim_clock_t store_clock;
+    fw::location_reclaim_test_access_t store_clock;
     std::shared_ptr<rt::in_memory_location_store_t> raw_store =
       std::make_shared<rt::in_memory_location_store_t> ();
     std::shared_ptr<gated_location_store_t> source_store =
@@ -127,20 +137,22 @@ class RelocationDiscardedObjectTest : public testing::Test
 
     void TearDown () override { source_store->release_all (); }
 
-    void start_cluster_with_actor_on_source ()
+    void start_cluster_with_actors_on_source (const std::vector<std::string> &ids)
     {
-        // Start source first and create the actor while source is the sole server.
+        // Start source first and create actors while source is the sole server.
         configure (source, source_evidence, first_rid, source_store, source_follow_duration, 0,
                    false, entry_kind_t::member, std::nullopt, std::chrono::hours (1));
         source.start ();
         ASSERT_TRUE (ready_with_manual_lease_renewal (source));
 
         auto source_services = source.app.advanced ().services ().build_provider ();
-        ASSERT_TRUE (source_services.get_required<fw::actor_manager_t> ()
-                       .get_or_create (fw::actor_id_t (actor_id), actor_type)
-                       .timeout (wait_budget)
-                       .async ()
-                       .result ());
+        auto &actors = source_services.get_required<fw::actor_manager_t> ();
+        for (const auto &id : ids) {
+            ASSERT_TRUE (actors.get_or_create (fw::actor_id_t (id), actor_type)
+                           .timeout (wait_budget)
+                           .async ()
+                           .result ());
+        }
 
         configure (target, target_evidence, second_rid, raw_store, source_follow_duration, 0,
                    false, entry_kind_t::member, std::nullopt, std::chrono::hours (1));
@@ -153,24 +165,87 @@ class RelocationDiscardedObjectTest : public testing::Test
         ASSERT_TRUE (
           peer_ready (target_services.get_required<fw::route_mesh_runtime_t> (), first_rid));
     }
+
+    void start_cluster_with_actor_on_source ()
+    {
+        start_cluster_with_actors_on_source ({std::string (actor_id)});
+    }
+
+    std::function<bool ()> while_source_relocating (fw::service_provider_t &source_services)
+    {
+        auto &runtime = source_services.get_required<fw::framework_runtime_t> ();
+        return [&runtime] {
+            return runtime.status ().state == fw::framework_runtime_state_t::relocating;
+        };
+    }
+
+    void trigger_solo_isolation_discard_with_valid_lease (
+      fw::service_provider_t &source_services,
+      rt::location_runtime_t &location,
+      std::atomic<std::chrono::steady_clock::rep> &mono_ticks,
+      const fw::location_owner_token_t &owner_before,
+      std::size_t expected_remaining_local_actors = 0)
+    {
+        source_store->unavailable = true;
+        target.app.request_stop ();
+        if (target.thread.joinable ())
+            target.thread.join ();
+
+        ASSERT_TRUE (rt::eventually ([&] {
+            return !peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (),
+                                second_rid, 1);
+        }));
+
+        for (int step = 0; step < 4; ++step) {
+            const auto next =
+              std::chrono::steady_clock::time_point (
+                std::chrono::steady_clock::duration (mono_ticks.load ()))
+              + 2h;
+            mono_ticks.store (next.time_since_epoch ().count ());
+            rt::lease_access::heartbeat (location, next);
+            rt::lease_access::decide (location);
+            const auto spot =
+              fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+            if (spot && spot->local_actor_count () == expected_remaining_local_actors)
+                break;
+        }
+
+        ASSERT_TRUE (rt::eventually ([&] {
+            const auto spot =
+              fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+            return spot && spot->local_actor_count () == expected_remaining_local_actors;
+        }));
+
+        // Store recovers while store_clock is frozen -> renewal succeeds with the same lease token.
+        source_store->unavailable = false;
+        const auto recover_now = std::chrono::steady_clock::time_point (
+          std::chrono::steady_clock::duration (mono_ticks.load ()));
+        rt::lease_access::heartbeat (location, recover_now);
+        const auto owner_after = location.current_owner_token ();
+        ASSERT_TRUE (owner_after.has_value ());
+        EXPECT_EQ (owner_before.owner_id, owner_after->owner_id);
+        EXPECT_EQ (owner_before.lease_generation, owner_after->lease_generation);
+        EXPECT_TRUE (location.owner_lease_usable ());
+    }
 };
 
-// ZL-252 Case 3 (control): app destroy succeeding in Closing CAS before seal still exits cleanly.
+// ZL-252 Case 3 (control): app destroy succeeding in Closing CAS still exits as Relocated/None.
 TEST_F (RelocationDiscardedObjectTest, Case3ControlAppDestroyClosingCasReturnsRelocatedNone)
 {
     ASSERT_NO_FATAL_FAILURE (start_cluster_with_actor_on_source ());
     auto source_services = source.app.advanced ().services ().build_provider ();
     auto &actors = source_services.get_required<fw::actor_manager_t> ();
     auto found = actors.find (fw::actor_id_t (actor_id)).result ();
-    ASSERT_TRUE (found && found->has_value ());
+    ASSERT_TRUE (found && found.value ().has_value ());
 
-    source_store->hold_read (actor_provider_authority_key (actor_id));
+    source_store->hold_read (actor_provider_authority_key (actor_id),
+                             while_source_relocating (source_services));
     auto relocating = source.app.relocate (
       {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
     ASSERT_TRUE (source_store->read_entered ().result_for (wait_budget));
 
-    auto destroyed = actors.destroy (**found).result ();
-    ASSERT_TRUE (destroyed && *destroyed);
+    auto destroyed = actors.destroy (found.value ().value ()).result ();
+    ASSERT_TRUE (destroyed && destroyed.value ());
 
     source_store->release_read ();
     auto result = relocating.result_for (wait_budget);
@@ -185,13 +260,15 @@ TEST_F (RelocationDiscardedObjectTest, Case3ControlAppDestroyClosingCasReturnsRe
 
 // ZL-252 Case 1: actor discarded by owner lease loss during relocation must return
 // Blocked/RelocationFailed and transition host to Error (Host relocation §13 expired-owner row).
-TEST_F (RelocationDiscardedObjectTest, Case1OwnerLeaseLossDiscardMustReturnBlockedRelocationFailedAndError)
+TEST_F (RelocationDiscardedObjectTest,
+        Case1OwnerLeaseLossDiscardMustReturnBlockedRelocationFailedAndError)
 {
     ASSERT_NO_FATAL_FAILURE (start_cluster_with_actor_on_source ());
     auto source_services = source.app.advanced ().services ().build_provider ();
     auto &location = source_services.get_required<rt::location_runtime_t> ();
 
-    source_store->hold_read (actor_provider_authority_key (actor_id));
+    source_store->hold_read (actor_provider_authority_key (actor_id),
+                             while_source_relocating (source_services));
     auto relocating = source.app.relocate (
       {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
     ASSERT_TRUE (source_store->read_entered ().result_for (wait_budget));
@@ -202,7 +279,9 @@ TEST_F (RelocationDiscardedObjectTest, Case1OwnerLeaseLossDiscardMustReturnBlock
     rt::lease_access::heartbeat (location, std::chrono::steady_clock::now ());
 
     ASSERT_TRUE (rt::eventually ([&] {
-        return !stateful_object_runtime_test_access_t::has_local_actor (source.app, actor_id);
+        const auto spot =
+          fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+        return spot && spot->local_actor_count () == 0;
     }));
 
     source_store->release_read ();
@@ -217,8 +296,9 @@ TEST_F (RelocationDiscardedObjectTest, Case1OwnerLeaseLossDiscardMustReturnBlock
 }
 
 // ZL-252 Case 2: actor discarded by solo isolation (Location runtime §5.1 Rule 3) while owner lease
-// remains valid (store clock frozen) and is subsequently renewed with the same owner token.
-TEST_F (RelocationDiscardedObjectTest, Case2SoloIsolationRule3DiscardWithValidLeaseMustReturnBlockedRelocationFailed)
+// remains valid and no unit was committed returns Blocked/RelocationFailed and Serving.
+TEST_F (RelocationDiscardedObjectTest,
+        Case2SoloIsolationRule3DiscardWithValidLeaseReturnsBlockedRelocationFailedAndServing)
 {
     ASSERT_NO_FATAL_FAILURE (start_cluster_with_actor_on_source ());
     auto source_services = source.app.advanced ().services ().build_provider ();
@@ -226,48 +306,169 @@ TEST_F (RelocationDiscardedObjectTest, Case2SoloIsolationRule3DiscardWithValidLe
     const auto owner_before = location.current_owner_token ();
     ASSERT_TRUE (owner_before.has_value ());
 
-    auto mono_now = std::chrono::steady_clock::now ();
-    rt::lease_access::heartbeat (location, mono_now);
+    std::atomic<std::chrono::steady_clock::rep> mono_ticks{
+      std::chrono::steady_clock::now ().time_since_epoch ().count ()};
+    rt::lease_access::clock (location, [&] {
+        return std::chrono::steady_clock::time_point (
+          std::chrono::steady_clock::duration (mono_ticks.load ()));
+    });
+    rt::lease_access::heartbeat (location, std::chrono::steady_clock::time_point (
+                                             std::chrono::steady_clock::duration (mono_ticks.load ())));
 
-    source_store->hold_read (actor_provider_authority_key (actor_id));
+    source_store->hold_read (actor_provider_authority_key (actor_id),
+                             while_source_relocating (source_services));
     auto relocating = source.app.relocate (
       {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
     ASSERT_TRUE (source_store->read_entered ().result_for (wait_budget));
 
-    // Store temporarily unreachable (store_clock frozen -> lease remains valid) + target stopped.
-    source_store->unavailable = true;
-    target.app.request_stop ();
-    if (target.thread.joinable ())
-        target.thread.join ();
-
-    ASSERT_TRUE (rt::eventually ([&] {
-        return !peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (), second_rid, 1);
-    }));
-
-    for (int step = 0; step < 20; ++step) {
-        mono_now += 5s;
-        rt::lease_access::heartbeat (location, mono_now);
-    }
-
-    ASSERT_TRUE (rt::eventually ([&] {
-        return !stateful_object_runtime_test_access_t::has_local_actor (source.app, actor_id);
-    }));
-
-    // Store recovers while lease is still valid; renewal succeeds with the exact same token.
-    source_store->unavailable = false;
-    rt::lease_access::heartbeat (location, mono_now);
-    const auto owner_after = location.current_owner_token ();
-    ASSERT_TRUE (owner_after.has_value ());
-    EXPECT_EQ (owner_before->owner_id, owner_after->owner_id);
-    EXPECT_EQ (owner_before->lease_generation, owner_after->lease_generation);
-    EXPECT_TRUE (location.owner_lease_usable ());
+    ASSERT_NO_FATAL_FAILURE (trigger_solo_isolation_discard_with_valid_lease (
+      source_services, location, mono_ticks, *owner_before));
 
     source_store->release_read ();
     auto result = relocating.result_for (wait_budget);
     ASSERT_TRUE (result && *result);
+    const auto host_state =
+      source_services.get_required<fw::framework_runtime_t> ().status ().state;
 
     EXPECT_EQ (result->value ().outcome, fw::relocation_outcome_t::blocked);
     EXPECT_EQ (result->value ().reason, fw::relocation_reason_t::relocation_failed);
+    EXPECT_EQ (host_state, fw::framework_runtime_state_t::serving);
+}
+
+// ZL-252 Case 3b: after a first actor commits to target, a second actor discarded with a valid
+// owner lease must still transition the source host to Error.
+TEST_F (RelocationDiscardedObjectTest,
+        Case3bCommittedUnitThenSecondActorDiscardedWithValidLeaseReturnsError)
+{
+    const std::string first_actor = "actor-1";
+    const std::string second_actor = "actor-2";
+    ASSERT_NO_FATAL_FAILURE (start_cluster_with_actors_on_source ({first_actor, second_actor}));
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    auto &location = source_services.get_required<rt::location_runtime_t> ();
+    const auto owner_before = location.current_owner_token ();
+    ASSERT_TRUE (owner_before.has_value ());
+
+    std::atomic<std::chrono::steady_clock::rep> mono_ticks{
+      std::chrono::steady_clock::now ().time_since_epoch ().count ()};
+    rt::lease_access::clock (location, [&] {
+        return std::chrono::steady_clock::time_point (
+          std::chrono::steady_clock::duration (mono_ticks.load ()));
+    });
+    rt::lease_access::heartbeat (location, std::chrono::steady_clock::time_point (
+                                             std::chrono::steady_clock::duration (mono_ticks.load ())));
+
+    source_store->hold_read (actor_provider_authority_key (second_actor),
+                             while_source_relocating (source_services));
+    auto relocating = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
+    ASSERT_TRUE (source_store->read_entered ().result_for (wait_budget));
+
+    ASSERT_NO_FATAL_FAILURE (trigger_solo_isolation_discard_with_valid_lease (
+      source_services, location, mono_ticks, *owner_before));
+
+    source_store->release_read ();
+    auto result = relocating.result_for (wait_budget);
+    ASSERT_TRUE (result && *result);
+    const auto host_state =
+      source_services.get_required<fw::framework_runtime_t> ().status ().state;
+
+    EXPECT_EQ (result->value ().outcome, fw::relocation_outcome_t::blocked);
+    EXPECT_EQ (result->value ().reason, fw::relocation_reason_t::relocation_failed);
+    EXPECT_EQ (host_state, fw::framework_runtime_state_t::error);
+}
+
+// ZL-252 Case 4: an actor discarded before another actor removes its authority still follows
+// the discard row (Blocked/RelocationFailed, Serving when lease stays valid).
+TEST_F (RelocationDiscardedObjectTest,
+        Case4DiscardedBeforeAuthorityDeletedByOtherFollowsDiscardRow)
+{
+    ASSERT_NO_FATAL_FAILURE (start_cluster_with_actor_on_source ());
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    auto &location = source_services.get_required<rt::location_runtime_t> ();
+    const auto owner_before = location.current_owner_token ();
+    ASSERT_TRUE (owner_before.has_value ());
+
+    std::atomic<std::chrono::steady_clock::rep> mono_ticks{
+      std::chrono::steady_clock::now ().time_since_epoch ().count ()};
+    rt::lease_access::clock (location, [&] {
+        return std::chrono::steady_clock::time_point (
+          std::chrono::steady_clock::duration (mono_ticks.load ()));
+    });
+    rt::lease_access::heartbeat (location, std::chrono::steady_clock::time_point (
+                                             std::chrono::steady_clock::duration (mono_ticks.load ())));
+
+    source_store->hold_read (actor_provider_authority_key (actor_id),
+                             while_source_relocating (source_services));
+    auto relocating = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
+    ASSERT_TRUE (source_store->read_entered ().result_for (wait_budget));
+
+    ASSERT_NO_FATAL_FAILURE (trigger_solo_isolation_discard_with_valid_lease (
+      source_services, location, mono_ticks, *owner_before));
+
+    // Remove the authority directly in the store before relocation resumes.
+    fw::store_write_request_t remove_authority;
+    remove_authority.mutations.push_back (
+      fw::store_delete_t{fw::store_key_t{actor_provider_authority_key (actor_id)}});
+    ASSERT_TRUE (raw_store->write (std::move (remove_authority)).result ());
+
+    source_store->release_read ();
+    auto result = relocating.result_for (wait_budget);
+    ASSERT_TRUE (result && *result);
+    const auto host_state =
+      source_services.get_required<fw::framework_runtime_t> ().status ().state;
+
+    EXPECT_EQ (result->value ().outcome, fw::relocation_outcome_t::blocked);
+    EXPECT_EQ (result->value ().reason, fw::relocation_reason_t::relocation_failed);
+    EXPECT_EQ (host_state, fw::framework_runtime_state_t::serving);
+}
+
+// ZL-252 Case 5: a discarded actor is not resurrected after rollback to Serving and can be
+// recreated cleanly as a new incarnation.
+TEST_F (RelocationDiscardedObjectTest,
+        Case5DiscardedActorIsNotResurrectedAfterServingRollback)
+{
+    ASSERT_NO_FATAL_FAILURE (start_cluster_with_actor_on_source ());
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    auto &location = source_services.get_required<rt::location_runtime_t> ();
+    const auto owner_before = location.current_owner_token ();
+    ASSERT_TRUE (owner_before.has_value ());
+
+    std::atomic<std::chrono::steady_clock::rep> mono_ticks{
+      std::chrono::steady_clock::now ().time_since_epoch ().count ()};
+    rt::lease_access::clock (location, [&] {
+        return std::chrono::steady_clock::time_point (
+          std::chrono::steady_clock::duration (mono_ticks.load ()));
+    });
+    rt::lease_access::heartbeat (location, std::chrono::steady_clock::time_point (
+                                             std::chrono::steady_clock::duration (mono_ticks.load ())));
+
+    source_store->hold_read (actor_provider_authority_key (actor_id),
+                             while_source_relocating (source_services));
+    auto relocating = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 5min});
+    ASSERT_TRUE (source_store->read_entered ().result_for (wait_budget));
+
+    ASSERT_NO_FATAL_FAILURE (trigger_solo_isolation_discard_with_valid_lease (
+      source_services, location, mono_ticks, *owner_before));
+
+    source_store->release_read ();
+    auto result = relocating.result_for (wait_budget);
+    ASSERT_TRUE (result && *result);
+    ASSERT_EQ (result->value ().outcome, fw::relocation_outcome_t::blocked);
+    ASSERT_EQ (result->value ().reason, fw::relocation_reason_t::relocation_failed);
+    ASSERT_EQ (source_services.get_required<fw::framework_runtime_t> ().status ().state,
+               fw::framework_runtime_state_t::serving);
+
+    // Discarded actor must remain absent locally (not resurrected).
+    const auto spot =
+      fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (spot);
+    EXPECT_EQ (spot->local_actor_count (), 0u);
+    const auto old_resolved =
+      source_services.get_required<fw::actor_manager_t> ().find (fw::actor_id_t (actor_id)).result ();
+    ASSERT_TRUE (old_resolved);
+    EXPECT_FALSE (old_resolved.value ().has_value ());
 }
 } // namespace
 } // namespace zlink::framework::test::actor_maintenance_join
