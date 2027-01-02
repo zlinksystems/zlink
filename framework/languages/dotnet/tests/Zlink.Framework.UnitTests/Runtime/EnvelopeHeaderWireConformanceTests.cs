@@ -680,8 +680,15 @@ public sealed class EnvelopeHeaderWireConformanceTests
         );
         using var baseWire = ZLinkEnvelopeCodec.EncodeHeader(initial);
         var baseBytes = baseWire.AsReadOnlySpan().ToArray();
-        _ = ZLinkEnvelopeCodec.DecodeHeader(baseBytes, validateFlow: true);
-        Assert.True(ZLinkEnvelopeCodec.IsDecodedPrefixCached(baseBytes));
+        // The cache is shared by the whole process, and an occupied bucket takes a new
+        // prefix only on one miss in 64. Decode until this prefix is the cached one.
+        var cached = false;
+        for (var attempt = 0; attempt < 1024 && !cached; attempt++)
+        {
+            _ = ZLinkEnvelopeCodec.DecodeHeader(baseBytes, validateFlow: true);
+            cached = ZLinkEnvelopeCodec.IsDecodedPrefixCached(baseBytes);
+        }
+        Assert.True(cached);
 
         // Append repeated fixed fields (kind=Request, channel_name, message_name, content_type)
         // plus correlation_id after the cached prefix.
