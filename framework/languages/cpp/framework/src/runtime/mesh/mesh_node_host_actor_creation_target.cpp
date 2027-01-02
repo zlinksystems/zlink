@@ -220,6 +220,7 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
 
     const auto &reserve_result = reserved_outcome.value ().result;
     auto tracked = reserved_outcome.value ().tracked;
+    unconfirmed_reservation_tracker_t::creation_scope_t creation_scope{tracked};
     if (const auto *completed = std::get_if<target_reserve_already_completed_t> (&reserve_result)) {
         if (auto replay = decode_actor_creation_terminal_reply (
               completed->terminal.terminal_envelope, request)) {

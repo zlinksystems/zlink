@@ -139,6 +139,7 @@ class unconfirmed_reservation_tracker_t final
         bool try_continue ();
         void mark_creation_finished ();
         void finish_processing ();
+        void release_continued ();
         void finish_unconfirmed_cleanup ();
         explicit operator bool () const noexcept { return _entry != nullptr; }
 
@@ -148,6 +149,18 @@ class unconfirmed_reservation_tracker_t final
                   std::shared_ptr<entry_t> entry);
         std::weak_ptr<unconfirmed_reservation_tracker_t> _tracker;
         std::shared_ptr<entry_t> _entry;
+    };
+
+    class creation_scope_t final
+    {
+      public:
+        explicit creation_scope_t (handle_t handle) : _handle (std::move (handle)) {}
+        creation_scope_t (const creation_scope_t &) = delete;
+        creation_scope_t &operator= (const creation_scope_t &) = delete;
+        ~creation_scope_t ();
+
+      private:
+        handle_t _handle;
     };
 
     static std::shared_ptr<unconfirmed_reservation_tracker_t> create ();
@@ -190,6 +203,7 @@ class unconfirmed_reservation_tracker_t final
         state_t state = state_t::processing;
         std::size_t in_flight_writes = 0;
         std::size_t unanswered_writes = 0;
+        bool stored = false;
         bool processing_ended = false;
     };
 
