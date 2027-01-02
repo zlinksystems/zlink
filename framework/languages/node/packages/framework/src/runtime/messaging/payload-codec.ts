@@ -26,7 +26,7 @@ import {
 import { borrowEncodedPayload } from '../../contracts/Common/encoded-payload-storage';
 import { ZLinkConfigurationException } from '../configuration';
 import { JSON_CONTENT_TYPE } from '../foundation/service-wire-constants';
-import { parseFrameworkJsonV1, stringifyFrameworkJsonV1 } from './framework-json-v1';
+import { encodeFrameworkJsonV1Utf8, parseFrameworkJsonV1 } from './framework-json-v1';
 import type { ZLinkJsonSchema } from '../../contracts/Handlers/JsonContract';
 import { readZLinkPacketJsonContract } from '../../contracts/Handlers/Attributes';
 import { readFrameworkPacketJsonContract, resolveFrameworkPacketJsonContract } from './packet-name';
@@ -135,9 +135,9 @@ function encodePayloadMessage(
     );
   }
 
-  let encoded: string;
+  let encoded: Buffer;
   try {
-    encoded = stringifyFrameworkJsonV1(
+    encoded = encodeFrameworkJsonV1Utf8(
       payload,
       (resolveFrameworkPacketJsonContract(payload, packetName) ??
         (packetName === undefined ? undefined : readZLinkPacketJsonContract(packetName)))?.[
@@ -158,7 +158,7 @@ function encodePayloadMessage(
       ? new RangeError(message, options)
       : new TypeError(message, options);
   }
-  return rememberContentType(RuntimeMessage.fromOwned(Buffer.from(encoded)), JSON_CONTENT_TYPE);
+  return rememberContentType(RuntimeMessage.fromOwned(encoded), JSON_CONTENT_TYPE);
 }
 
 export function encodeFrameworkPayload(
