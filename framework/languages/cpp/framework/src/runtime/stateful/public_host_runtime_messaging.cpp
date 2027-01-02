@@ -7,6 +7,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
+#include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 #include "runtime/protocol/operation_id_sequence.hpp"
@@ -705,7 +706,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
   std::optional<protocol::actor_message_header_t::bound_session_source_t> bound_session_source,
   std::uint64_t node_generation,
   foundation::operation_scope_t scope,
-  std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission)
+  std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission,
+  bool omit_wire_deadline)
 {
 #if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
     ::zlink::framework::detail::test_creation_probe::actor_request_submissions.fetch_add (
@@ -717,7 +719,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
         const auto accepted = co_await enqueue_local_actor_message (
           target, record_kind_t::actor_request, parts, &operation, std::move (bound_session_source),
           timeout, authority_owner_generation, owner_lease_generation,
-          std::move (stream_reply_submission));
+          std::move (stream_reply_submission), omit_wire_deadline);
         co_return accepted;
     }
     if (!operation.registry) {
@@ -788,7 +790,9 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
                                  claimed);
           }}
         : mesh::raw_mesh_node_owner_t::physical_receiver_t{},
-      operation.registry, deadline, scope, std::move (stream_reply_submission));
+      operation.registry, deadline, scope, std::move (stream_reply_submission),
+      omit_wire_deadline ? mesh::raw_mesh_node_owner_t::actor_wire_deadline_t::omitted ()
+                         : mesh::raw_mesh_node_owner_t::actor_wire_deadline_t::computed ());
     // C1 consumes the callback synchronously at publication. The binding/readiness
     // producer now owns physical delivery even if admission later fails.
     if (!complete_public)
@@ -1328,7 +1332,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
   std::chrono::milliseconds timeout,
   std::uint64_t authority_owner_generation,
   std::uint64_t owner_lease_generation,
-  std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission)
+  std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission,
+  bool omit_wire_deadline)
 {
     if (!is_actor_application (kind))
         return local_enqueue_result (zlink::submit_result_t::invalid_argument);
@@ -1337,7 +1342,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
       resolve_actor_async (std::string (target.actor_id ().value ())),
       [this, &target, kind, &parts, operation,
        bound_session_source = std::move (bound_session_source), timeout, authority_owner_generation,
-       owner_lease_generation, stream_reply_submission = std::move (stream_reply_submission)] (
+       owner_lease_generation, stream_reply_submission = std::move (stream_reply_submission),
+       omit_wire_deadline] (
         std::optional<stateful::object_ref_t> current) mutable -> task_t<zlink::submit_result_t> {
           if (!current)
               return local_enqueue_result (zlink::submit_result_t::not_found);
@@ -1364,7 +1370,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
           auto enqueue =
             [this, &parts, operation, kind, timeout, authority_owner_generation,
              owner_lease_generation, requested_generation,
-             stream_reply_submission = std::move (stream_reply_submission),
+             stream_reply_submission = std::move (stream_reply_submission), omit_wire_deadline,
              current = std::move (*current), actor = std::move (actor),
              source_node_rid = std::move (source_node_rid),
              source_session_rid = std::move (source_session_rid), source_binding_generation,
@@ -1379,7 +1385,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                     [this, &parts, operation, kind, reservation = std::move (reservation), timeout,
                      authority_owner_generation, owner_lease_generation, requested_generation,
                      stream_reply_submission = std::move (stream_reply_submission),
-                     current = std::move (current), actor = std::move (actor),
+                     omit_wire_deadline, current = std::move (current), actor = std::move (actor),
                      source_node_rid = std::move (source_node_rid),
                      source_session_rid = std::move (source_session_rid), source_binding_generation,
                      source_session_sequence, operation_id,
@@ -1387,14 +1393,19 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                         if (!_started || _closing)
                             return local_enqueue_result (zlink::submit_result_t::terminated);
                         reply_token_t reply_token;
+                        std::optional<std::uint64_t> local_deadline_unix_ms;
                         if (operation) {
+                            const auto local_deadline = std::chrono::steady_clock::now () + timeout;
+                            if (!omit_wire_deadline)
+                                local_deadline_unix_ms =
+                                  messaging::request_deadline_unix_ms (local_deadline);
                             register_local_completion (
                               *operation,
                               reservation.value_or (
                                 mesh::raw_mesh_node_owner_t::local_operation_reservation_t{
                                   operation->id, {}}),
-                              std::chrono::steady_clock::now () + timeout, {},
-                              local_request_wait_cleanup (waiter), mesh_request_surface_t::actor);
+                              local_deadline, {}, local_request_wait_cleanup (waiter),
+                              mesh_request_surface_t::actor);
                             operation_id = operation->id;
                             std::weak_ptr<public_host_runtime_t> weak = shared_from_this ();
                             reply_token.host = weak;
@@ -1416,7 +1427,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                            source_node_rid = std::move (source_node_rid),
                            source_session_rid = std::move (source_session_rid),
                            source_binding_generation, source_session_sequence, operation_id,
-                           reply_token = std::move (reply_token),
+                           local_deadline_unix_ms, reply_token = std::move (reply_token),
                            waiter = std::move (waiter)] () mutable {
                               ready_record_t owner{.owner_kind = owner_kind_t::actor,
                                                    .domain = ready_domain_t::application,
@@ -1429,6 +1440,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::enqueue_local_actor_messag
                               record.source_binding_generation = source_binding_generation;
                               record.source_session_sequence = source_session_sequence;
                               record.operation_id = operation_id;
+                              record.deadline_unix_ms = local_deadline_unix_ms;
                               record.reply_token = std::move (reply_token);
                               if (_stateful_dispatch) {
                                   record.actor_route = {

@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../MyGame.Shared/MyGame.Shared.csproj" />
+    <PackageReference Include="Zlink.Framework" />
+    <PackageReference Include="Zlink.Framework.Locations.Etcd" />
+  </ItemGroup>
+</Project>

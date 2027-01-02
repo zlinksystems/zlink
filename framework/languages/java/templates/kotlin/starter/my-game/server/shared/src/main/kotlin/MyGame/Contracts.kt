@@ -2,17 +2,15 @@ package MyGame
 
 object Names {
     const val LANGUAGE = "kotlin"
-    const val MESH = "my-game"
-    const val STREAM = "players"
-    const val SESSION = "session"
+    const val GAME_MESH = "game"
+    const val PLAYERS_STREAM = "players"
+    const val API_CHANNEL = "api"
     val SCENARIOS = Scenario.entries.map { it.id }
 }
 
-object Roles {
-    const val SESSION = "session"
-    const val EXTERNAL = "external"
-    const val LOCATION = "location-store"
-}
+data class PingRequest(val message: String)
+
+data class PingResponse(val message: String)
 
 enum class Scenario(val id: String) {
     CONNECT("connect");

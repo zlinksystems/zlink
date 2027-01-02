@@ -205,47 +205,108 @@ final class ZLinkActorTransferHandoffTest {
     @Test
     void messageFollowDurationRemovesRoute() throws Exception {
         ZLinkActorTransferHandoff handoff = new ZLinkActorTransferHandoff();
-        CountDownLatch removed = new CountDownLatch(1);
-        handoff.retain(
-                "actor",
-                "game",
-                ref("source", 1),
-                ref("target", 2),
-                "game",
-                Duration.ofMillis(25),
-                ignored -> removed.countDown());
+        try {
+            CountDownLatch removed = new CountDownLatch(1);
+            try (var gate = pauseRetirements(handoff, "gate-retain")) {
+                handoff.retain(
+                        "actor",
+                        "game",
+                        ref("source", 1),
+                        ref("target", 2),
+                        "game",
+                        Duration.ofMillis(25),
+                        ignored -> removed.countDown());
 
-        assertEquals(1, handoff.messageFollowSourceCount());
-        assertTrue(removed.await(1, TimeUnit.SECONDS));
-        assertEquals(0, handoff.messageFollowSourceCount());
-        handoff.close();
+                assertEquals(1, handoff.messageFollowSourceCount());
+                gate.release();
+            }
+            assertTrue(removed.await(5, TimeUnit.SECONDS));
+            assertEquals(0, handoff.messageFollowSourceCount());
+        } finally {
+            handoff.close();
+        }
     }
 
     @Test
     void relocationFollowDurationStartsOnlyWhenTargetCommitIsObserved() throws Exception {
         ZLinkActorTransferHandoff handoff = new ZLinkActorTransferHandoff();
-        var source = route("node-a", 11, 3);
-        var target = route("node-b", 12, 5);
-        handoff.stageRelocationRoute("mesh-b", source, target, rawRoute(target));
+        try {
+            var source = route("node-a", 11, 3);
+            var target = route("node-b", 12, 5);
+            handoff.stageRelocationRoute("mesh-b", source, target, rawRoute(target));
 
-        Thread.sleep(60);
-        assertTrue(
-                handoff.messageFollowSource(source).isPresent(),
-                "pre-commit capture time must not consume Message Follow duration");
-        var committedTarget = route("node-b", 12, 8);
-        handoff.refreshRelocationRoute(source, committedTarget, rawRoute(committedTarget));
+            CountDownLatch preCommitWindow = new CountDownLatch(1);
+            handoff.retain(
+                    "pre-commit-probe",
+                    "probe",
+                    ref("probe-src", 1),
+                    ref("probe-dst", 2),
+                    "probe",
+                    Duration.ofMillis(25),
+                    ignored -> preCommitWindow.countDown());
+            assertTrue(preCommitWindow.await(5, TimeUnit.SECONDS));
+            assertTrue(
+                    handoff.messageFollowSource(source).isPresent(),
+                    "pre-commit capture time must not consume Message Follow duration");
+            var committedTarget = route("node-b", 12, 8);
+            handoff.refreshRelocationRoute(source, committedTarget, rawRoute(committedTarget));
 
-        handoff.commitRelocationRoute(source, Duration.ofMillis(25));
-        assertEquals(
-                committedTarget,
-                handoff.messageFollowSource(source).orElseThrow().targetRoute(),
-                "commit must retain the authority generation returned by target CAS");
-        long deadline = System.nanoTime() + Duration.ofSeconds(1).toNanos();
-        while (handoff.messageFollowSource(source).isPresent() && System.nanoTime() < deadline) {
-            Thread.sleep(1);
+            CountDownLatch postExpiryProbe = new CountDownLatch(1);
+            try (var gate = pauseRetirements(handoff, "gate-commit")) {
+                handoff.commitRelocationRoute(source, Duration.ofMillis(25));
+                handoff.retain(
+                        "post-expiry-probe",
+                        "probe",
+                        ref("post-src", 1),
+                        ref("post-dst", 2),
+                        "probe",
+                        Duration.ofMillis(30),
+                        ignored -> postExpiryProbe.countDown());
+                assertEquals(
+                        committedTarget,
+                        handoff.messageFollowSource(source).orElseThrow().targetRoute(),
+                        "commit must retain the authority generation returned by target CAS");
+                gate.release();
+            }
+            assertTrue(postExpiryProbe.await(5, TimeUnit.SECONDS));
+            assertTrue(handoff.messageFollowSource(source).isEmpty());
+        } finally {
+            handoff.close();
         }
-        assertTrue(handoff.messageFollowSource(source).isEmpty());
-        handoff.close();
+    }
+
+    private static RetirementGate pauseRetirements(ZLinkActorTransferHandoff handoff, String gateId)
+            throws InterruptedException {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        handoff.retain(
+                gateId,
+                "gate",
+                ref(gateId + "-src", 1),
+                ref(gateId + "-dst", 2),
+                "gate",
+                Duration.ofMillis(1),
+                ignored -> {
+                    entered.countDown();
+                    try {
+                        release.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+        assertTrue(entered.await(5, TimeUnit.SECONDS));
+        return new RetirementGate(release);
+    }
+
+    private record RetirementGate(CountDownLatch latch) implements AutoCloseable {
+        void release() {
+            latch.countDown();
+        }
+
+        @Override
+        public void close() {
+            latch.countDown();
+        }
     }
 
     @Test

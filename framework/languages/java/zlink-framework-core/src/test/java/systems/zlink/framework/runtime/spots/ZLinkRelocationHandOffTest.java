@@ -144,6 +144,21 @@ final class ZLinkRelocationHandOffTest {
             }
 
             @Override
+            public CompletionStage<AuthoritySettlement> settleAuthority(
+                    RoutingId rid,
+                    ZLinkSpotRetireControl.Fence value,
+                    Instant preserveAt,
+                    java.util.function.Consumer<
+                                    systems.zlink.framework.runtime.internal.relocation
+                                            .ZLinkAuthorityUnsettledAtStopException>
+                            onStopDeadline,
+                    ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt,
+                    boolean preserveImmediately) {
+                return CompletableFuture.completedFuture(
+                        new AuthoritySettlement(Settlement.SOURCE_PRESERVED, null));
+            }
+
+            @Override
             public CompletionStage<Void> abort(
                     RoutingId rid, ZLinkSpotRetireControl.Fence value, Duration timeout) {
                 return CompletableFuture.completedFuture(null);
@@ -597,6 +612,22 @@ final class ZLinkRelocationHandOffTest {
             public CompletionStage<Settlement> settle(
                     RoutingId rid, ZLinkSpotRetireControl.Fence value, Instant preserveAt) {
                 return settlement.get();
+            }
+
+            @Override
+            public CompletionStage<AuthoritySettlement> settleAuthority(
+                    RoutingId rid,
+                    ZLinkSpotRetireControl.Fence value,
+                    Instant preserveAt,
+                    java.util.function.Consumer<
+                                    systems.zlink.framework.runtime.internal.relocation
+                                            .ZLinkAuthorityUnsettledAtStopException>
+                            onStopDeadline,
+                    ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt,
+                    boolean preserveImmediately) {
+                return settlement
+                        .get()
+                        .thenApply(outcome -> new AuthoritySettlement(outcome, null));
             }
 
             @Override

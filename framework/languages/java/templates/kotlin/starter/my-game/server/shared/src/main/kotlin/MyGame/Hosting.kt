@@ -1,58 +1,68 @@
 package MyGame
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Flow
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.springframework.boot.WebApplicationType
 import org.springframework.boot.builder.SpringApplicationBuilder
-import org.springframework.context.annotation.Bean
-import org.springframework.context.annotation.Configuration
+import systems.zlink.framework.channels.ZLinkRouteClient
 import systems.zlink.framework.configuration.ZLinkFrameworkOptions
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode
 import systems.zlink.framework.kotlin.*
-import systems.zlink.framework.locations.etcd.*
+import systems.zlink.framework.locationprovider.ZLinkLocationStore
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore
 import systems.zlink.framework.monitoring.*
 import systems.zlink.framework.runtime.host.*
-
-data class NodeConfig(
-    val id: String = "",
-    val locationEndpoint: String = "",
-    val locationNamespace: String = "",
-    val meshEndpoint: String = "tcp://127.0.0.1:0",
-    val streamEndpoint: String,
-) {
-    init {
-        require(streamEndpoint.isNotBlank()) { "Session requires streamEndpoint" }
-    }
-}
 
 object Json {
     val mapper = jacksonObjectMapper().findAndRegisterModules()
 }
 
-@Configuration(proxyBeanMethods = false)
-class Stores {
-    @Bean
-    fun config(): NodeConfig =
-        Json.mapper.readValue(File(System.getProperty("MyGame.config")), NodeConfig::class.java)
+data class ListenerRef(val kind: ZLinkListenerKind, val name: String)
 
-    @Bean(destroyMethod = "close")
-    fun locations(config: NodeConfig) =
-        ZLinkEtcdLocationStore(
-            ZLinkEtcdLocationOptions()
-                .setEndpoints(listOf(config.locationEndpoint))
-                .setNamespace(config.locationNamespace)
-        )
+class StartupSummary(val layout: String) : AutoCloseable {
+    var storeKind: String = "unknown"
+        private set
+
+    private var store: ZLinkLocationStore? = null
+    private val _roles = mutableListOf<String>()
+    private val _listeners = mutableListOf<ListenerRef>()
+
+    val roles: List<String>
+        get() = _roles
+
+    val listeners: List<ListenerRef>
+        get() = _listeners
+
+    fun useStore(options: ZLinkFrameworkOptions, store: ZLinkLocationStore) {
+        this.store = store
+        this.storeKind = if (store is ZLinkInMemoryLocationStore) "in-memory" else "etcd"
+        options.addLocationStore(store)
+    }
+
+    fun addRole(
+        role: String,
+        listenerKind: ZLinkListenerKind? = null,
+        listenerName: String? = null,
+    ) {
+        _roles.add(role)
+        if (listenerKind != null && listenerName != null) {
+            _listeners.add(ListenerRef(listenerKind, listenerName))
+        }
+    }
+
+    override fun close() {
+        (store as? AutoCloseable)?.close()
+    }
 }
 
-fun configure(options: ZLinkFrameworkOptions, locations: ZLinkEtcdLocationStore) {
+fun configure(options: ZLinkFrameworkOptions) {
     options.useCoroutineHandlers(Dispatchers.Default)
     options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL)
     options.configureLocations().setMessageFollowDuration(Control.MESSAGE_FOLLOW)
-    options.addLocationStore(locations)
 }
 
 private fun <T> observe(
@@ -86,103 +96,126 @@ private fun <T> observe(
 }
 
 fun runNode(application: Class<*>, args: Array<String>) = runBlocking {
-    require(args.size == 1) { "Supply a node configuration path" }
-    System.setProperty("MyGame.config", File(args[0]).absolutePath)
-    val app =
-        SpringApplicationBuilder(application, Stores::class.java)
-            .web(WebApplicationType.NONE)
-            .properties(
-                "spring.main.banner-mode=off",
-                "logging.pattern.console=%msg%n",
-                "logging.file.name=",
-            )
-            .run()
-    try {
-        val config = app.getBean(NodeConfig::class.java)
-        val runtime = app.getBean(ZLinkFrameworkRuntime::class.java)
-        val ready = CompletableFuture<Void>()
-        val safe = CompletableFuture<Void>()
-        val statusSubscription =
-            observe(runtime.observe(), ready) { observed ->
-                val status = observed.status()
-                if (runtime.messageFlowMode() != ZLinkMessageFlowLogMode.OFF) {
-                    System.err.println(
-                        "RUNTIME state=${status.state()} ready=${status.isReady} " +
-                            "safeToShutdown=${status.safeToShutdown()} " +
-                            "relocation=${status.relocationResult()} " +
-                            "termination=${status.terminationResult()}"
-                    )
-                }
-                if (observed.loss().discardedTerminalCount() != 0L)
-                    ready.completeExceptionally(IllegalStateException("Startup observation lost"))
-                else if (status.state() == ZLinkFrameworkRuntimeState.SERVING) ready.complete(null)
-                else if (status.state() != ZLinkFrameworkRuntimeState.PREPARING)
-                    ready.completeExceptionally(
-                        IllegalStateException("Runtime startup failed: ${status.state()}")
-                    )
-                if (
-                    status.state() == ZLinkFrameworkRuntimeState.RELOCATED &&
-                        status.safeToShutdown()
+    require(args.size <= 1) { "Usage: my-game [single|session|room|api]" }
+    val layout = args.firstOrNull() ?: "single"
+    val startup = StartupSummary(layout)
+    startup.use {
+        val app =
+            SpringApplicationBuilder(application)
+                .web(WebApplicationType.NONE)
+                .properties(
+                    "spring.main.banner-mode=off",
+                    "logging.pattern.console=%msg%n",
+                    "logging.file.name=",
                 )
-                    safe.complete(null)
-            }
-        ready.get(Control.HOST_DEADLINE.toSeconds(), java.util.concurrent.TimeUnit.SECONDS)
-        println(
-            Control.READY +
-                Json.mapper.writeValueAsString(
-                    mapOf(
-                        "id" to config.id,
-                        "meshEndpoint" to
-                            runtime
-                                .listenerStatus(ZLinkListenerKind.ROUTE_MESH, Names.MESH)
-                                .endpoint(),
-                        "streamEndpoint" to
-                            runtime
-                                .listenerStatus(ZLinkListenerKind.STREAM, Names.STREAM)
-                                .endpoint(),
-                    )
-                )
-        )
-        System.`in`.bufferedReader().useLines { commands ->
-            commands.forEach { command ->
-                when (command) {
-                    Control.DRAIN -> {
-                        println(Control.RELOCATION_REQUESTED)
-                        val result = runBlocking {
-                            runtime
-                                .relocate(
-                                    ZLinkFrameworkRelocationOptions(
-                                        ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
-                                        null,
-                                        Control.HOST_DEADLINE,
-                                    )
-                                )
-                                .await()
-                        }
-                        check(result.outcome() == ZLinkFrameworkRelocationOutcome.RELOCATED) {
-                            result.toString()
-                        }
-                        println(Control.RELOCATED)
-                        safe.get(
-                            Control.SAFE_DEADLINE.toSeconds(),
-                            java.util.concurrent.TimeUnit.SECONDS,
+                .initializers({ ctx ->
+                    ctx.beanFactory.registerSingleton("startupSummary", startup)
+                })
+                .run()
+        try {
+            val runtime = app.getBean(ZLinkFrameworkRuntime::class.java)
+            val ready = CompletableFuture<Void>()
+            val safe = CompletableFuture<Void>()
+            val statusSubscription =
+                observe(runtime.observe(), ready) { observed ->
+                    val status = observed.status()
+                    if (runtime.messageFlowMode() != ZLinkMessageFlowLogMode.OFF) {
+                        System.err.println(
+                            "RUNTIME state=${status.state()} ready=${status.isReady} " +
+                                "safeToShutdown=${status.safeToShutdown()} " +
+                                "relocation=${status.relocationResult()} " +
+                                "termination=${status.terminationResult()}"
                         )
-                        println(Control.SAFE_TO_SHUTDOWN)
                     }
-                    Control.SHUTDOWN -> {
-                        runtime.shutdown().toCompletableFuture().join()
-                        check(runtime.status().state() == ZLinkFrameworkRuntimeState.STOPPED) {
-                            runtime.status().toString()
-                        }
-                        println(Control.STOPPED)
-                        return@useLines
-                    }
-                    else -> error("Unknown control command: $command")
+                    if (observed.loss().discardedTerminalCount() != 0L)
+                        ready.completeExceptionally(
+                            IllegalStateException("Startup observation lost")
+                        )
+                    else if (status.state() == ZLinkFrameworkRuntimeState.SERVING)
+                        ready.complete(null)
+                    else if (status.state() != ZLinkFrameworkRuntimeState.PREPARING)
+                        ready.completeExceptionally(
+                            IllegalStateException("Runtime startup failed: ${status.state()}")
+                        )
+                    if (
+                        status.state() == ZLinkFrameworkRuntimeState.RELOCATED &&
+                            status.safeToShutdown()
+                    )
+                        safe.complete(null)
                 }
+            try {
+                ready.get(Control.HOST_DEADLINE.toSeconds(), TimeUnit.SECONDS)
+                val endpoints = linkedMapOf<String, Any>("id" to startup.layout)
+                val listenerEntries = mutableListOf<String>()
+                for (ref in startup.listeners) {
+                    val endpoint = runtime.listenerStatus(ref.kind, ref.name).endpoint()
+                    listenerEntries.add("${ref.name}=$endpoint")
+                    when (ref.kind) {
+                        ZLinkListenerKind.ROUTE_MESH -> endpoints["meshEndpoint"] = endpoint
+                        ZLinkListenerKind.CLIENT_SERVER -> endpoints["apiEndpoint"] = endpoint
+                        ZLinkListenerKind.STREAM -> endpoints["streamEndpoint"] = endpoint
+                        else -> {}
+                    }
+                }
+                System.err.println(
+                    "Started layout=${startup.layout} store=${startup.storeKind} " +
+                        "roles=${startup.roles.joinToString(",")} " +
+                        "listeners=${listenerEntries.joinToString(",")}"
+                )
+                println(Control.READY + Json.mapper.writeValueAsString(endpoints))
+                System.`in`.bufferedReader().useLines { commands ->
+                    commands.forEach { command ->
+                        when (command) {
+                            Control.PING -> {
+                                val reply =
+                                    app.getBean(ZLinkRouteClient::class.java)
+                                        .requestToChannel(Names.API_CHANNEL, PingRequest("ping"))
+                                        .submit(PingResponse::class.java)
+                                        .toCompletableFuture()
+                                        .get(Control.HOST_DEADLINE.toSeconds(), TimeUnit.SECONDS)
+                                println(Control.PONG + reply.message)
+                            }
+                            Control.DRAIN -> {
+                                println(Control.RELOCATION_REQUESTED)
+                                val result = runBlocking {
+                                    runtime
+                                        .relocate(
+                                            ZLinkFrameworkRelocationOptions(
+                                                ZLinkFrameworkRelocationMode.PLANNED_MAINTENANCE,
+                                                null,
+                                                Control.HOST_DEADLINE,
+                                            )
+                                        )
+                                        .await()
+                                }
+                                check(
+                                    result.outcome() == ZLinkFrameworkRelocationOutcome.RELOCATED
+                                ) {
+                                    result.toString()
+                                }
+                                println(Control.RELOCATED)
+                                safe.get(Control.SAFE_DEADLINE.toSeconds(), TimeUnit.SECONDS)
+                                println(Control.SAFE_TO_SHUTDOWN)
+                            }
+                            Control.SHUTDOWN -> {
+                                runtime.shutdown().toCompletableFuture().join()
+                                check(
+                                    runtime.status().state() == ZLinkFrameworkRuntimeState.STOPPED
+                                ) {
+                                    runtime.status().toString()
+                                }
+                                println(Control.STOPPED)
+                                return@useLines
+                            }
+                            else -> error("Unknown control command: $command")
+                        }
+                    }
+                }
+            } finally {
+                statusSubscription.cancel()
             }
+        } finally {
+            app.close()
         }
-        statusSubscription.cancel()
-    } finally {
-        app.close()
     }
 }

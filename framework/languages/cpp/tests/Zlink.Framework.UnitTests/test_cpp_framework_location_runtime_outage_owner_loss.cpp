@@ -447,6 +447,8 @@ TEST_P (StoreOutage, NextLeaseIsPublishedBeforeTheHostOpens)
     release->complete (result_t<void>::success ());
     ASSERT_TRUE (renewal.result_for (auto_connect_wait));
     renewal.result ().value ();
+    ASSERT_TRUE (
+      eventually ([&] { return lease_access::pending_store_operations (runtime) == 0u; }));
     flush (runtime);
     auto visible = store ().list_mesh_nodes (descriptor.mesh_name).result ().value ().items;
     ASSERT_EQ (1u, visible.size ());
