@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -114,6 +115,65 @@ final class ZLinkLocationRuntimeShutdownScheduleTest {
                             RejectedExecutionException.class,
                             () -> runtime.withinRenewTimeout(new CompletableFuture<Void>()));
             assertSame(expected, thrown);
+        }
+    }
+
+    @Test
+    void withinRenewTimeoutAlreadyScheduledFailsWithShuttingDownOnClose() {
+        var clock = new AtomicLong(1L);
+        var scheduler = new ScheduledThreadPoolExecutor(1);
+        var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(
+                                new ZLinkLocationStoreTestAdapter() {}),
+                        "already-scheduled-close-owner",
+                        Duration.ofSeconds(15),
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(30),
+                        clock::get,
+                        scheduler);
+        var pendingStoreOp = new CompletableFuture<String>();
+        var stage = runtime.withinRenewTimeout(pendingStoreOp).toCompletableFuture();
+        assertFalse(stage.isDone());
+
+        runtime.close();
+
+        var thrown =
+                assertThrows(
+                        CompletionException.class,
+                        () -> stage.orTimeout(2, TimeUnit.SECONDS).join());
+        var error = assertInstanceOf(ZLinkFrameworkException.class, thrown.getCause());
+        assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, error.kind());
+
+        // A late Store response after close must not overwrite the SHUTTING_DOWN failure.
+        pendingStoreOp.complete("late-success");
+        var thrownAfterLate = assertThrows(CompletionException.class, stage::join);
+        assertEquals(
+                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                assertInstanceOf(ZLinkFrameworkException.class, thrownAfterLate.getCause()).kind());
+    }
+
+    @Test
+    void withinRenewTimeoutRemovesCompletedEntryImmediately() {
+        var clock = new AtomicLong(1L);
+        var scheduler = new ScheduledThreadPoolExecutor(1);
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(
+                                new ZLinkLocationStoreTestAdapter() {}),
+                        "cleanup-after-complete-owner",
+                        Duration.ofSeconds(15),
+                        Duration.ofSeconds(1),
+                        Duration.ofSeconds(30),
+                        clock::get,
+                        scheduler)) {
+            var pendingStoreOp = new CompletableFuture<String>();
+            var stage = runtime.withinRenewTimeout(pendingStoreOp).toCompletableFuture();
+            assertEquals(1, runtime.pendingDeadlineCompletionCount());
+
+            pendingStoreOp.complete("done");
+            assertEquals("done", stage.join());
+            assertEquals(0, runtime.pendingDeadlineCompletionCount());
         }
     }
 }

@@ -33,6 +33,8 @@ final class ZLinkSpotRuntimeShutdownScheduleTest {
             var host = ZLinkFrameworkRuntimeTestAccess.spots(framework);
             var infra = (ExecutorService) host.infrastructureExecutor();
             var started = new CountDownLatch(1);
+            var infraShutdownObserved = new AtomicBoolean();
+            var cleanupRanImmediately = new AtomicBoolean();
             var scheduleFailure = new AtomicReference<Throwable>();
             var taskFinished = new CountDownLatch(1);
             infra.execute(
@@ -43,8 +45,13 @@ final class ZLinkSpotRuntimeShutdownScheduleTest {
                             while (!infra.isShutdown() && System.nanoTime() < deadline) {
                                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
                             }
-                            host.scheduleInstanceSpotIdleCheck(
-                                    () -> {}, TimeUnit.SECONDS.toNanos(1));
+                            if (infra.isShutdown()) {
+                                infraShutdownObserved.set(true);
+                                host.scheduleRelocationCleanup(
+                                        Instant.now().plusSeconds(30),
+                                        Instant.now(),
+                                        () -> cleanupRanImmediately.set(true));
+                            }
                         } catch (Throwable failure) {
                             scheduleFailure.set(failure);
                         } finally {
@@ -55,6 +62,13 @@ final class ZLinkSpotRuntimeShutdownScheduleTest {
             host.closeAsync().toCompletableFuture().orTimeout(10, TimeUnit.SECONDS).join();
             assertTrue(taskFinished.await(5, TimeUnit.SECONDS));
             assertNull(scheduleFailure.get(), () -> "unexpected failure: " + scheduleFailure.get());
+            assertTrue(
+                    infraShutdownObserved.get(),
+                    "infrastructureExecutor did not shut down within 5s");
+            assertFalse(
+                    cleanupRanImmediately.get(),
+                    "relocation cleanup ran immediately; timerExecutor was shut down before"
+                            + " infrastructureExecutor finished");
         }
     }
 
