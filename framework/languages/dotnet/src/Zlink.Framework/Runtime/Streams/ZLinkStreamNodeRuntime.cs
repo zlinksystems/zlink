@@ -702,7 +702,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                     var stream = new ZLinkManagedStream(
                         Socket,
                         routingId,
-                        _runtime.Registration.Codecs
+                        _runtime.Registration.Codecs,
+                        _runtime.ErrorSink
                     );
                     try
                     {

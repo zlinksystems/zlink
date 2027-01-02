@@ -246,6 +246,15 @@ public sealed partial class RelocationBehaviorConformanceTests
         VerifyPrepareFailureAsync(userSpot: false, replayable: true);
 
     [Fact]
+    public Task ActorJoin_connection_loss_after_prepare_starts_preserve_before_restore_deadline() =>
+        VerifyPrepareFailureAsync(
+            userSpot: false,
+            replayable: true,
+            joinTimeoutOverride: TimeSpan.FromSeconds(15),
+            requireImmediatePreserve: true
+        );
+
+    [Fact]
     public Task ActorJoin_UserSpot_preserves_source_after_replaced_prepare_peer() =>
         VerifyPrepareFailureAsync(userSpot: true, replayable: true);
 
@@ -290,7 +299,9 @@ public sealed partial class RelocationBehaviorConformanceTests
     private static async Task VerifyPrepareFailureAsync(
         bool userSpot,
         bool replayable,
-        PrepareRollbackFault fault = PrepareRollbackFault.None
+        PrepareRollbackFault fault = PrepareRollbackFault.None,
+        TimeSpan? joinTimeoutOverride = null,
+        bool requireImmediatePreserve = false
     )
     {
         var path = Environment.GetEnvironmentVariable(
@@ -462,7 +473,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         var client = source.Services.GetRequiredService<IZLinkActorClient>();
         try
         {
-            var joinTimeout = TimeSpan.FromSeconds(2);
+            var joinTimeout = joinTimeoutOverride ?? TimeSpan.FromSeconds(2);
             var join = client
                 .RequestToActor(actorId, new BeginBehaviorJoin(targetSpotId, joinTimeout))
                 .Timeout(TimeSpan.FromSeconds(15))
@@ -541,6 +552,8 @@ public sealed partial class RelocationBehaviorConformanceTests
                     await transport.PrepareFailure.Task.WaitAsync(TimeSpan.FromSeconds(5));
                     sourceTime.AdvanceMonotonicOnly(joinTimeout);
                 }
+                if (requireImmediatePreserve)
+                    await store.SourceAbortWriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
                 var completed = await Task.WhenAny(
                     store.SourceAbortWriteStarted.Task,
                     trace.WaitAsync("completionCallbackStarted")

@@ -270,6 +270,8 @@ export interface ReceiveRecord {
   readonly messageFollowOrigin?: ZLinkMessageFollowOrigin;
   readonly onTerminalCompletion?: () => void | Promise<void>;
   readonly applicationJobPermit?: ApplicationJobPermitPort;
+  readonly takeBoundSessionReservation?: () =>
+    import('./service-stateful-runtime').ServiceBoundSessionSubmissionReservation | undefined;
   readonly releaseRetainedIngress?: () => void;
   reply(parts: MessageLike | readonly MessageLike[], flags?: number): SubmitResult;
   replyActorJoin(
