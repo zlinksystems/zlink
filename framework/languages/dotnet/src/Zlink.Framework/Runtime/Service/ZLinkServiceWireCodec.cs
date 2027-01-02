@@ -38,6 +38,25 @@ internal static partial class ZLinkServiceWireCodec
         bool BoundSessionReplied = false
     );
 
+    internal readonly record struct ReceivedWireDeadline(
+        TimeSpan RemainingAtReceive,
+        long ReceivedTimestamp,
+        TimeProvider Clock
+    )
+    {
+        internal TimeSpan ToExecutionDeadline(TimeProvider executionClock)
+        {
+            var queueWait = Clock.GetElapsedTime(ReceivedTimestamp);
+            if (queueWait < TimeSpan.Zero)
+                queueWait = TimeSpan.Zero;
+            var remaining = RemainingAtReceive - queueWait;
+            var now = executionClock.GetElapsedTime(0);
+            if (remaining >= TimeSpan.Zero)
+                return now <= TimeSpan.MaxValue - remaining ? now + remaining : TimeSpan.MaxValue;
+            return now + remaining;
+        }
+    }
+
     internal readonly record struct StatefulRecord(
         WireCommand Command,
         ulong Correlation,
@@ -55,7 +74,10 @@ internal static partial class ZLinkServiceWireCodec
         ulong SourceNodeGeneration = 0,
         Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute = null,
         (string ActorId, ulong Generation)? SourceActor = null,
-        Pb.BoundSessionTail? BoundSession = null
+        Pb.BoundSessionTail? BoundSession = null,
+        ulong DeadlineUnixMs = 0,
+        ReceivedWireDeadline? ReceivedRequestDeadline = null,
+        bool HasResolvedRequestDeadline = false
     )
     {
         internal bool InstanceIntent => ReadyInstanceRoute?.InstanceIntent == true;

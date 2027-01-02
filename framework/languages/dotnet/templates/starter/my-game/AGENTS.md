@@ -10,7 +10,7 @@ This template is a reference. To build a new game, create a new project and desi
 
 Run one scenario with `./run-e2e.sh --scenario connect`. Close the connection only after receiving the reply to the last request. The server may miss a send that is immediately followed by close.
 
-Run `./run-server.sh` or `.\run-server.cmd` to start Location server and the nodes in the foreground. Run `./run-e2e.sh` or `.\run-e2e.cmd` in another terminal to attach automatically. With the server stopped, run-e2e uses isolated Docker processes. Read per-node stdout, stderr, message flow, and failure detail under `.logs/run-<id>/`.
+Run `./run-server.sh` or `.\run-server.cmd` to start the single server in the foreground without Docker. Run `./run-e2e.sh` or `.\run-e2e.cmd` in another terminal to attach automatically, or with the server stopped to run an isolated local single server. Read per-node stdout, stderr, message flow, and failure detail under `.logs/run-<id>/`.
 
 ### Node and game design
 
@@ -39,8 +39,8 @@ This .NET 8 starter provides one Session node, Location server hosting, diagnost
 
 | Module | Responsibility and extension point |
 | --- | --- |
-| `server/MyGame.Session/Program.cs` | Register STREAM and the mesh listener; add registrations when introducing application objects |
-| `server/MyGame.Session/PlayerSession.cs` | Connection callbacks; add authentication and application packet handling |
+| `server/MyGame.Server/Program.cs` | Register STREAM and the mesh listener; add registrations when introducing application objects |
+| `server/MyGame.Server/PlayerSession.cs` | Connection callbacks; add authentication and application packet handling |
 | `server/MyGame.Shared/` | Settings, hosting, and the single `NodeProtocol` marker definition |
 | `e2e/MyGame.E2E/Scenarios.cs` | Observable scenarios; add new scenario IDs to `All` and the descriptor together |
 | `e2e/MyGame.E2E/WorldRun.cs` | Start nodes, capture logs, and clean up owned resources |
@@ -78,7 +78,7 @@ The feature paths below are relative to the ZLink repository's `framework/langua
 | Spot | `board-tables/my-game/server/MyGame.Table/TableSpot.cs`: table-owned state and admission; register it in `Program.cs` |
 | Actor | `board-tables/my-game/server/MyGame.Table/PlayerActor.cs`: minimal player Actor, join completion, and factory |
 | Entry and first admission | `morpg-channel-town/my-game/server/MyGame.Shared/TownEntry.cs`: first-packet handler and deferred Town join |
-| Session binding | `board-tables/my-game/server/MyGame.Session/PlayerSession.cs`: find/create, bind, and relay the original typed packet |
+| Session binding | `board-tables/my-game/server/MyGame.Server/PlayerSession.cs`: find/create, bind, and relay the original typed packet |
 | Host relocation | `board-tables/my-game/server/MyGame.Table/TableSpot.cs`: TableRelocation capture/restore; pair with `e2e/MyGame.E2E/Scenarios.cs` update checks |
 | Dynamic dungeon | `morpg-lobby-instances/my-game/server/MyGame.Lobby/PartySpot.cs`: GetOrCreate and preparation; pair with `server/MyGame.Instance/DungeonSpot.cs` and `server/MyGame.Instance/Program.cs` |
 | World/channel selection | `mmo-world-channels/my-game/server/MyGame.Channel/Infrastructure/ZLink/Handlers.cs`: ChangeChannel uses deferred membership changes; inspect `server/MyGame.Accounts/Program.cs` for world listing |
@@ -125,7 +125,7 @@ Compare public API usage with the guide and a working sample first. Preserve the
 
 ## Client connection
 
-The [README client connection section](README.md#client-connection) owns the shared client installation table and minimal C# example. The Session `players` listener defaults to `ws://127.0.0.1:0` in `server/config/session.json` (WebSocket root path `/`, OS-assigned port). Use its actual STREAM address from `READY`; mesh and Location server are internal endpoints. External clients need a running deployment with a reachable interface and exposed port; HTTPS web clients require `wss://`.
+The [README client connection section](README.md#client-connection) owns the shared client installation table and minimal C# example. The Session `players` listener defaults to `ws://127.0.0.1:0` in `server/MyGame.Server/Program.cs` (WebSocket root path `/`, OS-assigned port). Use its actual STREAM address from `READY`; mesh and Location server are internal endpoints. External clients need a running deployment with a reachable interface and exposed port; HTTPS web clients require `wss://`.
 
 The starter has no game DTOs, packet handlers, Actors, or application login. The public connector performs the STREAM handshake; the existing e2e only connects and closes. Add typed contracts, server handlers, and tests before sending game packets.
 

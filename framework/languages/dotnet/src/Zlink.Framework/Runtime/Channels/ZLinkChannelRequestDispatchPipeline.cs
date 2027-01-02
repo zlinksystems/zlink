@@ -10,13 +10,13 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
     TimeProvider? timeProvider = null
 )
 {
-    public async Task DispatchAsync<TState>(
+    internal async Task DispatchAsync<TState>(
         string channelName,
         ZLinkMultipartPayloadView parts,
-        ZLinkEnvelopeHeader header,
+        ZLinkDispatchHeader header,
         TState replyState,
-        Func<TState, ZLinkEnvelopeHeader, object?, Type?, ValueTask> reply,
-        Func<TState, ZLinkEnvelopeHeader, ValueTask> replyError,
+        Func<TState, ZLinkEnvelopeHeaderWrite, object?, Type?, ValueTask> reply,
+        Func<TState, ZLinkEnvelopeHeaderWrite, ValueTask> replyError,
         CancellationToken cancellationToken,
         ZLinkMessageMetadata? metadata = null,
         RoutingId? sourceNodeRid = null,
@@ -56,7 +56,7 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
             scope.HandlerMissing(dispatchErrors, ZLinkDispatchErrorAction.ReplyError, error);
             await replyError(
                     replyState,
-                    ZLinkChannelReplyWriter.CreateErrorHeader(channelName, header, error)
+                    ZLinkChannelReplyWriter.CreateErrorHeaderWrite(channelName, in header, error)
                 )
                 .ConfigureAwait(false);
             TraceReplied(scope, replyState, waitingReply);
@@ -81,7 +81,11 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
         {
             await replyError(
                     replyState,
-                    ZLinkChannelReplyWriter.CreateErrorHeader(channelName, header, decodeError!)
+                    ZLinkChannelReplyWriter.CreateErrorHeaderWrite(
+                        channelName,
+                        in header,
+                        decodeError!
+                    )
                 )
                 .ConfigureAwait(false);
             TraceReplied(scope, replyState, waitingReply);
@@ -135,10 +139,10 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
                     };
                 await reply(
                         replyState,
-                        ZLinkChannelReplyWriter.CreateReplyHeader(
+                        ZLinkChannelReplyWriter.CreateReplyHeaderWrite(
                             ZLinkMessageKind.Response,
                             channelName,
-                            header,
+                            in header,
                             endpoint.ReplyHeader
                         ),
                         dispatch.Value,
@@ -151,7 +155,7 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
             {
                 await replyError(
                         replyState,
-                        ZLinkChannelReplyWriter.CreateErrorHeader(channelName, header, ex)
+                        ZLinkChannelReplyWriter.CreateErrorHeaderWrite(channelName, in header, ex)
                     )
                     .ConfigureAwait(false);
                 scope.DispatchFailure(dispatchErrors, ZLinkDispatchErrorAction.ReplyError, ex);

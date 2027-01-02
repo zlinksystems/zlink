@@ -1220,49 +1220,79 @@ public sealed class ActorCommittedJoinAdoptionTests
         var renewInterval = TimeSpan.FromSeconds(5);
         var renewTimeout = TimeSpan.FromSeconds(3);
         var state = new RecoveryState();
+        var renewalHeld = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseRenewal = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var gatedStore = new OwnerLeaseWriteGateStore(shared, renewalHeld, releaseRenewal);
 
         await using var host = await RecoveryHost.StartAsync(
             "target",
-            shared,
+            gatedStore,
             state,
             hostsRoom: true,
             timeProvider: time,
             ownerLeaseRenewInterval: renewInterval,
             ownerLeaseRenewTimeout: renewTimeout
         );
-        var locations = host.Services.GetRequiredService<ZLinkLocationRuntime>();
-        var api = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
-        var autoConnect = host.Services.GetRequiredService<ZLinkLocationAutoConnectHost>();
-
-        var originalSubmit = locations.SubmitRecoveryDescriptorsAsync;
-        Assert.NotNull(originalSubmit);
-        var drainingPublishedBeforeRecovery = false;
-        locations.SubmitRecoveryDescriptorsAsync = async token =>
+        try
         {
-            if (!drainingPublishedBeforeRecovery)
+            var locations = host.Services.GetRequiredService<ZLinkLocationRuntime>();
+            var api = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+            var autoConnect = host.Services.GetRequiredService<ZLinkLocationAutoConnectHost>();
+            var originalOwner = locations.OwnerToken;
+            var ownerKey = ZLinkProviderLocationRepository.OwnerKey(originalOwner.OwnerId);
+
+            var originalSubmit = locations.SubmitRecoveryDescriptorsAsync;
+            Assert.NotNull(originalSubmit);
+            var drainingPublishedBeforeRecovery = false;
+            locations.SubmitRecoveryDescriptorsAsync = async token =>
             {
-                drainingPublishedBeforeRecovery = true;
-                Assert.True(await autoConnect.MarkDrainingAsync(token));
-            }
-            return await originalSubmit(token);
-        };
+                if (!drainingPublishedBeforeRecovery)
+                {
+                    drainingPublishedBeforeRecovery = true;
+                    Assert.True(await autoConnect.MarkDrainingAsync(token));
+                }
+                return await originalSubmit(token);
+            };
 
-        storeTime.Advance(TimeSpan.FromSeconds(30));
-        time.AdvanceMonotonicWithoutTimers(renewInterval + renewTimeout + TimeSpan.FromTicks(1));
-        Assert.False(host.Runtime.IsOwnerAdmissionOpen);
+            var leaseRenewed = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            locations.OwnerLeaseRenewed += _ => leaseRenewed.TrySetResult();
+            locations.OwnerLeaseRenewalFailed += () =>
+                leaseRenewed.TrySetException(
+                    new InvalidOperationException("Owner lease renewal failed.")
+                );
 
-        var leaseRenewed = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        locations.OwnerLeaseRenewed += _ => leaseRenewed.TrySetResult();
-        time.Advance(renewInterval);
-        await leaseRenewed.Task.WaitAsync(Wait);
-        Assert.True(drainingPublishedBeforeRecovery);
-        Assert.True(host.Runtime.IsOwnerAdmissionOpen);
+            gatedStore.Arm(ownerKey);
+            storeTime.Advance(TimeSpan.FromSeconds(30));
+            time.AdvanceMonotonicWithoutTimers(
+                renewInterval + renewTimeout + TimeSpan.FromTicks(1)
+            );
+            Assert.False(host.Runtime.IsOwnerAdmissionOpen);
+            await renewalHeld.Task.WaitAsync(Wait);
+            Assert.False(host.Runtime.IsOwnerAdmissionOpen);
 
-        var shutdown = await api.ShutdownAsync(TimeSpan.FromSeconds(2));
-        Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, shutdown.Outcome);
-        Assert.Equal(ZLinkFrameworkTerminationReason.None, shutdown.Reason);
+            gatedStore.Disarm();
+            releaseRenewal.TrySetResult();
+            await leaseRenewed.Task.WaitAsync(Wait);
+            Assert.True(drainingPublishedBeforeRecovery);
+            Assert.Equal(originalOwner.OwnerId, locations.OwnerToken.OwnerId);
+            Assert.True(locations.OwnerToken.LeaseGeneration > originalOwner.LeaseGeneration);
+            Assert.True(host.Runtime.IsOwnerAdmissionOpen);
+
+            var shutdown = await api.ShutdownAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, shutdown.Outcome);
+            Assert.Equal(ZLinkFrameworkTerminationReason.None, shutdown.Reason);
+        }
+        finally
+        {
+            gatedStore.Disarm();
+            releaseRenewal.TrySetResult();
+        }
     }
 
     // Common relocation §4.4, Host relocation §14 step 3:
@@ -2173,6 +2203,52 @@ public sealed class ActorCommittedJoinAdoptionTests
                         return result;
                     }
                 }
+            }
+            return await inner.WriteAsync(request, ct);
+        }
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken ct = default
+        ) => inner.ScanAsync(request, ct);
+    }
+
+    private sealed class OwnerLeaseWriteGateStore(
+        IZLinkLocationStore inner,
+        TaskCompletionSource renewalHeld,
+        TaskCompletionSource releaseRenewal
+    ) : IZLinkLocationStore
+    {
+        private ZLinkStoreKey _ownerKey;
+        private int _armed;
+
+        public void Arm(ZLinkStoreKey ownerKey)
+        {
+            _ownerKey = ownerKey;
+            Volatile.Write(ref _armed, 1);
+        }
+
+        public void Disarm() => Volatile.Write(ref _armed, 0);
+
+        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken ct = default
+        ) => inner.ReadAsync(key, ct);
+
+        public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken ct = default
+        )
+        {
+            if (
+                Volatile.Read(ref _armed) == 1
+                && request.Mutations.Any(m =>
+                    m is ZLinkStoreMutation.Put put && put.Key == _ownerKey
+                )
+            )
+            {
+                renewalHeld.TrySetResult();
+                await releaseRenewal.Task.WaitAsync(Wait, ct);
             }
             return await inner.WriteAsync(request, ct);
         }

@@ -1031,8 +1031,8 @@ int main ()
       location_runtime_cpp.find ("co_await publish (intent, cancellation, deadline);");
     const auto recovery_accept =
       location_runtime_cpp.find ("location_runtime_t::heartbeat_accept (");
-    const auto recovery_new_token =
-      location_runtime_cpp.find ("co_await heartbeat_publish (attempt);", recovery_accept);
+    const auto recovery_new_token = location_runtime_cpp.find (
+      "runtime->schedule_heartbeat_publish_on_lane (deadline_at);", recovery_accept);
     const auto recovery_start = location_runtime_cpp.find (
       "runtime->republish_descriptors (location_write_intent_t::renew,", recovery_new_token);
     const auto recovery_invalidation = location_auto_connect.find (

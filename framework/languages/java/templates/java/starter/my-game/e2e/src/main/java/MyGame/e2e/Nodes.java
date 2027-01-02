@@ -12,21 +12,10 @@ import java.util.concurrent.*;
 
 public final class Nodes implements AutoCloseable {
     private final Path root;
-    private final String runId = UUID.randomUUID().toString();
     final Path logs;
-    private final String project = "my-game-" + runId;
     private final Map<String, Node> nodes = new LinkedHashMap<>();
-    private final Map<String, Path> configs = new HashMap<>();
-    private static final String DOCKER_PROJECT = System.getenv("MY_GAME_DOCKER_PROJECT");
-    private static final boolean DOCKER = DOCKER_PROJECT != null;
-    private boolean composeStarted;
-    private String locationContainer;
     boolean console;
-    String sessionId, endpoint;
-
-    static boolean windows() {
-        return System.getProperty("os.name").startsWith("Windows");
-    }
+    String serverId, endpoint;
 
     Nodes(Path root) throws Exception {
         this(root, root.resolve(".logs/run-" + UUID.randomUUID()));
@@ -56,381 +45,200 @@ public final class Nodes implements AutoCloseable {
         if (console) System.out.printf("[%s] %s%n", node, message);
     }
 
-    private String compose(String... args) throws Exception {
-        var command =
-                new ArrayList<>(
-                        List.of(
-                                "docker",
-                                "compose",
-                                "-p",
-                                project,
-                                "-f",
-                                root.resolve("docker-compose.yml").toString()));
-        command.addAll(List.of(args));
-        var process =
-                new ProcessBuilder(command)
-                        .directory(root.toFile())
-                        .redirectErrorStream(true)
-                        .start();
-        String output =
-                process.inputReader().lines().collect(java.util.stream.Collectors.joining("\n"));
-        Files.writeString(
-                logs.resolve("compose.log"),
-                output,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.APPEND);
-        Structure.require(process.waitFor() == 0, "Compose failed: " + output);
-        return output.trim();
-    }
-
     synchronized void start() throws Exception {
-        announce("Location server", "Starting");
-        String location = startLocation();
-        announce("Location server", "Ready");
-        var structure = Json.MAPPER.readTree(root.resolve("zlink.structure.json").toFile());
-        for (var declaration : structure.path("nodes")) {
-            if (!declaration.path("role").asText().equals(Roles.SESSION)) continue;
-            var declared =
-                    Json.MAPPER.readValue(
-                            root.resolve(declaration.path("config").asText()).toFile(),
-                            NodeConfig.class);
-            String id = declared.id();
-            var config =
-                    new NodeConfig(
-                            id,
-                            location,
-                            declared.locationNamespace(),
-                            declared.meshEndpoint(),
-                            declared.streamEndpoint());
-            var path = logs.resolve(id + ".json");
-            Json.MAPPER.writeValue(path.toFile(), config);
-            configs.put(id, path);
-            var ready = startNode(id);
-            sessionId = id;
-            endpoint = ready.path("streamEndpoint").asText();
-        }
+        var ready = startSingle();
+        serverId = "single";
+        endpoint = ready.path("streamEndpoint").asText();
+        Structure.require(
+                !endpoint.isBlank() && !endpoint.endsWith(":0"), "Missing streamEndpoint");
+        var mesh = ready.path("meshEndpoint").asText();
+        Structure.require(!mesh.isBlank() && !mesh.endsWith(":0"), "Missing meshEndpoint");
+        var api = ready.path("apiEndpoint").asText();
+        Structure.require(!api.isBlank() && !api.endsWith(":0"), "Missing apiEndpoint");
     }
 
-    // One server holds one namespace, so every run starts its own server.
-    private String startLocation() throws Exception {
-        if (!DOCKER) {
-            composeStarted = true;
-            compose(
-                    "up",
-                    "-d",
-                    "--wait",
-                    "--wait-timeout",
-                    Long.toString(Control.HOST_DEADLINE.toSeconds()),
-                    "location");
-            return "http://" + compose("port", "location", "2379");
+    private JsonNode startSingle() throws Exception {
+        String id = "single";
+        announce(id, "Starting");
+        String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        String classpath = root.resolve("server/app/build/install/app/lib/*").toString();
+        var pb =
+                new ProcessBuilder(
+                                javaBin,
+                                "--enable-native-access=ALL-UNNAMED",
+                                "-Dstdout.encoding=UTF-8",
+                                "-Dstderr.encoding=UTF-8",
+                                "-cp",
+                                classpath,
+                                "MyGame.server.Program")
+                        .directory(root.toFile());
+        if (!console) {
+            pb.environment().put("STREAM_BIND", "ws://127.0.0.1:0");
         }
-        String host = "location-" + runId;
-        String container = DOCKER_PROJECT + "-" + host;
-        docker(
-                "run",
-                "-d",
-                "--name",
-                container,
-                "--label",
-                "my-game.e2e=" + DOCKER_PROJECT,
-                "--network",
-                DOCKER_PROJECT + "_default",
-                "--network-alias",
-                host,
-                System.getenv("MY_GAME_LOCATION_IMAGE"));
-        locationContainer = container;
-        long expires = System.nanoTime() + Control.HOST_DEADLINE.toNanos();
-        while (true) {
-            String state =
-                    docker(
-                            "inspect",
-                            "-f",
-                            "{{.State.Status}} {{.State.Health.Status}}",
-                            container);
-            if (state.equals("running healthy")) break;
-            if (!state.startsWith("running ") || System.nanoTime() >= expires)
-                throw new IllegalStateException(
-                        "Location server is not ready ("
-                                + state
-                                + "): "
-                                + docker("logs", container));
-            Thread.sleep(100);
-        }
-        return "http://" + host + ":2379";
-    }
-
-    private void stopLocation() throws Exception {
-        if (composeStarted) {
-            composeStarted = false;
-            try {
-                Files.writeString(logs.resolve("location.log"), compose("logs", "--no-color"));
-            } finally {
-                compose("down", "--volumes", "--remove-orphans");
-                announce("Location server", "Stopped");
-            }
-        }
-        if (locationContainer != null) {
-            String container = locationContainer;
-            locationContainer = null;
-            try {
-                Files.writeString(logs.resolve("location.log"), docker("logs", container));
-            } finally {
-                docker("rm", "-f", container);
-            }
-        }
-    }
-
-    private JsonNode startNode(String id) throws Exception {
-        var generationLogs = Files.createDirectories(logs.resolve(id + "-" + UUID.randomUUID()));
-        var node = new Node(id, configs.get(id), root, generationLogs);
+        var node = new Node(id, pb, logs);
         nodes.put(id, node);
-        return Json.MAPPER.readTree(node.waitFor(Control.READY).substring(Control.READY.length()));
+        String line = node.waitPrefix(Control.READY, Control.HOST_DEADLINE);
+        announce(id, "Ready");
+        return Json.MAPPER.readTree(line.substring(Control.READY.length()));
+    }
+
+    String ping(String id) throws Exception {
+        var node = Objects.requireNonNull(nodes.get(id), "Unknown node: " + id);
+        node.send(Control.PING);
+        String line = node.waitPrefix(Control.PONG, Control.HOST_DEADLINE);
+        return line.substring(Control.PONG.length());
     }
 
     void drain(String id) throws Exception {
-        var node = Objects.requireNonNull(nodes.get(id));
-        node.command(Control.DRAIN);
-        for (var stage :
-                List.of(Control.RELOCATION_REQUESTED, Control.RELOCATED, Control.SAFE_TO_SHUTDOWN))
-            node.waitFor(stage);
+        var node = Objects.requireNonNull(nodes.get(id), "Unknown node: " + id);
+        node.send(Control.DRAIN);
+        node.waitExact(Control.RELOCATION_REQUESTED, Control.HOST_DEADLINE);
+        node.waitExact(Control.RELOCATED, Control.HOST_DEADLINE);
+        node.waitExact(Control.SAFE_TO_SHUTDOWN, Control.SAFE_DEADLINE);
+        node.shutdown();
     }
 
+    @Override
     public synchronized void close() throws Exception {
-        Exception failure = null;
-        for (var node : new ArrayList<>(nodes.values()).reversed())
+        Exception first = null;
+        var list = new ArrayList<>(nodes.values());
+        Collections.reverse(list);
+        for (var node : list) {
             try {
-                node.cleanup();
+                node.close();
             } catch (Exception error) {
-                if (failure == null) failure = error;
-                else failure.addSuppressed(error);
+                if (first == null) first = error;
+                else first.addSuppressed(error);
             }
+        }
         nodes.clear();
-        try {
-            stopLocation();
-        } catch (Exception error) {
-            if (failure == null) failure = error;
-            else failure.addSuppressed(error);
-        }
-        if (failure != null) throw failure;
+        if (first != null) throw first;
     }
 
-    private static String docker(String... arguments) throws Exception {
-        var command = new ArrayList<>(List.of("docker"));
-        command.addAll(List.of(arguments));
-        var process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        String output =
-                process.inputReader().lines().collect(java.util.stream.Collectors.joining("\n"));
-        Structure.require(process.waitFor() == 0, "Docker failed: " + output);
-        return output.trim();
-    }
-
-    private final class Node {
-        private static final long DOCKER_CLEANUP_SECONDS = 120;
-
+    private static final class Node implements AutoCloseable {
         private final String id;
-        private final Path logs;
         private final Process process;
-        private final String container;
-        private final BufferedWriter input;
-        private final LinkedBlockingQueue<String> output = new LinkedBlockingQueue<>();
+        private final BufferedWriter stdin;
+        private final BlockingQueue<String> lines = new LinkedBlockingQueue<>();
+        private final Thread outThread;
+        private final Thread errThread;
+        private boolean stopped;
 
-        Node(String id, Path config, Path root, Path logs) throws Exception {
+        Node(String id, ProcessBuilder pb, Path logs) throws Exception {
             this.id = id;
-            this.logs = logs;
-            announce(id, "Starting");
-            List<String> command;
-            var mainClass = "MyGame." + Roles.SESSION + ".Program";
-            container =
-                    DOCKER
-                            ? DOCKER_PROJECT
-                                    + "-"
-                                    + id.toLowerCase(Locale.ROOT)
-                                    + "-"
-                                    + UUID.randomUUID()
-                            : null;
-            if (DOCKER) {
-                docker(
-                        "create",
-                        "-i",
-                        "--name",
-                        container,
-                        "--label",
-                        "my-game.e2e=" + DOCKER_PROJECT,
-                        "--network",
-                        "container:" + System.getenv("MY_GAME_RUNNER_CONTAINER"),
-                        System.getenv("MY_GAME_NODE_IMAGE"),
-                        "-DMyGame.flowFile=/app/logs/" + id + ".flow.log",
-                        "-Dstdout.encoding=UTF-8",
-                        "-Dstderr.encoding=UTF-8",
-                        "-cp",
-                        "/app/" + Roles.SESSION + "/lib/*",
-                        mainClass,
-                        "/app/config.json");
-                docker("cp", config.toString(), container + ":/app/config.json");
-                command = new ArrayList<>(List.of("docker", "start", "-a", "-i", container));
-            } else {
-                command =
-                        new ArrayList<>(
-                                List.of(
-                                        Path.of(
-                                                        System.getProperty("java.home"),
-                                                        "bin",
-                                                        windows() ? "java.exe" : "java")
-                                                .toString(),
-                                        "--enable-native-access=ALL-UNNAMED",
-                                        "-DMyGame.flowFile=" + logs.resolve(id + ".flow.log"),
-                                        "-Dstdout.encoding=UTF-8",
-                                        "-Dstderr.encoding=UTF-8",
-                                        "-cp",
-                                        root.resolve(
-                                                                "server/"
-                                                                        + Roles.SESSION
-                                                                        + "/build/install/"
-                                                                        + Roles.SESSION
-                                                                        + "/lib")
-                                                        .toString()
-                                                + "/*",
-                                        mainClass,
-                                        config.toString()));
-            }
-            if (console) {
-                // The host handles Ctrl+C and shuts down nodes through their stdin.
-                if (windows()) command.add(1, "-Xrs");
-                else command.addAll(0, List.of("sh", "-c", "trap '' INT; exec \"$@\"", "node"));
-            }
-            process =
-                    new ProcessBuilder(command)
-                            .directory(root.toFile())
-                            .redirectError(logs.resolve(id + "-stderr.log").toFile())
-                            .start();
-            input = process.outputWriter();
-            Thread.ofPlatform()
-                    .daemon()
-                    .name(id + "-output")
-                    .start(
-                            () -> {
-                                try (var writer =
-                                                Files.newBufferedWriter(
-                                                        logs.resolve(id + "-stdout.log"));
-                                        var reader = process.inputReader(StandardCharsets.UTF_8)) {
-                                    for (String line; (line = reader.readLine()) != null; ) {
-                                        writer.write(line);
-                                        writer.newLine();
-                                        writer.flush();
-                                        if (line.startsWith(Control.READY)) announce(id, "Ready");
-                                        if (line.startsWith(Control.READY)
-                                                || line.startsWith(Control.RELOCATION_REQUESTED)
-                                                || line.startsWith(Control.RELOCATED)
-                                                || line.startsWith(Control.SAFE_TO_SHUTDOWN)
-                                                || line.startsWith(Control.STOPPED))
-                                            output.add(line);
-                                        else announce(id, line);
-                                    }
-                                    output.add(Control.PROCESS_EXIT + process.waitFor());
-                                } catch (Exception error) {
-                                    output.add(Control.PROCESS_EXIT + error);
-                                }
-                            });
+            this.process = pb.start();
+            this.stdin =
+                    new BufferedWriter(
+                            new OutputStreamWriter(
+                                    process.getOutputStream(), StandardCharsets.UTF_8));
+            var outFile = logs.resolve(id + ".out.log");
+            var errFile = logs.resolve(id + ".err.log");
+            this.outThread =
+                    Thread.ofVirtual()
+                            .start(
+                                    () -> {
+                                        try (var reader =
+                                                        new BufferedReader(
+                                                                new InputStreamReader(
+                                                                        process.getInputStream(),
+                                                                        StandardCharsets.UTF_8));
+                                                var writer = Files.newBufferedWriter(outFile)) {
+                                            for (String line;
+                                                    (line = reader.readLine()) != null; ) {
+                                                writer.write(line);
+                                                writer.newLine();
+                                                writer.flush();
+                                                lines.offer(line);
+                                            }
+                                        } catch (IOException ignored) {
+                                        } finally {
+                                            lines.offer(Control.PROCESS_EXIT + "eof");
+                                        }
+                                    });
+            this.errThread =
+                    Thread.ofVirtual()
+                            .start(
+                                    () -> {
+                                        try (var reader =
+                                                        new BufferedReader(
+                                                                new InputStreamReader(
+                                                                        process.getErrorStream(),
+                                                                        StandardCharsets.UTF_8));
+                                                var writer = Files.newBufferedWriter(errFile)) {
+                                            for (String line;
+                                                    (line = reader.readLine()) != null; ) {
+                                                writer.write(line);
+                                                writer.newLine();
+                                                writer.flush();
+                                            }
+                                        } catch (IOException ignored) {
+                                        }
+                                    });
         }
 
-        String waitFor(String prefix) throws Exception {
-            long expires =
-                    System.nanoTime()
-                            + (prefix.equals(Control.SAFE_TO_SHUTDOWN)
-                                    ? Control.SAFE_DEADLINE.toNanos()
-                                    : TimeUnit.SECONDS.toNanos(Control.PROCESS_SECONDS));
+        void send(String command) throws IOException {
+            stdin.write(command);
+            stdin.newLine();
+            stdin.flush();
+        }
+
+        String waitPrefix(String prefix, java.time.Duration timeout) throws Exception {
+            long deadline = System.nanoTime() + timeout.toNanos();
             while (true) {
-                var line =
-                        output.poll(Math.max(0, expires - System.nanoTime()), TimeUnit.NANOSECONDS);
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0)
+                    throw new TimeoutException(id + " timed out waiting for " + prefix);
+                String line = lines.poll(remaining, TimeUnit.NANOSECONDS);
                 if (line == null)
-                    throw new IllegalStateException(
-                            id
-                                    + " timed out waiting for "
-                                    + prefix
-                                    + "; inspect "
-                                    + logs.resolve(id + "-stderr.log"));
+                    throw new TimeoutException(id + " timed out waiting for " + prefix);
                 if (line.startsWith(Control.PROCESS_EXIT))
-                    throw new IllegalStateException(
-                            id
-                                    + " exited before "
-                                    + prefix
-                                    + ": "
-                                    + line
-                                    + "; inspect "
-                                    + logs.resolve(id + "-stderr.log"));
+                    throw new IllegalStateException(id + " exited before " + prefix);
                 if (line.startsWith(prefix)) return line;
             }
         }
 
-        void command(String command) throws Exception {
-            input.write(command);
-            input.newLine();
-            input.flush();
-        }
-
-        void stop() throws Exception {
-            Structure.require(process.isAlive(), id + " exited unexpectedly");
-            command(Control.SHUTDOWN);
-            String stopped = waitFor(Control.STOPPED);
-            if (container != null) {
-                Structure.require(
-                        stopped.equals(Control.STOPPED), id + " shutdown failed: " + stopped);
-                if (!process.waitFor(DOCKER_CLEANUP_SECONDS, TimeUnit.SECONDS)) {
-                    System.err.println(
-                            "infra cleanup delay: " + id + " " + DOCKER_CLEANUP_SECONDS + "s");
-                    process.destroyForcibly().waitFor();
-                    return;
-                }
-            } else if (!process.waitFor(Control.PROCESS_SECONDS, TimeUnit.SECONDS)) {
-                dumpThreads();
-                throw new IllegalStateException(
-                        id + " failed to exit; thread dump is in " + id + "-stdout.log");
+        void waitExact(String expected, java.time.Duration timeout) throws Exception {
+            long deadline = System.nanoTime() + timeout.toNanos();
+            while (true) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0)
+                    throw new TimeoutException(id + " timed out waiting for " + expected);
+                String line = lines.poll(remaining, TimeUnit.NANOSECONDS);
+                if (line == null)
+                    throw new TimeoutException(id + " timed out waiting for " + expected);
+                if (line.startsWith(Control.PROCESS_EXIT))
+                    throw new IllegalStateException(id + " exited before " + expected);
+                if (line.equals(expected)) return;
             }
-            Structure.require(
-                    process.exitValue() == 0, id + " shutdown exit: " + process.exitValue());
         }
 
-        // SIGQUIT makes HotSpot print a thread dump to stdout.
-        private void dumpThreads() throws InterruptedException {
-            try {
-                if (!windows())
-                    new ProcessBuilder("kill", "-3", Long.toString(process.pid()))
-                            .start()
-                            .waitFor(Control.THREAD_DUMP_SECONDS, TimeUnit.SECONDS);
-                else return;
-            } catch (Exception ignored) {
-                return;
-            }
-            Thread.sleep(TimeUnit.SECONDS.toMillis(Control.THREAD_DUMP_SECONDS));
-        }
-
-        void cleanup() throws Exception {
-            Throwable primary = null;
-            try {
-                stop();
-            } catch (Exception | Error error) {
-                primary = error;
-                throw error;
-            } finally {
+        void shutdown() throws Exception {
+            if (stopped) return;
+            stopped = true;
+            if (process.isAlive()) {
                 try {
-                    if (process.isAlive()) {
-                        process.destroyForcibly();
-                        process.waitFor();
-                    }
-                    if (container != null) {
-                        try {
-                            docker(
-                                    "cp",
-                                    container + ":/app/logs/" + id + ".flow.log",
-                                    logs.toString());
-                        } finally {
-                            docker("rm", "-f", container);
-                        }
-                    }
-                    announce(id, "Stopped");
-                } catch (Exception | Error error) {
-                    if (primary != null) primary.addSuppressed(error);
-                    else throw error;
+                    send(Control.SHUTDOWN);
+                    waitExact(Control.STOPPED, Control.HOST_DEADLINE);
+                } catch (Exception ignored) {
+                }
+            }
+            if (!process.waitFor(Control.PROCESS_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly().waitFor();
+                throw new IllegalStateException(id + " failed to exit cleanly");
+            }
+            outThread.join(5000);
+            errThread.join(5000);
+            Structure.require(process.exitValue() == 0, id + " exit code: " + process.exitValue());
+        }
+
+        @Override
+        public void close() throws Exception {
+            try {
+                shutdown();
+            } finally {
+                if (process.isAlive()) {
+                    process.destroyForcibly();
+                    process.waitFor();
                 }
             }
         }
