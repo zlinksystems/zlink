@@ -210,11 +210,14 @@ TEST_F (SingletonSpotInventory, CommittedCleanupRetriesOnRenewalAndStopsAfterSuc
     ASSERT_NO_FATAL_FAILURE (publish_and_finish (target_adapter));
     ASSERT_EQ (store.delete_attempts, 1);
     runtime.renew_owner_lease_once ();
+    location_runtime_test_access_t::wait_heartbeat_followups (runtime);
     EXPECT_EQ (store.delete_attempts, 2);
     ASSERT_TRUE (store.read_relocation_inventory (inventory_fence, digest).result ().value ());
     runtime.renew_owner_lease_once ();
+    location_runtime_test_access_t::wait_heartbeat_followups (runtime);
     EXPECT_FALSE (store.read_relocation_inventory (inventory_fence, digest).result ().value ());
     runtime.renew_owner_lease_once ();
+    location_runtime_test_access_t::wait_heartbeat_followups (runtime);
     EXPECT_EQ (store.delete_attempts, 3);
     runtime.stop ();
     EXPECT_EQ (warnings.load (), 1);
@@ -247,6 +250,7 @@ TEST_F (SingletonSpotInventory, CommittedCleanupSurvivesClosedExecutionRight)
     ASSERT_TRUE (runtime.current_owner_token ());
     EXPECT_EQ (runtime.current_owner_token ()->lease_generation, owner->lease_generation);
     runtime.renew_owner_lease_once ();
+    location_runtime_test_access_t::wait_heartbeat_followups (runtime);
     EXPECT_EQ (store.delete_attempts, 2);
     EXPECT_FALSE (store.read_relocation_inventory (inventory_fence, digest).result ().value ());
     runtime.stop ();
@@ -262,6 +266,7 @@ TEST_F (SingletonSpotInventory, CommittedCleanupStopsWhenDrainingStarts)
     runtime.cleanup_committed_inventory (inventory_fence, *owner, "play").result ().value ();
     runtime.set_draining (true);
     runtime.renew_owner_lease_once ();
+    location_runtime_test_access_t::wait_heartbeat_followups (runtime);
     EXPECT_EQ (store.delete_attempts, 1);
     runtime.stop ();
 }

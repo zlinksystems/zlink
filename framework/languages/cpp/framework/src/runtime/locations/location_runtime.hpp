@@ -241,6 +241,11 @@ class location_runtime_t
         void stop_observation () override { cancellation.request_stop (); }
     };
 
+    // Runs post-heartbeat cleanups and renewal callbacks off the lease lane.
+    struct heartbeat_followup_op_t : repository_operation_t
+    {
+    };
+
     struct descriptor_publication_t : repository_operation_t
     {
         explicit descriptor_publication_t (

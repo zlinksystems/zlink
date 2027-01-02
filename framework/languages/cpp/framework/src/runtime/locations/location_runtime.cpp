@@ -140,7 +140,7 @@ task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_att
         }
         if (!post.operations.empty () || post.descriptor_renewal
             || post.unconfirmed_reservation_renewal) {
-            post.followup = std::make_shared<repository_operation_t> ();
+            post.followup = std::make_shared<heartbeat_followup_op_t> ();
             register_repository_operation (runtime->_repository_operations, post.followup);
             if (post.descriptor_renewal) {
                 std::erase_if (runtime->_descriptor_renewal_inflight, [] (const auto &pending) {

@@ -49,6 +49,63 @@ struct location_runtime_test_access_t
         pending.result ().value ();
     }
 
+    static void wait_heartbeat_publish (location_runtime_t &runtime)
+    {
+        for (;;) {
+            auto pending = runtime._lane->run_sync ([&] () -> std::optional<task_t<void>> {
+                if (!runtime._heartbeat_publish)
+                    return std::nullopt;
+                return runtime._heartbeat_publish->drained.task ();
+            });
+            if (!pending)
+                return;
+            pending->result ().value ();
+        }
+    }
+
+    static void wait_heartbeat_followups (location_runtime_t &runtime)
+    {
+        for (;;) {
+            auto followups = runtime._lane->run_sync ([&] {
+                std::vector<task_t<void>> tasks;
+                for (const auto &operation : *runtime._repository_operations) {
+                    if (!operation->drained.task ().await_ready ()
+                        && std::dynamic_pointer_cast<location_runtime_t::heartbeat_followup_op_t> (
+                             operation)
+                             != nullptr)
+                        tasks.push_back (operation->drained.task ());
+                }
+                return tasks;
+            });
+            if (followups.empty ())
+                break;
+            for (auto &task : followups)
+                task.result ().value ();
+        }
+        auto cleanups = runtime._lane->run_sync ([&] {
+            std::vector<std::shared_ptr<location_runtime_t::discarded_authority_t>> items;
+            for (const auto &operation : *runtime._repository_operations) {
+                if (auto cleanup =
+                      std::dynamic_pointer_cast<location_runtime_t::discarded_authority_t> (
+                        operation))
+                    items.push_back (std::move (cleanup));
+            }
+            return items;
+        });
+        for (const auto &cleanup : cleanups) {
+            std::shared_ptr<task_t<bool>> pending;
+            {
+                const std::lock_guard lock (cleanup->mutex);
+                pending = cleanup->pending;
+            }
+            if (!pending)
+                continue;
+            const auto outcome = pending->result ();
+            if (outcome && outcome.value ())
+                cleanup->drained.task ().result ().value ();
+        }
+    }
+
     using time_point = std::chrono::steady_clock::time_point;
 
     static execution_right_t &right (location_runtime_t &runtime)

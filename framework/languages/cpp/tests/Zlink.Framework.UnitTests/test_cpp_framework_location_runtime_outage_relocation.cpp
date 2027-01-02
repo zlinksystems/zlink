@@ -63,6 +63,7 @@ class LocationOutageAfterRelocation : public testing::Test
         ASSERT_TRUE (lost);
         ASSERT_TRUE (repository.release_owner_lease (*lost).result ());
         renew (runtime);
+        rt::lease_access::wait_heartbeat_publish (runtime);
         const auto claimed = runtime.current_owner_token ();
         ASSERT_TRUE (claimed);
         EXPECT_EQ (lost->owner_id, claimed->owner_id);
