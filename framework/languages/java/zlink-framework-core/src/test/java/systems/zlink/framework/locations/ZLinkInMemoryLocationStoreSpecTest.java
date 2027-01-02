@@ -322,7 +322,10 @@ final class ZLinkInMemoryLocationStoreSpecTest {
         var second =
                 assertInstanceOf(
                                 ZLinkStoreScanPageResult.class,
-                                store.scan(new ZLinkStoreScanRequest("", first.nextCursor(), 1), ACTIVE)
+                                store.scan(
+                                                new ZLinkStoreScanRequest(
+                                                        "", first.nextCursor(), 1),
+                                                ACTIVE)
                                         .toCompletableFuture()
                                         .get())
                         .value();
