@@ -13,6 +13,7 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/target_reservation.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
@@ -174,10 +175,14 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     std::shared_ptr<location_repository_t> store;
     std::shared_ptr<const instance_spot_activation_materializer_t> instance_materializer;
     std::function<std::optional<location_owner_token_t> ()> instance_owner_resolver;
+    std::function<bool ()> configured_owns_live;
+    on_owner_lease_ended_fn configured_lease_ended;
     co_await _lifecycle_configuration_lane.run_task ([&] {
         store = _user_spot_store;
         instance_materializer = _instance_spot_materializer;
         instance_owner_resolver = _instance_spot_owner;
+        configured_owns_live = _target_owns_live;
+        configured_lease_ended = _target_on_owner_lease_ended;
     });
     const auto registered_metric = _instance_admission_metrics.find (request.target.stable_type);
     const auto instance_metric =
@@ -917,34 +922,124 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         co_return;
     }
     const auto shutdown_stop = relocation_stop_token ();
-    const auto commit_result = co_await await_result (store->commit (
-      {reserve.key, reservation->fence, ready_payload}, shutdown_stop, reserve.operation_deadline));
-    std::optional<authority_snapshot_t> ready;
-    const auto observe_ready = [&creating, &ready] (const authority_read_result_t &read) {
+    const auto reserved_owner = reserve.target.owner;
+    const auto owns_live = [shutdown_stop, attempt, configured_owns_live, instance_owner_resolver,
+                            reserved_owner] {
+        if (shutdown_stop.stop_requested () || attempt.discarded ()
+            || (configured_owns_live && !configured_owns_live ()))
+            return false;
+        if (!instance_owner_resolver)
+            return true;
+        const auto current = instance_owner_resolver ();
+        return current && current->owner_id == reserved_owner.owner_id
+               && current->lease_generation == reserved_owner.lease_generation;
+    };
+    const auto on_owner_lease_ended =
+      [shutdown_stop, attempt_stop = attempt.stop (),
+       configured_lease_ended] (owner_lease_ended_listener_t listener) -> std::function<void ()> {
+        struct subscription_t
+        {
+            std::atomic_bool active{true};
+            owner_lease_ended_listener_t listener;
+            std::function<void ()> lease_unsubscribe;
+            std::optional<std::stop_callback<std::function<void ()>>> shutdown_cb;
+            std::optional<std::stop_callback<std::function<void ()>>> attempt_cb;
+        };
+        auto sub = std::make_shared<subscription_t> ();
+        sub->listener = std::move (listener);
+        const auto notify = [sub] {
+            if (sub->active.exchange (false, std::memory_order_acq_rel) && sub->listener)
+                sub->listener ();
+        };
+        if (configured_lease_ended)
+            sub->lease_unsubscribe = configured_lease_ended (notify);
+        if (shutdown_stop.stop_possible ())
+            sub->shutdown_cb.emplace (shutdown_stop, notify);
+        if (attempt_stop.stop_possible ())
+            sub->attempt_cb.emplace (attempt_stop, notify);
+        return [sub] {
+            sub->active.store (false, std::memory_order_release);
+            if (sub->lease_unsubscribe)
+                sub->lease_unsubscribe ();
+            sub->shutdown_cb.reset ();
+            sub->attempt_cb.reset ();
+        };
+    };
+    target_reservation_ops_t settle_ops;
+    settle_ops.read_authority = [store] (const authority_key_t &key) {
+        return store->read_authority (key);
+    };
+    settle_ops.owns_live = owns_live;
+    settle_ops.on_owner_lease_ended = on_owner_lease_ended;
+    auto committed_ready = std::make_shared<std::optional<authority_snapshot_t>> ();
+    const auto observe_ready = [creating, committed_ready] (const authority_read_result_t &read) {
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
         if (snapshot && snapshot->allocation.state == placement_allocation_state_t::active
             && creating.same_incarnation (*snapshot))
-            ready = *snapshot;
+            *committed_ready = *snapshot;
     };
-    if (commit_result) {
-        const auto &committed = commit_result.value ();
-        if (const auto *created = std::get_if<object_committed_t> (&committed))
-            ready = created->ready;
-        else if (const auto *already = std::get_if<object_already_committed_t> (&committed))
-            observe_ready (already->ready);
-        else if (const auto *conflict = std::get_if<object_commit_conflict_t> (&committed))
-            observe_ready (conflict->current);
-    } else {
-        // Location runtime §10: a lost response is settled by reading the authority again.
-        const auto observed = co_await await_result (store->read_authority (authority_key));
-        if (observed)
-            observe_ready (observed.value ());
+    // Location runtime §7, §7.1, §10: once the local Instance Spot is prepared, Ready settlement
+    // runs without the caller deadline until confirmed, superseded, or owner lease/shutdown ends.
+    const auto settled_commit = co_await await_result (settle_target_creation (
+      {std::move (settle_ops), authority_key, creating, reserve.attempt->reservation_id,
+       std::nullopt,
+       [store, key = reserve.key, base_fence = reservation->fence, ready_payload, shutdown_stop,
+        committed_ready, observe_ready] (const authority_snapshot_t &refreshed) -> task_t<bool> {
+           auto fence = base_fence;
+           fence.expected_store_version = refreshed.store_version;
+           const auto committed =
+             co_await store->commit ({key, fence, ready_payload}, shutdown_stop);
+           if (const auto *created = std::get_if<object_committed_t> (&committed)) {
+               *committed_ready = created->ready;
+               co_return true;
+           }
+           if (const auto *already = std::get_if<object_already_committed_t> (&committed)) {
+               observe_ready (already->ready);
+               co_return committed_ready->has_value ();
+           }
+           if (const auto *conflict = std::get_if<object_commit_conflict_t> (&committed)) {
+               observe_ready (conflict->current);
+               co_return committed_ready->has_value ();
+           }
+           co_return false;
+       }}));
+    if (!settled_commit) {
+        const auto discarded = co_await await_result (discard ());
+        if (!discarded)
+            _options.mesh.runtime_failures->capture ([&] { discarded.value (); });
+        settled_commit.value ();
+    }
+    if (settled_commit.value ().outcome == settle_outcome_t::lease_ended) {
+        const auto ended = co_await await_result (end_preparation (*activation_terminal, attempt));
+        if (!ended)
+            _options.mesh.runtime_failures->capture ([&] { ended.value (); });
+        const auto cleaned =
+          co_await await_result (attempt.clean_up (reserve.key, reservation->fence));
+        if (!cleaned)
+            _options.mesh.runtime_failures->capture ([&] { cleaned.value (); });
+        if (instance_materializer->cleanup_reservation) {
+            const auto tracked =
+              co_await await_result (instance_materializer->cleanup_reservation (own_reservation));
+            if (!tracked)
+                _options.mesh.runtime_failures->capture ([&] { tracked.value (); });
+        }
+        throw detail::make_framework_origin_exception (
+          shutdown_stop.stop_requested () ? framework_error_kind_t::shutting_down
+                                          : framework_error_kind_t::unavailable,
+          "Instance Spot Ready settlement stopped because owner lease or shutdown ended");
+    }
+    std::optional<authority_snapshot_t> ready;
+    if (settled_commit.value ().outcome == settle_outcome_t::applied) {
+        ready = *committed_ready;
+    } else if (settled_commit.value ().outcome == settle_outcome_t::reservation_ended
+               && settled_commit.value ().authority) {
+        observe_ready (*settled_commit.value ().authority);
+        ready = *committed_ready;
     }
     if (!ready) {
         const auto discarded = co_await await_result (discard ());
         if (!discarded)
             _options.mesh.runtime_failures->capture ([&] { discarded.value (); });
-        commit_result.value ();
         reply_terminal (
           {protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
            static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING),
