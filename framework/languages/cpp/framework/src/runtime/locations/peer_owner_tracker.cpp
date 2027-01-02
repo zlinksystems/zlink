@@ -82,6 +82,7 @@ struct peer_entry_t
     std::uint64_t token_since_seq = 0;
     std::optional<verified_owner_t> verified;
     std::uint64_t applied_lease_seq = 0;
+    std::uint64_t ended_admission_removal_seq = 0;
     completion_ptr_t in_flight;
     bool missing = false;
     bool removed = false;
@@ -418,12 +419,15 @@ struct peer_owner_tracker_t::context_t
               const bool reached_expiry = ctx->lease_reached_expiry (result.value ());
               bool has_retained_route = false;
               bool existing_reached_expiry = false;
+              std::uint64_t observed_removal_seq = 0;
               if (!found_lease) {
                   std::optional<std::chrono::system_clock::time_point> existing_expires_at;
                   {
                       const std::lock_guard lock (entry->mutex);
-                      if (entry->verified)
+                      if (entry->verified) {
                           existing_expires_at = entry->verified->expires_at;
+                          observed_removal_seq = entry->ended_admission_removal_seq;
+                      }
                   }
                   if (existing_expires_at) {
                       has_retained_route = ctx->has_retained_route_for_graceful_release (
@@ -434,10 +438,13 @@ struct peer_owner_tracker_t::context_t
               {
                   const std::lock_guard lock (entry->mutex);
                   if (ctx->is_current_entry (expected_state, *entry)) {
+                      const bool route_retained_now =
+                        has_retained_route
+                        && entry->ended_admission_removal_seq == observed_removal_seq;
                       bool lease_token_mismatch = false;
                       (void) ctx->apply_lease_locked (
                         *entry, lease_identity.sequence, expected_token, result.value (),
-                        reached_expiry, has_retained_route, existing_reached_expiry,
+                        reached_expiry, route_retained_now, existing_reached_expiry,
                         &lease_token_mismatch);
                       if (!entry->verified && allow_reread_on_mismatch) {
                           const bool descriptor_token_changed =
@@ -803,10 +810,11 @@ void peer_owner_tracker_t::on_ended_admission_removed (const std::string &mesh_n
         entry = found->second;
     }
     const std::lock_guard lock (entry->mutex);
-    if (_ctx->is_current_entry (state, *entry) && entry->verified
-        && entry->verified->graceful_release) {
+    if (!_ctx->is_current_entry (state, *entry))
+        return;
+    ++entry->ended_admission_removal_seq;
+    if (entry->verified && entry->verified->graceful_release)
         entry->verified.reset ();
-    }
 }
 
 void peer_owner_tracker_t::prefetch (const std::string &mesh_name,
@@ -988,12 +996,15 @@ void peer_owner_tracker_t::on_owner_lease_read (
     for (const auto &[key, entry] : entries) {
         bool has_retained_route = false;
         bool existing_reached_expiry = false;
+        std::uint64_t observed_removal_seq = 0;
         if (is_missing) {
             std::optional<std::chrono::system_clock::time_point> existing_expires_at;
             {
                 const std::lock_guard lock (entry->mutex);
-                if (entry->verified)
+                if (entry->verified) {
                     existing_expires_at = entry->verified->expires_at;
+                    observed_removal_seq = entry->ended_admission_removal_seq;
+                }
             }
             if (existing_expires_at) {
                 has_retained_route = _ctx->has_retained_route_for_graceful_release (
@@ -1009,9 +1020,11 @@ void peer_owner_tracker_t::on_owner_lease_read (
                 || entry->descriptor->owner_id != owner_id) {
                 continue;
             }
+            const bool route_retained_now =
+              has_retained_route && entry->ended_admission_removal_seq == observed_removal_seq;
             updated = _ctx->apply_lease_locked (
               *entry, read_identity.sequence, token_of (*entry->descriptor), result, reached_expiry,
-              has_retained_route, existing_reached_expiry);
+              route_retained_now, existing_reached_expiry);
             if (updated && entry->in_flight)
                 waiter = entry->in_flight;
         }

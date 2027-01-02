@@ -54,10 +54,6 @@ public final class ZLinkMeshPeerAuthorityResolver
         routeRetentionByMesh.put(meshName, retainsRoute);
     }
 
-    public void unbindRouteRetention(String meshName) {
-        if (meshName != null) routeRetentionByMesh.remove(meshName);
-    }
-
     public ZLinkMeshPeerAuthorityResolver(ZLinkLocationRepository store) {
         this(store, expiresAt -> false, null, ZLinkExecutionSubmission.infrastructureExecutor());
     }
@@ -389,7 +385,7 @@ public final class ZLinkMeshPeerAuthorityResolver
                     && !entry.removed
                     && state == currentState
                     && !storeTimeReached.test(fast.expiresAt())
-                    && retainsRoute(key)) {
+                    && (!fast.gracefulRelease() || retainsRoute(key))) {
                 return CompletableFuture.completedFuture(Optional.of(fast.toFence(key)));
             }
             CompletableFuture<Optional<PeerAuthorityFence>> existing;
@@ -663,8 +659,8 @@ public final class ZLinkMeshPeerAuthorityResolver
             entry.verified = null;
             return null;
         }
-        if (!retainsRoute(key)) {
-            if (current.gracefulRelease()) entry.verified = null;
+        if (current.gracefulRelease() && !retainsRoute(key)) {
+            entry.verified = null;
             return null;
         }
         return current;

@@ -1986,3 +1986,37 @@ TEST (PeerOwnerTracker, GracefulReleaseRetainsInboundSourceUntilEndedAdmissionRe
     tracker.on_owner_lease_read ("owner-g", next_read (), owner_lease_missing_t{at_sec (20)});
     EXPECT_FALSE (tracker.cached ("mesh-a", rid_bytes, 1));
 }
+
+TEST (PeerOwnerTracker, GracefulLeaseReleaseDoesNotStoreAfterConcurrentEndedAdmissionRemoval)
+{
+    in_memory_location_repository_t store;
+    peer_owner_tracker_t tracker (store,
+                                  [] (std::chrono::system_clock::time_point) { return false; });
+
+    std::atomic<int> calls{0};
+    tracker.bind_route_retention (
+      "mesh-a", [&] (const std::vector<std::uint8_t> &rid, std::uint64_t gen) {
+          if (calls.fetch_add (1, std::memory_order_acq_rel) == 0) {
+              // Deterministic interleaving: ended admission removal arrives between the
+              // unlocked route-retention check and storing graceful_release under entry->mutex.
+              tracker.on_ended_admission_removed ("mesh-a", rid, gen);
+          }
+          return true;
+      });
+
+    const auto desc = make_descriptor ("mesh-a", "peer-race", 1, "owner-race", 1);
+    const auto rid_bytes = desc.rid.to_bytes ();
+    const auto next_read = [&] { return owner_lease_read_order_t::begin (tracker.store_epoch ()); };
+    const auto always_connected = [] (const zlink::routing_id_t &, std::uint64_t) { return true; };
+
+    tracker.observe_descriptors ("mesh-a", next_read (), {desc}, always_connected);
+    tracker.on_owner_lease_read ("owner-race", next_read (),
+                                 owner_lease_found_t{{"owner-race", 1}, at_sec (50), at_sec (10)});
+    ASSERT_TRUE (tracker.cached ("mesh-a", rid_bytes, 1));
+
+    tracker.on_owner_lease_read ("owner-race", next_read (), owner_lease_missing_t{at_sec (20)});
+    EXPECT_EQ (calls.load (std::memory_order_acquire), 1);
+    // Even if route_retention still returns true (e.g., same RID+generation re-admitted),
+    // the stale graceful-release value must NOT have been stored.
+    EXPECT_FALSE (tracker.cached ("mesh-a", rid_bytes, 1));
+}

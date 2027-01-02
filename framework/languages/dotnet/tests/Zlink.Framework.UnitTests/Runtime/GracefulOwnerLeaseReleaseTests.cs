@@ -86,6 +86,39 @@ public sealed class GracefulOwnerLeaseReleaseTests
     }
 
     [Fact]
+    public async Task NonGracefulResolveFastPathSkipsRouteRetentionCheck()
+    {
+        var rid = RoutingId.From("normal-fast-path");
+        var descriptor = Descriptor(rid, lifecycleGeneration: 1);
+        var now = DateTimeOffset.UnixEpoch;
+        var owners = new ZLinkPeerOwnerValues();
+        owners.BindStoreTimeObserver(expiry => now >= expiry);
+        var retentionChecks = 0;
+        owners.BindRouteRetention(
+            MeshName,
+            (_, _) =>
+            {
+                retentionChecks++;
+                return false;
+            }
+        );
+        SeedVerified(owners, descriptor, now, now.AddSeconds(60));
+
+        var resolved = await owners.ResolveAsync(
+            MeshName,
+            rid,
+            1,
+            (_, _) => throw new InvalidOperationException("Unexpected descriptor read"),
+            (_, _) => throw new InvalidOperationException("Unexpected lease read"),
+            CancellationToken.None
+        );
+
+        Assert.NotNull(resolved);
+        Assert.Equal(descriptor.OwnerId, resolved.Value.OwnerId);
+        Assert.Equal(0, retentionChecks);
+    }
+
+    [Fact]
     public void GracefulLeaseReleaseOrderBothDirections()
     {
         var rid = RoutingId.From("order-peer");
@@ -394,7 +427,7 @@ public sealed class GracefulOwnerLeaseReleaseTests
         var probe = new Probe();
         var backing = new ZLinkInMemoryProviderLocationStore();
         var locations = new InterceptingLocationStore(backing);
-        using var owner = BuildOwnerHost(probe, locations, autoConnect);
+        using var owner = BuildOwnerHost(probe, locations);
         await owner.StartAsync();
         using var gateway = await StartClientHostAsync(owner, backing, autoConnect);
         IHost? blocker = null;
@@ -579,11 +612,7 @@ public sealed class GracefulOwnerLeaseReleaseTests
             State = ZLinkFrameworkRuntimeState.Serving,
         };
 
-    private static IHost BuildOwnerHost(
-        Probe probe,
-        IZLinkLocationStore locations,
-        bool autoConnect
-    )
+    private static IHost BuildOwnerHost(Probe probe, IZLinkLocationStore locations)
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton(probe);

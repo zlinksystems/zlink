@@ -237,6 +237,28 @@ final class ZLinkGracefulOwnerLeaseReleaseTest {
     }
 
     @Test
+    void nonGracefulResolveSkipsRouteRetentionOnFastAndLockedPaths() throws Exception {
+        RoutingId rid = RoutingId.from("peer-normal-fast");
+        var store = new ZLinkInMemoryLocationStore(Clock.fixed(T0, ZoneOffset.UTC));
+        var resolver = new ZLinkMeshPeerAuthorityResolver(store, expiresAt -> false);
+        var checks = new java.util.concurrent.atomic.AtomicInteger();
+        resolver.bindRouteRetention(
+                MESH,
+                (r, g) -> {
+                    checks.incrementAndGet();
+                    return false;
+                });
+
+        var desc = descriptor(rid, 1L, "owner-normal", 1L);
+        seedVerified(resolver, desc, T0, T0.plusSeconds(60));
+
+        assertEquals(
+                Optional.of(new PeerAuthorityFence(rid, 1L, "owner-normal", 1L)),
+                resolver.resolve(MESH, rid, 1L).toCompletableFuture().get(5, TimeUnit.SECONDS));
+        assertEquals(0, checks.get());
+    }
+
+    @Test
     void inMemoryStorePreservesStoreNowOnMissingLease() throws Exception {
         var store = new ZLinkInMemoryLocationStore(Clock.fixed(T0, ZoneOffset.UTC));
         var result =

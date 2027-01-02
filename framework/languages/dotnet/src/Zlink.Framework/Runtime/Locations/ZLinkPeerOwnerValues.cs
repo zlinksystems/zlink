@@ -396,7 +396,7 @@ internal sealed class ZLinkPeerOwnerValues
                 && !entry.Removed
                 && ReferenceEquals(_state, currentState)
                 && !HasStoreTimeReached(fastVerified.ExpiresAt)
-                && RetainsRoute(key)
+                && (!fastVerified.GracefulRelease || RetainsRoute(key))
             )
                 return fastVerified.ToFence(key);
 

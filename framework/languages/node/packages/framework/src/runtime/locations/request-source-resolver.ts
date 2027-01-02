@@ -260,6 +260,7 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
     const slot = observation.entries.get(ridHex);
     if (slot === undefined) return;
     const entries = Array.isArray(slot) ? slot : [slot];
+    const excludedFromTargets = new Set<PeerEntry>();
     let removed = false;
     for (const entry of entries) {
       // A late close for the old address must not unindex a replacement with the same RID.
@@ -269,14 +270,24 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
         normalizeEndpoint(entry.descriptor.endpoint) !== normalizeEndpoint(endpoint)
       )
         continue;
+      excludedFromTargets.add(entry);
+      if (this.hasRetainedRouteForGracefulRelease(entry)) {
+        // Keep the entry and its remembered owner while an ended admission is still draining
+        // queued inbound records (§4.1); exclude it from new target selection immediately.
+        continue;
+      }
       this.removeEntry(current, entry);
       removed = true;
     }
-    if (!removed) return;
-    const kept = entries.filter((entry) => !entry.removed);
-    if (kept.length === 0) observation.entries.delete(ridHex);
-    else observation.entries.set(ridHex, kept.length === 1 ? kept[0]! : kept);
-    observation.liveEntries = observation.liveEntries.filter((live) => !live.entry.removed);
+    if (excludedFromTargets.size === 0) return;
+    if (removed) {
+      const kept = entries.filter((entry) => !entry.removed);
+      if (kept.length === 0) observation.entries.delete(ridHex);
+      else observation.entries.set(ridHex, kept.length === 1 ? kept[0]! : kept);
+    }
+    observation.liveEntries = observation.liveEntries.filter(
+      (live) => !live.entry.removed && !excludedFromTargets.has(live.entry)
+    );
     this.notifyTargetCandidateChange(meshName);
   }
 
@@ -1098,8 +1109,8 @@ export class ZLinkRequestSourceResolver implements ZLinkPeerOwnerReadObserver {
       entry.verified = undefined;
       return undefined;
     }
-    if (!this.retainsRoute(entry)) {
-      if (verified.gracefulRelease === true) entry.verified = undefined;
+    if (verified.gracefulRelease === true && !this.retainsRoute(entry)) {
+      entry.verified = undefined;
       return undefined;
     }
     return verified;

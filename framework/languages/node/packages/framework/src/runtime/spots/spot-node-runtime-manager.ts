@@ -405,13 +405,15 @@ export class ZLinkSpotNodeRuntimeManager {
           changeStampStore: location.changeStampStore,
           leaseTracker: location.leaseTracker,
           onReconciled: () => {
-            node.retireMissingManualPeerAdmissions?.((nodeRoutingId, lifecycleGeneration) =>
-              location.requestSources.isDescriptorMissingFromScan(
-                capability.local.meshName,
-                encodeRoutingIdStorageHex(nodeRoutingId),
-                lifecycleGeneration
-              )
-            );
+            if (!reconciler.storeFailed && !reconciler.shouldDeferMissingTarget()) {
+              node.retireMissingManualPeerAdmissions?.((nodeRoutingId, lifecycleGeneration) =>
+                location.requestSources.isDescriptorMissingFromScan(
+                  capability.local.meshName,
+                  encodeRoutingIdStorageHex(nodeRoutingId),
+                  lifecycleGeneration
+                )
+              );
+            }
             location.requestSources.pruneDisconnectedTargetCandidates(
               capability.local.meshName,
               (nodeRoutingId, nodeGeneration) =>
