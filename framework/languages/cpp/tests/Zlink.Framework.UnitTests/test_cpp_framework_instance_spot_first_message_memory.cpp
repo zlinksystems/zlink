@@ -62,6 +62,11 @@ class interrupted_location_store_t final : public fw::location_store_t
             --_unread;
             throw store_failure ();
         }
+        if (key.value == authority_key ()) {
+            const int count = ++authority_reads;
+            if (fail_authority_read_at > 0 && count == fail_authority_read_at)
+                throw store_failure ();
+        }
         co_return co_await inner.read (std::move (key));
     }
 
@@ -125,6 +130,8 @@ class interrupted_location_store_t final : public fw::location_store_t
     // Answers a reservation with a refusal.
     bool refuses = false;
     int reserve_writes = 0;
+    int authority_reads = 0;
+    int fail_authority_read_at = 0;
     // Holds the writes that `gated` names.
     std::shared_ptr<gate_t> gate;
     bool (*gated) (const fw::store_write_request_t &) = nullptr;
@@ -1039,5 +1046,51 @@ TEST (InstanceSpotFirstMessageStoreAnswer, InitialAuthorityReadReturnsChannelErr
     EXPECT_EQ (std::nullopt, host->ask ());
     EXPECT_EQ (1, host->factories);
     EXPECT_EQ (1, host->handled);
+}
+
+// Location runtime §7.1: an unavailable ended-reservation release ends with a channel error reply.
+TEST (InstanceSpotFirstMessageStoreAnswer, ReleaseEndedReservationFailureReturnsChannelErrorReply)
+{
+    first_message_world_t world{true};
+    const auto old = world.start ("old");
+    const auto next = world.start ("next");
+    ASSERT_EQ (std::nullopt, old->ask ());
+
+    world.opaque->authority_reads = 0;
+    world.opaque->fail_authority_read_at = 2;
+    auto reply = next->submit ();
+    ASSERT_TRUE (
+      next->pump_until ([&] { return reply.wait_for (0s) == std::future_status::ready; }));
+    const auto answer = reply.get ();
+    EXPECT_EQ (rt::protocol::pb::REQUEST_TERMINAL_RESULT_OK, answer.header.terminal_result);
+    EXPECT_EQ (rt::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, answer.header.failure_code);
+    EXPECT_EQ (std::optional{fw::framework_error_kind_t::unavailable}, answer.channel_error_kind);
+    EXPECT_FALSE (answer.channel_error_message.empty ());
+    EXPECT_EQ (2, world.opaque->authority_reads);
+    EXPECT_EQ (0, next->factories);
+    EXPECT_EQ (0, next->handled);
+}
+
+// Location runtime §7.1: an unavailable refreshed authority read ends with a channel error reply.
+TEST (InstanceSpotFirstMessageStoreAnswer, RefreshedAuthorityReadFailureReturnsChannelErrorReply)
+{
+    first_message_world_t world{true};
+    const auto old = world.start ("old");
+    const auto next = world.start ("next");
+    ASSERT_EQ (std::nullopt, old->ask ());
+
+    world.opaque->authority_reads = 0;
+    world.opaque->fail_authority_read_at = 3;
+    auto reply = next->submit ();
+    ASSERT_TRUE (
+      next->pump_until ([&] { return reply.wait_for (0s) == std::future_status::ready; }));
+    const auto answer = reply.get ();
+    EXPECT_EQ (rt::protocol::pb::REQUEST_TERMINAL_RESULT_OK, answer.header.terminal_result);
+    EXPECT_EQ (rt::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, answer.header.failure_code);
+    EXPECT_EQ (std::optional{fw::framework_error_kind_t::unavailable}, answer.channel_error_kind);
+    EXPECT_FALSE (answer.channel_error_message.empty ());
+    EXPECT_EQ (3, world.opaque->authority_reads);
+    EXPECT_EQ (0, next->factories);
+    EXPECT_EQ (0, next->handled);
 }
 } // namespace
