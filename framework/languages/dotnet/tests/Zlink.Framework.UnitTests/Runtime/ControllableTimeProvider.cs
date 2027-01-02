@@ -185,6 +185,39 @@ internal sealed class ControllableTimeProvider : TimeProvider
         }
     }
 
+    internal static Task RunWithRealTimeAdvanceIfControllableAsync(
+        TimeProvider? timeProvider,
+        Func<Task> action,
+        TimeSpan? tickInterval = null
+    ) =>
+        timeProvider is ControllableTimeProvider controllable
+            ? controllable.RunWithRealTimeAdvanceAsync(action, tickInterval)
+            : action();
+
+    internal IAsyncDisposable DisposeWithRealTimeAdvance(
+        IAsyncDisposable resource,
+        TimeSpan? tickInterval = null
+    )
+    {
+        ArgumentNullException.ThrowIfNull(resource);
+        return new RealTimeAdvanceAsyncDisposable(this, resource, tickInterval);
+    }
+
+    private sealed class RealTimeAdvanceAsyncDisposable(
+        ControllableTimeProvider clock,
+        IAsyncDisposable resource,
+        TimeSpan? tickInterval
+    ) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() =>
+            new(
+                clock.RunWithRealTimeAdvanceAsync(
+                    () => resource.DisposeAsync().AsTask(),
+                    tickInterval
+                )
+            );
+    }
+
     internal void AdvanceMonotonic(TimeSpan delta) => Advance(delta, advanceUtc: false);
 
     internal void AdvanceMonotonicWithoutTimers(TimeSpan delta)

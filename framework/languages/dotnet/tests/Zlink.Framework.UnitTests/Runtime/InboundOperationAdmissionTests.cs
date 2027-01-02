@@ -623,7 +623,8 @@ public sealed class InboundOperationAdmissionTests(ITestOutputHelper output)
             bool relocationReplay,
             CancellationToken cancellationToken,
             bool callerOwnsDispatchTurn = false,
-            Action<ZLinkActorReply>? registerReply = null
+            Action<ZLinkActorReply>? registerReply = null,
+            TimeSpan? requestDeadline = null
         ) => throw new InvalidOperationException("Handler must not be dispatched.");
     }
 }

@@ -341,6 +341,78 @@ final class ZLinkClientServerReadyWaitTest {
     }
 
     @Test
+    void pendingRequestRegisteredBeforeDrainFailsAsShuttingDown() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
+            fixture.connectTarget(0);
+            fixture.awaitTarget(0);
+            fixture.requestAdmission = new CompletableFuture<>();
+            var request =
+                    fixture.runtime
+                            .requestToChannel("orders", new Request("before-drain"))
+                            .submit(Reply.class)
+                            .toCompletableFuture();
+            var clientRuntime = fixture.runtime.clientServerClientRuntime("orders");
+            assertEquals(1, clientRuntime.drainWaiterCount());
+            assertFalse(request.isDone());
+
+            fixture.runtime.markClientServerDraining();
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () -> request.orTimeout(1, TimeUnit.SECONDS).join());
+            assertEquals(
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            assertEquals(0, clientRuntime.drainWaiterCount());
+        }
+    }
+
+    @Test
+    void pendingRequestRegisteredAfterDrainStartedFailsAsShuttingDown() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
+            fixture.connectTarget(0);
+            fixture.awaitTarget(0);
+            fixture.runtime.markClientServerDraining();
+            fixture.requestAdmission = new CompletableFuture<>();
+            var request =
+                    fixture.runtime
+                            .requestToChannel("orders", new Request("after-drain"))
+                            .submit(Reply.class)
+                            .toCompletableFuture();
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () -> request.orTimeout(1, TimeUnit.SECONDS).join());
+            assertEquals(
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            assertEquals(0, fixture.runtime.clientServerClientRuntime("orders").drainWaiterCount());
+        }
+    }
+
+    @Test
+    void alreadyAdmittedBackpressuredRequestLeavesNoDrainWaiter() throws Exception {
+        try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
+            fixture.connectTarget(100);
+            fixture.awaitTarget(100);
+            fixture.requestAdmission = CompletableFuture.completedFuture(null);
+            var request =
+                    fixture.runtime
+                            .requestToChannel("orders", new Request("pre-admitted"))
+                            .submit(Reply.class)
+                            .toCompletableFuture();
+            var clientRuntime = fixture.runtime.clientServerClientRuntime("orders");
+            assertEquals(0, clientRuntime.drainWaiterCount());
+
+            fixture.lastPendingReply
+                    .get()
+                    .complete(Fixture.replyParts(fixture.lastRequestHeader.get()));
+            assertEquals(new Reply("reply"), request.get(1, TimeUnit.SECONDS));
+            assertEquals(0, clientRuntime.drainWaiterCount());
+        }
+    }
+
+    @Test
     void readyRequestHasAtMostOriginalBudget() throws Exception {
         try (Fixture fixture = new Fixture(Duration.ofSeconds(2))) {
             ZLinkRequestCall call =

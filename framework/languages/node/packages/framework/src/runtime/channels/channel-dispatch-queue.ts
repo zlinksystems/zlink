@@ -104,6 +104,7 @@ export class ChannelDispatchQueue {
     this.draining = true;
     this.yieldToMacrotask = false;
     const startedMs = performance.now();
+    let nowMs = startedMs;
     try {
       while (this.queuedCount > 0) {
         const item = this.ring[this.head]!;
@@ -111,14 +112,14 @@ export class ChannelDispatchQueue {
         this.head = (this.head + 1) & (this.ring.length - 1);
         this.queuedCount -= 1;
 
-        this.executeItem(item);
+        this.executeItem(item, nowMs);
 
-        if (
-          this.queuedCount > 0 &&
-          performance.now() - startedMs >= CHANNEL_DISPATCH_TIME_BUDGET_MS
-        ) {
-          this.yieldToMacrotask = true;
-          break;
+        if (this.queuedCount > 0) {
+          nowMs = performance.now();
+          if (nowMs - startedMs >= CHANNEL_DISPATCH_TIME_BUDGET_MS) {
+            this.yieldToMacrotask = true;
+            break;
+          }
         }
       }
     } finally {
@@ -131,12 +132,11 @@ export class ChannelDispatchQueue {
     }
   };
 
-  private executeItem(item: ChannelDispatchItem): void {
+  private executeItem(item: ChannelDispatchItem, startedMs: number): void {
     const permit = item.permit;
     const previousPermit = enterApplicationJobPermitScope(permit);
     let result: boolean | void | Promise<boolean | void>;
     try {
-      item.started = performance.now();
       result = item.run();
     } catch (error) {
       leaveApplicationJobPermitScope(previousPermit);
@@ -148,6 +148,7 @@ export class ChannelDispatchQueue {
       this.completeItem(item, result === true, undefined);
       return;
     }
+    item.started = startedMs;
     this.activeAsyncCount += 1;
     item.nextRunning = this.running;
     if (this.running !== undefined) this.running.previousRunning = item;

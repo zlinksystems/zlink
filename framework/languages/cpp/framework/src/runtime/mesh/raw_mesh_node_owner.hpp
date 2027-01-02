@@ -120,6 +120,7 @@ struct relocation_prepare_response_t
     std::optional<protocol::relocation_ready_t> ready;
     std::optional<protocol::relocation_failed_t> failed;
     bool shutting_down = false;
+    std::optional<framework_error_kind_t> failure_kind;
 };
 
 /* actorJoin(28) originate outcome. Spec 32 §5 requires the semantic owner
@@ -538,6 +539,9 @@ class raw_mesh_node_owner_t
                                       const protocol::message_follow_notice_t &notice);
     task_t<bool> send_relocation_control (const std::vector<std::uint8_t> &target_routing_id,
                                           const protocol::relocation_control_t &control);
+    task_t<zlink::submit_result_t>
+    send_relocation_control_result (const std::vector<std::uint8_t> &target_routing_id,
+                                    const protocol::relocation_control_t &control);
     task_t<relocation_prepare_response_t> request_relocation_prepare (
       const std::vector<std::uint8_t> &target_routing_id,
       const protocol::relocation_prepare_t &prepare,
@@ -733,6 +737,9 @@ class raw_mesh_node_owner_t
                                detail::backend::raw_message_t parts);
     task_t<bool> send_control_parts (std::vector<std::uint8_t> target_routing_id,
                                      std::vector<zlink::message_t> parts);
+    task_t<zlink::submit_result_t>
+    send_control_parts_result (std::vector<std::uint8_t> target_routing_id,
+                               std::vector<zlink::message_t> parts);
     raw_mesh_pump_result_t admit_control (const service_node_descriptor_t &local,
                                           const service_node_descriptor_t &actual_source,
                                           service_mailbox_record_t record);

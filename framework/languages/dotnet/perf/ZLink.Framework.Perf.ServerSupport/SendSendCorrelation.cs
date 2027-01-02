@@ -59,7 +59,7 @@ public sealed class SendSendCorrelation
     // the echo was already fixed first.
     public void FirstSendEnded(Entry entry, Exception? error)
     {
-        var now = PerfClock.Now;
+        var now = measurement.Now;
         if (ExpireIfDue(entry, now))
             return;
         if (error is null)
@@ -93,7 +93,7 @@ public sealed class SendSendCorrelation
                 invalid = error;
             }
         }
-        var now = PerfClock.Now;
+        var now = measurement.Now;
         ExpireIfDue(entry, now);
         if (
             !Close(entry, invalid is null ? Succeeded : Failed, invalid, now)
@@ -140,7 +140,7 @@ public sealed class SendSendCorrelation
     {
         while (true)
         {
-            var now = PerfClock.Now;
+            var now = measurement.Now;
             ExpireIfDue(entry, now);
             if (entry.Result.Task.IsCompleted)
                 return await entry.Result.Task.ConfigureAwait(false);

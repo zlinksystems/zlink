@@ -84,7 +84,9 @@ import {
 import { ZLinkLocationWriteStatus as WriteStatus } from '../../contracts/Locations';
 import {
   ZLINK_PROVIDER_MAX_PAGE_SIZE,
-  ZLINK_PROVIDER_MAX_VALUE_BYTES
+  ZLINK_PROVIDER_MAX_VALUE_BYTES,
+  ZLINK_PROVIDER_MAX_WRITE_BYTES,
+  ZLINK_PROVIDER_MAX_WRITE_KEYS
 } from '../../contracts/Locations/Stores';
 import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
 import {
@@ -95,7 +97,11 @@ import {
   readCapacity
 } from './capacity-counters';
 import { sameCapacity } from './placement-capacity';
-import { StoreBatchBoundError, validateStoreWriteRequest } from './provider-store-input';
+import {
+  StoreBatchBoundError,
+  storeWriteRequestSize,
+  validateStoreWriteRequest
+} from './provider-store-input';
 import { conditionFor, readStoreCounter } from './provider-write-request';
 import {
   encodeAggregateStorageJson,
@@ -247,9 +253,10 @@ interface CanonicalDescriptorRecord<T> {
   readonly descriptor: T;
 }
 
-interface OwnerCleanupCandidate {
-  readonly key: ZLinkStoreKey;
-  readonly scanVersion: ZLinkStoreVersion;
+interface OwnerCleanupActiveItem {
+  readonly rowKey: ZLinkStoreKey;
+  readonly version: ZLinkStoreVersion;
+  readonly allocation: ZLinkPlacementAllocation;
 }
 
 /**
@@ -718,10 +725,11 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   private async decodeScannedAuthorityRecord(
     key: ZLinkStoreKey,
     value: ZLinkStoreValue,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    intent: 'read' | 'conditionalWrite' = 'read'
   ): Promise<AuthorityRecord | undefined> {
     try {
-      return await this.decodeAuthorityRecord(key, value, signal);
+      return await this.decodeAuthorityRecord(key, value, signal, intent);
     } catch (error) {
       if (!isAuthorityDataLost(error)) throw error;
       return undefined;
@@ -3779,12 +3787,13 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     owner: ZLinkLocationOwnerToken,
     signal?: AbortSignal
   ): Promise<bigint> {
-    const candidates: OwnerCleanupCandidate[] = [];
+    const OWNER_CLEANUP_MAX_BATCH_SIZE = 512;
+    let removed = 0n;
     for (;;) {
-      const pageCandidates: OwnerCleanupCandidate[] = [];
       let cursor: ZLinkStoreScanCursor | undefined;
       let expired = false;
       do {
+        signal?.throwIfAborted();
         const result = await this.provider.scan(
           {
             prefix: AUTHORITY_PREIMAGE_PREFIX,
@@ -3797,79 +3806,187 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           expired = true;
           break;
         }
+        const pendingActive: OwnerCleanupActiveItem[] = [];
         for (const item of result.value.items) {
-          pageCandidates.push({ key: item.key, scanVersion: item.value.version });
+          signal?.throwIfAborted();
+          const key = tryDecodeScannedAuthorityKey(item.key);
+          if (key === undefined) continue;
+          const record = await this.decodeScannedAuthorityRecord(
+            item.key,
+            item.value,
+            signal,
+            'conditionalWrite'
+          );
+          if (record === undefined) continue;
+          if (
+            record.snapshot.ownerId !== owner.ownerId ||
+            record.snapshot.ownerLeaseGeneration !== owner.leaseGeneration ||
+            record.aggregate !== undefined
+          )
+            continue;
+          if (record.snapshot.allocation.state === 'active') {
+            pendingActive.push({
+              rowKey: item.key,
+              version: item.value.version,
+              allocation: record.snapshot.allocation
+            });
+            if (pendingActive.length >= OWNER_CLEANUP_MAX_BATCH_SIZE) {
+              const flushed = await this.flushActiveCleanupItems(owner, pendingActive, signal);
+              removed += flushed.removed;
+              pendingActive.length = 0;
+              if (flushed.ownerInvalid) return removed;
+            }
+            continue;
+          }
+          if (pendingActive.length > 0) {
+            const flushed = await this.flushActiveCleanupItems(owner, pendingActive, signal);
+            removed += flushed.removed;
+            pendingActive.length = 0;
+            if (flushed.ownerInvalid) return removed;
+          }
+          const reservationId = record.snapshot.pendingCreation?.reservationId;
+          if (reservationId === undefined) continue;
+          const aborted = await this.abortRequest(
+            {
+              key: decodeAuthorityKey(key),
+              reservationId,
+              expectedStoreVersion: item.value.version.value,
+              target: {
+                meshName: record.snapshot.allocation.descriptor.meshName,
+                nodeRid: record.snapshot.allocation.descriptor.rid,
+                nodeLifecycleGeneration: record.snapshot.allocation.descriptorLifecycleGeneration,
+                owner: {
+                  ownerId: record.snapshot.ownerId,
+                  leaseGeneration: record.snapshot.ownerLeaseGeneration
+                }
+              }
+            },
+            signal
+          );
+          if (aborted.kind === 'aborted') removed += 1n;
+          else if (aborted.kind === 'stale') {
+            if (
+              await this.releaseEndedReservationRequest(
+                key,
+                item.value.version.value,
+                signal,
+                undefined,
+                owner
+              )
+            )
+              removed += 1n;
+          }
+        }
+        if (pendingActive.length > 0) {
+          const flushed = await this.flushActiveCleanupItems(owner, pendingActive, signal);
+          removed += flushed.removed;
+          if (flushed.ownerInvalid) return removed;
         }
         cursor = result.value.nextCursor;
       } while (cursor !== undefined);
-      if (expired) {
-        candidates.length = 0;
-        continue;
-      }
-      candidates.push(...pageCandidates);
-      break;
+      if (expired) continue;
+      return removed;
     }
+  }
 
-    let removed = 0n;
-    for (const candidate of candidates) {
-      signal?.throwIfAborted();
-      const current = await this.provider.read(candidate.key, signal);
-      if (current.kind === 'missing' || current.value.version.value !== candidate.scanVersion.value)
-        continue;
-      const key = tryDecodeScannedAuthorityKey(candidate.key);
-      if (key === undefined) continue;
-      const record = await this.decodeScannedAuthorityRecord(candidate.key, current.value, signal);
-      if (record === undefined) continue;
-      if (
-        record.snapshot.ownerId !== owner.ownerId ||
-        record.snapshot.ownerLeaseGeneration !== owner.leaseGeneration ||
-        record.aggregate !== undefined
-      )
-        continue;
-      if (record.snapshot.allocation.state === 'active') {
-        const result = await this.compareExchangeAuthorityRequest(
-          key,
-          current.value.version as unknown as ZLinkAuthorityStoreVersion,
-          { kind: 'delete' },
-          signal
-        );
-        if (result.kind === 'deleted') removed += 1n;
-        continue;
-      }
-      const reservationId = record.snapshot.pendingCreation?.reservationId;
-      if (reservationId === undefined) continue;
-      const aborted = await this.abortRequest(
-        {
-          key: decodeAuthorityKey(key),
-          reservationId,
-          expectedStoreVersion: current.value.version.value,
-          target: {
-            meshName: record.snapshot.allocation.descriptor.meshName,
-            nodeRid: record.snapshot.allocation.descriptor.rid,
-            nodeLifecycleGeneration: record.snapshot.allocation.descriptorLifecycleGeneration,
-            owner: {
-              ownerId: record.snapshot.ownerId,
-              leaseGeneration: record.snapshot.ownerLeaseGeneration
-            }
-          }
-        },
-        signal
-      );
-      if (aborted.kind === 'aborted') removed += 1n;
-      else if (aborted.kind === 'stale') {
-        if (
-          await this.releaseEndedReservationRequest(
-            key,
-            current.value.version.value,
-            signal,
-            undefined,
-            owner
-          )
-        )
-          removed += 1n;
+  private buildOwnerCleanupBatchRequest(
+    owner: ZLinkLocationOwnerToken,
+    items: readonly OwnerCleanupActiveItem[]
+  ): ZLinkStoreWriteRequest {
+    const leaseKey = ownerKey(owner.ownerId);
+    return {
+      conditions: [
+        leaseValueCondition(leaseKey, owner),
+        ...items.map((item) => ({
+          kind: 'version' as const,
+          key: item.rowKey,
+          expected: item.version
+        }))
+      ],
+      mutations: [
+        ...items.map((item) => ({ kind: 'delete' as const, key: item.rowKey })),
+        ...capacityMutations(...items.map((item) => ({ ...item.allocation, active: -1 as const })))
+      ]
+    };
+  }
+
+  private fitsOwnerCleanupBatchLimit(
+    owner: ZLinkLocationOwnerToken,
+    items: readonly OwnerCleanupActiveItem[]
+  ): boolean {
+    const fenced = fenceAuthorityWrites(this.buildOwnerCleanupBatchRequest(owner, items));
+    const keys = new Set<string>();
+    for (const condition of fenced.conditions) {
+      if (condition.kind === 'sumAtMost') {
+        for (const key of condition.keys) keys.add(key.value);
+      } else {
+        keys.add(condition.key.value);
       }
     }
-    return removed;
+    for (const mutation of fenced.mutations) keys.add(mutation.key.value);
+    return (
+      keys.size <= ZLINK_PROVIDER_MAX_WRITE_KEYS &&
+      storeWriteRequestSize(fenced) <= ZLINK_PROVIDER_MAX_WRITE_BYTES
+    );
+  }
+
+  private async flushActiveCleanupItems(
+    owner: ZLinkLocationOwnerToken,
+    items: readonly OwnerCleanupActiveItem[],
+    signal?: AbortSignal
+  ): Promise<{ removed: bigint; ownerInvalid: boolean }> {
+    let removed = 0n;
+    let offset = 0;
+    while (offset < items.length) {
+      signal?.throwIfAborted();
+      let end = items.length;
+      if (end - offset > 1 && !this.fitsOwnerCleanupBatchLimit(owner, items.slice(offset, end))) {
+        let lo = 1;
+        let hi = end - offset - 1;
+        while (lo < hi) {
+          const mid = (lo + hi + 1) >> 1;
+          if (this.fitsOwnerCleanupBatchLimit(owner, items.slice(offset, offset + mid))) {
+            lo = mid;
+          } else {
+            hi = mid - 1;
+          }
+        }
+        end = offset + lo;
+      }
+      const result = await this.deleteActiveCleanupChunk(owner, items.slice(offset, end), signal);
+      removed += result.removed;
+      if (result.ownerInvalid) return { removed, ownerInvalid: true };
+      offset = end;
+    }
+    return { removed, ownerInvalid: false };
+  }
+
+  private async deleteActiveCleanupChunk(
+    owner: ZLinkLocationOwnerToken,
+    chunk: readonly OwnerCleanupActiveItem[],
+    signal?: AbortSignal
+  ): Promise<{ removed: bigint; ownerInvalid: boolean }> {
+    signal?.throwIfAborted();
+    const result = await this.provider.write(
+      this.buildOwnerCleanupBatchRequest(owner, chunk),
+      signal
+    );
+    if (result.kind === 'applied') {
+      return { removed: BigInt(chunk.length), ownerInvalid: false };
+    }
+    signal?.throwIfAborted();
+    const leaseRead = await this.provider.read(ownerKey(owner.ownerId), signal);
+    if (!sameLiveLease(leaseRead, owner)) {
+      return { removed: 0n, ownerInvalid: true };
+    }
+    if (chunk.length === 1) {
+      return { removed: 0n, ownerInvalid: false };
+    }
+    const mid = chunk.length >> 1;
+    const left = await this.deleteActiveCleanupChunk(owner, chunk.slice(0, mid), signal);
+    if (left.ownerInvalid) return left;
+    const right = await this.deleteActiveCleanupChunk(owner, chunk.slice(mid), signal);
+    return { removed: left.removed + right.removed, ownerInvalid: right.ownerInvalid };
   }
 
   private async updateDescriptor<T extends OwnedDescriptor>(

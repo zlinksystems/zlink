@@ -126,7 +126,9 @@ public sealed class SpotDriverClassificationTests
             [],
             mode: "send-send"
         );
-        using var measurement = new Measurement(config, true);
+        const long driverDelayNs = 20 * PerfClock.NanosecondsPerMillisecond;
+        var fakeNow = 1_000_000_000L;
+        using var measurement = new Measurement(config, true, () => Volatile.Read(ref fakeNow));
         var metrics = new ScenarioMetrics(measurement)
             .Counters(
                 "driver.issued",
@@ -137,13 +139,20 @@ public sealed class SpotDriverClassificationTests
             .Latency("driverLatencyMs", "driver.latency")
             .SpotInternalsUnsupported();
         var correlations = new SendSendCorrelation(measurement, metrics);
+        var calls = 0;
         var spots = new CallbackSpotClient(async drive =>
         {
+            if (Interlocked.Increment(ref calls) > 1)
+            {
+                Volatile.Write(ref fakeNow, measurement.EndTicks);
+                return new PerfDriveReply(false, null);
+            }
             Assert.True(measurement.BeginOperation(out var started, "send"));
             var entry = correlations.Register(drive.echo, started);
             correlations.FirstSendEnded(entry, null);
-            correlations.Reply(PayloadPattern.Reply(drive.echo, PerfClock.Now));
-            await Task.Delay(20);
+            correlations.Reply(PayloadPattern.Reply(drive.echo, Volatile.Read(ref fakeNow)));
+            await Task.Yield();
+            Interlocked.Add(ref fakeNow, driverDelayNs);
             return new PerfDriveReply(true, null);
         });
         var scenario = new S2sSpotToChannelSendSendEchoScenario(
@@ -174,10 +183,90 @@ public sealed class SpotDriverClassificationTests
         var histogram = Assert.IsType<HistogramSnapshot>(
             measurement.Snapshot(null).histograms["driverLatencyMs"]
         );
-        Assert.True(
-            long.Parse(histogram.maxNs!) >= 10_000_000,
-            "Driver latency ended at correlation close before the driver call returned."
+        Assert.Equal("1", histogram.count);
+        Assert.Equal(DecimalText.Of(driverDelayNs), histogram.maxNs);
+    }
+
+    [Fact]
+    public async Task S2sSendSendStreamAwaitsEchoAndExpiresMissingEchoWithoutBlockingPhase()
+    {
+        var workload = TestWorkload.Create(.05, .05, drainTimeoutMs: 120, setupTimeoutMs: 1_000);
+        var config = new RoleConfig(
+            "test",
+            "s2s-spot-to-channel-send-send-echo/1024/test",
+            new string('f', 64),
+            "spot",
+            0,
+            "s2s-spot-to-channel-send-send-echo",
+            "routemesh",
+            "channel",
+            "mesh",
+            [],
+            null,
+            "",
+            "",
+            true,
+            "ObjectClient",
+            null,
+            ["spot-0"],
+            [],
+            "SpotWide",
+            workload,
+            []
         );
+        using var measurement = new Measurement(config, true);
+        var metrics = new ScenarioMetrics(measurement)
+            .Counters(
+                "driver.issued",
+                "driver.notStarted",
+                "driver.failed",
+                "spot.applicationHandlerEntries"
+            )
+            .Latency("driverLatencyMs", "driver.latency")
+            .SpotInternalsUnsupported();
+        var correlations = new SendSendCorrelation(measurement, metrics);
+        var issued = 0;
+        var spots = new CallbackSpotClient(drive =>
+        {
+            Interlocked.Increment(ref issued);
+            if (!measurement.BeginOperation(out var started, "send"))
+                return Task.FromResult(new PerfDriveReply(false, null));
+            var entry = correlations.Register(drive.echo, started);
+            correlations.FirstSendEnded(entry, null);
+            // Intentionally never deliver echo reply: the stream must wait until expiry
+            // instead of pumping unbounded drives, and phase shutdown must still finish.
+            return Task.FromResult(new PerfDriveReply(true, null));
+        });
+        var scenario = new S2sSpotToChannelSendSendEchoScenario(
+            spots,
+            null!,
+            measurement,
+            null!,
+            null!,
+            metrics,
+            correlations,
+            new long[1]
+        );
+        Assert.True(
+            measurement
+                .Start(
+                    new PerfTriggerRequest
+                    {
+                        runId = config.runId,
+                        cellId = config.cellId,
+                        phase = "warmup",
+                        resetSeq = "0",
+                    },
+                    scenario.RunAsync
+                )
+                .accepted
+        );
+        await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, Volatile.Read(ref issued));
+        var snapshot = measurement.Snapshot(null);
+        Assert.Equal("1", snapshot.metrics["driver.issued"]);
+        Assert.Equal("1", snapshot.metrics["messages.expired"]);
+        Assert.Equal("0", snapshot.metrics["messages.completed"]);
     }
 
     private sealed class CallbackSpotClient(Func<PerfDriveRequest, Task<PerfDriveReply>> callback)

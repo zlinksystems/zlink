@@ -671,30 +671,322 @@ internal static class ZLinkEnvelopeCodec
     public static ZLinkEnvelopeHeader DecodeHeader(Message message, bool validateFlow = true) =>
         DecodeHeader(message.AsReadOnlySpan(), validateFlow);
 
-    internal static ZLinkEnvelopeHeader DecodeHeader(ReadOnlySpan<byte> bytes, bool validateFlow)
+    internal static int DecodedPrefixCacheCount => DecodedHeaderPrefixCache.Count;
+
+    internal static int DecodedPrefixCacheCapacity => DecodedHeaderPrefixCache.MaxEntries;
+
+    internal static int DecodedPrefixLengthHint(ReadOnlySpan<byte> bytes) =>
+        DecodedHeaderPrefixCache.PrefixLengthHint(bytes);
+
+    internal static bool IsDecodedPrefixCached(ReadOnlySpan<byte> bytes) =>
+        DecodedHeaderPrefixCache.TryMatch(bytes) is not null;
+
+    [ThreadStatic]
+    private static ProtoChannelHeader? _decodeScratchHeader;
+
+    private static ProtoChannelHeader TakeDecodeScratchHeader()
     {
-        ProtoChannelHeader proto;
-        try
+        var proto = _decodeScratchHeader;
+        if (proto is not null)
         {
-            proto = ProtoChannelHeader.Parser.ParseFrom(bytes);
+            _decodeScratchHeader = null;
+            return proto;
         }
-        catch (Exception error)
-            when (error is Google.Protobuf.InvalidProtocolBufferException or ArgumentException)
+        return new ProtoChannelHeader();
+    }
+
+    private static void ReturnDecodeScratchHeader(ProtoChannelHeader proto)
+    {
+        var metadataCapacity = proto.Metadata.Capacity;
+        proto.Kind = (ProtoChannelKind)0;
+        proto.ChannelName = string.Empty;
+        proto.MessageName = string.Empty;
+        proto.ContentType = string.Empty;
+        if (proto.HasCorrelationId)
+            proto.ClearCorrelationId();
+        if (proto.HasDeadline)
+            proto.ClearDeadline();
+        if (proto.HasErrorCode)
+            proto.ClearErrorCode();
+        if (proto.HasErrorMessage)
+            proto.ClearErrorMessage();
+        if (proto.HasFlowId)
+            proto.ClearFlowId();
+        if (proto.HasFlowOrigin)
+            proto.ClearFlowOrigin();
+        if (proto.HasSource)
+            proto.ClearSource();
+        if (proto.HasTopic)
+            proto.ClearTopic();
+        if (proto.Metadata.Count > 0)
+            proto.Metadata.Clear();
+        // Discard if unknown fields remain (CalculateSize() > 0) or metadata grew large.
+        if (proto.CalculateSize() == 0 && metadataCapacity <= 8 && _decodeScratchHeader is null)
+            _decodeScratchHeader = proto;
+    }
+
+    private static class DecodedHeaderPrefixCache
+    {
+        internal const int MaxEntries = 32;
+        internal const int MaxPrefixBytes = 256;
+        private const int BucketMask = MaxEntries - 1;
+        private const uint ReplaceSampleMask = 63;
+
+        internal sealed class Entry(
+            ZLinkMessageKind kind,
+            string channelName,
+            string messageName,
+            string contentType,
+            byte[] bytes
+        )
         {
-            throw new ZLinkEnvelopeProtocolException(
-                InvalidProtocolHeader(),
-                $"ZLink envelope header is invalid: {error.Message}"
-            );
+            internal readonly ZLinkMessageKind Kind = kind;
+            internal readonly string ChannelName = channelName;
+            internal readonly string MessageName = messageName;
+            internal readonly string ContentType = contentType;
+            internal readonly byte[] Bytes = bytes;
         }
 
-        var header = FromProto(proto, validateFlow, out var metadataHasDuplicate);
-        ValidateProtocolHeader(
-            header,
-            validateFlow,
-            validateUnicode: false,
-            metadataHasDuplicate: metadataHasDuplicate
-        );
-        return header;
+        private static readonly Entry?[] _buckets = new Entry?[MaxEntries];
+        private static readonly object _writeGate = new();
+
+        [ThreadStatic]
+        private static uint _missCounter;
+
+        internal static int Count
+        {
+            get
+            {
+                var count = 0;
+                for (var i = 0; i < _buckets.Length; i++)
+                {
+                    if (Volatile.Read(ref _buckets[i]) is not null)
+                        count++;
+                }
+                return count;
+            }
+        }
+
+        // Computes canonical fixed-field prefix length hint (tags 1..4) for O(1) bucket lookup.
+        // Used only as a hash index; TryMatch always verifies exact prefix bytes with SequenceEqual.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static int PrefixLengthHint(ReadOnlySpan<byte> bytes)
+        {
+            var len = bytes.Length;
+            if (len < 2 || bytes[0] != 0x08 || bytes[1] >= 0x80)
+                return 0;
+            var pos = 2;
+            if (pos + 2 <= len && bytes[pos] == 0x12)
+            {
+                if (bytes[pos + 1] >= 0x80)
+                    return 0;
+                var next = pos + 2 + bytes[pos + 1];
+                if (next > len)
+                    return 0;
+                pos = next;
+            }
+            if (pos + 2 <= len && bytes[pos] == 0x1A)
+            {
+                if (bytes[pos + 1] >= 0x80)
+                    return 0;
+                var next = pos + 2 + bytes[pos + 1];
+                if (next > len)
+                    return 0;
+                pos = next;
+            }
+            if (pos + 2 <= len && bytes[pos] == 0x22)
+            {
+                if (bytes[pos + 1] >= 0x80)
+                    return 0;
+                var next = pos + 2 + bytes[pos + 1];
+                if (next > len)
+                    return 0;
+                pos = next;
+            }
+            return pos;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int ComputeBucket(ReadOnlySpan<byte> prefix)
+        {
+            uint hash = 2166136261u;
+            var i = 0;
+            while (i + 4 <= prefix.Length)
+            {
+                hash ^= System.Runtime.InteropServices.MemoryMarshal.Read<uint>(prefix.Slice(i));
+                hash *= 16777619u;
+                i += 4;
+            }
+            while (i < prefix.Length)
+            {
+                hash ^= prefix[i++];
+                hash *= 16777619u;
+            }
+            hash ^= hash >> 16;
+            return (int)(hash & BucketMask);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Entry? TryMatch(ReadOnlySpan<byte> bytes)
+        {
+            var prefixLen = PrefixLengthHint(bytes);
+            if (prefixLen == 0 || prefixLen > MaxPrefixBytes)
+                return null;
+            var bucket = ComputeBucket(bytes[..prefixLen]);
+            var entry = Volatile.Read(ref _buckets[bucket]);
+            if (
+                entry is not null
+                && entry.Bytes.Length == prefixLen
+                && bytes[..prefixLen].SequenceEqual(entry.Bytes)
+            )
+                return entry;
+            return null;
+        }
+
+        internal static void Learn(ReadOnlySpan<byte> bytes, ZLinkEnvelopeHeader header)
+        {
+            if (!IsValidMessageKind(header.Kind) || header.ContentType.Length == 0)
+                return;
+
+            var prefixLen = PrefixLengthHint(bytes);
+            if (prefixLen == 0 || prefixLen > MaxPrefixBytes)
+                return;
+
+            var bucket = ComputeBucket(bytes[..prefixLen]);
+            // Empty buckets populate immediately; occupied buckets use 1-in-64 thread-local
+            // sampling so cache-full misses avoid per-call encoding and global lock contention.
+            if (
+                Volatile.Read(ref _buckets[bucket]) is not null
+                && (_missCounter++ & ReplaceSampleMask) != 0
+            )
+                return;
+
+            var prefixBytes = FixedFields(header, header.ContentType).ToByteArray();
+            if (prefixBytes.Length != prefixLen || !bytes[..prefixLen].SequenceEqual(prefixBytes))
+                return;
+
+            lock (_writeGate)
+            {
+                var existing = _buckets[bucket];
+                if (existing is not null && existing.Bytes.AsSpan().SequenceEqual(prefixBytes))
+                    return;
+
+                var entry = new Entry(
+                    header.Kind,
+                    header.ChannelName,
+                    header.MessageName,
+                    header.ContentType,
+                    prefixBytes
+                );
+                Volatile.Write(ref _buckets[bucket], entry);
+            }
+        }
+    }
+
+    internal static ZLinkEnvelopeHeader DecodeHeader(ReadOnlySpan<byte> bytes, bool validateFlow)
+    {
+        var prefix = DecodedHeaderPrefixCache.TryMatch(bytes);
+        if (prefix is not null)
+        {
+            if (bytes.Length == prefix.Bytes.Length)
+                return new ZLinkEnvelopeHeader(
+                    prefix.Kind,
+                    prefix.ChannelName,
+                    prefix.MessageName,
+                    prefix.ContentType,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null
+                );
+
+            return DecodeHeaderWithPrefix(bytes, prefix, validateFlow);
+        }
+
+        return DecodeHeaderSlow(bytes, validateFlow);
+    }
+
+    private static ZLinkEnvelopeHeader DecodeHeaderWithPrefix(
+        ReadOnlySpan<byte> bytes,
+        DecodedHeaderPrefixCache.Entry prefix,
+        bool validateFlow
+    )
+    {
+        var proto = TakeDecodeScratchHeader();
+        try
+        {
+            proto.Kind = (ProtoChannelKind)(int)prefix.Kind;
+            proto.ChannelName = prefix.ChannelName;
+            proto.MessageName = prefix.MessageName;
+            proto.ContentType = prefix.ContentType;
+            try
+            {
+                proto.MergeFrom(bytes[prefix.Bytes.Length..]);
+            }
+            catch (Exception error)
+                when (error is Google.Protobuf.InvalidProtocolBufferException or ArgumentException)
+            {
+                throw new ZLinkEnvelopeProtocolException(
+                    InvalidProtocolHeader(),
+                    $"ZLink envelope header is invalid: {error.Message}"
+                );
+            }
+
+            var fixedFieldsUnchanged =
+                (ZLinkMessageKind)(int)proto.Kind == prefix.Kind
+                && ReferenceEquals(proto.ChannelName, prefix.ChannelName)
+                && ReferenceEquals(proto.MessageName, prefix.MessageName)
+                && ReferenceEquals(proto.ContentType, prefix.ContentType);
+
+            var header = FromProto(proto, validateFlow, out var metadataHasDuplicate);
+            ValidateProtocolHeader(
+                header,
+                validateFlow,
+                validateUnicode: false,
+                metadataHasDuplicate: metadataHasDuplicate,
+                fixedFieldsValidated: fixedFieldsUnchanged
+            );
+            return header;
+        }
+        finally
+        {
+            ReturnDecodeScratchHeader(proto);
+        }
+    }
+
+    private static ZLinkEnvelopeHeader DecodeHeaderSlow(ReadOnlySpan<byte> bytes, bool validateFlow)
+    {
+        var proto = TakeDecodeScratchHeader();
+        try
+        {
+            try
+            {
+                proto.MergeFrom(bytes);
+            }
+            catch (Exception error)
+                when (error is Google.Protobuf.InvalidProtocolBufferException or ArgumentException)
+            {
+                throw new ZLinkEnvelopeProtocolException(
+                    InvalidProtocolHeader(),
+                    $"ZLink envelope header is invalid: {error.Message}"
+                );
+            }
+
+            var header = FromProto(proto, validateFlow, out var metadataHasDuplicate);
+            ValidateProtocolHeader(
+                header,
+                validateFlow,
+                validateUnicode: false,
+                metadataHasDuplicate: metadataHasDuplicate
+            );
+            DecodedHeaderPrefixCache.Learn(bytes, header);
+            return header;
+        }
+        finally
+        {
+            ReturnDecodeScratchHeader(proto);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

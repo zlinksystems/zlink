@@ -20,6 +20,9 @@ int main (int argc, char **argv)
     if (argc == 2 && std::string_view (argv[1]) == "relocation-closed-admission")
         return verify_relocation_closed_admission_is_store_unavailable () ? EXIT_SUCCESS
                                                                           : EXIT_FAILURE;
+    if (argc == 2 && std::string_view (argv[1]) == "relocation-serving-rollback-failure")
+        return verify_relocation_serving_rollback_failure_force_stops_host () ? EXIT_SUCCESS
+                                                                              : EXIT_FAILURE;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     if (argc == 2 && std::string_view (argv[1]) == "host-relocation-section-fourteen-cleanup")
         return verify_application_signaled_relocation (true, true, true) ? EXIT_SUCCESS
@@ -112,10 +115,26 @@ int main (int argc, char **argv)
     if (!run_stage ("relocation_closed_admission_is_store_unavailable",
                     verify_relocation_closed_admission_is_store_unavailable ()))
         return EXIT_FAILURE;
+    if (!run_stage ("relocation_serving_rollback_failure_force_stops_host",
+                    verify_relocation_serving_rollback_failure_force_stops_host ()))
+        return EXIT_FAILURE;
+    if (
+      !run_stage (
+        "relocation_publish_failure_keeps_admission_closed_until_serving_rollback",
+        verify_relocation_publish_failure_keeps_admission_closed_until_serving_rollback_confirmed ()))
+        return EXIT_FAILURE;
     if (!run_stage ("application_signaled_relocation",
                     verify_application_signaled_relocation (true)))
         return EXIT_FAILURE;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (!run_stage (
+          "relocation_shutdown_during_complete_cleanup",
+          verify_relocation_shutdown_during_complete_cleanup_returns_shutdown_requested ()))
+        return EXIT_FAILURE;
+    if (!run_stage (
+          "relocation_rollback_failure_external_shutdown_before_post_finish",
+          verify_relocation_rollback_failure_external_shutdown_before_post_finish_force_stops ()))
+        return EXIT_FAILURE;
     if (!run_stage ("application_signaled_relocation_section14",
                     verify_application_signaled_relocation (true, true))
         || !run_stage ("application_signaled_relocation_section14_cleanup",

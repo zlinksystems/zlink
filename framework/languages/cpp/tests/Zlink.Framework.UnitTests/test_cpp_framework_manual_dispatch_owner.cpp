@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/protocol/record_envelope.hpp"
+#include "runtime/execution/serial_application_record.hpp"
+#include "runtime/execution/serial_execution_queue.hpp"
 #include <algorithm>
 #include "runtime/channels/channel_packet_dispatcher.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
@@ -37,6 +39,105 @@ namespace
 {
 namespace fw = zlink::framework;
 namespace messaging = fw::runtime::messaging;
+
+TEST (ManualDispatchOwner, MemberRequestAdmissionFollowsLocationSectionFive)
+{
+    using namespace std::chrono_literals;
+    namespace rt = fw::runtime;
+    using queue_t = rt::serial_execution_queue_t;
+    fw::test::manual_internal_scheduler_t scheduler;
+    auto spot = std::make_shared<queue_t> (scheduler, rt::serial_execution_queue_options_t{},
+                                           queue_t::error_handler_t{},
+                                           rt::serial_lane_policy_t::spot_wide ());
+    auto actor = std::make_shared<queue_t> (scheduler);
+    actor->attach_spot_gate (spot);
+    const auto due = std::chrono::steady_clock::time_point{1h};
+    std::vector<int> calls;
+    int released = 0;
+    int failures = 0;
+    rt::serial_work_options_t options;
+    options.application_record = std::make_shared<rt::serial_application_record_t> ();
+    options.application_record->request_deadline = due;
+    auto record = options.application_record;
+    record->admission.retain_initial ([&] { ++released; });
+    options.completion = [&] (fw::result_t<void> result) {
+        ASSERT_FALSE (result);
+        EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, result.error_kind ());
+        ++failures;
+    };
+    ASSERT_TRUE (actor->try_post ("request", [&] { calls.push_back (1); }, std::move (options)));
+    spot->observe_reopening (due);
+    rt::serial_work_options_t next;
+    next.application_record = std::make_shared<rt::serial_application_record_t> ();
+    ASSERT_TRUE (actor->try_post ("request", [&] { calls.push_back (2); }, std::move (next)));
+    ASSERT_TRUE (actor->try_post ("send", [&] { calls.push_back (3); }));
+    scheduler.run_all ();
+    EXPECT_EQ ((std::vector<int>{2, 3}), calls);
+    EXPECT_EQ (1, released);
+    EXPECT_EQ (1, failures);
+    EXPECT_EQ (0u, actor->pending_count ());
+    EXPECT_EQ (0u, spot->pending_count ());
+}
+
+TEST (ManualDispatchOwner, HeldRequestsUseTheLatestReopeningAndReleaseTheirTurn)
+{
+    using namespace std::chrono_literals;
+    using queue_t = fw::runtime::serial_execution_queue_t;
+    fw::test::manual_internal_scheduler_t scheduler;
+    auto queue = std::make_shared<queue_t> (scheduler);
+    auto now = std::chrono::steady_clock::time_point{1h};
+    auto opened = now;
+    bool paused = false;
+    queue->set_execution_policy ([&] (const queue_t &owner) {
+        if (paused)
+            return queue_t::execution_status_t::stopped;
+        owner.observe_reopening (opened);
+        return queue_t::execution_status_t::allowed;
+    });
+    scheduler.run_all ();
+    int failures = 0;
+    std::vector<int> calls;
+    const auto post = [&] (int id, std::optional<std::chrono::steady_clock::time_point> due) {
+        fw::runtime::serial_work_options_t options;
+        options.application_record = std::make_shared<fw::runtime::serial_application_record_t> ();
+        options.application_record->request_deadline = due;
+        options.completion = [&] (fw::result_t<void> result) {
+            ASSERT_FALSE (result);
+            EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, result.error_kind ());
+            ++failures;
+        };
+        ASSERT_TRUE (
+          queue->try_post ("request", [&, id] { calls.push_back (id); }, std::move (options)));
+    };
+    post (1, now + 2s);
+    post (2, now + 1h);
+    post (3, std::nullopt);
+    paused = true;
+    scheduler.run_all ();
+    EXPECT_TRUE (calls.empty ());
+    EXPECT_EQ (0, failures);
+    now += 1s;
+    opened = now;
+    paused = false;
+    queue->execution_operation_changed ();
+    paused = true;
+    scheduler.run_all ();
+    EXPECT_TRUE (calls.empty ());
+    EXPECT_EQ (0, failures);
+    now += 1s;
+    opened = now;
+    paused = false;
+    queue->execution_operation_changed ();
+    scheduler.run_all ();
+    EXPECT_EQ (1, failures);
+    EXPECT_EQ ((std::vector<int>{2, 3}), calls);
+    EXPECT_EQ (0u, queue->pending_count ());
+    post (4, now + 1s);
+    now += 5s;
+    scheduler.run_all ();
+    EXPECT_EQ ((std::vector<int>{2, 3, 4}), calls);
+    EXPECT_EQ (1, failures);
+}
 
 struct payload_t
 {

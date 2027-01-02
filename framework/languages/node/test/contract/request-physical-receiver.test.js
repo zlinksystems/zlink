@@ -626,29 +626,13 @@ for (const mapper of ['return', 'throw']) {
 
 test('ClientServer rejected caller is not reinjected into physical receiver', async (t) => {
   const runtime = new RequestRuntime();
-  const originalRun = runtime.run.bind(runtime);
-  let mappings = 0,
-    failures = 0,
+  const originalFail = runtime.registry.fail.bind(runtime.registry);
+  let failures = 0,
     traces = 0;
-  t.mock.method(runtime, 'run', (entry, start, decode, mapFailure) =>
-    originalRun(
-      entry,
-      (receiver) => {
-        start({
-          operationCompleted: (...args) => receiver.operationCompleted(...args),
-          operationFailed: (...args) => {
-            failures++;
-            receiver.operationFailed(...args);
-          }
-        });
-      },
-      decode,
-      (error) => {
-        mappings++;
-        return mapFailure(error);
-      }
-    )
-  );
+  t.mock.method(runtime.registry, 'fail', (id, reason) => {
+    failures++;
+    return originalFail(id, reason);
+  });
   const cause = new Error('physical');
   const socket = {
     submitRequest() {
@@ -684,7 +668,6 @@ test('ClientServer rejected caller is not reinjected into physical receiver', as
     assert.equal((await observe(outbound.request('channel', 'request', {}, 1000))).error, cause);
     await barrier();
     assert.equal(failures, 1);
-    assert.equal(mappings, 1);
     assert.equal(traces, 1);
     assert.equal(outbound.pendingRequestCount('channel'), 0);
   } finally {
@@ -1501,12 +1484,14 @@ for (const publicResult of ['submit', 'yield']) {
         };
         const toString = Buffer.prototype.toString;
         t.mock.method(Buffer.prototype, 'toString', function (...args) {
-          if (
-            recordBytes !== undefined &&
-            this.buffer === recordBytes.buffer &&
-            this.byteOffset === recordBytes.byteOffset + 5 + recordBytes.readUInt32BE(1)
-          )
-            bodyCalls++;
+          if (recordBytes !== undefined && this.buffer === recordBytes.buffer) {
+            const headEnd = 5 + recordBytes.readUInt32BE(1);
+            if (
+              this.byteOffset === recordBytes.byteOffset + headEnd ||
+              (this.byteOffset === recordBytes.byteOffset && args[1] === headEnd)
+            )
+              bodyCalls++;
+          }
           return toString.apply(this, args);
         });
         parts.forEach((part, index) => {
