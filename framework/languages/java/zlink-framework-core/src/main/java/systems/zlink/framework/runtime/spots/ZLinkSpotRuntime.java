@@ -2467,6 +2467,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 });
     }
 
+    CompletionStage<Void> awaitInstanceInitialization(
+            String spotId, Supplier<CompletionStage<Void>> initialize) {
+        return awaitActivationInitialization(initialize)
+                .exceptionallyCompose(
+                        failure ->
+                                CompletableFuture.failedFuture(
+                                        SpotActivationBase.isTargetShutdownCancellation(failure)
+                                                ? spotShutdownFailure(spotId)
+                                                : unwrapCompletion(failure)));
+    }
+
     /** Refuses new placements. The stage ends with the placements admitted before. */
     public CompletionStage<Void> beginRelocation() {
         relocating = true;
@@ -2902,6 +2913,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     private static ZLinkFrameworkException spotShutdownFailure(String spotId) {
         return ZLinkFrameworkErrorOrigin.framework(
                 ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Spot runtime is draining: " + spotId);
+    }
+
+    private static boolean isFrameworkShutdown(Throwable failure) {
+        return ZLinkFrameworkErrorOrigin.isFramework(failure)
+                && ((ZLinkFrameworkException) failure).kind()
+                        == ZLinkFrameworkErrorKind.SHUTTING_DOWN;
     }
 
     ZLinkActorSessionCoordinator actorSessions() {
@@ -4778,6 +4795,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             var cause = unwrapCompletion(failure);
                             return CompletableFuture.failedFuture(
                                     cause instanceof CancellationException
+                                                    || isFrameworkShutdown(cause)
                                             ? cause
                                             : new ZLinkObjectCreationDeadline.ApplicationFailure(
                                                     cause));

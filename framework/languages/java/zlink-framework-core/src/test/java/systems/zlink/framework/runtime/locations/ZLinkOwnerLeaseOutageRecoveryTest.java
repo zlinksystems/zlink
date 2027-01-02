@@ -633,6 +633,23 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     }
 
     @Test
+    void initializingInstanceFirstRequestReceivesShuttingDownWhenSpotRuntimeBeginsClose()
+            throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var gate = f.holdNext(f.state.initializing);
+            var first = f.start(RetainedHost.INSTANCE);
+            try {
+                get(gate.started());
+                ZLinkFrameworkRuntimeTestAccess.spots(f.host).beginClose();
+                assertFails(ZLinkFrameworkErrorKind.SHUTTING_DOWN, first);
+                assertEquals(0, f.state.instanceCalls.get());
+            } finally {
+                gate.release().complete(null);
+            }
+        }
+    }
+
+    @Test
     void failedInstanceInitializationDuringDrainOnlyFailsTheFirstRequest() throws Exception {
         try (var f = new RetainedHost("source", null, RetainedHost.store())) {
             var gate = f.holdNext(f.state.initializing);
