@@ -681,6 +681,7 @@ TEST (InstanceSpotFirstMessageStoreAnswer, OneCleanupWatchesEveryReservationOfAS
         attempt->reservation_id = id;
         world.reserve ("host", owner, std::move (attempt));
         lease_access::heartbeat (runtime, std::chrono::steady_clock::now ());
+        lease_access::wait_heartbeat_followups (runtime);
         EXPECT_TRUE (world.missing ());
     };
     leave ("first");

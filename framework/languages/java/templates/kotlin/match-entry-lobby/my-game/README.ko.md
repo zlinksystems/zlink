@@ -26,19 +26,56 @@ flowchart LR
 
 이 템플릿은 참고용입니다. 새 게임은 새 프로젝트를 만든 뒤 그 게임에 맞는 노드, Spot, Actor와 메시지를 설계합니다. 이 템플릿의 구조와 규칙을 참고하고, 템플릿 자체의 이름을 바꾸거나 제자리에서 수정해 게임 프로젝트로 전환하지 않습니다.
 
-## 실행 환경
+## 준비
 
-Linux 컨테이너를 실행할 수 있는 Docker와 Compose v2를 설치합니다. 로컬 서버에는 JDK 25가 필요합니다. Windows에서 `.cmd` 파일을 실행하려면 PowerShell 7(`pwsh`)을 설치합니다. Gradle Wrapper는 Maven Central에서 Kotlin과 의존성을 받습니다. `build.gradle.kts`는 ZLink Framework `0.34.2`과 binding `1.26.0`을 사용합니다. 템플릿 디렉터리만으로 빌드할 수 있습니다.
+JDK 25를 설치합니다. Bash 또는 Windows용 PowerShell 7(`pwsh`)에서 스크립트를 실행합니다. Docker Compose v2는 여러 대 구성에서 etcd를 띄울 때(`docker compose up -d location` 또는 `./run-e2e.sh --multi`)만 필요합니다. Gradle Wrapper는 Maven Central에서 Kotlin과 의존성을 받습니다. `build.gradle.kts`는 ZLink Framework `0.34.2`과 binding `1.26.0`을 사용합니다. 템플릿 디렉터리만으로 빌드할 수 있습니다.
 
-Docker 이미지 빌드에는 `./run-e2e.sh --build-only` 또는 `.\run-e2e.cmd -BuildOnly`를 사용합니다.
+## 한 대로 실행 (Docker 없음)
 
-## 로컬 서버와 e2e 실행
-
-이 디렉터리에서 첫 번째 명령을 실행하면 빌드 후 Location 서버와 노드가 시작됩니다. `Server ready`에 표시된 WebSocket 주소로 클라이언트를 연결합니다. 두 번째 명령은 별도 터미널에서 실행합니다. 서버를 종료하려면 서버 터미널에서 Ctrl+C를 누릅니다.
+인자 없이 스크립트나 실행 파일을 바로 실행합니다.
 
 ```bash
 ./run-server.sh
+```
+
+직접 실행:
+
+```bash
+./gradlew --no-daemon installDist
+./server/app/build/install/app/bin/app
+```
+
+시작하면 고른 구성, 저장소 종류, 등록한 역할, 여는 주소를 로그 한 줄로 찍습니다.
+
+```text
+Started layout=single store=in-memory roles=match,players listeners=my-game-arena=tcp://127.0.0.1:...,players=ws://0.0.0.0:7000
+```
+
+모르는 구성 이름을 주면 시작하지 않고 오류를 냅니다.
+
+```bash
+./server/app/build/install/app/bin/app unknown
+```
+
+## 여러 대로 실행
+
+etcd 위치 저장소를 띄운 뒤(예: `docker compose up -d location`) `HOST_IP`를 지정해 같은 실행 파일로 각 구성을 실행합니다.
+
+```bash
+HOST_IP=127.0.0.1 NODE_ID=matchA MESH_PORT=7101 ./server/app/build/install/app/bin/app match
+HOST_IP=127.0.0.1 NODE_ID=matchB MESH_PORT=7103 BOOTSTRAP_MATCHMAKING=false ./server/app/build/install/app/bin/app match
+HOST_IP=127.0.0.1 NODE_ID=session MESH_PORT=7102 ./server/app/build/install/app/bin/app session
+```
+
+`STREAM_BIND`(기본 `ws://0.0.0.0:7000`), `ETCD_ENDPOINT`(기본 `http://127.0.0.1:2379`), `NODE_ID`(기본 구성 이름), `MESH_PORT`, `ROOM_CAPACITY`, `BOOTSTRAP_MATCHMAKING`(기본 `true`)은 환경 변수로 바꿀 수 있습니다.
+
+## 로컬 E2E
+
+기본 `./run-e2e.sh`는 Docker 없이 한 대 구성(`hit`, `wall`, `input`, `reconnect`)을 검증합니다. `--multi`를 주면 etcd(`zlink-location`)와 여러 노드로 `update` 재배치까지 모두 검증합니다.
+
+```bash
 ./run-e2e.sh
+./run-e2e.sh --multi
 ```
 
 ```powershell
@@ -54,7 +91,7 @@ Docker 이미지 빌드에는 `./run-e2e.sh --build-only` 또는 `.\run-e2e.cmd 
 
 ## 클라이언트 연결
 
-Session node의 기본 설정은 `server/config/session.json`의 `ws://127.0.0.1:0`입니다. 포트 `0`은 OS가 빈 포트를 배정하도록 지정합니다.
+Session의 STREAM 리스너는 `STREAM_BIND`(기본 `ws://0.0.0.0:7000`)를 사용합니다. E2E 실행에서는 `ws://127.0.0.1:0`으로 OS가 빈 포트를 배정하도록 지정합니다.
 
 직접 구동한 노드의 실제 주소는 `READY <json>`의 `streamEndpoint`에서 확인합니다. 외부 호스트의 클라이언트를 연결할 때는 접근 가능한 인터페이스와 포트를 설정하고, 컨테이너 환경에서는 해당 포트를 공개합니다. Connector의 `<version>`은 `build.gradle.kts`의 `frameworkVersion`에 맞춥니다.
 
@@ -154,7 +191,7 @@ suspend fun connectOnce(endpoint: String, playerId: String) {
 .\run-e2e.cmd -CheckStructure
 ```
 
-호스트에서 디버깅할 때는 `--local` 또는 `-Local`을 사용합니다. `--no-build` 또는 `-NoBuild`는 기존 로컬 빌드를 사용합니다. e2e가 시나리오별 결과와 `Scenarios: k/n passed`를 출력합니다.
+`--multi` 또는 `-Multi`로 여러 대 구성(`update` 포함)을 검증하고, `--no-build` 또는 `-NoBuild`로 기존 로컬 빌드를 재사용합니다. e2e가 시나리오별 결과와 `Scenarios: k/n passed`를 출력합니다.
 
 ## Framework 동작
 
@@ -166,7 +203,7 @@ suspend fun connectOnce(endpoint: String, playerId: String) {
 
 ## 배포 순서
 
-Location 서버를 시작하고 `server/config/`에서 노드별 `locationEndpoint`, `locationNamespace`와 listener 설정을 지정합니다. `locationNamespace`는 서버의 namespace와 같아야 하며, 서버의 기본값은 `zlink`입니다. 템플릿의 `zlink.structure.json`과 `e2e/src/main/kotlin/MyGame/e2e/Nodes.kt`에서 노드 구성과 시작 순서를 확인합니다. 노드의 표준 입력을 열어 두고 각 노드의 `READY`를 확인한 뒤 클라이언트 트래픽을 받습니다.
+etcd Location 서버(`docker compose up -d location`)를 시작하고 같은 `app` 실행기에 구성 이름(`match`, `session`)과 환경 변수(`HOST_IP`, `NODE_ID`, `ETCD_ENDPOINT`, `MESH_PORT`, `STREAM_BIND`, `BOOTSTRAP_MATCHMAKING`)를 지정합니다. `locationNamespace`는 서버의 namespace와 같아야 하며, 서버의 기본값은 `zlink`입니다. 템플릿의 `zlink.structure.json`과 `e2e/src/main/kotlin/MyGame/e2e/Nodes.kt`에서 노드 구성과 시작 순서를 확인합니다. 노드의 표준 입력을 열어 두고 각 노드의 `READY`를 확인한 뒤 클라이언트 트래픽을 받습니다.
 
 계획된 종료에는 표준 입력으로 `drain`을 보내고 `RELOCATION_REQUESTED`, `RELOCATED`, `SAFE_TO_SHUTDOWN`을 확인합니다. 이후 `shutdown`을 보내고 `STOPPED`와 종료 코드 0을 확인합니다. 등록, 설정, 구조 검사와 시나리오를 함께 수정하는 절차는 [개발 가이드](AGENTS.md)를 참고합니다.
 

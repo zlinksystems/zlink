@@ -6412,10 +6412,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             return null;
         try
         {
-            var header = ZLinkEnvelopeCodec.DecodeHeader(payload, validateFlow: false);
-            if (
-                !ZLinkClientServerReplyQueue.TryParseDeadline(header.DeadlineText, out var deadline)
-            )
+            var headerView = ZLinkEnvelopeCodec.DecodeHeaderView(payload, validateFlow: false);
+            if (!headerView.TryGetDeadline(out var deadline))
                 return null;
             var remaining = deadline - _deadlineTimeProvider.GetUtcNow();
             return remaining > TimeSpan.Zero ? _deadlineClock.Elapsed + remaining : null;

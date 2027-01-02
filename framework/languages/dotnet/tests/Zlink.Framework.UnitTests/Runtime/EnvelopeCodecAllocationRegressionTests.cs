@@ -127,6 +127,210 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
         );
     }
 
+    [Fact]
+    public void WarmHeaderWriteAndViewDecodeEliminateHeaderAndDeadlineAllocations()
+    {
+        var deadline = new DateTimeOffset(2030, 1, 2, 3, 4, 5, TimeSpan.FromHours(2)).AddTicks(
+            1234567
+        );
+        var sendPrepared = new ZLinkEnvelopeCodec.PreparedEncoding();
+        var requestPrepared = new ZLinkEnvelopeCodec.PreparedEncoding();
+        var replyPrepared = new ZLinkEnvelopeCodec.PreparedEncoding();
+
+        var sendWrite = new ZLinkEnvelopeHeaderWrite
+        {
+            Kind = ZLinkMessageKind.Command,
+            ChannelName = "orders",
+            MessageName = "CreateOrder",
+            ContentType = "application/json",
+            Encoding = sendPrepared,
+        };
+        var requestWrite = new ZLinkEnvelopeHeaderWrite
+        {
+            Kind = ZLinkMessageKind.Request,
+            ChannelName = "orders",
+            MessageName = "GetOrder",
+            ContentType = "application/json",
+            CorrelationId = "corr-0123456789abcdef",
+            Deadline = deadline,
+            Encoding = requestPrepared,
+        };
+        var replyWrite = new ZLinkEnvelopeHeaderWrite
+        {
+            Kind = ZLinkMessageKind.Response,
+            ChannelName = "orders",
+            MessageName = string.Empty,
+            ContentType = "application/json",
+            CorrelationId = "corr-0123456789abcdef",
+            Encoding = replyPrepared,
+        };
+
+        using var sendWire = ZLinkEnvelopeCodec.EncodeHeader(in sendWrite);
+        using var requestWire = ZLinkEnvelopeCodec.EncodeHeader(in requestWrite);
+        using var replyWire = ZLinkEnvelopeCodec.EncodeHeader(in replyWrite);
+        var sendSpanBytes = sendWire.AsReadOnlySpan().ToArray();
+        var requestSpanBytes = requestWire.AsReadOnlySpan().ToArray();
+        var replySpanBytes = replyWire.AsReadOnlySpan().ToArray();
+
+        // Write path: only the native Message wrapper (32 B) is allocated; 0 B for header/deadline!
+        var sendWriteBytes =
+            PerCallAllocation.MinWindow(
+                () =>
+                {
+                    using var m = ZLinkEnvelopeCodec.EncodeHeader(in sendWrite);
+                },
+                WindowCalls,
+                warmup: Iterations
+            ) / WindowCalls;
+        var reqTick = 0;
+        var requestWriteBytes =
+            PerCallAllocation.MinWindow(
+                () =>
+                {
+                    var req = requestWrite with { Deadline = deadline.AddTicks(++reqTick) };
+                    using var m = ZLinkEnvelopeCodec.EncodeHeader(in req);
+                },
+                WindowCalls,
+                warmup: Iterations
+            ) / WindowCalls;
+        var replyWriteBytes =
+            PerCallAllocation.MinWindow(
+                () =>
+                {
+                    using var m = ZLinkEnvelopeCodec.EncodeHeader(in replyWrite);
+                },
+                WindowCalls,
+                warmup: Iterations
+            ) / WindowCalls;
+
+        // Read path: DecodeHeaderView + ToDispatchHeader
+        ZLinkDispatchHeader sendDispatched = default;
+        var sendViewBytes =
+            PerCallAllocation.MinWindow(
+                () =>
+                {
+                    sendDispatched = ZLinkEnvelopeCodec.DecodeDispatchHeader(
+                        sendSpanBytes,
+                        validateFlow: false
+                    );
+                },
+                WindowCalls,
+                warmup: Iterations
+            ) / WindowCalls;
+
+        ZLinkDispatchHeader reqDispatched = default;
+        var reqViewBytes =
+            PerCallAllocation.MinWindow(
+                () =>
+                {
+                    var v = ZLinkEnvelopeCodec.DecodeHeaderView(
+                        requestSpanBytes,
+                        validateFlow: false
+                    );
+                    reqDispatched = v.ToDispatchHeader(validateFlow: false);
+                },
+                WindowCalls,
+                warmup: Iterations
+            ) / WindowCalls;
+
+        string replyContentType = string.Empty;
+        var replyViewBytes =
+            PerCallAllocation.MinWindow(
+                () =>
+                {
+                    var v = ZLinkEnvelopeCodec.DecodeHeaderView(
+                        replySpanBytes,
+                        validateFlow: false
+                    );
+                    replyContentType = v.GetContentType();
+                },
+                WindowCalls,
+                warmup: Iterations
+            ) / WindowCalls;
+
+        const int benchIters = 200_000;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        for (var i = 0; i < benchIters; i++)
+        {
+            using var m = ZLinkEnvelopeCodec.EncodeHeader(in sendWrite);
+        }
+        sw.Stop();
+        var sendWriteNs = sw.Elapsed.TotalNanoseconds / benchIters;
+
+        sw.Restart();
+        for (var i = 0; i < benchIters; i++)
+        {
+            var req = requestWrite with { Deadline = deadline.AddTicks(i & 0xFFFF) };
+            using var m = ZLinkEnvelopeCodec.EncodeHeader(in req);
+        }
+        sw.Stop();
+        var reqWriteNs = sw.Elapsed.TotalNanoseconds / benchIters;
+
+        sw.Restart();
+        for (var i = 0; i < benchIters; i++)
+        {
+            using var m = ZLinkEnvelopeCodec.EncodeHeader(in replyWrite);
+        }
+        sw.Stop();
+        var replyWriteNs = sw.Elapsed.TotalNanoseconds / benchIters;
+
+        sw.Restart();
+        for (var i = 0; i < benchIters; i++)
+        {
+            sendDispatched = ZLinkEnvelopeCodec.DecodeDispatchHeader(
+                sendSpanBytes,
+                validateFlow: false
+            );
+        }
+        sw.Stop();
+        var sendViewNs = sw.Elapsed.TotalNanoseconds / benchIters;
+
+        sw.Restart();
+        for (var i = 0; i < benchIters; i++)
+        {
+            var v = ZLinkEnvelopeCodec.DecodeHeaderView(requestSpanBytes, validateFlow: false);
+            reqDispatched = v.ToDispatchHeader(validateFlow: false);
+        }
+        sw.Stop();
+        var reqViewNs = sw.Elapsed.TotalNanoseconds / benchIters;
+
+        sw.Restart();
+        for (var i = 0; i < benchIters; i++)
+        {
+            var v = ZLinkEnvelopeCodec.DecodeHeaderView(replySpanBytes, validateFlow: false);
+            replyContentType = v.GetContentType();
+        }
+        sw.Stop();
+        var replyViewNs = sw.Elapsed.TotalNanoseconds / benchIters;
+
+        output.WriteLine(
+            $"write(struct): send={sendWriteBytes} B ({sendWriteNs:F1} ns), request+deadline={requestWriteBytes} B ({reqWriteNs:F1} ns), reply={replyWriteBytes} B ({replyWriteNs:F1} ns)"
+        );
+        output.WriteLine(
+            $"read(view): send={sendViewBytes} B ({sendViewNs:F1} ns), request+deadline={reqViewBytes} B ({reqViewNs:F1} ns), reply={replyViewBytes} B ({replyViewNs:F1} ns)"
+        );
+
+        Assert.Equal("CreateOrder", sendDispatched.MessageName);
+        Assert.Equal("corr-0123456789abcdef", reqDispatched.CorrelationId);
+        Assert.Equal(deadline, reqDispatched.Deadline);
+        Assert.Equal("application/json", replyContentType);
+
+        // Write allocates only Message wrapper (32 B); 0 B for header/deadline!
+        Assert.True(sendWriteBytes <= 32, $"sendWrite allocated {sendWriteBytes} B; limit=32 B.");
+        Assert.True(
+            requestWriteBytes <= 32,
+            $"requestWrite allocated {requestWriteBytes} B; limit=32 B."
+        );
+        Assert.True(
+            replyWriteBytes <= 32,
+            $"replyWrite allocated {replyWriteBytes} B; limit=32 B."
+        );
+        // Send & reply view decodes allocate 0 B; request view decode copies only CorrelationId (~64 B)!
+        Assert.Equal(0, sendViewBytes);
+        Assert.Equal(0, replyViewBytes);
+        Assert.True(reqViewBytes <= 72, $"reqView allocated {reqViewBytes} B; limit=72 B.");
+    }
+
     [Theory]
     [InlineData((int)Pb.ServiceRecord.CommandOneofCase.NodeSend)]
     [InlineData((int)Pb.ServiceRecord.CommandOneofCase.NodeRequest)]
