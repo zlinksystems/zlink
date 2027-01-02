@@ -3904,13 +3904,15 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                 }
                                 CompletionStage<Boolean> release;
                                 try {
-                                    release = store.releaseEndedReservation(
-                                            key, current.storeVersion(), cancellation);
+                                    release =
+                                            store.releaseEndedReservation(
+                                                    key, current.storeVersion(), cancellation);
                                 } catch (RuntimeException failure) {
                                     return activationStoreFailure(envelope, failure);
                                 }
                                 return release.exceptionally(
-                                                failure -> activationStoreFailure(envelope, failure))
+                                                failure ->
+                                                        activationStoreFailure(envelope, failure))
                                         .thenCompose(
                                                 released -> {
                                                     if (released) {

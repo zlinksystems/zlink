@@ -31,8 +31,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
-import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
+import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
@@ -777,7 +777,8 @@ final class InstanceSpotColdActivationDeadlineTest {
                                 ZLinkLocationRepository.class.getClassLoader(),
                                 new Class<?>[] {ZLinkLocationRepository.class},
                                 (proxy, method, args) -> {
-                                    if (method.getName().equals("read") && key.equals(args[0])
+                                    if (method.getName().equals("read")
+                                            && key.equals(args[0])
                                             && reads.incrementAndGet() == 1) {
                                         entered.complete(null);
                                         return release;
@@ -838,7 +839,10 @@ final class InstanceSpotColdActivationDeadlineTest {
             assertEquals(1, reads.get());
             assertInstanceOf(
                     ZLinkAuthorityMissing.class,
-                    repository.read(key, () -> false).toCompletableFuture().get(5, TimeUnit.SECONDS));
+                    repository
+                            .read(key, () -> false)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS));
             meshNode.spotNode()
                     .instanceActivationTerminals()
                     .toCompletableFuture()
@@ -860,8 +864,16 @@ final class InstanceSpotColdActivationDeadlineTest {
             Object payload,
             CompletableFuture<Throwable> failure)
             throws ExecutionException, InterruptedException {
-        enqueueCold(meshNode, targetRid, targetGeneration, spotId, request, deadlineUnixMs,
-                payload, failure::complete, null);
+        enqueueCold(
+                meshNode,
+                targetRid,
+                targetGeneration,
+                spotId,
+                request,
+                deadlineUnixMs,
+                payload,
+                failure::complete,
+                null);
     }
 
     private static void enqueueCold(
@@ -922,7 +934,8 @@ final class InstanceSpotColdActivationDeadlineTest {
                         CONTENT_TYPE,
                         reply -> {
                             try {
-                                if (result != null) result.complete(ZLinkFrameworkErrorReply.kind(reply));
+                                if (result != null)
+                                    result.complete(ZLinkFrameworkErrorReply.kind(reply));
                             } finally {
                                 reply.forEach(Message::close);
                             }
