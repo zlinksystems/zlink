@@ -1053,12 +1053,14 @@ internal sealed class ZLinkSessionActorCoordinator(
             Func<IReadOnlyList<Message>, SubmitResult>? directReply =
                 requestId != 0
                     ? messages =>
-                        messages.Count == 0
-                            ? SubmitResult.Ok
-                            : managedStream.TryWriteRaw(
+                    {
+                        if (messages.Count != 0)
+                            managedStream.WriteObservedRaw(
                                 messages[0].Copy(),
                                 "stream-actor-direct-reply"
-                            )
+                            );
+                        return SubmitResult.Ok;
+                    }
                     : null;
             var routeContext = new ZLinkBackendActorRouteContext(
                 OperationId: operationId,

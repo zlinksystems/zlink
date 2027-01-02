@@ -56,10 +56,7 @@ internal static class ZLinkStreamFrameWriter
         var message = Message.From(frame);
         if (stream is ZLinkManagedStream managedStream)
         {
-            var operationName = string.IsNullOrEmpty(header.Name)
-                ? "stream-control"
-                : $"stream-control:{header.Name}";
-            managedStream.WriteControlRaw(message, operationName);
+            managedStream.WriteObservedRaw(message, "stream-control");
             return;
         }
 

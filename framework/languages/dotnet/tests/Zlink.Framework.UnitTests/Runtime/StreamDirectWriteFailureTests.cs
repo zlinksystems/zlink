@@ -1,18 +1,25 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
+using Zlink.Framework.AspNetCore;
+using Zlink.Framework.Contracts.Actors;
+using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Dispatch;
+using Zlink.Framework.Contracts.Handlers;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Contracts.Streams;
-using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Host;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Streams;
 
@@ -20,84 +27,265 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class StreamDirectWriteFailureTests
 {
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    public sealed record BindRequest(string ActorId);
+
+    public sealed record BindReply(string ActorId);
+
+    public sealed record EchoRequest(string Text);
+
+    public sealed record EchoResponse(string Text);
+
     [Theory]
-    [InlineData("ping", "stream-control:$zlink.heartbeat.ping")]
-    [InlineData("pong", "stream-control:$zlink.heartbeat.pong")]
-    [InlineData("protocol-error", "stream-control:session-closing")]
-    [InlineData("session-closing", "stream-control:session-closing")]
-    public async Task Control_frame_send_failure_leaves_no_unobserved_exception_and_disposes_once(
+    [InlineData("ping", false)]
+    [InlineData("ping", true)]
+    [InlineData("pong", false)]
+    [InlineData("pong", true)]
+    [InlineData("protocol-error", false)]
+    [InlineData("protocol-error", true)]
+    [InlineData("session-closing", false)]
+    [InlineData("session-closing", true)]
+    public async Task Control_frame_closed_failure_does_not_invoke_app_callback_and_disposes_once(
         string kind,
-        string expectedOperation
+        bool late
     )
     {
         var disposeCount = 0;
-        var reporter = new RecordingFailureReporter();
-        var socket = new FaultingStreamSocket(payload =>
-        {
-            try
-            {
-                return Task.FromException(
-                    new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected)
-                );
-            }
-            finally
-            {
-                ZLinkMessageParts.Dispose(payload);
-                Interlocked.Increment(ref disposeCount);
-            }
-        });
+        var callbackCount = 0;
+        using var errorSink = new ZLinkRuntimeErrorSink();
+        errorSink.UnhandledCallbackException += _ => Interlocked.Increment(ref callbackCount);
 
-        await AssertNoUnobservedSubmitFailuresAsync(async () =>
+        await AssertNoUnobservedFailuresAsync(async track =>
         {
-            InvokeControlFrame(socket, reporter, kind);
-            await reporter.WaitForTaskExceptionsAsync(1);
+            var pending = late
+                ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                : null;
+            var socket = new FaultingStreamSocket(payload =>
+            {
+                if (!late)
+                {
+                    try
+                    {
+                        return Task.FromException(
+                            track(
+                                new ZlinkSubmitException(
+                                    ZlinkSubmitException.ErrorCode.NotConnected
+                                )
+                            )
+                        );
+                    }
+                    finally
+                    {
+                        ZLinkMessageParts.Dispose(payload);
+                        Interlocked.Increment(ref disposeCount);
+                    }
+                }
+
+                return FailLateAsync(
+                    payload,
+                    pending!,
+                    () => Interlocked.Increment(ref disposeCount)
+                );
+            });
+
+            InvokeControlFrame(socket, errorSink, kind);
+            if (pending is not null)
+            {
+                pending.TrySetException(
+                    track(new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected))
+                );
+                await WaitUntilAsync(() => Volatile.Read(ref disposeCount) == 1);
+            }
         });
 
         Assert.Equal(1, disposeCount);
-        var reported = Assert.Single(reporter.RuntimeTaskExceptions);
-        Assert.Equal(expectedOperation, reported.TaskName);
-        var submitError = Assert.IsType<ZlinkSubmitException>(reported.Exception);
-        Assert.Equal(ZlinkSubmitException.ErrorCode.NotConnected, submitError.Result);
+        Assert.Equal(0, Volatile.Read(ref callbackCount));
     }
 
-    [Fact]
-    public async Task Control_frame_send_failure_on_session_does_not_invoke_OnErrorAsync()
+    [Theory]
+    [InlineData("not-connected", false)]
+    [InlineData("not-connected", true)]
+    [InlineData("terminated", false)]
+    [InlineData("terminated", true)]
+    [InlineData("invalid-handle", false)]
+    [InlineData("invalid-handle", true)]
+    [InlineData("object-disposed", false)]
+    [InlineData("object-disposed", true)]
+    [InlineData("close-exception", false)]
+    [InlineData("close-exception", true)]
+    public async Task Closed_failure_classification_suppresses_app_callback_for_immediate_and_late_sends(
+        string failureKind,
+        bool late
+    )
     {
         var disposeCount = 0;
-        var socket = new FaultingStreamSocket(payload =>
+        var callbackCount = 0;
+        using var errorSink = new ZLinkRuntimeErrorSink();
+        errorSink.UnhandledCallbackException += _ => Interlocked.Increment(ref callbackCount);
+
+        await AssertNoUnobservedFailuresAsync(async track =>
         {
-            try
+            var pending = late
+                ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                : null;
+            var socket = new FaultingStreamSocket(payload =>
             {
-                return Task.FromException(
-                    new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected)
+                if (!late)
+                {
+                    try
+                    {
+                        return Task.FromException(track(CreateFailure(failureKind)));
+                    }
+                    finally
+                    {
+                        ZLinkMessageParts.Dispose(payload);
+                        Interlocked.Increment(ref disposeCount);
+                    }
+                }
+
+                return FailLateAsync(
+                    payload,
+                    pending!,
+                    () => Interlocked.Increment(ref disposeCount)
                 );
-            }
-            finally
+            });
+
+            InvokeControlFrame(socket, errorSink, "ping");
+            if (pending is not null)
             {
-                ZLinkMessageParts.Dispose(payload);
-                Interlocked.Increment(ref disposeCount);
+                pending.TrySetException(track(CreateFailure(failureKind)));
+                await WaitUntilAsync(() => Volatile.Read(ref disposeCount) == 1);
             }
         });
 
+        Assert.Equal(1, disposeCount);
+        Assert.Equal(0, Volatile.Read(ref callbackCount));
+    }
+
+    [Theory]
+    [InlineData(ZlinkSubmitException.ErrorCode.InternalError, false)]
+    [InlineData(ZlinkSubmitException.ErrorCode.InternalError, true)]
+    [InlineData(ZlinkSubmitException.ErrorCode.Backpressured, false)]
+    [InlineData(ZlinkSubmitException.ErrorCode.Backpressured, true)]
+    public async Task Control_frame_non_closed_failure_reports_once_with_fixed_name_for_immediate_and_late(
+        ZlinkSubmitException.ErrorCode errorCode,
+        bool late
+    )
+    {
+        var disposeCount = 0;
+        var callbackCount = 0;
+        using var errorSink = new ZLinkRuntimeErrorSink();
+        var callbackReceived = new TaskCompletionSource<Exception>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        errorSink.UnhandledCallbackException += ex =>
+        {
+            Interlocked.Increment(ref callbackCount);
+            callbackReceived.TrySetResult(ex);
+        };
+
+        var recorder = new RecordingFailureReporter();
+        await AssertNoUnobservedFailuresAsync(async track =>
+        {
+            var sinkPending = late
+                ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                : null;
+            var sinkSocket = new FaultingStreamSocket(payload =>
+            {
+                if (!late)
+                {
+                    try
+                    {
+                        return Task.FromException(track(new ZlinkSubmitException(errorCode)));
+                    }
+                    finally
+                    {
+                        ZLinkMessageParts.Dispose(payload);
+                        Interlocked.Increment(ref disposeCount);
+                    }
+                }
+
+                return FailLateAsync(
+                    payload,
+                    sinkPending!,
+                    () => Interlocked.Increment(ref disposeCount)
+                );
+            });
+
+            InvokeControlFrame(sinkSocket, errorSink, "ping");
+            if (sinkPending is not null)
+                sinkPending.TrySetException(track(new ZlinkSubmitException(errorCode)));
+
+            var callbackException = await callbackReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var submitFromSink = Assert.IsType<ZlinkSubmitException>(callbackException);
+            Assert.Equal(errorCode, submitFromSink.Result);
+
+            var recorderSocket = new FaultingStreamSocket(payload =>
+            {
+                try
+                {
+                    return Task.FromException(track(new ZlinkSubmitException(errorCode)));
+                }
+                finally
+                {
+                    ZLinkMessageParts.Dispose(payload);
+                }
+            });
+            InvokeControlFrame(recorderSocket, recorder, "protocol-error");
+            await recorder.WaitForTaskExceptionsAsync(1);
+        });
+
+        Assert.Equal(1, disposeCount);
+        Assert.Equal(1, Volatile.Read(ref callbackCount));
+        var recorded = Assert.Single(recorder.RuntimeTaskExceptions);
+        Assert.Equal("stream-control", recorded.TaskName);
+        var submitFromRecorder = Assert.IsType<ZlinkSubmitException>(recorded.Exception);
+        Assert.Equal(errorCode, submitFromRecorder.Result);
+    }
+
+    [Fact]
+    public async Task Control_frame_send_failure_on_session_does_not_invoke_OnErrorAsync_or_app_callback()
+    {
+        var disposeCount = 0;
+        var callbackCount = 0;
         var observer = new SessionErrorObserver();
         var runtime = CreateRuntime();
-        await using var services = new ServiceCollection()
-            .AddSingleton(runtime)
-            .AddSingleton(observer)
-            .BuildServiceProvider();
+        runtime.ErrorSink.UnhandledCallbackException += _ =>
+            Interlocked.Increment(ref callbackCount);
 
-        await using var session = await ZLinkStreamSessionRuntime.CreateAsync(
-            services,
-            socket,
-            RoutingId.From("session-control-fail"),
-            typeof(ErrorObservingSession),
-            static _ => { },
-            "tcp",
-            TimeProvider.System
-        );
-
-        await AssertNoUnobservedSubmitFailuresAsync(async () =>
+        await AssertNoUnobservedFailuresAsync(async track =>
         {
+            var socket = new FaultingStreamSocket(payload =>
+            {
+                try
+                {
+                    return Task.FromException(
+                        track(new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected))
+                    );
+                }
+                finally
+                {
+                    ZLinkMessageParts.Dispose(payload);
+                    Interlocked.Increment(ref disposeCount);
+                }
+            });
+
+            await using var services = new ServiceCollection()
+                .AddSingleton(runtime)
+                .AddSingleton(observer)
+                .BuildServiceProvider();
+
+            await using var session = await ZLinkStreamSessionRuntime.CreateAsync(
+                services,
+                socket,
+                RoutingId.From("session-control-fail"),
+                typeof(ErrorObservingSession),
+                static _ => { },
+                "tcp",
+                TimeProvider.System
+            );
+
             await session.DispatchControlPacketAsync(
                 new ZlinkStreamHeader(
                     ZlinkStreamMessageKind.Control,
@@ -115,35 +303,40 @@ public sealed class StreamDirectWriteFailureTests
 
         Assert.Equal(3, disposeCount);
         Assert.Equal(0, observer.ErrorCount);
+        Assert.Equal(0, Volatile.Read(ref callbackCount));
     }
 
     [Fact]
-    public async Task Managed_stream_write_throws_immediate_failure_and_observes_late_failure()
+    public async Task Managed_stream_write_throws_immediate_and_filters_late_failures_by_closed_state()
     {
         var immediateDisposes = 0;
-        var immediateReporter = new RecordingFailureReporter();
-        var immediateSocket = new FaultingStreamSocket(payload =>
-        {
-            try
-            {
-                return Task.FromException(
-                    new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected)
-                );
-            }
-            finally
-            {
-                ZLinkMessageParts.Dispose(payload);
-                Interlocked.Increment(ref immediateDisposes);
-            }
-        });
+        var immediateCallbacks = 0;
+        using var immediateSink = new ZLinkRuntimeErrorSink();
+        immediateSink.UnhandledCallbackException += _ =>
+            Interlocked.Increment(ref immediateCallbacks);
 
-        await AssertNoUnobservedSubmitFailuresAsync(() =>
+        await AssertNoUnobservedFailuresAsync(track =>
         {
+            var immediateSocket = new FaultingStreamSocket(payload =>
+            {
+                try
+                {
+                    return Task.FromException(
+                        track(new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected))
+                    );
+                }
+                finally
+                {
+                    ZLinkMessageParts.Dispose(payload);
+                    Interlocked.Increment(ref immediateDisposes);
+                }
+            });
+
             var stream = new ZLinkManagedStream(
                 immediateSocket,
                 RoutingId.From("immediate-fail-peer"),
                 new ZLinkCodecRegistryBuilder(),
-                immediateReporter
+                immediateSink
             );
             var failure = Assert.Throws<ZlinkSubmitException>(() =>
                 stream.Write(ZLinkMessage.From(new byte[] { 1, 2, 3 }))
@@ -152,244 +345,288 @@ public sealed class StreamDirectWriteFailureTests
             return Task.CompletedTask;
         });
         Assert.Equal(1, immediateDisposes);
-        Assert.Empty(immediateReporter.RuntimeTaskExceptions);
+        Assert.Equal(0, Volatile.Read(ref immediateCallbacks));
 
-        var lateDisposes = 0;
-        var lateReporter = new RecordingFailureReporter();
-        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var lateSocket = new FaultingStreamSocket(async payload =>
-        {
-            try
-            {
-                await pending.Task.ConfigureAwait(false);
-            }
-            finally
-            {
-                ZLinkMessageParts.Dispose(payload);
-                Interlocked.Increment(ref lateDisposes);
-            }
-        });
+        var lateClosedDisposes = 0;
+        var lateClosedCallbacks = 0;
+        using var lateClosedSink = new ZLinkRuntimeErrorSink();
+        lateClosedSink.UnhandledCallbackException += _ =>
+            Interlocked.Increment(ref lateClosedCallbacks);
 
-        await AssertNoUnobservedSubmitFailuresAsync(async () =>
+        await AssertNoUnobservedFailuresAsync(async track =>
         {
+            var pending = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var lateSocket = new FaultingStreamSocket(payload =>
+                FailLateAsync(payload, pending, () => Interlocked.Increment(ref lateClosedDisposes))
+            );
             var stream = new ZLinkManagedStream(
                 lateSocket,
-                RoutingId.From("late-fail-peer"),
+                RoutingId.From("late-closed-peer"),
                 new ZLinkCodecRegistryBuilder(),
-                lateReporter
+                lateClosedSink
             );
             Assert.True(stream.Write(ZLinkMessage.From(new byte[] { 4, 5, 6 })));
             pending.TrySetException(
-                new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected)
+                track(new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected))
             );
-            await lateReporter.WaitForTaskExceptionsAsync(1);
+            await WaitUntilAsync(() => Volatile.Read(ref lateClosedDisposes) == 1);
         });
-        Assert.Equal(1, lateDisposes);
-        var reported = Assert.Single(lateReporter.RuntimeTaskExceptions);
-        Assert.Equal("stream-direct-write", reported.TaskName);
-        Assert.IsType<ZlinkSubmitException>(reported.Exception);
+        Assert.Equal(1, lateClosedDisposes);
+        Assert.Equal(0, Volatile.Read(ref lateClosedCallbacks));
+
+        var lateErrorDisposes = 0;
+        var lateErrorCallbacks = 0;
+        using var lateErrorSink = new ZLinkRuntimeErrorSink();
+        var lateErrorReceived = new TaskCompletionSource<Exception>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        lateErrorSink.UnhandledCallbackException += ex =>
+        {
+            Interlocked.Increment(ref lateErrorCallbacks);
+            lateErrorReceived.TrySetResult(ex);
+        };
+
+        await AssertNoUnobservedFailuresAsync(async track =>
+        {
+            var pending = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var lateSocket = new FaultingStreamSocket(payload =>
+                FailLateAsync(payload, pending, () => Interlocked.Increment(ref lateErrorDisposes))
+            );
+            var stream = new ZLinkManagedStream(
+                lateSocket,
+                RoutingId.From("late-error-peer"),
+                new ZLinkCodecRegistryBuilder(),
+                lateErrorSink
+            );
+            Assert.True(stream.Write(ZLinkMessage.From(new byte[] { 7, 8, 9 })));
+            pending.TrySetException(
+                track(new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.InternalError))
+            );
+            var reported = await lateErrorReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var submit = Assert.IsType<ZlinkSubmitException>(reported);
+            Assert.Equal(ZlinkSubmitException.ErrorCode.InternalError, submit.Result);
+        });
+        Assert.Equal(1, lateErrorDisposes);
+        Assert.Equal(1, Volatile.Read(ref lateErrorCallbacks));
     }
 
     [Theory]
-    [InlineData(ZlinkSubmitException.ErrorCode.NotConnected, SubmitResult.NotConnected)]
-    [InlineData(ZlinkSubmitException.ErrorCode.Backpressured, SubmitResult.Backpressured)]
-    [InlineData(ZlinkSubmitException.ErrorCode.Terminated, SubmitResult.Terminated)]
-    public async Task TryWriteRaw_returns_actual_submit_result_on_immediate_failure(
+    [InlineData(ZlinkSubmitException.ErrorCode.NotConnected, 0)]
+    [InlineData(ZlinkSubmitException.ErrorCode.Terminated, 0)]
+    [InlineData(ZlinkSubmitException.ErrorCode.InternalError, 1)]
+    [Trait("native", "true")]
+    public async Task Session_relay_direct_reply_failure_sends_no_duplicate_error_and_serves_next_actor_request(
         ZlinkSubmitException.ErrorCode errorCode,
-        SubmitResult expected
+        int expectedAppCallbacks
     )
     {
-        var disposeCount = 0;
-        var reporter = new RecordingFailureReporter();
-        var socket = new FaultingStreamSocket(payload =>
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var ct = deadline.Token;
+        var store = new ZLinkInMemoryLocationStore();
+        var mesh = $"dw-{Guid.NewGuid():N}"[..20];
+        var observer = new RelaySessionObserver();
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton(observer);
+        builder.Services.AddZLinkFramework(options =>
         {
-            try
-            {
-                return Task.FromException(new ZlinkSubmitException(errorCode));
-            }
-            finally
-            {
-                ZLinkMessageParts.Dispose(payload);
-                Interlocked.Increment(ref disposeCount);
-            }
-        });
-
-        SubmitResult actual = SubmitResult.Ok;
-        await AssertNoUnobservedSubmitFailuresAsync(() =>
-        {
-            var stream = new ZLinkManagedStream(
-                socket,
-                RoutingId.From("try-write-immediate"),
-                new ZLinkCodecRegistryBuilder(),
-                reporter
+            options.DisableImplicitHandlerAutoRegistration();
+            options.AddLocationStore(store);
+            options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(20);
+            var routeMesh = options.AddRouteMesh(mesh).Listen("tcp://127.0.0.1:0");
+            routeMesh.Channel(mesh).Server();
+            var objects = routeMesh.Objects().Server();
+            objects.AddEntrySpot<EchoEntrySpot>();
+            objects.AddActorFactory<EchoActor, EchoActorFactory>(
+                "echo",
+                f => f.DisableRelocation()
             );
-            actual = stream.TryWriteRaw(Message.From(new byte[] { 7, 8, 9 }), "direct-reply-test");
-            return Task.CompletedTask;
         });
 
-        Assert.Equal(expected, actual);
-        Assert.Equal(1, disposeCount);
-        Assert.Empty(reporter.RuntimeTaskExceptions);
-    }
-
-    [Fact]
-    public async Task TryWriteRaw_observes_late_failure_without_unobserved_exception()
-    {
-        var disposeCount = 0;
-        var reporter = new RecordingFailureReporter();
-        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var socket = new FaultingStreamSocket(async payload =>
+        using var host = builder.Build();
+        await host.StartAsync(ct);
+        try
         {
-            try
-            {
-                await pending.Task.ConfigureAwait(false);
-            }
-            finally
-            {
-                ZLinkMessageParts.Dispose(payload);
-                Interlocked.Increment(ref disposeCount);
-            }
-        });
-
-        SubmitResult actual = SubmitResult.InternalError;
-        await AssertNoUnobservedSubmitFailuresAsync(async () =>
-        {
-            var stream = new ZLinkManagedStream(
-                socket,
-                RoutingId.From("try-write-late"),
-                new ZLinkCodecRegistryBuilder(),
-                reporter
+            var actorManager = host.Services.GetRequiredService<IZLinkActorManager>();
+            Assert.IsType<ZLinkActorCreateResult.Created>(
+                await actorManager.GetOrCreate("actor-1", "echo").InMesh(mesh).Async(ct)
             );
-            actual = stream.TryWriteRaw(Message.From(new byte[] { 10, 11 }), "direct-reply-test");
-            pending.TrySetException(
-                new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected)
+
+            var runtime = host.Services.GetRequiredService<ZLinkFrameworkRuntime>();
+            var callbackCount = 0;
+            runtime.ErrorSink.UnhandledCallbackException += _ =>
+                Interlocked.Increment(ref callbackCount);
+
+            var sentHeaders = new ConcurrentQueue<(ZlinkStreamHeader Header, byte[] Payload)>();
+            var bindReplyReceived = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
             );
-            await reporter.WaitForTaskExceptionsAsync(1);
-        });
+            var secondReplyReceived = new TaskCompletionSource<(
+                ZlinkStreamHeader Header,
+                byte[] Payload
+            )>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var failNextDirectReply = 0;
 
-        Assert.Equal(SubmitResult.Ok, actual);
-        Assert.Equal(1, disposeCount);
-        var reported = Assert.Single(reporter.RuntimeTaskExceptions);
-        Assert.Equal("direct-reply-test", reported.TaskName);
-        Assert.IsType<ZlinkSubmitException>(reported.Exception);
-    }
-
-    [Fact]
-    public async Task DirectReply_failure_propagates_not_connected_and_allows_subsequent_replies()
-    {
-        var disposeCount = 0;
-        var mode = 0; // 0 = NotConnected, 1 = Backpressured, 2 = Ok
-        var socket = new FaultingStreamSocket(payload =>
-        {
-            try
+            await AssertNoUnobservedFailuresAsync(async track =>
             {
-                return mode switch
+                var socket = new FaultingStreamSocket(payload =>
                 {
-                    0 => Task.FromException(
-                        new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected)
-                    ),
-                    1 => Task.FromException(
-                        new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.Backpressured)
-                    ),
-                    _ => Task.CompletedTask,
-                };
-            }
-            finally
-            {
-                ZLinkMessageParts.Dispose(payload);
-                Interlocked.Increment(ref disposeCount);
-            }
-        });
+                    var bytes = payload.ToArray();
+                    ZLinkMessageParts.Dispose(payload);
+                    Assert.True(
+                        ZLinkStreamFrameCodec.TryDecode(
+                            bytes,
+                            out var headerBytes,
+                            out var bodyBytes
+                        )
+                    );
+                    var decodedHeader = ZLinkStreamProtocolDefaults.DecodeHeader(
+                        headerBytes.ToArray()
+                    );
+                    var bodyCopy = bodyBytes.ToArray();
+                    sentHeaders.Enqueue((decodedHeader, bodyCopy));
 
-        var reporter = new RecordingFailureReporter();
-        var stream = new ZLinkManagedStream(
-            socket,
-            RoutingId.From("direct-reply-peer"),
-            new ZLinkCodecRegistryBuilder(),
-            reporter
-        );
-        Func<IReadOnlyList<Message>, SubmitResult> directReply = messages =>
-            messages.Count == 0
-                ? SubmitResult.Ok
-                : stream.TryWriteRaw(messages[0].Copy(), "stream-actor-direct-reply");
+                    if (decodedHeader.RequestSeq?.Value == 1)
+                    {
+                        if (decodedHeader.Kind != ZlinkStreamMessageKind.Response)
+                            bindReplyReceived.TrySetException(
+                                new InvalidOperationException(
+                                    $"Bind failed: {decodedHeader.Kind} {System.Text.Encoding.UTF8.GetString(bodyCopy)} | {observer.BindException}"
+                                )
+                            );
+                        else
+                            bindReplyReceived.TrySetResult();
+                        return Task.CompletedTask;
+                    }
 
-        var runtime = CreateRuntime();
-        var actorRef = new ZLinkBackendActorRef(RoutingId.From("node-1"), "actor-1", 1);
-        var requestHeader = new ZlinkStreamHeader(
-            ZlinkStreamMessageKind.Request,
-            ZlinkStreamCodec.Raw,
-            ZlinkStreamHeaderFlags.None,
-            new ZlinkStreamRequestSeq(1),
-            "ping",
-            ZlinkStreamMetadata.Empty
-        );
-        var reply = new ZLinkActorReply(
-            ZlinkStreamMessageKind.Response,
-            ZlinkStreamCodec.Raw,
-            new byte[] { 1, 2, 3 },
-            ZlinkStreamHeaderFlags.None,
-            ZlinkStreamMetadata.Empty
-        );
+                    if (
+                        decodedHeader.RequestSeq?.Value == 2
+                        && Interlocked.Exchange(ref failNextDirectReply, 0) == 1
+                    )
+                    {
+                        return Task.FromException(track(new ZlinkSubmitException(errorCode)));
+                    }
 
-        await AssertNoUnobservedSubmitFailuresAsync(async () =>
+                    if (decodedHeader.RequestSeq?.Value == 3)
+                        secondReplyReceived.TrySetResult((decodedHeader, bodyCopy));
+
+                    return Task.CompletedTask;
+                });
+
+                await using var session = await ZLinkStreamSessionRuntime.CreateAsync(
+                    host.Services,
+                    socket,
+                    RoutingId.From("relay-direct-fail"),
+                    typeof(RelayTestSession),
+                    static _ => { },
+                    "tcp",
+                    TimeProvider.System
+                );
+
+                EnqueueJsonRequest(session, 1, nameof(BindRequest), new BindRequest("actor-1"));
+                await bindReplyReceived.Task.WaitAsync(ct);
+
+                var actorState = await runtime.GetOrCreateActorStateAsync("actor-1");
+                const string handoffId = "direct-reply-failure-handoff";
+                actorState.Handoff.BeginCanonicalMaintenanceImport(handoffId, []);
+                actorState.Handoff.MarkAuthorityCommitted(handoffId, 1, 1);
+                actorState.Handoff.PrepareCanonicalMaintenanceReplay(handoffId);
+                Assert.True(actorState.Handoff.TryOpenCanonicalMaintenanceAdmission(handoffId, -1));
+                Assert.True(actorState.Handoff.MayBlockLocalDispatch);
+
+                Volatile.Write(ref failNextDirectReply, 1);
+                EnqueueJsonRequest(session, 2, nameof(EchoRequest), new EchoRequest("first"));
+                await observer.FirstRelayCompleted.Task.WaitAsync(ct);
+
+                Assert.Null(observer.FirstRelayException);
+
+                EnqueueJsonRequest(session, 3, nameof(EchoRequest), new EchoRequest("second"));
+                var second = await secondReplyReceived.Task.WaitAsync(ct);
+                Assert.Equal(ZlinkStreamMessageKind.Response, second.Header.Kind);
+                Assert.Equal(3ul, second.Header.RequestSeq?.Value);
+                var secondBody = JsonSerializer.Deserialize<EchoResponse>(
+                    second.Payload,
+                    JsonOptions
+                );
+                Assert.NotNull(secondBody);
+                Assert.Equal("echo:second", secondBody.Text);
+            });
+
+            var seq2Sends = sentHeaders.Where(item => item.Header.RequestSeq?.Value == 2).ToArray();
+            var singleSeq2 = Assert.Single(seq2Sends);
+            Assert.Equal(ZlinkStreamMessageKind.Response, singleSeq2.Header.Kind);
+            Assert.Equal(expectedAppCallbacks, Volatile.Read(ref callbackCount));
+        }
+        finally
         {
-            mode = 0;
-            var failure = await Assert.ThrowsAsync<ZlinkSubmitException>(async () =>
-                await ZLinkActorBoundSessionRelay.SendReplyAsync(
-                    runtime,
-                    actorRef.ActorId,
-                    actorRef,
-                    RoutingId.From("node-1"),
-                    RoutingId.From("direct-reply-peer"),
-                    1,
-                    ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
-                    replyCapability: null,
-                    isNoBind: true,
-                    requestHeader,
-                    reply,
-                    CancellationToken.None,
-                    directReply
-                )
-            );
-            Assert.Equal(ZlinkSubmitException.ErrorCode.NotConnected, failure.Result);
+            await host.StopAsync(CancellationToken.None);
+        }
+    }
 
-            mode = 1;
-            await ZLinkActorBoundSessionRelay.SendReplyAsync(
-                runtime,
-                actorRef.ActorId,
-                actorRef,
-                RoutingId.From("node-1"),
-                RoutingId.From("direct-reply-peer"),
-                2,
-                ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
-                replyCapability: null,
-                isNoBind: true,
-                requestHeader,
-                reply,
-                CancellationToken.None,
-                directReply
-            );
+    private static void EnqueueJsonRequest<T>(
+        ZLinkStreamSessionRuntime session,
+        ulong requestSeq,
+        string name,
+        T body
+    )
+    {
+        var header = new ZlinkStreamHeader(
+            ZlinkStreamMessageKind.Request,
+            ZlinkStreamCodec.Json,
+            ZlinkStreamHeaderFlags.HasRequestSeq,
+            new ZlinkStreamRequestSeq(requestSeq),
+            name,
+            ZlinkStreamMetadata.Empty
+        );
+        var encodedHeader = ZLinkStreamProtocolDefaults.EncodeHeader(header);
+        var encodedBody = JsonSerializer.SerializeToUtf8Bytes(body, JsonOptions);
+        session.EnqueuePacket(Message.From(encodedHeader.Span), Message.From(encodedBody), header);
+    }
 
-            mode = 2;
-            await ZLinkActorBoundSessionRelay.SendReplyAsync(
-                runtime,
-                actorRef.ActorId,
-                actorRef,
-                RoutingId.From("node-1"),
-                RoutingId.From("direct-reply-peer"),
-                3,
-                ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
-                replyCapability: null,
-                isNoBind: true,
-                requestHeader,
-                reply,
-                CancellationToken.None,
-                directReply
-            );
-        });
+    private static Exception CreateFailure(string kind) =>
+        kind switch
+        {
+            "not-connected" => new ZlinkSubmitException(
+                ZlinkSubmitException.ErrorCode.NotConnected
+            ),
+            "terminated" => new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.Terminated),
+            "invalid-handle" => new ZlinkSubmitException(
+                ZlinkSubmitException.ErrorCode.InvalidHandle
+            ),
+            "object-disposed" => new ObjectDisposedException("stream"),
+            "close-exception" => new ZlinkCloseException(ZlinkCloseException.ErrorCode.Busy),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
 
-        Assert.Equal(3, disposeCount);
-        Assert.Empty(reporter.RuntimeTaskExceptions);
+    private static async Task FailLateAsync(
+        Message payload,
+        TaskCompletionSource pending,
+        Action onDisposed
+    )
+    {
+        try
+        {
+            await pending.Task.ConfigureAwait(false);
+        }
+        finally
+        {
+            ZLinkMessageParts.Dispose(payload);
+            onDisposed();
+        }
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!condition())
+        {
+            if (DateTime.UtcNow >= deadline)
+                throw new TimeoutException("Condition was not satisfied before timeout.");
+            await Task.Delay(10);
+        }
     }
 
     private static ZLinkFrameworkRuntime CreateRuntime()
@@ -460,13 +697,22 @@ public sealed class StreamDirectWriteFailureTests
         }
     }
 
-    private static async Task AssertNoUnobservedSubmitFailuresAsync(Func<Task> run)
+    private static async Task AssertNoUnobservedFailuresAsync(
+        Func<Func<Exception, Exception>, Task> run
+    )
     {
+        var tracked = new ConcurrentDictionary<Exception, byte>(ReferenceEqualityComparer.Instance);
         var unobserved = new ConcurrentQueue<Exception>();
+        Exception Track(Exception exception)
+        {
+            tracked.TryAdd(exception, 0);
+            return exception;
+        }
+
         void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs args)
         {
             foreach (var error in args.Exception.Flatten().InnerExceptions)
-                if (error is ZlinkSubmitException)
+                if (tracked.ContainsKey(error))
                 {
                     unobserved.Enqueue(error);
                     args.SetObserved();
@@ -476,7 +722,7 @@ public sealed class StreamDirectWriteFailureTests
         TaskScheduler.UnobservedTaskException += OnUnobserved;
         try
         {
-            await run();
+            await run(Track);
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
@@ -485,6 +731,122 @@ public sealed class StreamDirectWriteFailureTests
         finally
         {
             TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+    }
+
+    public sealed class EchoEntrySpot(IZLinkEntrySpotContext context) : IZLinkEntrySpot<EchoActor>
+    {
+        public IZLinkEntrySpotContext Context { get; } = context;
+
+        public void Configure()
+        {
+            Context.Handlers.AddActorPacket<EchoHandler, EchoActor>();
+        }
+
+        public ValueTask OnJoinedActorAsync(EchoActor actor, CancellationToken ct) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnLeaveActorAsync(EchoActor actor, CancellationToken ct) =>
+            ValueTask.CompletedTask;
+    }
+
+    public sealed class EchoActor(IZLinkActorContext context) : IZLinkActor
+    {
+        public IZLinkActorContext Context { get; } = context;
+    }
+
+    public sealed class EchoActorFactory : IZLinkActorFactory<EchoActor>
+    {
+        public ValueTask<EchoActor> CreateAsync(
+            IZLinkActorContext context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(new EchoActor(context));
+    }
+
+    public sealed class EchoHandler
+        : IZLinkEntrySpotActorRequestHandler<EchoEntrySpot, EchoActor, EchoRequest, EchoResponse>
+    {
+        public ValueTask<EchoResponse> HandleAsync(
+            EchoEntrySpot spot,
+            EchoActor actor,
+            IZLinkMessageContext context,
+            EchoRequest request,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(new EchoResponse($"echo:{request.Text}"));
+    }
+
+    private sealed class RelaySessionObserver
+    {
+        public TaskCompletionSource FirstRelayCompleted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Exception? BindException { get; set; }
+        public Exception? FirstRelayException { get; set; }
+    }
+
+    private sealed class RelayTestSession(
+        IZLinkSessionContext context,
+        IZLinkActorManager actorManager,
+        RelaySessionObserver observer
+    ) : IZLinkSession
+    {
+        private int _relayCount;
+
+        public IZLinkSessionContext Context { get; } = context;
+
+        public void Configure() { }
+
+        public ValueTask OnConnectedAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnErrorAsync(
+            ZLinkStreamError error,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+
+        public async ValueTask OnDispatchAsync(
+            ZLinkSessionDispatchContext dispatch,
+            ZLinkMessage message,
+            CancellationToken cancellationToken
+        )
+        {
+            if (dispatch.PacketName == nameof(BindRequest))
+            {
+                try
+                {
+                    var req = message.Decode<BindRequest>();
+                    var actorRef =
+                        await actorManager.FindAsync(req.ActorId, cancellationToken)
+                        ?? throw new InvalidOperationException($"Actor {req.ActorId} not found.");
+                    await Context.Actors.BindAsync(actorRef, cancellationToken);
+                    await Context.Client.Reply(new BindReply(req.ActorId)).Async();
+                }
+                catch (Exception ex)
+                {
+                    observer.BindException = ex;
+                    throw;
+                }
+                return;
+            }
+
+            var callIndex = Interlocked.Increment(ref _relayCount);
+            try
+            {
+                await Context.Actors.Bound.Single().RelayAsync(message);
+            }
+            catch (Exception ex) when (callIndex == 1)
+            {
+                observer.FirstRelayException = ex;
+                throw;
+            }
+            finally
+            {
+                if (callIndex == 1)
+                    observer.FirstRelayCompleted.TrySetResult();
+            }
         }
     }
 

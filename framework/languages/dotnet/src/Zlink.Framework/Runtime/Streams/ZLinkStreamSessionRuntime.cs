@@ -1570,17 +1570,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             ZLinkRuntimeMetrics.RecordStreamClosed(_transport, reason);
     }
 
-    private static bool IsClosedReplyFailure(Exception exception)
-    {
-        return exception is ObjectDisposedException or ZlinkCloseException
-            || exception
-                is ZlinkSubmitException
-                {
-                    Result: ZlinkSubmitException.ErrorCode.NotConnected
-                        or ZlinkSubmitException.ErrorCode.Terminated
-                        or ZlinkSubmitException.ErrorCode.InvalidHandle
-                };
-    }
+    private static bool IsClosedReplyFailure(Exception exception) =>
+        ZLinkManagedStream.IsClosedFailure(exception);
 
     private sealed record TerminalClose(
         ZlinkStreamCloseReason Reason,
