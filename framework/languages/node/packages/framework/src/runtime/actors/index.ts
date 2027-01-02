@@ -141,6 +141,8 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
   private readonly states = new Map<string, ZLinkActorRuntimeState>();
   private readonly actorMeshNames = new Map<string, string>();
   private readonly relocationStaged = new Set<string>();
+  private relocationDiscardTrackingDepth = 0;
+  private readonly relocationDiscardedActors = new Set<ZLinkActorRuntimeState>();
   private readonly creation: ZLinkActorCreationCoordinator;
   private readonly transferredActorRollback: ZLinkTransferredActorRollbackCoordinator;
 
@@ -620,6 +622,10 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         };
         const cleanup = Promise.all(steps.filter((step) => step !== disposeHandlers).map(attempt));
         if (first) {
+          state.markExecutionDiscarded();
+          if (this.relocationDiscardTrackingDepth > 0) {
+            this.relocationDiscardedActors.add(state);
+          }
           state.clearAfterDestroy();
           if (this.detachActorStateRegistration(state))
             this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
@@ -890,6 +896,32 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
   /** @internal Returns state only when the Actor is published. */
   publishedState(actorId: string): ZLinkActorRuntimeState | undefined {
     return this.relocationStaged.has(actorId) ? undefined : this.states.get(actorId);
+  }
+
+  beginRelocationDiscardTracking(): () => void {
+    if (this.relocationDiscardTrackingDepth === 0) {
+      this.relocationDiscardedActors.clear();
+    }
+    this.relocationDiscardTrackingDepth += 1;
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      this.relocationDiscardTrackingDepth = Math.max(0, this.relocationDiscardTrackingDepth - 1);
+      if (this.relocationDiscardTrackingDepth === 0) {
+        this.relocationDiscardedActors.clear();
+      }
+    };
+  }
+
+  snapshotDiscardedDuringRelocation(meshName?: string): ZLinkActorRuntimeState[] {
+    const result: ZLinkActorRuntimeState[] = [];
+    for (const state of this.relocationDiscardedActors) {
+      if (meshName === undefined || (state.meshName ?? meshName) === meshName) {
+        result.push(state);
+      }
+    }
+    return result;
   }
 
   snapshotStates(): readonly ZLinkActorRuntimeState[] {

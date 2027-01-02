@@ -104,6 +104,13 @@ public final class ZLinkUserSpotRetireRuntime {
         }
     }
 
+    public static final class RelocationDiscardedObjectException
+            extends RelocationBlockedException {
+        public RelocationDiscardedObjectException(String message) {
+            super(ZLinkFrameworkRelocationReason.RELOCATION_FAILED, message);
+        }
+    }
+
     public ZLinkUserSpotRetireRuntime(
             ZLinkSpotRuntime spots,
             ZLinkActorRuntime actors,
@@ -533,59 +540,112 @@ public final class ZLinkUserSpotRetireRuntime {
                                             candidate.rid(), candidate.lifecycleGeneration());
                         });
         ZLinkStoreCancellation cancellation = () -> !Instant.now().isBefore(deadline);
+        var sourceOwner = actors == null ? null : actors.currentOwnerToken();
+        var discardTracking = actors == null ? null : actors.beginRelocationDiscardTracking();
         var checks = new HashMap<RelocationUnit, Consumer<List<ZLinkMeshNodeDescriptor>>>();
-        return new ZLinkRelocationPreflight<>(
-                        new HostWorkload(spots, actors, registrations, closePlacement),
-                        units ->
-                                targetPopulationPreflight.apply(
-                                        ZLinkRelocationPreflight.targetChecks(units, checks)),
-                        unit -> {
-                            var policy = targetPolicy.recording(check -> checks.put(unit, check));
-                            return unit.spot() == null
-                                    ? preflightActor(unit.actors().getFirst(), cancellation, policy)
-                                    : preflightSpot(unit.spot(), cancellation, policy);
-                        },
-                        cancellationSignal,
-                        ZLinkExecutionSubmission.infrastructureExecutor())
-                .run()
-                .thenCompose(
-                        units -> {
-                            Map<String, String> actorMeshes =
-                                    units.stream()
-                                            .filter(unit -> unit.spot() == null)
-                                            .map(unit -> unit.actors().getFirst())
-                                            .collect(
-                                                    Collectors.toMap(
-                                                            RelocationActor::actorId,
-                                                            RelocationActor::meshName));
-                            var plan = RelocationUnit.plan(units);
-                            return onPreflightPassed
-                                    .get()
-                                    .thenCompose(
-                                            ignored ->
-                                                    executePlan(
-                                                            plan,
-                                                            stopBeforeNextUnit,
-                                                            spot ->
-                                                                    relocateOne(
-                                                                            spot,
-                                                                            deadline,
-                                                                            cancellation,
-                                                                            targetPolicy,
-                                                                            cancellationSignal),
-                                                            actorId ->
-                                                                    relocateActor(
-                                                                            actorId,
-                                                                            actorMeshes.get(
-                                                                                    actorId),
-                                                                            deadline,
-                                                                            cancellation,
-                                                                            targetPolicy),
-                                                            () ->
-                                                                    closeSourceShells(
-                                                                            plan.shellSpotIds(),
-                                                                            deadline)));
-                        });
+        CompletionStage<Void> stage =
+                new ZLinkRelocationPreflight<>(
+                                new HostWorkload(spots, actors, registrations, closePlacement),
+                                units ->
+                                        targetPopulationPreflight.apply(
+                                                ZLinkRelocationPreflight.targetChecks(
+                                                        units, checks)),
+                                unit -> {
+                                    var policy =
+                                            targetPolicy.recording(
+                                                    check -> checks.put(unit, check));
+                                    return unit.spot() == null
+                                            ? preflightActor(
+                                                    unit.actors().getFirst(), cancellation, policy)
+                                            : preflightSpot(unit.spot(), cancellation, policy);
+                                },
+                                cancellationSignal,
+                                ZLinkExecutionSubmission.infrastructureExecutor())
+                        .run()
+                        .thenCompose(
+                                units -> {
+                                    if (actors != null) {
+                                        var discarded = actors.snapshotDiscardedDuringRelocation();
+                                        if (!discarded.isEmpty()) {
+                                            return CompletableFuture.failedFuture(
+                                                    discardedActorFailure(
+                                                            discarded.getFirst(), sourceOwner));
+                                        }
+                                    }
+                                    Map<String, String> actorMeshes =
+                                            units.stream()
+                                                    .filter(unit -> unit.spot() == null)
+                                                    .map(unit -> unit.actors().getFirst())
+                                                    .collect(
+                                                            Collectors.toMap(
+                                                                    RelocationActor::actorId,
+                                                                    RelocationActor::meshName));
+                                    var plan = RelocationUnit.plan(units);
+                                    return onPreflightPassed
+                                            .get()
+                                            .thenCompose(
+                                                    ignored ->
+                                                            executePlan(
+                                                                    plan,
+                                                                    stopBeforeNextUnit,
+                                                                    spot ->
+                                                                            relocateOne(
+                                                                                    spot,
+                                                                                    deadline,
+                                                                                    cancellation,
+                                                                                    targetPolicy,
+                                                                                    cancellationSignal),
+                                                                    actorId ->
+                                                                            relocateActor(
+                                                                                    actorId,
+                                                                                    actorMeshes.get(
+                                                                                            actorId),
+                                                                                    deadline,
+                                                                                    cancellation,
+                                                                                    targetPolicy),
+                                                                    () ->
+                                                                            closeSourceShells(
+                                                                                    plan
+                                                                                            .shellSpotIds(),
+                                                                                    deadline)));
+                                })
+                        .handle(
+                                (ignored, failure) -> {
+                                    if (failure == null && actors != null) {
+                                        var discarded = actors.snapshotDiscardedDuringRelocation();
+                                        if (!discarded.isEmpty()) {
+                                            throw discardedActorFailure(
+                                                    discarded.getFirst(), sourceOwner);
+                                        }
+                                        return (Void) null;
+                                    }
+                                    if (failure == null) {
+                                        return (Void) null;
+                                    }
+                                    Throwable cause = unwrapCompletion(failure);
+                                    if (cause instanceof RelocationDiscardedObjectException
+                                            && actors != null
+                                            && actors.isSourceOwnerLeaseLost(sourceOwner)) {
+                                        var escalated =
+                                                new RelocationAuthorityErrorException(
+                                                        cause.getMessage());
+                                        escalated.initCause(cause);
+                                        throw escalated;
+                                    }
+                                    if (failure instanceof RuntimeException runtime) {
+                                        throw runtime;
+                                    }
+                                    throw new java.util.concurrent.CompletionException(failure);
+                                });
+        return stage.whenComplete(
+                (ignored, failure) -> {
+                    if (discardTracking != null) {
+                        try {
+                            discardTracking.close();
+                        } catch (Exception ignoredClose) {
+                        }
+                    }
+                });
     }
 
     /** Lets only a host without a workload relocate, because nothing here can move a unit. */
@@ -976,6 +1036,17 @@ public final class ZLinkUserSpotRetireRuntime {
         return new RelocationBlockedException(
                 ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED,
                 "Shutdown was requested during relocation");
+    }
+
+    private RuntimeException discardedActorFailure(
+            String actorId,
+            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken
+                    sourceOwner) {
+        String message =
+                "Actor " + actorId + " was discarded after execution right loss during relocation";
+        return actors != null && actors.isSourceOwnerLeaseLost(sourceOwner)
+                ? new RelocationAuthorityErrorException(message)
+                : new RelocationDiscardedObjectException(message);
     }
 
     private CompletionStage<Void> preflightSpot(

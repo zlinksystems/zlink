@@ -250,6 +250,7 @@ The caller zero-initializes the structure, sets `abi_version` to `ZLINK_AUTO_HWM
 Physical queue accounting follows these rules.
 
 - Adds the payload and `sizeof(zlink_msg_t)` for each frame.
+- The routing ID frame that Core itself writes when a connection is established, and the delimiter that marks the end of a pipe, are not application messages and are not charged. A queue that holds only these frames is an empty queue.
 - Includes incomplete multipart frames in `provisional_accounted_bytes`; at the final frame, converts the same bytes to committed state without incrementing them again.
 - When the charge of a whole record fits the HWM, all of its parts can be admitted at once; otherwise each frame is checked and charged on its own. A record admitted at once is not an incomplete multipart message. Its frames never appear in `provisional_accounted_bytes`; once the final frame is in the queue, the charge of the whole record is added to the committed state in one step.
 - Read, rollback, hiccup, termination, and conflate replacement return the charge for the frames they actually remove.

@@ -57,7 +57,12 @@ public final class ZLinkTargetReservation {
         LEASE_ENDED
     }
 
-    public record SettleResult(SettleOutcome outcome, byte[] terminalEnvelope) {
+    public record SettleResult(
+            SettleOutcome outcome, byte[] terminalEnvelope, ZLinkAuthorityReadResult authority) {
+        public SettleResult(SettleOutcome outcome, byte[] terminalEnvelope) {
+            this(outcome, terminalEnvelope, null);
+        }
+
         public static final SettleResult APPLIED = new SettleResult(SettleOutcome.APPLIED, null);
         public static final SettleResult RESERVATION_ENDED =
                 new SettleResult(SettleOutcome.RESERVATION_ENDED, null);
@@ -644,7 +649,10 @@ public final class ZLinkTargetReservation {
                                     || !matchesOwnCreating(snapshot, reservation)) {
                                 // Neither a result nor our Creating is left: it ended (§7).
                                 return CompletableFuture.completedFuture(
-                                        SettleResult.RESERVATION_ENDED);
+                                        new SettleResult(
+                                                SettleOutcome.RESERVATION_ENDED,
+                                                null,
+                                                observed.authority()));
                             }
                             ZLinkObjectReservation refreshed =
                                     ZLinkObjectReservation.fromSnapshot(

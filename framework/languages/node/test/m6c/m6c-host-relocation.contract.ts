@@ -1482,6 +1482,7 @@ test('host relocation reports units settled on both sides as an authority error,
     }));
     const runtime = new ZLinkHostServiceRelocationRuntime({
       requests: fixtureRequestRuntime(),
+      currentOwner: () => coordinator,
       spotManager: () => ({ relocationActivations: () => [] }),
       actorManager: () => ({
         snapshotStates: () => actorStates,
@@ -1570,6 +1571,7 @@ function createHostRelocationBatchHarness() {
   const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
   const runtime = new ZLinkHostServiceRelocationRuntime({
     requests: fixtureRequestRuntime(),
+    currentOwner: () => coordinator,
     registration: {
       spotNodes: new Map([
         [

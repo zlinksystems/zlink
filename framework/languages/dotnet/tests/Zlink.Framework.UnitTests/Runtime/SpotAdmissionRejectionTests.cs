@@ -63,6 +63,67 @@ public sealed class SpotAdmissionRejectionTests(ITestOutputHelper output)
     }
 
     [Theory]
+    [InlineData(null)]
+    [InlineData("sender-spot")]
+    public void RejectApplicationRouteForFailureRecordsTargetSpotId(string? senderSpotId)
+    {
+        const string channel = "spot-admission";
+        const string targetSpotId = "target-instance-spot";
+        using var flow = StartFlow();
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(static _ => { });
+        using var provider = services.BuildServiceProvider();
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        runtime.Registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+        var flowId = Systems.Zlink.Stream.Connector.Runtime.Protocol.ZlinkStreamFlowId.Create();
+        var header = CreateHeader(channel) with
+        {
+            CorrelationId = null,
+            FlowId = flowId,
+            FlowOrigin = ZLinkFlowOrigin.Application,
+        };
+        var received = new ZLinkBackendRouteReceived(
+            ZLinkEnvelopeCodec.EncodeParts(header, null, null, null),
+            sourceNodeRid: RoutingId.From("admission-source"),
+            spotId: senderSpotId,
+            requestSeq: null,
+            reply: null
+        );
+        var dispatcher = new ZLinkSpotActivationDispatcher(
+            runtime,
+            null!,
+            channel,
+            targetSpotId,
+            null!,
+            null!,
+            null!,
+            null!,
+            static () => null,
+            static () => null!
+        );
+
+        dispatcher.RejectApplicationRouteForFailure(
+            received,
+            ZLinkSpotId.FromBoundary(targetSpotId, nameof(targetSpotId)),
+            channel,
+            new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, "rejected"),
+            validateFlow: true
+        );
+        global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+
+        var record = Assert.Single(
+            flow.ReadLines(),
+            line =>
+                line.Contains("event=zlink.dispatch_error", StringComparison.Ordinal)
+                && line.Contains($"flow={flowId}", StringComparison.Ordinal)
+        );
+        Assert.Contains("\"surface\":\"instance_spot\"", record);
+        Assert.Contains($"\"spot_id\":\"{targetSpotId}\"", record);
+        if (senderSpotId is not null)
+            Assert.DoesNotContain($"\"spot_id\":\"{senderSpotId}\"", record);
+    }
+
+    [Theory]
     [InlineData("local Spot manager")]
     [InlineData("Spot context")]
     [InlineData("remote Spot manager (command 48)")]

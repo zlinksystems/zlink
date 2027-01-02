@@ -10,7 +10,7 @@ export const DEFAULT_CREATION_CLEANUP_TIMEOUT_MS = 1_000;
 
 export function createObjectOperationDeadline(
   timeoutMs: number,
-  operation: 'Actor creation' | 'Actor destroy' | 'User Spot creation',
+  operation: 'Actor creation' | 'Actor destroy' | 'User Spot creation' | 'Instance Spot activation',
   parent?: AbortSignal
 ): { readonly signal: AbortSignal; close(): void } {
   const deadline = new AbortController();
