@@ -508,6 +508,7 @@ export class ZLinkManagedTimer implements ZLinkTimer {
   private readonly lane = new ZLinkStateLane();
   private disposed = false;
   private pausedForRelocation = false;
+  private captureGeneration = 0;
   private startedAtMs: number;
   private startedAtUnixMs: number;
   /** DeliveryIndex and ScheduledIndex of the last completed tick. */
@@ -684,13 +685,16 @@ export class ZLinkManagedTimer implements ZLinkTimer {
         if (turn.result !== null) await this.reportTurnFailure(prepared.tick, turn.result.cause);
         return;
       }
-      // A tick whose callback had not started when a relocation captured it
-      // belongs to the capture: the target delivers it, so the source neither
-      // reports nor completes it.
-      if (
-        !this.shouldWaitForRunningOnCancel() &&
-        (await this.lane.run(() => this.pausedForRelocation))
-      ) {
+      // Capture owns an unstarted tick even if the source resumed before rejection.
+      const captured = await this.lane.run(() => {
+        if (prepared.generation === this.captureGeneration || this.shouldWaitForRunningOnCancel()) {
+          return false;
+        }
+        this.running = undefined;
+        this.scheduleNext();
+        return true;
+      });
+      if (captured) {
         completeRunning();
         return;
       }
@@ -800,6 +804,7 @@ export class ZLinkManagedTimer implements ZLinkTimer {
 
   private prepareCaptureCore(): { readonly running: Promise<void> | undefined } {
     if (this.disposed) throw new Error(`Timer '${this.name}' is disposed.`);
+    this.captureGeneration++;
     this.pausedForRelocation = true;
     if (this.timeout !== undefined) {
       this.timeout();
@@ -808,13 +813,15 @@ export class ZLinkManagedTimer implements ZLinkTimer {
     return { running: this.shouldWaitForRunningOnCancel() ? this.running : undefined };
   }
 
-  private prepareFireCore(): { readonly tick: ZLinkTimerTick } | undefined {
+  private prepareFireCore():
+    { readonly tick: ZLinkTimerTick; readonly generation: number } | undefined {
     if (this.disposed) return undefined;
     this.pendingScheduledIndex ??= this.selectScheduledIndex();
     const pending = this.pendingTick(this.pendingScheduledIndex);
     const startedElapsedMs = this.elapsedMs();
     const scheduledElapsedMs = Number(pending.scheduledIndex) * this.periodMs;
     return {
+      generation: this.captureGeneration,
       tick: {
         name: this.name,
         deliveryIndex: pending.deliveryIndex,

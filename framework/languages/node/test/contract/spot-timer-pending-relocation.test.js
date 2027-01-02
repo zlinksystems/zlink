@@ -487,6 +487,44 @@ async function sealedSourceWithPendingTick() {
   return { activation, capture, clock, delivered, failures, timers };
 }
 
+for (const order of ['reject first', 'resume first', 'capture twice', 'commit']) {
+  test(`pending admission during relocation: ${order}`, async () => {
+    const { timer, admission, clock, delivered, state } = await captureWithPendingTick({
+      ...policies[0][1],
+      stopOnUnhandledException: true
+    });
+    const running = timer.running;
+    if (order === 'resume first' || order === 'capture twice') timer.resume();
+    if (order === 'capture twice') {
+      const second = await timer.captureRelocation('HeartbeatHandler');
+      assert.deepEqual(second.pendingTicks, state.pendingTicks);
+      timer.resume();
+    }
+    admission.reject(new Error('execution barrier sealed'));
+    await running;
+    if (order === 'commit') {
+      await timer.dispose();
+      timer.resume();
+      assert.equal(clock.live, 0);
+      assert.equal(delivered.length, 1);
+      return;
+    }
+    if (order === 'reject first') timer.resume();
+    assert.equal(clock.live, 1);
+    clock.fireNext();
+    await settle();
+    const [pending] = state.pendingTicks;
+    assert.deepEqual(
+      delivered.map((tick) => tick.deliveryIndex),
+      [1n, 2n]
+    );
+    assert.equal(delivered[1].scheduledIndex, pending.scheduledIndex);
+    assert.equal(delivered[1].scheduledAt, pending.scheduledAtUnixMs);
+    assert.equal(clock.live, 1);
+    await timer.dispose();
+  });
+}
+
 test('a committed source hands its pending tick to the capture without reporting a failure', async () => {
   const source = await sealedSourceWithPendingTick();
   const [state] = source.capture.timers;
