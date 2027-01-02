@@ -43,7 +43,7 @@ public sealed class HostRelocationDisabledPreflightTests
         DisabledObjectKind kind
     )
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
 
         await using var source = await DisabledPreflightHost.StartAsync(
             "source",
@@ -87,7 +87,7 @@ public sealed class HostRelocationDisabledPreflightTests
         DisabledObjectKind kind
     )
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
 
         await using var source = await DisabledPreflightHost.StartAsync(
             "source",

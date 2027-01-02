@@ -99,7 +99,15 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
     private readonly ZLinkStateLane _lane;
     private readonly TimeProvider _time;
     private readonly IZLinkRuntimeFailureReporter _errors;
-    private readonly ZLinkDeadlineIndex<Entry> _index;
+    internal interface IDeadlineEntry : IZLinkDeadlineEntry<IDeadlineEntry>
+    {
+        long Deadline { get; }
+        bool IsPending { get; }
+        void PublishTerminalAuthority();
+        void Fail(Exception error);
+    }
+
+    private readonly ZLinkDeadlineIndex<IDeadlineEntry> _index;
     private ITimer? _timer;
     private long _visitStarted;
     private long _registrationCount;
@@ -132,6 +140,42 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
         var completion = entry.Source!.Task;
         await RegisterAsync(entry).ConfigureAwait(false);
         return (entry, completion);
+    }
+
+    internal long ComputeDeadline(TimeSpan timeout) =>
+        _time.GetTimestamp()
+        + (long)Math.Ceiling(timeout.TotalSeconds * _time.TimestampFrequency);
+
+    internal ValueTask<bool> RegisterExternalAsync(IDeadlineEntry entry) =>
+        _lane.RunAsync(
+            static state => state.Owner.RegisterExternalOnLane(state.Entry),
+            (Owner: this, Entry: entry)
+        );
+
+    private bool RegisterExternalOnLane(IDeadlineEntry entry)
+    {
+        if (_timer is null)
+            return false;
+        if (!entry.IsPending)
+            return true;
+        var previous = _index.NextVisit;
+        var now = _time.GetTimestamp();
+        _index.Register(entry, now);
+        try
+        {
+            if (_index.NextVisit < previous)
+                Schedule();
+        }
+        catch
+        {
+            _index.RollbackRegistration(entry, previous);
+            throw;
+        }
+
+        // A timer callback joins this lane, so it sees authority only after registration commits.
+        Interlocked.Increment(ref _registrationCount);
+        entry.PublishTerminalAuthority();
+        return true;
     }
 
     private ValueTask<bool> RegisterAsync(Entry entry) =>
@@ -264,7 +308,7 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
     private void OnTimer() =>
         ZLinkUnawaitedSubmit.Observe(_lane.RunAsync(Visit), "request-deadline-index", _errors);
 
-    private bool VisitEntry(Entry entry, long now)
+    private bool VisitEntry(IDeadlineEntry entry, long now)
     {
         if (!entry.IsPending)
             return false;
@@ -308,13 +352,17 @@ internal sealed class ZLinkRequestDeadlineIndex : IAsyncDisposable
             .ConfigureAwait(false);
     }
 
-    internal sealed class Entry : ZLinkCompletionDispatcher.WorkItem, IZLinkDeadlineEntry<Entry>
+    internal sealed class Entry : ZLinkCompletionDispatcher.WorkItem, IDeadlineEntry
     {
         private readonly ZLinkRequestDeadlineIndex _owner;
         internal readonly long Deadline;
-        public Entry? DeadlineNext { get; set; }
-        public Entry? DeadlinePrevious { get; set; }
-        long IZLinkDeadlineEntry<Entry>.AbsoluteDeadline => Deadline;
+        long IDeadlineEntry.Deadline => Deadline;
+        public IDeadlineEntry? DeadlineNext { get; set; }
+        public IDeadlineEntry? DeadlinePrevious { get; set; }
+        long IZLinkDeadlineEntry<IDeadlineEntry>.AbsoluteDeadline => Deadline;
+        bool IDeadlineEntry.IsPending => IsPending;
+        void IDeadlineEntry.PublishTerminalAuthority() => PublishTerminalAuthority();
+        void IDeadlineEntry.Fail(Exception error) => Fail(error);
         internal TaskCompletionSource<IReadOnlyList<Message>>? Source = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );

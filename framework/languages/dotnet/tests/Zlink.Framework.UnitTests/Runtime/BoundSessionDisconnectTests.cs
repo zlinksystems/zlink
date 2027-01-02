@@ -24,7 +24,7 @@ public sealed class BoundSessionDisconnectTests
     [InlineData(true, true)]
     public async Task Actor_handler_disconnect_closes_physical_connection(bool remote, bool join)
     {
-        var locations = new ZLinkInMemoryProviderLocationStore();
+        var locations = new ZLinkInMemoryLocationStore();
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddZLinkFramework(o =>
         {
@@ -127,7 +127,7 @@ public sealed class BoundSessionDisconnectTests
     /// </summary>
     internal static async Task<IHost> StartGatewayAsync(
         IHost owner,
-        ZLinkInMemoryProviderLocationStore locations
+        ZLinkInMemoryLocationStore locations
     )
     {
         var gateway = BuildGateway(owner, locations);
@@ -143,7 +143,7 @@ public sealed class BoundSessionDisconnectTests
         return gateway;
     }
 
-    private static IHost BuildGateway(IHost owner, ZLinkInMemoryProviderLocationStore locations)
+    private static IHost BuildGateway(IHost owner, ZLinkInMemoryLocationStore locations)
     {
         var peer = owner
             .Services.GetRequiredService<IZLinkFrameworkRuntime>()

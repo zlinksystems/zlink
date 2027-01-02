@@ -37,7 +37,7 @@ public sealed class ExecutionRightHostTests
     public async Task EmptiedStoreRejoinsWithNewOwnerId()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(backing, time);
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
@@ -84,7 +84,7 @@ public sealed class ExecutionRightHostTests
     public async Task StoreRegressionDiscardsAndRejoinsWithNewOwnerId()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(backing, time);
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
@@ -138,7 +138,7 @@ public sealed class ExecutionRightHostTests
     public async Task OutOfOrderParallelOwnerCounterReadsDoNotTriggerRegression()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var firstStarted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -207,7 +207,7 @@ public sealed class ExecutionRightHostTests
     public async Task OtherObjectHostListControlsAloneRule()
     {
         var time = new ControllableTimeProvider();
-        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationRepository(time));
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
 
@@ -278,7 +278,7 @@ public sealed class ExecutionRightHostTests
     public async Task RenewalConflictWithStillOwnTokenDoesNotDiscard()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(backing, time);
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
@@ -382,7 +382,7 @@ public sealed class ExecutionRightHostTests
     public async Task PutMissingMigrationKeyLostReplyWithStoreReplacementThrowsStoreChanged()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var formatWrites = 0;
         var store = new InterceptingLocationStore(backing)
         {
@@ -429,7 +429,7 @@ public sealed class ExecutionRightHostTests
     public async Task ExecutionRightJudgmentChangeAndNotificationShareOneState()
     {
         var time = new ControllableTimeProvider();
-        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationRepository(time));
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
 
@@ -458,7 +458,7 @@ public sealed class ExecutionRightHostTests
     public async Task StoppedStoreKeepsExecutionOpenAndUpdatesReachabilityFromLastCall()
     {
         var time = new ControllableTimeProvider();
-        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationRepository(time));
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
 
@@ -482,7 +482,7 @@ public sealed class ExecutionRightHostTests
     public async Task SameTokenRenewalDoesNotReadObjectAuthorities()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var authorityReads = 0;
         var store = new InterceptingLocationStore(backing)
         {
@@ -514,7 +514,7 @@ public sealed class ExecutionRightHostTests
     public async Task SameLifecycleDescriptorReplacesWithoutWait()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(backing, time);
 
         var oldOwner = Assert
@@ -569,7 +569,7 @@ public sealed class ExecutionRightHostTests
     public async Task AloneHostClosesAndDiscardsAfterGrace()
     {
         var time = new ControllableTimeProvider();
-        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationRepository(time));
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
 
@@ -622,7 +622,7 @@ public sealed class ExecutionRightHostTests
     public async Task StallConfirmsBeforeNextTurn()
     {
         var time = new ControllableTimeProvider();
-        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationRepository(time));
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
 
@@ -648,7 +648,7 @@ public sealed class ExecutionRightHostTests
     public async Task SameTokenAfterExpiryDiscardRunsOnlyNewObjects()
     {
         var time = new ControllableTimeProvider();
-        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationRepository(time));
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
 
@@ -686,7 +686,7 @@ public sealed class ExecutionRightHostTests
     public async Task IsolationScanCreatedAfterAttemptStartIsSkipped()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(backing, time);
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
@@ -719,7 +719,7 @@ public sealed class ExecutionRightHostTests
     public async Task StoppedStoreKeepsAgedRouteCacheUntilStoreReturns()
     {
         var time = new ControllableTimeProvider();
-        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationRepository(time));
         var options = new ZLinkLocationOptions { RouteCacheMaxAge = TimeSpan.FromSeconds(2) };
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
         var tracker = new ZLinkOwnerLeaseTracker(store, options, time);
@@ -850,7 +850,7 @@ public sealed class ExecutionRightHostTests
     public async Task OldStoreReplyAfterStoreReplacementDoesNotReportNewStoreTime()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var futureTime = time.GetUtcNow() + TimeSpan.FromHours(1);
@@ -917,7 +917,7 @@ public sealed class ExecutionRightHostTests
     public async Task UnresponsiveStoreMarksReachabilityFalseOnDeadline()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var hang = new TaskCompletionSource<ZLinkStoreWriteResult>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -971,7 +971,7 @@ public sealed class ExecutionRightHostTests
     )
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var failNextDescriptorWrite = false;
         var store = new InterceptingLocationStore(backing)
         {
@@ -1112,7 +1112,7 @@ public sealed class ExecutionRightHostTests
     public async Task DrainCleanupDoesNotAllowHeartbeatToReclaimReleasedLease()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var releaseEntered = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -1193,7 +1193,7 @@ public sealed class ExecutionRightHostTests
     public async Task WholeMeshScanCannotBlockHeartbeatRenewals()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var scanCalls = 0;
         var scanStarted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -1295,7 +1295,7 @@ public sealed class ExecutionRightHostTests
     public async Task RenewConflictWithTimedOutExactReadMarksStoreUnreachableAndPreservesCache()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var conflictNextRenew = false;
         var hangNextOwnerRead = false;
         var exactReadEntered = new TaskCompletionSource(
@@ -1503,7 +1503,7 @@ public sealed class ExecutionRightHostTests
     public async Task RelocatedActorActivatesOnRejoinedTermAndRunsTurn()
     {
         var time = new ControllableTimeProvider();
-        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationRepository(time));
         var options = new ZLinkLocationOptions();
         await using var locationRuntime = new ZLinkLocationRuntime(options, store, time);
 
@@ -1629,7 +1629,7 @@ public sealed class ExecutionRightHostTests
     public async Task PendingActorStateRemainsUsableAcrossSameTermDiscard()
     {
         var time = new ControllableTimeProvider();
-        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationRepository(time));
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
 
@@ -1675,7 +1675,7 @@ public sealed class ExecutionRightHostTests
     {
         var startUptime = TimeSpan.FromDays(60);
         var time = new RecordingTimeProvider(startUptime);
-        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationRepository(time));
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
 
@@ -1711,7 +1711,7 @@ public sealed class ExecutionRightHostTests
     public async Task SameRidInDifferentMeshAppliesOtherHostRule()
     {
         var time = new ControllableTimeProvider();
-        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationRepository(time));
         var options = new ZLinkLocationOptions();
         var sharedRid = RoutingId.From("shared-host");
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
@@ -1785,7 +1785,7 @@ public sealed class ExecutionRightHostTests
     public async Task ResolverMeshListingUsesOwnerIdAndKeepsOtherMeshPositive()
     {
         var time = new ControllableTimeProvider();
-        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationRepository(time));
         var options = new ZLinkLocationOptions();
         var sharedRid = RoutingId.From("resolver-shared");
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
@@ -1857,7 +1857,7 @@ public sealed class ExecutionRightHostTests
     public async Task StaleMeshListingAfterStoreReplacementDoesNotSuppressNewStoreScan()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var scans = 0;
         var store = new InterceptingLocationStore(backing)
         {
@@ -1938,7 +1938,7 @@ public sealed class ExecutionRightHostTests
     public async Task StoreReplacementDuringObjectHostScanDiscardsResult()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var scanStarted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -2013,7 +2013,7 @@ public sealed class ExecutionRightHostTests
     public async Task ConcurrentCloseAndReopenResumesHeldExecution(bool late)
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
@@ -2177,14 +2177,14 @@ public sealed class ExecutionRightHostTests
         public bool Disconnect(ZLinkAutoConnectTarget target) => true;
     }
 
-    private sealed class ControllableOutageStore(ZLinkInMemoryLocationStore inner)
+    private sealed class ControllableOutageStore(ZLinkInMemoryLocationRepository inner)
         : IZLinkLocationRepository
     {
         private Action<ZLinkStoreId, DateTimeOffset>? _storeAnswered;
         private Action? _storeChanged;
         private int _reachable = 1;
 
-        internal ZLinkInMemoryLocationStore Inner => inner;
+        internal ZLinkInMemoryLocationRepository Inner => inner;
         internal bool FailAll { get; set; }
         public bool IsStoreReachable => Volatile.Read(ref _reachable) != 0;
 

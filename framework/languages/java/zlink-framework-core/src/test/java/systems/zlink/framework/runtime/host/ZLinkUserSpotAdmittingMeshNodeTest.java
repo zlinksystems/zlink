@@ -9,7 +9,7 @@ import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.SpotRef;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
@@ -32,7 +32,7 @@ final class ZLinkUserSpotAdmittingMeshNodeTest {
         RoutingId gameRid = RoutingId.from("admit-game-" + suffix);
         RoutingId lobbyRid = RoutingId.from("admit-lobby-" + suffix);
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("game")
                 .listen("inproc://admit-game-" + suffix)
                 .setRoutingId(gameRid)

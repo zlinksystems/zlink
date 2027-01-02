@@ -12,7 +12,7 @@ public sealed class InMemoryLocationCreationContentionTests(ITestOutputHelper ou
     [InlineData("at-limit")]
     public Task DifferentActorIdsCreateWithTwoWritesAndNoConflicts(string caseId) =>
         LocationCreationContentionContract.VerifyAsync(
-            new ZLinkInMemoryProviderLocationStore(),
+            ZLinkInMemoryLocationStore.CreateEmptyForTesting(),
             caseId,
             output
         );

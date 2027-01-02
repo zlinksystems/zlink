@@ -18,7 +18,7 @@ import systems.zlink.framework.locations.etcd.EtcdTestServer;
 import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 
 import java.time.Duration;
@@ -43,7 +43,7 @@ final class ZLinkEntrySpotStoreParityTest {
         try (var etcd = EtcdTestServer.running();
                 var provider = new ZLinkEtcdLocationStore(etcd.options())) {
             var stored = writeSequence(new ZLinkProviderLocationRepository(provider), kind);
-            var memory = writeSequence(new ZLinkInMemoryLocationStore(), kind);
+            var memory = writeSequence(new ZLinkInMemoryLocationRepository(), kind);
             assertEquals(
                     new WriteResults(
                             ZLinkLocationWriteStatus.STORED,

@@ -26,7 +26,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFix
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
@@ -60,7 +60,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
     @Test
     void sealAndCaptureEmptySealMapsDeadlineClosingAndOtherToPublicOutcomes() throws Exception {
         SnapshotAdapter.captured.set(null);
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var repository = new ZLinkProviderLocationRepository(locations);
         DefaultZLinkFrameworkOptions options = options(locations);
         var registration = options.registration();
@@ -240,7 +240,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
     @Test
     void capturesEntryActorAndRestoresSourceQueueAfterPrecommitAbort() throws Exception {
         SnapshotAdapter.captured.set(null);
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var repository = new ZLinkProviderLocationRepository(locations);
         DefaultZLinkFrameworkOptions options = options(locations);
         var registration = options.registration();
@@ -431,7 +431,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
     @Test
     void sourceLeaseExpirySharesPendingRetainClaim() throws Exception {
         SnapshotAdapter.captured.set(null);
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var repository = new ZLinkProviderLocationRepository(locations);
         DefaultZLinkFrameworkOptions options = options(locations);
         var registration = options.registration();
@@ -533,7 +533,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
     void productionTargetStagesPostCutRequestUntilPhase4AndReplaysAfterAdmission()
             throws Exception {
         SnapshotAdapter.captured.set(null);
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var repository = new ZLinkProviderLocationRepository(locations);
         DefaultZLinkFrameworkOptions options = options(locations);
         var registration = options.registration();
@@ -810,7 +810,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
         }
     }
 
-    private static DefaultZLinkFrameworkOptions options(ZLinkInMemoryLocationStore locations) {
+    private static DefaultZLinkFrameworkOptions options(ZLinkInMemoryLocationRepository locations) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         var mesh =

@@ -26,10 +26,7 @@ public sealed class JoinPostCommitCallbackFailureTests
         trace.ReleaseTargetLifecycle.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         var transport = new CanonicalRelocationTransportProbe(trace);
-        var locationStore = new RecordingLocationStore(
-            new ZLinkInMemoryProviderLocationStore(),
-            trace
-        );
+        var locationStore = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var actorId = $"joined-failure-{Guid.NewGuid():N}";
         var targetSpotId = $"joined-failure-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -80,10 +77,7 @@ public sealed class JoinPostCommitCallbackFailureTests
         trace.ReleaseTargetLifecycle.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         var transport = new CanonicalRelocationTransportProbe(trace);
-        var locationStore = new RecordingLocationStore(
-            new ZLinkInMemoryProviderLocationStore(),
-            trace
-        );
+        var locationStore = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var actorId = $"completion-failure-{Guid.NewGuid():N}";
         var targetSpotId = $"completion-failure-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;

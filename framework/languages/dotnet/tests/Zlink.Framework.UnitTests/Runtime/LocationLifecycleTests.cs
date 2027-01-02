@@ -1304,8 +1304,8 @@ public sealed partial class LocationLifecycleTests
         {
             var time = new ManualTimeProvider();
             IZLinkLocationRepository store = provider
-                ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore(time))
-                : new ZLinkInMemoryLocationStore(time);
+                ? new ZLinkProviderLocationRepository(new ZLinkInMemoryLocationStore(time))
+                : new ZLinkInMemoryLocationRepository(time);
             var options = new ZLinkLocationOptions
             {
                 // Keep the lease snapshot maximally fresh so expiry is

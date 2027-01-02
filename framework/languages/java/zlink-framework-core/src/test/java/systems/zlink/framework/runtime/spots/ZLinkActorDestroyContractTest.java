@@ -52,7 +52,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationR
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
@@ -119,7 +119,7 @@ final class ZLinkActorDestroyContractTest {
 
     @Test
     void exclusiveCreateReportsAlreadyExistsUntilTheDestroyEnds() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var repository = new ZLinkProviderLocationRepository(locations);
         String key = ZLinkAuthorityKeyCodec.actor(ACTOR_ID);
         var deleteReached = new CompletableFuture<Void>();
@@ -170,7 +170,7 @@ final class ZLinkActorDestroyContractTest {
 
     @Test
     void exclusiveCreateWaitsForCreatingActorThenReportsAlreadyExists() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var repository = new ZLinkProviderLocationRepository(locations);
         var commitReached = new CompletableFuture<Void>();
         var releaseCommit = new CompletableFuture<Void>();
@@ -253,7 +253,7 @@ final class ZLinkActorDestroyContractTest {
 
     @Test
     void remoteDestroyObservesOwnerAndRejectsPreviousGeneration() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var owner = start(locations)) {
             var previous = create(owner);
             var endpoint = owner.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
@@ -276,7 +276,7 @@ final class ZLinkActorDestroyContractTest {
 
     @Test
     void remoteDestroyReleasesClosingAfterOwnerLeaseEnds() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var repository = new ZLinkProviderLocationRepository(locations);
         String key = ZLinkAuthorityKeyCodec.actor(ACTOR_ID);
         var deleteReached = new CompletableFuture<Void>();
@@ -334,7 +334,7 @@ final class ZLinkActorDestroyContractTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void destroyOfAClosingRecordSucceedsWhenItsReleaseFails(boolean atDeadline) throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var releaseFailure =
                 atDeadline
                         ? new CancellationException("release cancelled")
@@ -424,7 +424,7 @@ final class ZLinkActorDestroyContractTest {
     @Test
     void remoteDestroyWithoutAdmittedOwnerIsUnavailable() throws Exception {
         long testDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var repository = new ZLinkProviderLocationRepository(locations);
         String ownerRid = "destroy-owner";
         String callerRid = "destroy-caller";
@@ -522,7 +522,7 @@ final class ZLinkActorDestroyContractTest {
     void destroyRejectedInUserSpotAllowsRequestsAndDestroyAfterLeave() throws Exception {
         var joined = new CompletableFuture<ZLinkActorJoinCompletion>();
         roomJoin = joined;
-        try (var runtime = start(new ZLinkInMemoryLocationStore())) {
+        try (var runtime = start(new ZLinkInMemoryLocationRepository())) {
             await(runtime.spotManager().getOrCreate(ROOM, "room").submit());
             var actor = create(runtime);
             var client = runtime.actorClient();
@@ -555,7 +555,7 @@ final class ZLinkActorDestroyContractTest {
 
     @Test
     void closingCasFailureRestoresAdmissionAndAllowsNewDestroy() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var delegate = new ZLinkProviderLocationRepository(locations);
         String key = ZLinkAuthorityKeyCodec.actor(ACTOR_ID);
         var rejectClosing = new AtomicBoolean(true);
@@ -595,7 +595,7 @@ final class ZLinkActorDestroyContractTest {
 
     @Test
     void requestDuringClosingCasIsUnavailableAndServedAfterCasFailure() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var delegate = new ZLinkProviderLocationRepository(locations);
         var closingFailure = new IllegalStateException("injected Actor Closing CAS failure");
         var closingReached = new CompletableFuture<Void>();
@@ -645,7 +645,7 @@ final class ZLinkActorDestroyContractTest {
 
     @Test
     void previousRefCannotDestroyReplacement() throws Exception {
-        try (var runtime = start(new ZLinkInMemoryLocationStore())) {
+        try (var runtime = start(new ZLinkInMemoryLocationRepository())) {
             var manager = runtime.actorManager();
             var previous = create(runtime);
             assertTrue(await(manager.destroy(previous)));
@@ -780,7 +780,7 @@ final class ZLinkActorDestroyContractTest {
     private static void withClosingActor(ClosingCheck check) throws Exception {
         accepted = new CompletableFuture<>();
         release = new CompletableFuture<>();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var runtime = start(locations)) {
             var actor = create(runtime);
             try {
@@ -808,20 +808,20 @@ final class ZLinkActorDestroyContractTest {
                 .actor();
     }
 
-    private static ZLinkFrameworkRuntime start(ZLinkInMemoryLocationStore locations)
+    private static ZLinkFrameworkRuntime start(ZLinkInMemoryLocationRepository locations)
             throws Exception {
         return start(locations, "destroy-owner", null);
     }
 
     private static ZLinkFrameworkRuntime start(
-            ZLinkInMemoryLocationStore locations, String rid, String peerEndpoint)
+            ZLinkInMemoryLocationRepository locations, String rid, String peerEndpoint)
             throws Exception {
         return start(
                 locations, rid, peerEndpoint, new ZLinkFrameworkRuntimeTestAccess.Construction());
     }
 
     private static ZLinkFrameworkRuntime start(
-            ZLinkInMemoryLocationStore locations,
+            ZLinkInMemoryLocationRepository locations,
             String rid,
             String peerEndpoint,
             ZLinkFrameworkRuntimeTestAccess.Construction construction)
@@ -836,7 +836,7 @@ final class ZLinkActorDestroyContractTest {
     }
 
     static ZLinkFrameworkRuntime start(
-            ZLinkInMemoryLocationStore locations,
+            ZLinkInMemoryLocationRepository locations,
             String rid,
             String peerEndpoint,
             ZLinkFrameworkRuntimeTestAccess.Construction construction,
@@ -889,7 +889,9 @@ final class ZLinkActorDestroyContractTest {
 
     private interface ClosingCheck {
         void run(
-                ZLinkFrameworkRuntime runtime, ActorRef actor, ZLinkInMemoryLocationStore locations)
+                ZLinkFrameworkRuntime runtime,
+                ActorRef actor,
+                ZLinkInMemoryLocationRepository locations)
                 throws Exception;
     }
 

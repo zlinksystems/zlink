@@ -127,7 +127,7 @@ public sealed class ObjectCreationConfigurationErrorTests
     {
         const string nodeName = "node-1";
         const string meshName = "world-mesh";
-        var spyStore = new MeshScanSpyLocationStore(new ZLinkInMemoryProviderLocationStore());
+        var spyStore = new MeshScanSpyLocationStore(new ZLinkInMemoryLocationStore());
         var state = new SpotCloseProbeState();
         var services = new ServiceCollection();
         services.AddSingleton(state);
@@ -451,7 +451,7 @@ public sealed class ObjectCreationConfigurationErrorTests
         services.AddTransient<SpotCloseInstanceSignalHandler>();
         services.AddZLinkFramework(options =>
         {
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            options.AddLocationStore(new ZLinkInMemoryLocationStore());
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
             options
                 .AddRouteMesh(SpotCloseHost.MeshName)
@@ -577,7 +577,7 @@ public sealed class ObjectCreationConfigurationErrorTests
         services.AddTransient<SpotCloseInstanceSignalHandler>();
         services.AddZLinkFramework(options =>
         {
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            options.AddLocationStore(new ZLinkInMemoryLocationStore());
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
             options
                 .AddRouteMesh(SpotCloseHost.MeshName)

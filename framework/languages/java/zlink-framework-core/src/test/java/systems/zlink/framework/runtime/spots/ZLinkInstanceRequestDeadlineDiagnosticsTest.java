@@ -23,7 +23,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistryTestAccess;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress.InstanceReply;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
@@ -184,7 +184,7 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
             return;
         }
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh(MESH)
                 .listen("inproc://deadline-" + UUID.randomUUID())
                 .setRoutingId(RoutingId.from(TARGET))

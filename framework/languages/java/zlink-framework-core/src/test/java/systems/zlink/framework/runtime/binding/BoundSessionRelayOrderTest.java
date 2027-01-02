@@ -50,7 +50,7 @@ final class BoundSessionRelayOrderTest {
     @ParameterizedTest
     @ValueSource(strings = {"fifo", "executor", "authority"})
     void relaysKeepArrivalOrderBeforeSequenceAcceptance(String schedule) throws Exception {
-        try (var fixture = new Fixture(schedule.equals("authority"))) {
+        try (var fixture = new Fixture(false, schedule.equals("authority"))) {
             fixture.send(1, 1);
             fixture.send(2, 1);
             if (schedule.equals("authority")) {
@@ -99,7 +99,7 @@ final class BoundSessionRelayOrderTest {
             fixture.bind(2);
             if (pushAfter) {
                 fixture.push(3);
-                fixture.resolutions.get(2).complete(fixture.authority());
+                fixture.resolutions.get(1).complete(fixture.authority());
                 fixture.drain(false);
             }
             fixture.resolutions.get(0).complete(fixture.authority());
@@ -192,7 +192,7 @@ final class BoundSessionRelayOrderTest {
 
     @Test
     void authorityFailureReleasesTheNextRelay() throws Exception {
-        try (var fixture = new Fixture(true)) {
+        try (var fixture = new Fixture(false, true)) {
             fixture.send(1, 1);
             fixture.send(2, 1);
             fixture.resolutions.get(1).complete(fixture.authority());
@@ -356,6 +356,10 @@ final class BoundSessionRelayOrderTest {
         final ZLinkServiceM6BWireCodec.ActorRouteFence otherRoute;
 
         Fixture(boolean deferAuthority) throws Exception {
+            this(deferAuthority, false);
+        }
+
+        Fixture(boolean deferSourceAuthority, boolean deferTargetAuthority) throws Exception {
             var local = descriptor(target);
             var topology = new ZLinkServiceTopologyRegistry(local);
             assertEquals(
@@ -367,7 +371,8 @@ final class BoundSessionRelayOrderTest {
             node.setRoutingId(target);
             node.setPeerAuthorityResolver(
                     (mesh, rid, generation) -> {
-                        if (deferAuthority && rid.equals(source)) {
+                        if ((deferSourceAuthority && rid.equals(source))
+                                || (deferTargetAuthority && rid.equals(target))) {
                             var pending =
                                     new CompletableFuture<
                                             Optional<ZLinkInternalMeshNode.PeerAuthorityFence>>();

@@ -346,7 +346,7 @@ final class ZLinkPeerOwnerValuesTest {
 
     @Test
     void localNodeUsesHeldLeaseWithoutStoreReads() throws Exception {
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         var executor = Executors.newSingleThreadScheduledExecutor();
         try (var runtime =
                 new ZLinkLocationRuntime(

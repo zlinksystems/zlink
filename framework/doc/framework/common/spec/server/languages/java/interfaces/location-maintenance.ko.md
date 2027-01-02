@@ -233,6 +233,23 @@ public interface ZLinkLocationReadiness {
 상태와 stable type을 담는다. Raw authority row, Store key, scan cursor와 provider version은 application
 조회 계약에 포함하지 않는다.
 
+## 메모리 Location Store
+
+```java
+package systems.zlink.framework.locations;
+
+public final class ZLinkInMemoryLocationStore implements ZLinkLocationStore {
+ public ZLinkInMemoryLocationStore();
+}
+```
+
+모든 역할을 한 process에서 돌리는 application이 등록한다. Artifact는 `systems.zlink:zlink-framework-core`다. Option은 없고
+동작은 [공식 메모리 provider](../../../05-location-relocation/02-location-store.ko.md#71-공식-메모리-provider)가 정한다.
+
+```java
+options.addLocationStore(new ZLinkInMemoryLocationStore());
+```
+
 ## etcd extension
 
 ```java

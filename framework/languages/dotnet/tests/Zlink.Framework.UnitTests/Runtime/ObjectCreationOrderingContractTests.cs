@@ -14,7 +14,7 @@ public sealed class ObjectCreationOrderingContractTests
                 OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(2),
                 OwnerLeaseFencingMargin = TimeSpan.FromMilliseconds(40),
             },
-            new ZLinkInMemoryLocationStore()
+            new ZLinkInMemoryLocationRepository()
         );
 
     [Fact]

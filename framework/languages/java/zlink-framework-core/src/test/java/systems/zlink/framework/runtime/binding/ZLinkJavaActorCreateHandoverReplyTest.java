@@ -31,6 +31,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.locations.ZLinkObjectCapability;
@@ -48,7 +49,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
@@ -470,7 +470,7 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
 
     /** Holds the write that publishes the creation terminal. */
     private static final class GatedCommitStore implements ZLinkLocationStore {
-        private final ZLinkLocationStore delegate = new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkLocationStore delegate = new ZLinkInMemoryLocationStore();
         final CompletableFuture<Void> commitStarted = new CompletableFuture<>();
         final CompletableFuture<Void> releaseCommit = new CompletableFuture<>();
 

@@ -40,7 +40,7 @@ public sealed partial class HostRelocationSealStageTests
         trace.ReleaseTargetLifecycle.TrySetResult();
         trace.ReleaseSourceLeave.TrySetResult();
         var handler = new SealStageHandler();
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var actorId = $"local-session-owner-{Guid.NewGuid():N}";
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
@@ -205,7 +205,7 @@ public sealed partial class HostRelocationSealStageTests
         trace.ReleaseSourceLeave.TrySetResult();
         var handler = new SealStageHandler();
         var spotId = "zone-local-session-held";
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var actorId = $"local-session-owner-held-{Guid.NewGuid():N}";
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
@@ -375,7 +375,7 @@ public sealed partial class HostRelocationSealStageTests
         trace.ReleaseSourceLeave.TrySetResult();
         var handler = new SealStageHandler();
         var spotId = "zone-local-session-fifo";
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var actorId = $"local-session-owner-fifo-{Guid.NewGuid():N}";
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
@@ -523,7 +523,7 @@ public sealed partial class HostRelocationSealStageTests
         trace.ReleaseSourceLeave.TrySetResult();
         var handler = new SealStageHandler();
         var spotId = "zone-local-session-open-race";
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var actorId = $"local-session-owner-open-race-{Guid.NewGuid():N}";
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
@@ -720,7 +720,7 @@ public sealed partial class HostRelocationSealStageTests
         trace.ReleaseSourceLeave.TrySetResult();
         var handler = new SealStageHandler();
         var spotId = $"zone-local-session-abort-{(sessionOnSource ? "local" : "remote")}";
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var actorId = $"local-session-owner-abort-{Guid.NewGuid():N}";
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
@@ -875,7 +875,7 @@ public sealed partial class HostRelocationSealStageTests
                     .ConfigureAwait(false),
         };
         var spotId = "zone-local-session-unbind-captured";
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var actorId = $"local-session-owner-unbind-{Guid.NewGuid():N}";
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
@@ -1048,7 +1048,7 @@ public sealed partial class HostRelocationSealStageTests
         trace.ReleaseSourceLeave.TrySetResult();
         var handler = new SealStageHandler();
         var spotId = "zone-local-session-close-captured";
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var actorId = $"local-session-owner-close-{Guid.NewGuid():N}";
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",

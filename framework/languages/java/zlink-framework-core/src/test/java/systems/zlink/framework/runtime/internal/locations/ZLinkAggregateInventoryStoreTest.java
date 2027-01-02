@@ -33,10 +33,10 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 import systems.zlink.framework.testing.ZLinkReplaceableStore;
 
@@ -110,7 +110,7 @@ final class ZLinkAggregateInventoryStoreTest {
                         HEX.parseHex(input.path("membershipMutationHex").asText()));
         var fence =
                 new ZLinkAggregateFence(UUID.fromString("01234567-89ab-cdef-0123-456789abcdef"), 1);
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
 
         byte[] digest =
                 new ZLinkAggregateInventoryStore(provider)
@@ -290,7 +290,7 @@ final class ZLinkAggregateInventoryStoreTest {
         var vector = nodes(GOLDEN.required("cases")).findFirst().orElseThrow();
         var request = goldenRequest(vector);
         var fence = new ZLinkAggregateFence(request.aggregateId(), request.aggregateGeneration());
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var store = new ZLinkAggregateInventoryStore(provider);
         store.store(request, () -> false).toCompletableFuture().join();
         provider.write(
@@ -327,7 +327,7 @@ final class ZLinkAggregateInventoryStoreTest {
         JsonNode vector = nodes(GOLDEN.get("cases")).findFirst().orElseThrow();
         var request = goldenRequest(vector);
         var fence = new ZLinkAggregateFence(request.aggregateId(), request.aggregateGeneration());
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var store = new ZLinkAggregateInventoryStore(provider);
         store.store(fence, request.participants(), () -> false).toCompletableFuture().join();
         provider.write(
@@ -372,7 +372,7 @@ final class ZLinkAggregateInventoryStoreTest {
         JsonNode vector = named("cases", name);
         var request = goldenRequest(vector);
         var fence = new ZLinkAggregateFence(request.aggregateId(), request.aggregateGeneration());
-        var provider = new ZLinkInMemoryProviderLocationStore();
+        var provider = new ZLinkInMemoryLocationStore();
         var store = new ZLinkAggregateInventoryStore(provider);
         byte[] digest =
                 store.store(fence, request.participants(), () -> false)
@@ -438,7 +438,7 @@ final class ZLinkAggregateInventoryStoreTest {
                                         .asText())));
     }
 
-    private static byte[] read(ZLinkInMemoryProviderLocationStore provider, ZLinkStoreKey key) {
+    private static byte[] read(ZLinkInMemoryLocationStore provider, ZLinkStoreKey key) {
         return assertInstanceOf(
                         ZLinkStoreReadFound.class,
                         provider.read(key, () -> false).toCompletableFuture().join())
@@ -684,8 +684,7 @@ final class ZLinkAggregateInventoryStoreTest {
     }
 
     private static final class RecordingLocationStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryProviderLocationStore delegate =
-                new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkInMemoryLocationStore delegate = new ZLinkInMemoryLocationStore();
         private final List<ZLinkStoreWriteRequest> writes = new ArrayList<>();
         private boolean seedDifferentValueOnFirstWrite;
         private final boolean seedIdenticalValueOnFirstWrite;
@@ -755,7 +754,7 @@ final class ZLinkAggregateInventoryStoreTest {
                         ZLinkPlacementCapacityBundle.actor(2_050),
                         new ZLinkLocationOwnerToken("owner-b", 1));
         var fence = new ZLinkAggregateFence(request.aggregateId(), request.aggregateGeneration());
-        var store = new ZLinkAggregateInventoryStore(new ZLinkInMemoryProviderLocationStore());
+        var store = new ZLinkAggregateInventoryStore(new ZLinkInMemoryLocationStore());
 
         store.store(request, () -> false).toCompletableFuture().join();
         var loaded =
@@ -784,7 +783,7 @@ final class ZLinkAggregateInventoryStoreTest {
 
     @Test
     void cleanupUsesSmallScanPagesAndDeletesEveryInventoryValue() {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var provider = new ScanLimitProvider(backing);
         var participants = new ArrayList<ZLinkAggregateParticipant>();
         for (int index = 0; index < 1_001; index++) {
@@ -830,7 +829,7 @@ final class ZLinkAggregateInventoryStoreTest {
 
     @Test
     void cleanupBoundsConcurrentParticipantReads() {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var participants = new ArrayList<ZLinkAggregateParticipant>();
         for (int index = 0; index < 40; index++) {
             participants.add(
@@ -861,7 +860,7 @@ final class ZLinkAggregateInventoryStoreTest {
 
     @Test
     void cleanupRestartLimitIsUnavailable() {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var participant =
                 new ZLinkAggregateParticipant(
                         ZLinkAuthorityKeyCodec.actor("restart-limit"),
@@ -898,7 +897,7 @@ final class ZLinkAggregateInventoryStoreTest {
 
     @Test
     void cleanupReverifiesWhenParticipantVersionChangesBeforeDelete() {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var fence = new ZLinkAggregateFence(UUID.randomUUID(), 6);
         var participants =
                 List.of(
@@ -939,7 +938,7 @@ final class ZLinkAggregateInventoryStoreTest {
 
     @Test
     void cleanupRejectsParticipantBytesChangedBeforeReverification() {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var fence = new ZLinkAggregateFence(UUID.randomUUID(), 8);
         var participants =
                 List.of(
@@ -983,7 +982,7 @@ final class ZLinkAggregateInventoryStoreTest {
 
     @Test
     void cleanupVersionChangesBeyondRestartLimitAreUnavailableAndPreserved() {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var fence = new ZLinkAggregateFence(UUID.randomUUID(), 7);
         var participants =
                 List.of(
@@ -1025,7 +1024,7 @@ final class ZLinkAggregateInventoryStoreTest {
 
     @Test
     void cleanupSharesRestartLimitAcrossScanExpiryAndVersionChanges() {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var fence = new ZLinkAggregateFence(UUID.randomUUID(), 9);
         var participant =
                 new ZLinkAggregateParticipant(

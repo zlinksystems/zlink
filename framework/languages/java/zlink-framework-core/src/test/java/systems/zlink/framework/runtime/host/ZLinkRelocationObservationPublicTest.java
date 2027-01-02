@@ -46,7 +46,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationR
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireRuntime;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireRuntime.RelocationBlockedException;
@@ -98,7 +98,7 @@ final class ZLinkRelocationObservationPublicTest {
                         Runnable::run);
         var publicationLane =
                 new ZLinkStateLane(task -> publicationLaneExecutor.get().execute(task));
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var publicationExecutor = Executors.newVirtualThreadPerTaskExecutor();
                 var source =
                         ZLinkFrameworkRuntimeTestAccess.start(
@@ -457,7 +457,8 @@ final class ZLinkRelocationObservationPublicTest {
     }
 
     private static final class ReplyTerminalGate implements ZLinkLocationStore {
-        private final ZLinkInMemoryLocationStore delegate = new ZLinkInMemoryLocationStore();
+        private final ZLinkInMemoryLocationRepository delegate =
+                new ZLinkInMemoryLocationRepository();
         private final CompletableFuture<Void> terminalWrite = new CompletableFuture<>();
         private final CompletableFuture<Void> releaseWrite = new CompletableFuture<>();
 
@@ -493,7 +494,7 @@ final class ZLinkRelocationObservationPublicTest {
     @Test
     void vacatingIdleSpotBeforeRelocationKeepsTheRemainingWorkloadRelocatable() throws Exception {
         joined = new CompletableFuture<>();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var sourceOptions = options("vacate-source", locations, null);
         sourceOptions.registration().meshNodes().getFirst().setSpotCapacity(3);
         try (var source = ZLinkFrameworkRuntimeTestAccess.start(sourceOptions)) {
@@ -597,7 +598,7 @@ final class ZLinkRelocationObservationPublicTest {
 
     @Test
     void existingObserverReceivesSourceQuiescenceAfterRelocated() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var sourceOptions = options("source", locations, null);
         try (var source = ZLinkFrameworkRuntimeTestAccess.start(sourceOptions);
                 // Only a source that cannot be paused reports the permit it reserved.
@@ -687,7 +688,7 @@ final class ZLinkRelocationObservationPublicTest {
         joined = new CompletableFuture<>();
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(
-                        options("membership", new ZLinkInMemoryLocationStore(), null))) {
+                        options("membership", new ZLinkInMemoryLocationRepository(), null))) {
             awaitReady(runtime);
             var first =
                     runtime.spotManager()
@@ -760,7 +761,7 @@ final class ZLinkRelocationObservationPublicTest {
     void actorCanBeRecreatedOnTheJoinSourceAfterTargetShutdown() throws Exception {
         joined = new CompletableFuture<>();
         sourceLeft = new CompletableFuture<>();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var sourceOptions = options("recreate-source", locations, null, false);
         sourceOptions.configureLocations().setMessageFollowDuration(Duration.ofSeconds(30));
         try (var source = ZLinkFrameworkRuntimeTestAccess.start(sourceOptions);
@@ -836,7 +837,7 @@ final class ZLinkRelocationObservationPublicTest {
 
     @Test
     void shutdownPreservesAnAcceptedSourceBeforeTheRestoreDeadline() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var repository = new ZLinkProviderLocationRepository(locations);
         var sourceUnits = new RelocationUnits();
         var targetUnits = new RelocationUnits();
@@ -918,7 +919,7 @@ final class ZLinkRelocationObservationPublicTest {
 
     @Test
     void perActorShellCommitsBeforeMembersMoveAsSeparateUnits() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var units = new RelocationUnits();
         var perActor = ZLinkAuthorityKeyCodec.spot("per-actor-room");
         var spotWide = ZLinkAuthorityKeyCodec.spot("wide-room");
@@ -997,7 +998,7 @@ final class ZLinkRelocationObservationPublicTest {
 
     @Test
     void relocatedStandaloneActorAnswersAfterCommitReplyAndReadAreLost() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var targetRid = RoutingId.from("lost-commit-target");
         var verificationReadFailed = new CompletableFuture<Void>();
         var actorId = "retiring-actor";
@@ -1052,7 +1053,7 @@ final class ZLinkRelocationObservationPublicTest {
 
     @Test
     void disabledStandaloneActorBlocksMixedHostBeforeAnyUnitStarts() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var units = new RelocationUnits();
         Consumer<ZLinkMeshObjectServerBuilder> factories =
                 objects -> {
@@ -1108,7 +1109,7 @@ final class ZLinkRelocationObservationPublicTest {
 
     @Test
     void activeRecreateInstanceSpotDoesNotBlockUserSpotRelocation() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         Consumer<ZLinkMeshObjectServerBuilder> factories =
                 objects -> {
                     addWideRoom(objects);
@@ -1163,7 +1164,7 @@ final class ZLinkRelocationObservationPublicTest {
 
     @Test
     void perActorShellDoesNotRestoreSourceSpotTimerRegistration() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         Consumer<ZLinkMeshObjectServerBuilder> factories =
                 objects ->
                         objects.addSpotFactory(
@@ -1203,7 +1204,7 @@ final class ZLinkRelocationObservationPublicTest {
 
     @Test
     void missingFactoryPolicyUsesLegacyHostPreflightReasons() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var source =
                 ZLinkFrameworkRuntimeTestAccess.start(
                         options("legacy-inventory", locations, null))) {

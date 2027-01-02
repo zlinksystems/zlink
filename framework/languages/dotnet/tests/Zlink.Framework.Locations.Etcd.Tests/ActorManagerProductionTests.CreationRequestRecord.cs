@@ -21,7 +21,7 @@ public sealed partial class ActorManagerProductionTests
     public async Task TargetOwnedCreationWritesNoCreationRequestAndRejectsExtraPendingFields()
     {
         TestActorFactory.Reset();
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(inner);
         await using var provider = BuildServer(inner, "tcp://127.0.0.1:0");
         var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();

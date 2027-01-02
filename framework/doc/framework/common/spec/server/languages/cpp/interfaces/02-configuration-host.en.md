@@ -486,7 +486,7 @@ options.handlers()
 Using automatic peer discovery looks up the same
 [MeshName](../../../00-foundation/02-glossary.en.md#meshname)'s MeshNode
 descriptor from a registered `location_store_t` provider. The official
-provider is the etcd package.
+provider for several processes to find each other is the etcd package.
 A manual peer is registered with `peer_connections().connect(endpoint)`
 or the overload that also takes an expected RID. A fanout subscriber's
 endpoint list is separate from RouteMesh peer intent.
@@ -786,7 +786,7 @@ internal host-startup responsibilities, not public interfaces. An
 application configures HTTP only through the builder methods above.
 
 An application using location runtime registers the store instance it built with `add_location_store(...)`. The official
-etcd Store is registered this way. `add_location_store<TStore>()` can be used only when `TStore` provides
+etcd Store and the [in-memory Store](07-location-store.en.md#11-in-memory-location-store) are registered this way. `add_location_store<TStore>()` can be used only when `TStore` provides
 `options_builder_type`, and the settings are then written on that builder. The application registers exactly one Location Store.
 If the Location Store is missing or registered twice, the Framework terminates with a configuration
 error before socket bind.
