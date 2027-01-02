@@ -21,6 +21,12 @@ state_lane_t::state_lane_t () :
 {
 }
 
+state_lane_t::state_lane_t (std::shared_ptr<offload_executor_t> executor) :
+    _executor_owner (executor ? std::move (executor) : infrastructure_executor ()),
+    _executor (*_executor_owner)
+{
+}
+
 state_lane_t::state_lane_t (offload_executor_t &executor) noexcept : _executor (executor)
 {
 }
