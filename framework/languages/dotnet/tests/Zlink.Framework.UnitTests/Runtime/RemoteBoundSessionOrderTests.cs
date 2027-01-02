@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using Systems.Zlink;
+using Systems.Zlink.Stream.Connector.Contracts;
+using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Identifiers;
@@ -1604,6 +1606,217 @@ public sealed class RemoteBoundSessionOrderTests
         lifetime.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => blocked);
         await next;
+    }
+
+    [Fact]
+    public async Task Remote_unreliable_push_bypasses_blocked_reliable_submission_and_preserves_channel_order()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var session = new ZLinkManagedMeshNode(context, "mesh");
+        await using var owner = new ZLinkManagedMeshNode(context, "mesh");
+        var suffix = Guid.NewGuid().ToString("N");
+        var endpoint = $"inproc://session-unrel-{suffix}";
+        var remote = $"inproc://owner-unrel-{suffix}";
+        session.SetRoutingId(RoutingId.From("session"));
+        owner.SetRoutingId(RoutingId.From("owner"));
+        session.SetBind(endpoint);
+        owner.SetBind(remote);
+        owner.ConnectPeer(endpoint, session.RoutingId);
+        session.ConnectPeer(remote, owner.RoutingId);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var received = new ConcurrentQueue<(int Channel, byte Value)>();
+        var latestByChannel = new ConcurrentDictionary<int, byte>();
+        var unreliableReceived = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var reliableReceived = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var unreliableCount = 0;
+        session.SetBoundSessionSendHandler(
+            (_, record, frame) =>
+            {
+                int ch = record.HasChannel ? checked((int)record.Channel) : -1;
+                byte value = frame[^1];
+                received.Enqueue((ch, value));
+                if (ch >= 0)
+                {
+                    latestByChannel[ch] = value;
+                    if (Interlocked.Increment(ref unreliableCount) == 3)
+                        unreliableReceived.TrySetResult();
+                }
+                else
+                {
+                    reliableReceived.TrySetResult();
+                }
+                return ValueTask.CompletedTask;
+            }
+        );
+        session.Start();
+        owner.Start();
+        while (session.Status().AdmittedPeerCount != 1 || owner.Status().AdmittedPeerCount != 1)
+        {
+            token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+
+        var sessionRid = RoutingId.From("session-rid");
+        var bindingKey = new ZLinkManagedMeshNode.BoundSessionOrderKey(
+            "actor",
+            session.RoutingId,
+            sessionRid,
+            5UL
+        );
+        var headEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseHead = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var blockedHead = owner.ScheduleBindingSubmissionAsync(
+            bindingKey,
+            async t =>
+            {
+                headEntered.TrySetResult();
+                await releaseHead.Task.WaitAsync(t);
+            },
+            token
+        );
+        await headEntered.Task.WaitAsync(token);
+
+        try
+        {
+            var reliableRecord = BoundSessionSendFixture.Record(
+                "actor",
+                1,
+                owner.RoutingId,
+                owner.Status().LifecycleGeneration,
+                41,
+                51,
+                5
+            );
+            var unreliableRecord = BoundSessionSendFixture.Record(
+                "actor",
+                1,
+                owner.RoutingId,
+                owner.Status().LifecycleGeneration,
+                41,
+                51,
+                5
+            );
+            unreliableRecord.Channel = 3;
+
+            var reliableSend = owner
+                .SendBoundSessionDirectAsync(
+                    session.RoutingId,
+                    reliableRecord,
+                    [99],
+                    token,
+                    sessionRid
+                )
+                .AsTask();
+
+            var firstUnreliable = owner
+                .SendBoundSessionDirectAsync(
+                    session.RoutingId,
+                    unreliableRecord,
+                    UnreliableStreamFrame(1),
+                    token,
+                    sessionRid
+                )
+                .AsTask();
+            var secondUnreliable = owner
+                .SendBoundSessionDirectAsync(
+                    session.RoutingId,
+                    unreliableRecord,
+                    UnreliableStreamFrame(2),
+                    token,
+                    sessionRid
+                )
+                .AsTask();
+            Assert.Equal(
+                SubmitResult.Ok,
+                owner.SendBoundSession(
+                    session.RoutingId,
+                    unreliableRecord,
+                    UnreliableStreamFrame(3),
+                    token,
+                    sessionRid
+                )
+            );
+
+            using var bypassTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            await Task.WhenAll(firstUnreliable, secondUnreliable, unreliableReceived.Task)
+                .WaitAsync(bypassTimeout.Token);
+
+            Assert.False(reliableSend.IsCompleted);
+            Assert.Equal(new[] { (3, (byte)1), (3, (byte)2), (3, (byte)3) }, received.ToArray());
+            Assert.Equal((byte)3, latestByChannel[3]);
+
+            releaseHead.TrySetResult();
+            await Task.WhenAll(blockedHead, reliableSend, reliableReceived.Task).WaitAsync(token);
+            Assert.Equal(
+                new[] { (3, (byte)1), (3, (byte)2), (3, (byte)3), (-1, (byte)99) },
+                received.ToArray()
+            );
+        }
+        finally
+        {
+            releaseHead.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task Remote_unreliable_push_reports_disconnect_failure_like_reliable()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var owner = new ZLinkManagedMeshNode(context, "mesh");
+        owner.SetRoutingId(RoutingId.From("owner"));
+        owner.SetBind($"inproc://owner-unrel-fail-{Guid.NewGuid():N}");
+        owner.Start();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token = deadline.Token;
+        var missingPeer = RoutingId.From("missing-session");
+        var record = BoundSessionSendFixture.Record(
+            "actor",
+            1,
+            owner.RoutingId,
+            owner.Status().LifecycleGeneration,
+            41,
+            51,
+            5
+        );
+        record.Channel = 3;
+
+        Assert.Equal(
+            SubmitResult.NotConnected,
+            owner.SendBoundSession(missingPeer, record, [1], token, RoutingId.From("s"))
+        );
+        var error = await Assert.ThrowsAsync<ZlinkSubmitException>(async () =>
+            await owner.SendBoundSessionDirectAsync(
+                missingPeer,
+                record,
+                [1],
+                token,
+                RoutingId.From("s")
+            )
+        );
+        Assert.Equal(ZlinkSubmitException.ErrorCode.NotConnected, error.Result);
+    }
+
+    private static byte[] UnreliableStreamFrame(byte value)
+    {
+        var header = new ZlinkStreamHeader(
+            ZlinkStreamMessageKind.Send,
+            ZlinkStreamCodec.Raw,
+            ZlinkStreamHeaderFlags.None,
+            null,
+            "SessionPush",
+            ZlinkStreamMetadata.Empty
+        );
+        var encodedHeader = new ZlinkStreamHeaderCodec().Encode(header);
+        return ZLinkStreamFrameCodec.Encode(encodedHeader.Span, [value]);
     }
 
     private sealed class OrderedReplyRelayTarget(Action onRelay) : IRelocationReplyRelayTarget
