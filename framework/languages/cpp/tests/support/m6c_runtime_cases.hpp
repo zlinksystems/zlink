@@ -81,6 +81,7 @@ void test_pending_actor_turn_survives_queue_removal (test_context_t &test,
 void test_cutover_replays_over_selected_network_route (test_context_t &test);
 void test_public_authority_store_adapter (test_context_t &test);
 void test_relocation_target_shutdown (test_context_t &test, int mode);
+void test_relocation_target_ready_reply_close (test_context_t &test);
 void test_spot_lifecycle_domain_rejects_invalid_kind_combinations (test_context_t &test);
 void test_generation_barrier_quiesces_yield_spot_and_timer (test_context_t &test);
 void test_relocation_ready_completion_runs_once_on_spot_turn (test_context_t &test);
