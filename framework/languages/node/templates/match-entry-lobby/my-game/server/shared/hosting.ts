@@ -1,10 +1,7 @@
-import 'reflect-metadata';
 import { diagnostics } from './diagnostics';
-import '../../.zlink-framework-json-schemas.cjs';
 import { NestFactory } from '@nestjs/core';
 import { Global, Module, type Type, type INestApplicationContext } from '@nestjs/common';
 import { createInterface } from 'node:readline';
-import { ZLinkEtcdLocationStore } from '@zlink-systems/framework-locations-etcd';
 import {
   zlinkFramework,
   zlinkModule,
@@ -25,7 +22,7 @@ import {
   type ZLinkRouteMeshStatus
 } from '@zlink-systems/framework';
 import { Names, Limits, Control } from './constants';
-import { NODE_CONFIG, readConfig, type NodeConfig } from './config';
+import { NODE_CONFIG, readConfig, type Layout, type NodeConfig } from './config';
 interface HostComposition {
   providers: Type[];
   listener: { kind: 'stream' | 'routeMesh'; name: string };
@@ -33,17 +30,15 @@ interface HostComposition {
   initialize?: (app: INestApplicationContext) => Promise<void>;
 }
 export async function runHost(
+  layout: Layout,
+  location: import('@zlink-systems/framework').ZLinkLocationStore,
   configure: (
     builder: ReturnType<typeof zlinkFramework>,
     config: NodeConfig,
     mesh: ZLinkNestMeshNodeBuilder
   ) => HostComposition
 ): Promise<void> {
-  const config = readConfig(process.argv[2]);
-  const location = new ZLinkEtcdLocationStore({
-    endpoints: [config.locationEndpoint],
-    namespace: config.locationNamespace
-  });
+  const config = readConfig(layout);
   @Global()
   @Module({
     providers: [{ provide: NODE_CONFIG, useValue: config }],
@@ -170,7 +165,10 @@ export async function runHost(
           throw new Error(`Shutdown failed: ${result.outcome}/${result.reason}`);
       },
       (): Promise<void> => app.close(),
-      (): Promise<void> => location.dispose(),
+      async (): Promise<void> => {
+        if ('dispose' in location && typeof location.dispose === 'function')
+          await location.dispose();
+      },
       (): Promise<void> => diagnostics.shutdown()
     ];
     for (const release of cleanup) {

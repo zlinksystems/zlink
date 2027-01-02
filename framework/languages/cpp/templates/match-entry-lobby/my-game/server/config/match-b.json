@@ -1,8 +1,0 @@
-{
-  "Id": "matchB",
-  "EtcdEndpoint": "http://127.0.0.1:2379",
-  "LocationNamespace": "zlink",
-  "MeshEndpoint": "tcp://127.0.0.1:0",
-  "BootstrapMatchmaking": false,
-  "RoomCapacity": 2147483647
-}

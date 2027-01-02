@@ -1,17 +1,12 @@
-import 'reflect-metadata';
 import { diagnostics } from './diagnostics';
-import '../../.zlink-framework-json-schemas.cjs';
 import { NestFactory } from '@nestjs/core';
-import { Global, Module, type Type } from '@nestjs/common';
 import { createInterface } from 'node:readline';
-import { ZLinkEtcdLocationStore } from '@zlink-systems/framework-locations-etcd';
+import type { GameParts } from '../parts';
 import {
-  zlinkFramework,
   zlinkModule,
   ZLinkModule,
   ZLINK_FRAMEWORK_RUNTIME,
-  ZLINK_ROUTE_MESH_RUNTIME,
-  type ZLinkNestMeshNodeBuilder
+  ZLINK_ROUTE_MESH_RUNTIME
 } from '@zlink-systems/nestjs';
 import {
   ZLinkFrameworkRuntimeState,
@@ -20,55 +15,26 @@ import {
   ZLinkFrameworkTerminationOutcome,
   ZLinkFrameworkTerminationReason,
   type ZLinkFrameworkRuntime,
-  type ZLinkRouteMeshRuntime,
-  type ZLinkRouteMeshStatus
+  type ZLinkRouteMeshRuntime
 } from '@zlink-systems/framework';
 import { Names, Limits, Control } from './constants';
-import { NODE_CONFIG, readConfig, type NodeConfig } from './config';
-interface HostComposition {
-  providers: Type[];
-  listener: { kind: 'stream' | 'routeMesh'; name: string };
-  ready: (status: ZLinkRouteMeshStatus) => boolean;
-}
-export async function runHost(
-  configure: (
-    builder: ReturnType<typeof zlinkFramework>,
-    config: NodeConfig,
-    mesh: ZLinkNestMeshNodeBuilder
-  ) => HostComposition
-): Promise<void> {
-  const config = readConfig(process.argv[2]);
-  const location = new ZLinkEtcdLocationStore({
-    endpoints: [config.locationEndpoint],
-    namespace: config.locationNamespace
-  });
-  @Global()
-  @Module({
-    providers: [{ provide: NODE_CONFIG, useValue: config }],
-    exports: [NODE_CONFIG]
-  })
-  class Configuration {}
+
+export async function runHost(game: GameParts): Promise<void> {
   class Host {}
-  const builder = zlinkFramework();
-  builder.addLocationStore(location);
+  const builder = game.builder;
   builder.configureDispatch().messageFlow('normal');
   builder.configureLocations().messageFollowDurationMs(Limits.messageFollowMs);
-  const mesh = builder
-    .addRouteMesh(Names.mesh)
-    .setRoutingIdPrefix(config.id)
-    .listen(config.meshEndpoint);
-  const composition = configure(builder, config, mesh);
   zlinkModule({
     providerDiscovery: [],
-    imports: [Configuration, ZLinkModule.forRoot(builder.build())],
-    providers: composition.providers
+    imports: [ZLinkModule.forRoot(builder.build())],
+    providers: game.providers
   })(Host);
   const app = await NestFactory.createApplicationContext(Host, {
     logger: ['error', 'warn'],
     abortOnError: false
   });
   const runtime = app.get<ZLinkFrameworkRuntime>(ZLINK_FRAMEWORK_RUNTIME);
-  const meshes = app.get<ZLinkRouteMeshRuntime>(ZLINK_ROUTE_MESH_RUNTIME);
+
   async function waitServing(): Promise<void> {
     for await (const observed of runtime.observe(AbortSignal.timeout(Limits.startupMs))) {
       if (observed.loss.discardedTerminalCount !== 0n) throw new Error('Startup observation lost');
@@ -79,6 +45,7 @@ export async function runHost(
     throw new Error('Runtime observation ended before Serving');
   }
   async function waitReady(): Promise<void> {
+    const meshes = app.get<ZLinkRouteMeshRuntime>(ZLINK_ROUTE_MESH_RUNTIME);
     for await (const observed of meshes.observe(
       Names.mesh,
       Limits.observationCapacity,
@@ -87,7 +54,7 @@ export async function runHost(
       if (observed.loss.discardedTerminalCount !== 0n)
         throw new Error('Readiness observation lost');
       const status = observed.status;
-      if (status.isReady && composition.ready(status)) return;
+      if (status.isReady) return;
     }
     throw new Error('Readiness observation deadline expired');
   }
@@ -103,20 +70,8 @@ export async function runHost(
   const failures: unknown[] = [];
   try {
     await waitServing();
-    await waitReady();
-    const listener = runtime.getListenerStatus(
-      composition.listener.kind,
-      composition.listener.name
-    );
-    console.log(
-      Control.ready +
-        JSON.stringify({
-          id: config.id,
-          endpoint: listener.endpoint,
-          meshEndpoint: runtime.getListenerStatus('routeMesh', Names.mesh).endpoint,
-          streamEndpoint: composition.listener.kind === 'stream' ? listener.endpoint : null
-        })
-    );
+    if (game.layout !== 'api') await waitReady();
+    game.report(runtime);
     for await (const line of input) {
       if (line === Control.drain) {
         console.log(Control.requested);
@@ -150,7 +105,7 @@ export async function runHost(
           throw new Error(`Shutdown failed: ${result.outcome}/${result.reason}`);
       },
       (): Promise<void> => app.close(),
-      (): Promise<void> => location.dispose(),
+      (): Promise<void> => game.dispose(),
       (): Promise<void> => diagnostics.shutdown()
     ];
     for (const release of cleanup) {

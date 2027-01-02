@@ -1,7 +1,7 @@
 #pragma once
 #include <iostream>
 #include <syncstream>
-#include "server/shared/config.hpp"
+#include "server/shared/contracts.hpp"
 #include <zlink/framework.hpp>
 
 namespace MyGame

@@ -23,7 +23,7 @@ class World
         std::string name;
     };
     std::filesystem::path root_, bin_, logs_;
-    std::string project_, etcd_;
+    std::string project_;
     std::string docker_project_;
     std::vector<std::string> containers_;
     static std::string environment (const char *name)
@@ -33,16 +33,7 @@ class World
     }
     std::vector<std::unique_ptr<Node>> nodes_;
     Node *session_ = nullptr;
-    bool compose_started_ = false;
     int command_index_ = 0;
-    std::vector<std::string> compose (std::initializer_list<std::string> arguments) const
-    {
-        std::vector<std::string> result{"docker",         "compose",
-                                        "--project-name", project_,
-                                        "--file",         (root_ / "docker-compose.yml").string ()};
-        result.insert (result.end (), arguments);
-        return result;
-    }
     std::string run_command (const std::vector<std::string> &arguments)
     {
         const auto name = "command-" + std::to_string (++command_index_);
@@ -53,38 +44,23 @@ class World
     }
     std::pair<Node *, nlohmann::json> start_node (const std::string &name)
     {
-        auto config = read_json (root_ / "server/config" / (name + ".json"));
-        config["EtcdEndpoint"] = etcd_;
-        config["LocationNamespace"] = "zlink";
-        // Port zero: Framework publishes the bound endpoints in READY.
-        constexpr auto ephemeral = "tcp://127.0.0.1:0";
-        config["MeshEndpoint"] = ephemeral;
-        const auto config_path = logs_ / (name + ".json");
-        {
-            std::ofstream output (config_path);
-            output << config.dump (2);
-            require (static_cast<bool> (output), "Config write failed");
-        }
         std::osyncstream (std::cout) << "[" << name << "] Starting" << std::endl;
         auto node = std::make_unique<Node> ();
         node->name = name;
-        auto executable = bin_ / ("my-game-" + name);
+        auto executable = bin_ / "my-game-server";
 #ifdef _WIN32
         executable += ".exe";
 #endif
-        std::vector<std::string> arguments{executable.string (), config_path.string ()};
+        std::vector<std::string> arguments{executable.string ()};
         if (!docker_project_.empty ()) {
             const auto container = docker_project_ + "-" + logs_.filename ().string () + "-" + name;
-            constexpr auto container_config = "/app/node.json";
             const auto image = environment ("MY_GAME_NODE_IMAGE");
             const auto runner = environment ("MY_GAME_RUNNER_CONTAINER");
             require (!image.empty () && !runner.empty (), "Missing Docker runner settings");
             run_command ({"docker", "create", "-i", "--name", container, "--label",
                           "my-game.e2e=" + docker_project_, "--network", "container:" + runner,
-                          image, "/app/bin/my-game-" + name, container_config});
+                          "--env", "STREAM_BIND=ws://127.0.0.1:0", image, "/app/bin/my-game-server"});
             containers_.push_back (container);
-            run_command (
-              {"docker", "cp", config_path.string (), container + ":" + container_config});
             arguments = {"docker", "start", "-a", "-i", container};
         }
         node->process = std::make_unique<Process> (arguments, logs_ / (name + ".out.log"),
@@ -94,15 +70,13 @@ class World
         const auto line = result->process->wait_line (Control::ready);
         const auto ready =
           nlohmann::json::parse (line.substr (std::string (Control::ready).size ()));
-        require (ready.at ("id") == config.at ("Id"), "Node readiness ID mismatch");
+        require (ready.at ("id") == name, "Node readiness ID mismatch");
         const auto mesh = ready.at ("meshEndpoint").get<std::string> ();
         require (!mesh.empty () && !mesh.ends_with (":0"),
                  "Framework did not publish the bound mesh endpoint");
-        if (config.contains ("StreamEndpoint") && config.at ("StreamEndpoint").is_string ()) {
-            const auto stream = ready.at ("streamEndpoint").get<std::string> ();
-            require (stream.starts_with ("ws://") && !stream.ends_with (":0"),
-                     "Framework did not publish a bound WebSocket STREAM endpoint: " + stream);
-        }
+        const auto stream = ready.at ("streamEndpoint").get<std::string> ();
+        require (stream.starts_with ("ws://") && !stream.ends_with (":0"),
+                 "Framework did not publish a bound WebSocket STREAM endpoint: " + stream);
         std::osyncstream (std::cout) << "[" << result->name << "] Ready" << std::endl;
         return {result, ready};
     }
@@ -134,20 +108,11 @@ class World
         if (attached) {
             return nonempty (*attached, "sessionEndpoint");
         }
-        if (docker_project_.empty ()) {
-            compose_started_ = true;
-            run_command (compose ({"up", "--detach", "--wait", "location"}));
-            auto endpoint = run_command (compose ({"port", "location", "2379"}));
-            endpoint.erase (endpoint.find_last_not_of ("\r\n ") + 1);
-            require (endpoint.starts_with ("127.0.0.1:") && !endpoint.ends_with (":0"),
-                     "Location server endpoint missing");
-            etcd_ = "http://" + endpoint;
-        } else {
-            etcd_ = "http://location:2379";
-        }
-        const auto [node, ready] = start_node (Names::session);
+        const auto [node, ready] = start_node ("single");
         session_ = node;
-        const auto stream = ready.at ("streamEndpoint").get<std::string> ();
+        auto stream = ready.at ("streamEndpoint").get<std::string> ();
+        if (stream.starts_with ("ws://0.0.0.0:"))
+            stream.replace (5, 7, "127.0.0.1");
         return stream;
     }
     Process &session () { return *session_->process; }
@@ -184,21 +149,6 @@ class World
             }
         }
         containers_.clear ();
-        if (compose_started_) {
-            try {
-                run_command (compose ({"logs", "--no-color"}));
-            }
-            catch (const std::exception &error) {
-                failures.push_back (error.what ());
-            }
-            try {
-                run_command (compose ({"down", "--volumes", "--remove-orphans"}));
-                compose_started_ = false;
-            }
-            catch (const std::exception &error) {
-                failures.push_back (error.what ());
-            }
-        }
         for (const auto &failure : failures)
             std::cerr << "Cleanup failed: " << failure << std::endl;
         require (failures.empty (), "Run cleanup failed");

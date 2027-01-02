@@ -22,7 +22,7 @@ case "${arguments[0]:-}" in
   --check-structure|--check-domain) scenario_run=false ;;
   *) scenario_run=true ;;
 esac
-if $attach || { ! $local_mode && ! $build_only && ! $no_build && $scenario_run &&
+if $attach || { [[ " ${arguments[*]} " != *" --multi "* ]] && ! $local_mode && ! $build_only && ! $no_build && $scenario_run &&
   [[ -f .logs/server.json ]] && node scripts/run-server.mjs --status; }; then
   if $build_only || ! $scenario_run; then
     echo '--attach requires a scenario run.' >&2

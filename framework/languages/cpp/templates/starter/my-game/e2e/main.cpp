@@ -74,6 +74,15 @@ int main (int argc, char **argv)
             return 0;
         }
         world = std::make_unique<MyGame::E2E::World> (root, bin);
+        // An isolated run owns its listener and may run beside another server.
+        if (!attach) {
+#ifdef _WIN32
+            if (_putenv_s ("STREAM_BIND", "ws://127.0.0.1:0") != 0)
+#else
+            if (setenv ("STREAM_BIND", "ws://127.0.0.1:0", 1) != 0)
+#endif
+                throw std::runtime_error ("Cannot set STREAM_BIND");
+        }
         const auto endpoint = world->start (attach ? &server : nullptr);
         for (const auto &scenario : selected) {
             current = scenario.name;

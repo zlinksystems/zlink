@@ -185,9 +185,12 @@ inline fx::zlink_framework_options_t &configure_host (fx::app_t &app, const Node
     options.services ().add_singleton (std::make_unique<NodeConfig> (config));
     options.set_message_follow_duration (Limits::message_follow);
     options.configure_dispatch ().message_flow (fx::message_flow_log_mode_t::normal);
-    options.add_location_store (
-      std::make_shared<fx::etcd::etcd_location_store_t> (fx::etcd::etcd_location_options_t{
-        .endpoints = {config.EtcdEndpoint}, .key_namespace = config.LocationNamespace}));
+    if (config.EtcdEndpoint.empty ())
+        options.add_location_store (std::make_shared<fx::in_memory_location_store_t> ());
+    else
+        options.add_location_store (
+          std::make_shared<fx::etcd::etcd_location_store_t> (fx::etcd::etcd_location_options_t{
+            .endpoints = {config.EtcdEndpoint}, .key_namespace = config.LocationNamespace}));
     return options;
 }
 inline int

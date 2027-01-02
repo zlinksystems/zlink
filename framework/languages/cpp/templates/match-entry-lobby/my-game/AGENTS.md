@@ -2,7 +2,7 @@
 
 ## Client connection
 
-[README Client connection](README.md#client-connection) owns the client endpoint, first flow, connector choices and C++ example. Keep it consistent with this template's `server/config`, startup readiness, `e2e/client.hpp`, `e2e/scenarios.hpp` and DTOs. Use `bootstrap.cmake` key `ZLINK_FRAMEWORK_CPP_VERSION` for release matching; do not hardcode a release in these documents. Preserve the first operation and send/push semantics, and verify examples against the public connector API.
+[README Client connection](README.md#client-connection) owns the client endpoint, first flow, connector choices and C++ example. Keep it consistent with this template's `server/shared/config.hpp`, startup readiness, `e2e/client.hpp`, `e2e/scenarios.hpp` and DTOs. Use `bootstrap.cmake` key `ZLINK_FRAMEWORK_CPP_VERSION` for release matching; do not hardcode a release in these documents. Preserve the first operation and send/push semantics, and verify examples against the public connector API.
 
 ## Rules for AI
 
@@ -50,7 +50,7 @@ Default builds and e2e run the nodes and the runner in Docker without a host too
 ```powershell
 pwsh -NoProfile -File ./run-e2e.ps1 -BuildOnly
 pwsh -NoProfile -File ./run-e2e.ps1
-pwsh -NoProfile -File ./run-e2e.ps1 -Scenario hit,wall,input,reconnect,update
+pwsh -NoProfile -File ./run-e2e.ps1 -Multi -Scenario hit,wall,input,reconnect,update
 pwsh -NoProfile -File ./run-e2e.ps1 -CheckStructure
 ```
 
@@ -59,7 +59,7 @@ Bash provides the same workflow:
 ```bash
 ./run-e2e.sh --build-only
 ./run-e2e.sh
-./run-e2e.sh --scenario hit,wall,input,reconnect,update
+./run-e2e.sh --multi --scenario hit,wall,input,reconnect,update
 ./run-e2e.sh --check-structure
 ```
 
@@ -73,21 +73,21 @@ For host process debugging, install a C++20 compiler (GCC 13 or later, or Visual
 
 ### Session node
 
-`server/session/main.cpp` registers the STREAM listener and `Session`, and `server/session/session.hpp` handles connection callbacks and forwards incoming packets in `Session::on_packet`. A Session is a communication object for a connection; Framework provides binding to associate it with a player state object. Add authentication before binding and retain the existing typed packet relay so Framework can identify the connection for replies to that player. `Session` answers `SessionInfoRequest` with a `SessionInfo` push built from the bound Actor, because a C++ Session cannot yet send a typed reply that it creates (see Known issues in the README).
+`server/main.cpp` registers the STREAM listener and `Session`, and `server/session/session.hpp` handles connection callbacks and forwards incoming packets in `Session::on_packet`. A Session is a communication object for a connection; Framework provides binding to associate it with a player state object. Add authentication before binding and retain the existing typed packet relay so Framework can identify the connection for replies to that player. `Session` answers `SessionInfoRequest` with a `SessionInfo` push built from the bound Actor, because a C++ Session cannot yet send a typed reply that it creates (see Known issues in the README).
 
 ### Match, queue and rooms
 
 An Actor is a game state object addressed by ID; `Player` in `server/match/player.hpp` is a stateless Actor that reports a rejected join to its Session. A Spot is a state object that accepts Actors and executes shared game rules. `Matchmaking` in `server/match/spots.hpp` owns the waiting queues in `MatchmakingState` and numbers the Rooms, and `Room` in the same file owns the combat state in `RoomState`; both state structs and the combat rules are in `server/match/domain.hpp`. Per-player HP and position live in the Room, so apply player state changes to `RoomState`.
 
-`server/match/main.cpp` registers `Entry` (defined in `server/match/player.hpp`), the `Player` factory, the `Matchmaking` factory, and the `Room` factory with the `RoomCapacity` stable type limit. Add handlers that apply queue or combat rules in `Matchmaking::configure()` and `Room::configure()` with `add_actor_send`. When changing node composition, update registrations, `server/config/`, and the descriptor together so the structure check validates the same composition.
+`server/main.cpp` registers `Entry` (defined in `server/match/player.hpp`), the `Player` factory, the `Matchmaking` factory, and the `Room` factory with the `RoomCapacity` stable type limit. Add handlers that apply queue or combat rules in `Matchmaking::configure()` and `Room::configure()` with `add_actor_send`. When changing node composition, update registrations, `server/shared/config.hpp`, and the descriptor together so the structure check validates the same composition.
 
 ### Shared contracts and hosting
 
-`server/shared/contracts.hpp` defines the `Names`, `Game`, `Rejection`, `Limits`, and `Control` constants and the messages shared by processes, while `server/shared/config.hpp` defines `NodeConfig`, the process settings loaded from `server/config/`. `server/shared/hosting.hpp` configures hosting and diagnostics in `configure_host`, and `NodeControl` in the same file handles runtime control commands. Add contracts used by several processes to `contracts.hpp`, and keep combat state in `RoomState` so separate processes do not independently modify the same fact.
+`server/shared/contracts.hpp` defines the `Names`, `Game`, `Rejection`, `Limits`, and `Control` constants and the messages shared by processes, while `server/shared/config.hpp` defines `NodeConfig`, the process settings loaded from `server/shared/config.hpp`. `server/shared/hosting.hpp` configures hosting and diagnostics in `configure_host`, and `NodeControl` in the same file handles runtime control commands. Add contracts used by several processes to `contracts.hpp`, and keep combat state in `RoomState` so separate processes do not independently modify the same fact.
 
 ### Build and e2e runner
 
-`CMakeLists.txt` builds one executable per role (`my-game-session`, `my-game-match`) from `server/<role>/main.cpp` and the `my-game-e2e` runner; add a node role to its `foreach(role ...)` list. `e2e/client.hpp` connects through the public stream connector, and `e2e/scenarios.hpp` checks results observable by the client. `e2e/world.hpp` starts the nodes and infrastructure through `e2e/process.hpp`, `e2e/main.cpp` selects and runs scenarios, and `e2e/structure.hpp` validates `zlink.structure.json` against `server/config/` and the names in `contracts.hpp`. Verify new gameplay through received client results; the matchmaking and Room rules are covered by the separate unit test target `my-game-domain-test`. The project has no formatter configuration.
+`CMakeLists.txt` builds one executable (`my-game-server`) for every layout from `server/main.cpp` and the `my-game-e2e` runner; add a node role to its `foreach(role ...)` list. `e2e/client.hpp` connects through the public stream connector, and `e2e/scenarios.hpp` checks results observable by the client. `e2e/world.hpp` starts the nodes and infrastructure through `e2e/process.hpp`, `e2e/main.cpp` selects and runs scenarios, and `e2e/structure.hpp` validates `zlink.structure.json` against `server/shared/config.hpp` and the names in `contracts.hpp`. Verify new gameplay through received client results; the matchmaking and Room rules are covered by the separate unit test target `my-game-domain-test`. The project has no formatter configuration.
 
 ## ZLink concepts in this project
 
@@ -120,7 +120,7 @@ Relocation changes an object's execution host; drain moves a host's workload els
 Requests in the example game follow this path. Reading the code along this path before adding or transferring a feature locates the places to change.
 
 1. The client connects to the Session node over STREAM and sends the first packet, `QueueRequest`, which carries the player ID and the mode. `Session::on_packet` checks the first packet name, calls `get_or_create` for the Player Actor by `playerId`, binds it with `bind_or_get`, and relays the original packet.
-2. A new Actor starts in the Entry Spot `Entry`. `Entry::queue` checks the identity and requests `join_spot(...).defer()` for the `Matchmaking` Spot. `NodeControl` creates that Spot at startup on the node whose `BootstrapMatchmaking` setting is true (`matchA`).
+2. A new Actor starts in the Entry Spot `Entry`. `Entry::queue` checks the identity and requests `join_spot(...).defer()` for the `Matchmaking` Spot. `NodeControl` creates that Spot at startup in the `single` layout, or on the `match` node started with `BOOTSTRAP_MATCHMAKING=true` (`matchA` in e2e).
 3. `Matchmaking::on_actor_join` enqueues the request, and `Matchmaking::match` pairs two players of the same mode through `MatchmakingState::pair`. It allocates a Room name, calls `get_or_create` for the Room, and sends `RoomAssignment` to both players through the Actor client.
 4. `Matchmaking::assignment` runs for each player and requests `join_spot(...).defer()` to the Room with `RoomAdmission`. `Room::on_actor_join` admits the player, `Room::on_actor_joined` pushes `MatchFound`, and the Room broadcasts `RoomView` to both players; `Room::deliver_view` and the other `Room::deliver_*` handlers forward pushes to the bound Session.
 5. `MoveRequest` and `ShootRequest` are handled by `Room::move` and `Room::shoot`, which apply the `RoomState` rules. Every rejection uses `ActionRejected`; time-limited rejections include the server-computed `RetryAfterMs`. Accepted actions broadcast the new `RoomView` and, when a player wins, `MatchEnded`.
@@ -169,7 +169,7 @@ Investigate Framework failures using actual replies, events, and lifecycle resul
 
 Preserve the first failing run and read its logs before deciding whether to run it again. An intermittent failure is an observed defect; a subsequent pass does not invalidate it. `.logs/run-<id>/` contains the effective settings that `e2e/world.hpp` writes at node startup and the logs for each node. Each selected scenario starts its own nodes and writes to its own `.logs/run-<id>/` directory.
 
-Settings files are `match-a.json`, `match-b.json`, and `session.json`; a replaced play node (match) uses its file name with the suffix `-replacement`. `e2e/process.hpp` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`, where `<node>` is the settings file name without `.json`. The typed observations that the e2e clients record are in `client-<n>.jsonl`. Helper commands (Compose and Docker CLI calls) write `command-<n>.out.log` and `command-<n>.err.log`. Local build output is in `.logs/build.log`. Docker build and outer cleanup logs are in `.logs/docker-<project>/`: `build.log`, `locations-start.log`, `locations.log`, `cleanup.log`, and `containers-stop.log` from the PowerShell runner.
+Nodes are named `matchA`, `matchB`, and `session` (`single` in the single layout); a replaced play node (match) uses its name with the suffix `-replacement`. `e2e/process.hpp` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`, where `<node>` is that name. The typed observations that the e2e clients record are in `client-<n>.jsonl`. Helper commands (Compose and Docker CLI calls) write `command-<n>.out.log` and `command-<n>.err.log`. Local build output is in `.logs/build.log`. Docker build and outer cleanup logs are in `.logs/docker-<project>/`: `build.log`, `locations-start.log`, `locations.log`, `cleanup.log`, and `containers-stop.log` from the PowerShell runner.
 
 ### Diagnostic levels
 

@@ -1,5 +1,6 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
+    [switch]$Multi,
     [switch]$Local,
     [switch]$Attach,
     [switch]$NoBuild,
@@ -18,8 +19,9 @@ Set-Location $root
 New-Item -ItemType Directory -Force (Join-Path $root '.logs') | Out-Null
 if ($CheckStructure) { $RunnerArguments = @('--check-structure') + $RunnerArguments }
 elseif ($Scenario) { $RunnerArguments = @('--scenario', $Scenario) + $RunnerArguments }
+if ($Multi) { $RunnerArguments += @('--multi') }
 $scenarioRun = -not ($RunnerArguments -contains '--check-structure' -or $RunnerArguments -contains '--check-domain')
-if (-not ($Attach -or $Local -or $BuildOnly -or $NoBuild) -and $scenarioRun -and (Test-Path .logs/server.json)) {
+if (-not ($Multi -or $Attach -or $Local -or $BuildOnly -or $NoBuild) -and $scenarioRun -and (Test-Path .logs/server.json)) {
     & node scripts/run-server.mjs --status
     $Attach = $LASTEXITCODE -eq 0
 }
