@@ -1250,6 +1250,7 @@ public sealed class ActorCommittedJoinAdoptionTests
             var drainingPublishedBeforeRecovery = false;
             locations.SubmitRecoveryDescriptorsAsync = async token =>
             {
+                Assert.False(host.Runtime.IsOwnerAdmissionOpen);
                 if (!drainingPublishedBeforeRecovery)
                 {
                     drainingPublishedBeforeRecovery = true;
