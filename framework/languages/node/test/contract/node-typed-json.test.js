@@ -68,7 +68,7 @@ for (const byteType of ['Buffer', 'Uint8Array']) {
           false
         );
         assert.ok(Buffer.isBuffer(encoded[1]));
-        assert.equal(encoded[1].toString('utf8'), expectedJson);
+        assert.deepEqual(encoded[1], Buffer.from(expectedJson, 'utf8'));
         const request = messages(encoded);
         let reply;
         try {
@@ -81,7 +81,7 @@ for (const byteType of ['Buffer', 'Uint8Array']) {
           );
           const encodedReply = envelope.encodeChannelReplyParts(header, payload);
           assert.ok(Buffer.isBuffer(encodedReply[1]));
-          assert.equal(encodedReply[1].toString('utf8'), expectedJson);
+          assert.deepEqual(encodedReply[1], Buffer.from(expectedJson, 'utf8'));
           reply = messages(encodedReply);
           assertDecoded(envelope.decodeChannelReply(reply), view, typed);
         } finally {
@@ -110,13 +110,13 @@ test('Node default channel JSON encodes bytes without a portable binary string',
       false
     );
     assert.ok(Buffer.isBuffer(encoded[1]));
-    assert.equal(encoded[1].toString('utf8'), '{"body":"AQID"}');
+    assert.deepEqual(encoded[1], Buffer.from('{"body":"AQID"}', 'utf8'));
     const request = messages(encoded);
     try {
       const header = envelope.decodeChannelHeader(request, false);
       const replyPart = envelope.encodeChannelReplyParts(header, { body })[1];
       assert.ok(Buffer.isBuffer(replyPart));
-      assert.equal(replyPart.toString('utf8'), '{"body":"AQID"}');
+      assert.deepEqual(replyPart, Buffer.from('{"body":"AQID"}', 'utf8'));
     } finally {
       for (const message of request) message.close();
     }

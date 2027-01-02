@@ -34,13 +34,7 @@ interface JsonPrimitiveBrands {
 const booleanValueOf = Boolean.prototype.valueOf;
 const apply = Reflect.apply;
 const hasOwn = Object.prototype.hasOwnProperty;
-const lookupGetter = (
-  Object.prototype as {
-    readonly __lookupGetter__?: (this: object, prop: string | number) => unknown;
-  }
-).__lookupGetter__;
 const MAX_PLAIN_JSON_DEPTH = 32;
-const LARGE_OBJECT_PLAIN_THRESHOLD = 24;
 
 export const stringifyFrameworkJsonV1 = createFrameworkJsonV1Stringifier(encodeBase64);
 
@@ -77,13 +71,7 @@ export function createFrameworkJsonV1Stringifier(
         ? stringifyAndValidate(value, schema, policy, replacer, frameworkJsonV1Replacer)
         : stringifyWithSchema(value, schema, policy, replacer, primitiveBrands);
     }
-    return stringifyProjectedJson(
-      value,
-      policy,
-      replacer,
-      frameworkJsonV1Replacer,
-      primitiveBrands
-    );
+    return stringifyProjectedJson(value, policy, replacer, frameworkJsonV1Replacer);
   };
 }
 
@@ -91,38 +79,10 @@ function stringifyProjectedJson(
   value: unknown,
   policy: JsonValuePolicy,
   replacer: JsonReplacer | undefined,
-  defaultReplacer: (key: string, value: unknown) => unknown,
-  primitiveBrands?: JsonPrimitiveBrands
+  defaultReplacer: (key: string, value: unknown) => unknown
 ): string {
   if (replacer !== undefined) return stringifyWithReplacer(value, replacer, policy);
-  if (primitiveBrands?.isProxy !== undefined && primitiveBrands.isBoxedPrimitive !== undefined) {
-    const encoded = serializeProjectedValue(
-      value,
-      '',
-      policy,
-      defaultReplacer,
-      primitiveBrands,
-      []
-    );
-    if (encoded === undefined)
-      throw new TypeError('framework-json-v1 payload is not a JSON value.');
-    return encoded;
-  }
   return JSON.stringify(value, defaultReplacer);
-}
-
-function quoteJsonString(value: string): string {
-  const len = value.length;
-  if (len < 48) {
-    for (let i = 0; i < len; i++) {
-      const ch = value.charCodeAt(i);
-      if (ch < 0x20 || ch === 0x22 || ch === 0x5c || (ch >= 0xd800 && ch <= 0xdfff)) {
-        return JSON.stringify(value);
-      }
-    }
-    return '"' + value + '"';
-  }
-  return JSON.stringify(value);
 }
 
 function rejectCustomToJson(obj: object, key: string): void {
@@ -131,227 +91,6 @@ function rejectCustomToJson(obj: object, key: string): void {
     toJson.call(obj, key);
     throw new TypeError('framework-json-v1 does not implicitly invoke custom toJSON methods.');
   }
-}
-
-function serializeProjectedValue(
-  value: unknown,
-  key: string,
-  policy: JsonValuePolicy,
-  defaultReplacer: (key: string, value: unknown) => unknown,
-  primitiveBrands: JsonPrimitiveBrands,
-  ancestors: object[]
-): string | undefined {
-  const type = typeof value;
-  if (type === 'string') return quoteJsonString(value as string);
-  if (type === 'number') {
-    if (!Number.isFinite(value))
-      throw new TypeError('framework-json-v1 only accepts finite JSON numbers.');
-    return '' + (value as number);
-  }
-  if (type === 'boolean') return value === true ? 'true' : 'false';
-  if (value === null) return 'null';
-  if (type === 'bigint') {
-    const big = value as bigint;
-    if (big < SIGNED_64_MIN || big > UNSIGNED_64_MAX) {
-      throw new RangeError('framework-json-v1 64-bit integer is outside the supported range.');
-    }
-    return '"' + big.toString(10) + '"';
-  }
-  if (type === 'function') {
-    const toJson = (value as { readonly toJSON?: unknown }).toJSON;
-    if (typeof toJson === 'function') {
-      return serializeProjectedValue(
-        toJson.call(value, key),
-        key,
-        policy,
-        defaultReplacer,
-        primitiveBrands,
-        ancestors
-      );
-    }
-    return undefined;
-  }
-  if (type !== 'object') return undefined;
-
-  const obj = value as object;
-  if (primitiveBrands.isProxy!(obj) || primitiveBrands.isBoxedPrimitive!(obj)) {
-    return JSON.stringify(obj, defaultReplacer);
-  }
-  if (obj instanceof Uint8Array) {
-    if (hasOwn.call(obj, 'toJSON')) {
-      const toJson = (obj as { readonly toJSON?: unknown }).toJSON;
-      if (typeof toJson === 'function') toJson.call(obj, key);
-    }
-    return quoteJsonString(policy.encodeBytes(obj));
-  }
-  if (obj instanceof Date)
-    throw new TypeError('framework-json-v1 does not implicitly encode Date values.');
-  if (isRawJson !== undefined && isRawJson(obj)) return obj.rawJSON;
-  for (let i = 0; i < ancestors.length; i++) {
-    if (ancestors[i] === obj) throw new TypeError('Converting circular structure to JSON');
-  }
-  if (ancestors.length >= MAX_PLAIN_JSON_DEPTH) return JSON.stringify(obj, defaultReplacer);
-
-  const proto: unknown = Object.getPrototypeOf(obj);
-  if (Array.isArray(obj)) {
-    if (proto !== Array.prototype || 'toJSON' in Array.prototype || hasOwn.call(obj, 'toJSON')) {
-      rejectCustomToJson(obj, key);
-    }
-    ancestors.push(obj);
-    const len = obj.length;
-    let out = '[';
-    for (let i = 0; i < len; i++) {
-      if (i > 0) out += ',';
-      const item: unknown = obj[i];
-      const t = typeof item;
-      if (t === 'number') {
-        if (!Number.isFinite(item))
-          throw new TypeError('framework-json-v1 only accepts finite JSON numbers.');
-        out += item;
-      } else if (t === 'string') {
-        out += quoteJsonString(item as string);
-      } else if (t === 'boolean') {
-        out += item === true ? 'true' : 'false';
-      } else if (item === null || t === 'undefined' || t === 'symbol') {
-        out += 'null';
-      } else {
-        const elem = serializeProjectedValue(
-          item,
-          '' + i,
-          policy,
-          defaultReplacer,
-          primitiveBrands,
-          ancestors
-        );
-        out += elem ?? 'null';
-      }
-    }
-    ancestors.pop();
-    return out + ']';
-  }
-
-  if (proto !== Object.prototype && proto !== null) {
-    rejectProtobufAt(obj, FRAMEWORK_JSON_V1_PROFILE, policy.protobufTypes);
-  }
-  if (
-    proto === Object.prototype
-      ? 'toJSON' in Object.prototype || hasOwn.call(obj, 'toJSON')
-      : proto !== null || hasOwn.call(obj, 'toJSON')
-  ) {
-    rejectCustomToJson(obj, key);
-  }
-
-  const keys = Object.keys(obj);
-  if (
-    keys.length >= LARGE_OBJECT_PLAIN_THRESHOLD &&
-    isPlainJsonValue(obj, policy, primitiveBrands, ancestors.length)
-  ) {
-    return JSON.stringify(obj);
-  }
-
-  ancestors.push(obj);
-  const record = obj as Record<string, unknown>;
-  let out = '{';
-  let first = true;
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    const item = record[k];
-    const t = typeof item;
-    if (t === 'undefined' || t === 'symbol') continue;
-    let encoded: string | undefined;
-    if (t === 'string') encoded = quoteJsonString(item as string);
-    else if (t === 'number') {
-      if (!Number.isFinite(item))
-        throw new TypeError('framework-json-v1 only accepts finite JSON numbers.');
-      encoded = '' + (item as number);
-    } else if (t === 'boolean') encoded = item === true ? 'true' : 'false';
-    else if (item === null) encoded = 'null';
-    else {
-      encoded = serializeProjectedValue(
-        item,
-        k,
-        policy,
-        defaultReplacer,
-        primitiveBrands,
-        ancestors
-      );
-      if (encoded === undefined) continue;
-    }
-    if (first) first = false;
-    else out += ',';
-    out += quoteJsonString(k) + ':' + encoded;
-  }
-  ancestors.pop();
-  return out + '}';
-}
-
-// Checks whether value can be serialized directly by native JSON.stringify
-// without a replacer. Bails out before reading any getter or Proxy trap so
-// falling back to defaultReplacer produces zero observable side effects.
-function isPlainJsonValue(
-  value: unknown,
-  policy: JsonValuePolicy,
-  primitiveBrands: JsonPrimitiveBrands | undefined,
-  depth: number
-): boolean {
-  if (depth > MAX_PLAIN_JSON_DEPTH) return false;
-  const type = typeof value;
-  if (type === 'string' || type === 'boolean') return true;
-  if (type === 'number') return Number.isFinite(value);
-  if (value === null) return true;
-  if (type !== 'object') return false;
-  if (
-    lookupGetter === undefined ||
-    primitiveBrands?.isProxy === undefined ||
-    primitiveBrands.isBoxedPrimitive === undefined
-  ) {
-    return false;
-  }
-  const obj = value as object;
-  if (primitiveBrands.isProxy(obj)) return false;
-  const proto: unknown = Object.getPrototypeOf(obj);
-  if (Array.isArray(obj)) {
-    if (proto !== Array.prototype) return false;
-    if (
-      lookupGetter.call(obj, 'toJSON') !== undefined ||
-      typeof (obj as { readonly toJSON?: unknown }).toJSON === 'function'
-    ) {
-      return false;
-    }
-    const len = obj.length;
-    for (let i = 0; i < len; i++) {
-      if (lookupGetter.call(obj, i) !== undefined) return false;
-      if (!isPlainJsonValue(obj[i], policy, primitiveBrands, depth + 1)) return false;
-    }
-    return true;
-  }
-  if (proto !== Object.prototype && proto !== null) {
-    if (
-      obj instanceof Uint8Array ||
-      obj instanceof Date ||
-      obj instanceof Map ||
-      obj instanceof Set
-    ) {
-      return false;
-    }
-    if (policy.protobufTypes.ofValue(obj) !== undefined) return false;
-  }
-  if (primitiveBrands.isBoxedPrimitive(obj)) return false;
-  if (
-    lookupGetter.call(obj, 'toJSON') !== undefined ||
-    typeof (obj as { readonly toJSON?: unknown }).toJSON === 'function'
-  ) {
-    return false;
-  }
-  const record = obj as Record<string, unknown>;
-  for (const key in record) {
-    if (!hasOwn.call(record, key)) continue;
-    if (lookupGetter.call(record, key) !== undefined) return false;
-    const item = record[key];
-    if (item === undefined || typeof item === 'function' || typeof item === 'symbol') continue;
-    if (!isPlainJsonValue(item, policy, primitiveBrands, depth + 1)) return false;
-  }
-  return true;
 }
 
 function stringifyAndValidate(
@@ -1165,18 +904,12 @@ export interface JsonUtf8BufferOps<TBuffer extends Uint8Array = Uint8Array> {
 
 export interface FrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array = Uint8Array> {
   encode(value: unknown, schema?: ZLinkJsonSchema, replacer?: JsonReplacer): TBuffer;
-  borrow(value: unknown, schema?: ZLinkJsonSchema): Uint8Array;
-  release(bytes: Uint8Array): void;
+  withBorrowed<TResult>(
+    value: unknown,
+    schema: ZLinkJsonSchema | undefined,
+    fn: (bytes: Uint8Array) => TResult
+  ): TResult;
 }
-
-const UTF8_SCRATCH_INITIAL_BYTES = 65_536;
-const UTF8_SCRATCH_MAX_RETAINED_BYTES = 1_048_576;
-const ASCII_ESCAPE_TABLE = new Uint8Array(128);
-for (let code = 0; code < 0x20; code++) {
-  ASCII_ESCAPE_TABLE[code] = 1;
-}
-ASCII_ESCAPE_TABLE[0x22] = 1;
-ASCII_ESCAPE_TABLE[0x5c] = 1;
 
 interface Utf8WriteState<TBuffer extends Uint8Array> {
   buf: TBuffer;
@@ -1190,6 +923,16 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
   primitiveBrands?: JsonPrimitiveBrands,
   protobufTypes: ProtobufMessageTypes = protobufMessageTypes
 ): FrameworkJsonV1Utf8Encoder<TBuffer> {
+  const UTF8_SCRATCH_INITIAL_BYTES = 65_536;
+  const UTF8_SCRATCH_MAX_RETAINED_BYTES = 1_048_576;
+  const UTF8_DIRECT_SPECULATIVE_LIMIT = 16_384;
+  const asciiEscapeTable = new Uint8Array(128);
+  for (let code = 0; code < 0x20; code++) {
+    asciiEscapeTable[code] = 1;
+  }
+  asciiEscapeTable[0x22] = 1;
+  asciiEscapeTable[0x5c] = 1;
+
   const policy: JsonValuePolicy = { encodeBytes, protobufTypes };
   const stringify = createFrameworkJsonV1Stringifier(encodeBytes, primitiveBrands, protobufTypes);
   let sharedScratch = utf8.allocUnsafe(UTF8_SCRATCH_INITIAL_BYTES);
@@ -1254,9 +997,34 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
       state.pos = pos;
       return;
     }
+    const start = state.pos;
+    if (len > UTF8_DIRECT_SPECULATIVE_LIMIT) {
+      if (utf8.byteLengthUtf8(value) === len) {
+        ensure(state, len + 2);
+        const buf = state.buf;
+        const contentStart = start + 1;
+        buf[start] = 0x22;
+        utf8.writeUtf8(buf, value, contentStart, len);
+        const end = contentStart + len;
+        let clean = true;
+        for (let i = contentStart; i < end; i++) {
+          if (asciiEscapeTable[buf[i]!] !== 0) {
+            clean = false;
+            break;
+          }
+        }
+        if (clean) {
+          buf[end] = 0x22;
+          state.pos = end + 1;
+          return;
+        }
+      }
+      state.pos = start;
+      writeRawStringUtf8(state, JSON.stringify(value));
+      return;
+    }
     ensure(state, len * 3 + 2);
     const buf = state.buf;
-    const start = state.pos;
     const contentStart = start + 1;
     buf[start] = 0x22;
     const written = utf8.writeUtf8(buf, value, contentStart, len * 3);
@@ -1266,7 +1034,7 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
       const end = contentStart + len;
       let clean = true;
       for (let i = contentStart; i < end; i++) {
-        if (ASCII_ESCAPE_TABLE[buf[i]!] !== 0) {
+        if (asciiEscapeTable[buf[i]!] !== 0) {
           clean = false;
           break;
         }
@@ -1537,7 +1305,11 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
     }
   }
 
-  function borrow(value: unknown, schema?: ZLinkJsonSchema): Uint8Array {
+  function withBorrowed<TResult>(
+    value: unknown,
+    schema: ZLinkJsonSchema | undefined,
+    fn: (bytes: Uint8Array) => TResult
+  ): TResult {
     const useShared = !scratchBusy;
     if (useShared) scratchBusy = true;
     const state: Utf8WriteState<TBuffer> = {
@@ -1546,24 +1318,11 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
     };
     try {
       encodeIntoState(state, value, schema);
-      if (useShared) {
-        sharedScratch = state.buf;
-      }
-      return state.buf.subarray(0, state.pos);
-    } catch (error) {
+      return fn(state.buf.subarray(0, state.pos));
+    } finally {
       if (useShared) finishShared(state);
-      throw error;
     }
   }
 
-  function release(bytes: Uint8Array): void {
-    if (scratchBusy && bytes.buffer === sharedScratch.buffer) {
-      if (sharedScratch.length > UTF8_SCRATCH_MAX_RETAINED_BYTES) {
-        sharedScratch = utf8.allocUnsafe(UTF8_SCRATCH_INITIAL_BYTES);
-      }
-      scratchBusy = false;
-    }
-  }
-
-  return { encode, borrow, release };
+  return { encode, withBorrowed };
 }
