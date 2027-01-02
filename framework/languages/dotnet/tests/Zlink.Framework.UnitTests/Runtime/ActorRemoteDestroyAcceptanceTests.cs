@@ -116,7 +116,7 @@ public sealed class ActorRemoteDestroyAcceptanceTests
     [InlineData(true)]
     public async Task Closing_is_released_by_the_lease_in_the_Store(bool replaced)
     {
-        // The caller does not read a lease again on its own while this test runs.
+        // Keep periodic discovery from refreshing the lease during the release.
         await using var hosts = await RemoteDestroyHosts.StartAsync(
             callerPollingInterval: TimeSpan.FromHours(1)
         );
@@ -124,7 +124,18 @@ public sealed class ActorRemoteDestroyAcceptanceTests
         Assert.True(await hosts.Owner.Actors.DestroyAsync(hosts.Target));
         await delete.Started.Task.WaitAsync(DestroyHost.Limit);
         var token = await hosts.OwnerTokenAsync();
-        Assert.True(await hosts.CallerSeesLiveAsync(token));
+        var leases = hosts.Caller.Runtime.Services.GetRequiredService<ZLinkOwnerLeaseTracker>();
+        var rid = hosts.Owner.Node.RoutingId;
+        var generation = hosts.Owner.Node.MeshStatus().LifecycleGeneration;
+        // Route readiness can precede the peer's asynchronous lease verification.
+        await DestroyHost.UntilAsync(() =>
+            Task.FromResult(
+                leases.PeerOwners.TryGetRemembered(DestroyHost.Mesh, rid, generation) is { } peer
+                    && peer.OwnerId == token.OwnerId
+                    && peer.LeaseGeneration == checked((ulong)token.LeaseGeneration)
+            )
+        );
+        Assert.True(leases.IsObservedTokenUnexpired(token));
         await hosts.ReleaseOwnerLeaseAsync(token);
         if (replaced)
             Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
@@ -133,7 +144,7 @@ public sealed class ActorRemoteDestroyAcceptanceTests
                     TimeSpan.FromMinutes(1)
                 )
             );
-        Assert.True(await hosts.CallerSeesLiveAsync(token));
+        Assert.True(leases.IsObservedTokenUnexpired(token));
         Assert.Equal("closing", await hosts.Owner.AuthorityAsync());
 
         Assert.True(await hosts.DestroyAsync());

@@ -11,7 +11,9 @@ test('fanout subscriber without subscribe receives events from different topics'
   const runtime = await startFanoutPair([], receivedTopics);
 
   try {
-    await publishUntil(runtime.fanout, 'order.created', () => receivedTopics.includes('order.created'));
+    await publishUntil(runtime.fanout, 'order.created', () =>
+      receivedTopics.includes('order.created')
+    );
     await publishUntil(runtime.fanout, 'payment', () => receivedTopics.includes('payment'));
 
     assert.deepEqual(new Set(receivedTopics), new Set(['order.created', 'payment']));
@@ -25,17 +27,13 @@ test('fanout subscriber registered for order receives order.created but not paym
   const runtime = await startFanoutPair(['order'], receivedTopics);
 
   try {
-    await publishUntil(
-      runtime.fanout,
-      'order.created',
-      () => receivedTopics.includes('order.created')
+    await publishUntil(runtime.fanout, 'order.created', () =>
+      receivedTopics.includes('order.created')
     );
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      await runtime.fanout.publish(
-        'events',
-        'payment',
-        typedPacket('FanoutSubscriptionEvent', { attempt })
-      ).submit();
+      await runtime.fanout
+        .publish('events', 'payment', typedPacket('FanoutSubscriptionEvent', { attempt }))
+        .submit();
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -47,7 +45,7 @@ test('fanout subscriber registered for order receives order.created but not paym
   }
 });
 
-test('fanout subscriber receives an event over its receive HWM and later events in order', async () => {
+test('fanout subscriber receives each event exactly once across the receive HWM', async () => {
   // Only the subscriber host gets a small HWM budget. The large event exceeds the receive HWM of
   // its connection but stays below the default send HWM of the publisher.
   const subscriberHwmBudget = 128 * 1024;
@@ -97,17 +95,17 @@ test('fanout subscriber receives an event over its receive HWM and later events 
     }
 
     gate.open();
-    while (!receivedTopics.includes(topics.at(-1)) && !timeout.aborted) {
+    while (receivedTopics.filter((topic) => topic !== 'warm-up').length < topics.length) {
+      timeout.throwIfAborted();
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    assert.deepEqual(
-      receivedTopics.filter((topic) => topic !== 'warm-up'),
-      topics
-    );
   } finally {
     gate.open();
     await runtime.stop();
   }
+
+  // Interaction Model §6 (Classic Fanout) does not guarantee handler recording order.
+  assert.deepEqual(receivedTopics.filter((topic) => topic !== 'warm-up').sort(), topics.toSorted());
 });
 
 test('fanout subscriber with application filters becomes ready and stays ready from beacons alone', async () => {
@@ -124,25 +122,38 @@ test('fanout subscriber with application filters becomes ready and stays ready f
   let readyCount = 0;
   const sockets = new ZLinkChannelSocketRegistry(
     registration,
-    { createSubscriberSocket() { return subscriber; } },
+    {
+      createSubscriberSocket() {
+        return subscriber;
+      }
+    },
     {},
-    { openSocketMonitor() { return fakeMonitor(); } }
+    {
+      openSocketMonitor() {
+        return fakeMonitor();
+      }
+    }
   );
   const connectionId = 'events:publisher-a:1';
-  sockets.openFanoutSubscriberConnection(
-    'events',
-    connectionId,
-    'tcp://127.0.0.1:9501',
-    { onReady() { readyCount += 1; }, onTerminated() {} }
-  );
+  sockets.openFanoutSubscriberConnection('events', connectionId, 'tcp://127.0.0.1:9501', {
+    onReady() {
+      readyCount += 1;
+    },
+    onTerminated() {}
+  });
 
   try {
     assert.deepEqual(subscriber.subscriptions, ['order', fanoutWire.FANOUT_LIVENESS_TOPIC]);
     const base = performance.now();
-    sockets.handleFanoutInbound(connectionId, {
-      topic: fanoutWire.FANOUT_LIVENESS_TOPIC,
-      parts: [{ data: () => fanoutWire.FANOUT_LIVENESS_PAYLOAD }]
-    }, subscriber, base);
+    sockets.handleFanoutInbound(
+      connectionId,
+      {
+        topic: fanoutWire.FANOUT_LIVENESS_TOPIC,
+        parts: [{ data: () => fanoutWire.FANOUT_LIVENESS_PAYLOAD }]
+      },
+      subscriber,
+      base
+    );
     assert.equal(sockets.isFanoutConnectionReady(connectionId), true);
     assert.equal(readyCount, 1);
 
@@ -170,13 +181,13 @@ test('fanout publish and subscribe reject the liveness topic prefix and allow ad
     for (const topic of rejected) {
       assert.throws(
         () => channel.subscribe(topic),
-        (error) => error instanceof framework.ZLinkConfigurationException
-          && /reserved/.test(error.message)
+        (error) =>
+          error instanceof framework.ZLinkConfigurationException && /reserved/.test(error.message)
       );
       assert.throws(
         () => fanout.publish('events', topic, event),
-        (error) => error instanceof framework.ZLinkConfigurationException
-          && /reserved/.test(error.message)
+        (error) =>
+          error instanceof framework.ZLinkConfigurationException && /reserved/.test(error.message)
       );
     }
     for (const topic of allowed) {
@@ -190,9 +201,7 @@ test('fanout publish and subscribe reject the liveness topic prefix and allow ad
 
 test('fanout builder treats duplicate subscribe calls as one subscription', () => {
   const options = framework.createFrameworkOptions((builder) => {
-    builder.addFanoutChannel('events')
-      .subscribe('order')
-      .subscribe('order');
+    builder.addFanoutChannel('events').subscribe('order').subscribe('order');
   });
 
   assert.deepEqual(options.channels.events.subscriptions, ['order']);
@@ -210,7 +219,9 @@ async function startFanoutPair(
   const publisherRegistration = framework.createFrameworkRegistration({
     channels: { events: { publisher: { bind: 'tcp://127.0.0.1:*' }, noDrop } }
   });
-  const publisherRuntime = new framework.ZLinkFrameworkRuntimeHost({ registration: publisherRegistration });
+  const publisherRuntime = new framework.ZLinkFrameworkRuntimeHost({
+    registration: publisherRegistration
+  });
   const fanout = new framework.DefaultZLinkFanoutClient(
     publisherRegistration,
     publisherRuntime.channelTransport
@@ -222,19 +233,23 @@ async function startFanoutPair(
     for (const topic of subscriptions) channel.subscribe(topic);
     configureSubscriber?.(builder);
   });
-  subscriberOptions.channels.events.publishHandlers = [{
-    packetName: 'FanoutSubscriptionEvent',
-    handler: {
-      handle(_payload, context) {
-        receivedTopics.push(context.topic);
+  subscriberOptions.channels.events.publishHandlers = [
+    {
+      packetName: 'FanoutSubscriptionEvent',
+      handler: {
+        handle(_payload, context) {
+          receivedTopics.push(context.topic);
+        }
       }
     }
-  }];
+  ];
   const subscriberRegistration = framework.createFrameworkRegistration({
     ...subscriberOptions,
     filters: subscriberFilters
   });
-  const subscriberRuntime = new framework.ZLinkFrameworkRuntimeHost({ registration: subscriberRegistration });
+  const subscriberRuntime = new framework.ZLinkFrameworkRuntimeHost({
+    registration: subscriberRegistration
+  });
   try {
     await subscriberRuntime.start();
   } catch (error) {
@@ -260,11 +275,9 @@ async function publishUntil(fanout, topic, predicate) {
   const deadline = Date.now() + 3_000;
   let attempt = 0;
   while (Date.now() < deadline) {
-    await fanout.publish(
-      'events',
-      topic,
-      typedPacket('FanoutSubscriptionEvent', { attempt })
-    ).submit();
+    await fanout
+      .publish('events', topic, typedPacket('FanoutSubscriptionEvent', { attempt }))
+      .submit();
     if (predicate()) return;
     attempt += 1;
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -272,16 +285,19 @@ async function publishUntil(fanout, topic, predicate) {
   assert.fail(`fanout topic '${topic}' was not received before timeout`);
 }
 
-
 function fakeSubscriber() {
   return {
     nativeInstance: {},
     subscriptions: [],
     setChannelName() {},
-    setSubscription(topic) { this.subscriptions.push(topic); },
+    setSubscription(topic) {
+      this.subscriptions.push(topic);
+    },
     connect() {},
     disconnect() {},
-    subscribe() { return false; },
+    subscribe() {
+      return false;
+    },
     async dispose() {}
   };
 }
@@ -291,7 +307,9 @@ function fakeMonitor() {
     nativeInstance: {},
     onEvent() {},
     recv() {},
-    drain() { return 0; },
+    drain() {
+      return 0;
+    },
     async dispose() {}
   };
 }
