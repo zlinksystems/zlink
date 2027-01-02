@@ -244,13 +244,15 @@ operation, Shutdown이 수명 보관자에게 인계한 provider 호출이 모�
 | 항목 | 계약 |
 |---|---|
 | 범위 | Record는 그 instance 안에만 있다. 다른 instance나 다른 process와 공유하지 않는다. |
-| 수명 | 저장한 내용은 process와 함께 사라진다. 다시 시작한 process는 빈 Store로 시작한다. |
-| Version | Instance를 만들 때 정한 무작위 값을 모든 version 앞에 붙인다. 그래서 다시 시작한 뒤에도 이전에 발급한 version이 나오지 않는다. |
+| 수명 | 저장한 내용은 process와 함께 사라진다. 다시 시작한 process의 새 Store에는 아래의 두 시작값 key만 있다. |
+| Version | Instance를 만들 때 암호학적 난수 16 bytes를 만들어 모든 version 앞에 붙인다. 전체 길이는 [§3](#3-key-value-version과-clock)의 상한을 지킨다. 그래서 다시 시작한 뒤에도 이전에 발급한 version이 나오지 않는다. |
 | Store 시각 | Instance를 만들 때의 system clock 시각에, 그 뒤 monotonic clock으로 흐른 시간을 더한 값이다. 실행 중에 system clock이 바뀌어도 남은 lease 시간은 바뀌지 않는다. |
-| Generation의 시작값 | Instance를 만들 때 `zlink:v12:generation-floor`와 `zlink:v11:owner-counter`([§8](#8-generation-counter))를 그때의 Store 시각(Unix epoch 밀리초)으로 쓴다. 다시 시작하기 전에 받은 ActorRef·SpotRef가 같은 ID로 새로 만든 object를 가리키지 않게 하기 위해서다. |
-| 만료된 record | 다시 읽지 않는 record도 만료 뒤에 메모리에서 지운다. 끝까지 읽지 않은 scan snapshot도 지우며, 그 cursor에는 `Expired`를 반환한다. 지우는 시점은 계약이 아니다. 지우기 전에도 만료된 record는 `Missing`이다. |
+| Generation의 시작값 | Instance를 만들 때 `zlink:v12:generation-floor`와 `zlink:v11:owner-counter`([§8](#8-generation-counter))를 그때의 Store 시각(Unix epoch 밀리초)으로, 만료 없이 쓴다. 그 시각이 1보다 작으면 1을 쓴다. 다시 시작하기 전에 받은 ActorRef·SpotRef가 같은 ID로 새로 만든 object를 가리키지 않게 하기 위해서다. |
+| 만료된 record | 다시 읽지 않는 record도 만료 뒤에 메모리에서 지운다. 끝까지 읽지 않은 scan snapshot은 첫 page를 반환한 뒤 적어도 1분 동안 이어 읽을 수 있고, 그 뒤에 지운다. 지운 snapshot의 cursor에는 `Expired`를 반환한다. 1분이나 만료 시각이 지난 뒤 정확히 언제 지우는지는 계약이 아니다. 지우기 전에도 만료된 record는 `Missing`이다. |
 
-Generation의 시작값은 다시 시작할 때의 system clock이 이전 시작 때보다 뒤로 가 있지 않을 때만 이전 값보다 크다.
+Generation의 시작값은 새 instance를 만들 때의 system clock 시각(밀리초)이 앞서 발급한 값보다 클 때만 그 값보다 크다.
+System clock이 뒤로 갔거나, 같은 밀리초 안에 다시 만들었거나, 앞선 instance가 밀리초마다 하나보다 빠르게 계속 발급했으면
+이 보장이 없다.
 
 **여러 process가 서로를 찾아야 하면 이 provider를 쓰지 않는다.** 이 provider를 등록한 process 둘은 서로의 descriptor와
 object를 보지 못하고, 같은 ID의 object를 각자 만든다. Framework는 이 구성을 알아채지 못한다. 옮겨 갈 다른 process가
@@ -361,8 +363,9 @@ every server, empty the store, and start again.` 0.36이 쓰던 record에는 이
   `Missing`이다.
 - 메모리 provider를 쓰는 동안 system clock을 앞이나 뒤로 바꿔도 `StoreNow`는 흐른 시간만큼만 늘고, 만료되지 않은
   record는 계속 `Found`다.
-- 메모리 provider의 새 instance에서 처음 만든 object의 `ObjectGeneration`은, system clock이 뒤로 가지 않았으면 앞서 만든
-  instance에서 같은 ID에 발급한 값보다 크다.
+- 앞선 instance가 발급한 `ObjectGeneration`보다 큰 system clock 시각(밀리초)에 메모리 provider의 새 instance를 만들면,
+  같은 ID로 처음 만든 object의 `ObjectGeneration`은 앞선 값보다 크다.
+- 메모리 provider의 새 instance를 `Scan`하면 두 시작값 key만 나온다. System clock이 Unix epoch 이전이면 두 값은 `1`이다.
 
 ---
 

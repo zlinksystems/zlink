@@ -287,14 +287,16 @@ contract of §2~§6 exactly as any other provider does, so the framework behaves
 | Item | Contract |
 |---|---|
 | Scope | Records exist only inside the instance. They aren't shared with another instance or another process. |
-| Lifetime | What it stores disappears with the process. A restarted process starts with an empty Store. |
-| Version | A random value chosen when the instance is built is prefixed to every version. A version issued before a restart therefore never appears again after it. |
+| Lifetime | What it stores disappears with the process. The new Store of a restarted process holds only the two first-generation keys below. |
+| Version | When the instance is built, it generates 16 bytes of cryptographic randomness and prefixes them to every version. The total length stays within the limit of [§3](#3-key-value-version-and-clock). A version issued before a restart therefore never appears again after it. |
 | Store time | The system clock time when the instance was built, plus the time that has passed since then on the monotonic clock. Changing the system clock while running doesn't change the remaining lease time. |
-| First generation | When the instance is built, it writes `zlink:v12:generation-floor` and `zlink:v11:owner-counter` ([§8](#8-generation-counters)) with the Store time at that moment (Unix epoch milliseconds). This keeps an ActorRef or SpotRef received before a restart from referring to a new object created with the same ID. |
-| Expired records | A record that is never read again is also removed from memory after it expires. A scan snapshot that wasn't read to the end is removed too, and its cursor returns `Expired`. When the removal happens isn't part of the contract. An expired record is `Missing` even before it is removed. |
+| First generation | When the instance is built, it writes `zlink:v12:generation-floor` and `zlink:v11:owner-counter` ([§8](#8-generation-counters)) with the Store time at that moment (Unix epoch milliseconds), without expiration. If that time is less than 1, it writes 1. This keeps an ActorRef or SpotRef received before a restart from referring to a new object created with the same ID. |
+| Expired records | A record that is never read again is also removed from memory after it expires. A scan snapshot that wasn't read to the end can still be continued for at least one minute after its first page is returned, and is removed after that. The cursor of a removed snapshot returns `Expired`. Exactly when the removal happens after that minute or after the expiration time isn't part of the contract. An expired record is `Missing` even before it is removed. |
 
-The first generation is higher than the earlier values only if the system clock at the restart isn't behind the
-clock at the previous start.
+The first generation is higher than an earlier value only if the system clock time (in milliseconds) when the new
+instance is built is greater than that value. There's no such guarantee if the system clock moved back, if the new
+instance is built within the same millisecond, or if the earlier instance kept issuing values faster than one per
+millisecond.
 
 **Don't use this provider when several processes must find each other.** Two processes that each register this
 provider don't see each other's descriptors or objects, and each creates its own object for the same ID. The
@@ -429,8 +431,11 @@ operations. Each item maps to one test.
   written in one is `Missing` in the other.
 - When the system clock is moved forward or back while the in-memory provider is in use, `StoreNow` grows only by the
   time that passed, and a record that hasn't expired stays `Found`.
-- In a new instance of the in-memory provider, the `ObjectGeneration` of the first object is higher than the value an
-  earlier instance issued for the same ID, provided the system clock hasn't moved back.
+- When a new instance of the in-memory provider is built at a system clock time (in milliseconds) greater than the
+  `ObjectGeneration` an earlier instance issued, the first object created with the same ID gets a higher
+  `ObjectGeneration` than that value.
+- A `Scan` of a new instance of the in-memory provider returns only the two first-generation keys. If the system clock
+  is before the Unix epoch, both values are `1`.
 
 ---
 
