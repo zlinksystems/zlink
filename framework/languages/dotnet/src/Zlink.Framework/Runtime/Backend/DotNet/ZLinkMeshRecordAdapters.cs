@@ -301,6 +301,8 @@ internal static class ZLinkMeshRecordAdapters
             IsDisconnectNotification =
                 requestSource is null && IsDisconnectNotification(batch, index),
             WireMetadata = record.ApplicationMetadata ?? send?.Metadata ?? request?.Metadata,
+            RequestDeadline = record.RequestDeadline,
+            HasResolvedRequestDeadline = record.HasResolvedRequestDeadline,
         };
         var parts = new ZLinkBackendActorPart[partCount];
         var messages = batch.TakeMessage(index);

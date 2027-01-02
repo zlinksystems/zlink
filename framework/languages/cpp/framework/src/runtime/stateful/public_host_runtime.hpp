@@ -1001,7 +1001,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         std::nullopt,
       std::uint64_t node_generation = 0,
       foundation::operation_scope_t scope = foundation::operation_scope_t::request,
-      std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission = {});
+      std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission = {},
+      bool omit_wire_deadline = false);
     task_t<zlink::submit_result_t> send_to_node (const zlink::routing_id_t &target,
                                                  const std::vector<zlink::message_t> &parts);
     task_t<zlink::submit_result_t> send_to_node (const zlink::routing_id_t &target,
@@ -1230,7 +1231,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
       std::chrono::milliseconds timeout = {},
       std::uint64_t authority_owner_generation = 0,
       std::uint64_t owner_lease_generation = 0,
-      std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission = {});
+      std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission = {},
+      bool omit_wire_deadline = false);
     task_t<zlink::submit_result_t>
     enqueue_local_spot_send (protocol::spot_route_fence_t target,
                              const std::vector<zlink::message_t> &parts,

@@ -611,15 +611,16 @@ task_t<zlink::submit_result_t> mesh_node_runtime_t::request_to_actor (
     bound_session_source,
   std::uint64_t node_generation,
   runtime::foundation::operation_scope_t scope,
-  std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission)
+  std::shared_ptr<detail::stream_reply_submission_t> stream_reply_submission,
+  bool omit_wire_deadline)
 {
     if (!_node) {
         throw configuration_error ("MeshNode has not started");
     }
-    co_return co_await _node->request_to_actor (target, parts, operation_id, timeout, metadata,
-                                                authority_owner_generation, owner_lease_generation,
-                                                std::move (bound_session_source), node_generation,
-                                                scope, std::move (stream_reply_submission));
+    co_return co_await _node->request_to_actor (
+      target, parts, operation_id, timeout, metadata, authority_owner_generation,
+      owner_lease_generation, std::move (bound_session_source), node_generation, scope,
+      std::move (stream_reply_submission), omit_wire_deadline);
 }
 
 zlink::context_t &mesh_node_runtime_t::native_context ()

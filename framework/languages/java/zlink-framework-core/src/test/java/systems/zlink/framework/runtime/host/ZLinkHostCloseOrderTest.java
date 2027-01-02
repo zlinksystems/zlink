@@ -15,6 +15,9 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess;
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.Gate;
+import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.HeldCall;
 import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.Hosts;
 import systems.zlink.framework.runtime.host.ZLinkRelocationPreflightWorkloadTest.Kind;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
@@ -29,6 +32,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 final class ZLinkHostCloseOrderTest {
     @Test
@@ -49,6 +53,133 @@ final class ZLinkHostCloseOrderTest {
     @Test
     void directCloseFollowsHostRelocationSection14ForSpotWideUserSpot() throws Exception {
         checkUserSpotOrder(Kind.SPOT_WIDE_SPOT);
+    }
+
+    @Test
+    void directCloseDuringRelocationPreflightReturnsShutdownRequested() throws Exception {
+        try (var hosts = new Hosts()) {
+            hosts.beginHeldCreationOnSource(Kind.ACTOR, "pending");
+            var move = hosts.relocate(Duration.ofSeconds(30)).toCompletableFuture();
+            try {
+                awaitCondition(hosts::placementClosed);
+                var closed = hosts.source.closeAsync(Duration.ofSeconds(30)).toCompletableFuture();
+                awaitCondition(
+                        () -> hosts.source.status().state() == ZLinkFrameworkRuntimeState.DRAINING);
+                clearGates();
+                var result = move.get(5, TimeUnit.SECONDS);
+                assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome());
+                assertEquals(ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED, result.reason());
+                closed.get(5, TimeUnit.SECONDS);
+            } finally {
+                clearGates();
+            }
+        }
+    }
+
+    @Test
+    void directCloseDuringDescriptorRollbackAfterDeadlineReturnsShutdownRequested()
+            throws Exception {
+        var prepareEntered = new CompletableFuture<Void>();
+        var prepareResult = new CompletableFuture<ServiceWireV1.ServiceRecord>();
+        try (var hosts =
+                new Hosts(
+                        null,
+                        node ->
+                                (ZLinkInternalMeshNode)
+                                        Proxy.newProxyInstance(
+                                                ZLinkInternalMeshNode.class.getClassLoader(),
+                                                new Class<?>[] {ZLinkInternalMeshNode.class},
+                                                (proxy, method, args) -> {
+                                                    if (method.getName()
+                                                            .equals(
+                                                                    "requestCanonicalRelocationPrepare")) {
+                                                        prepareEntered.complete(null);
+                                                        return prepareResult;
+                                                    }
+                                                    try {
+                                                        return method.invoke(node, args);
+                                                    } catch (InvocationTargetException failure) {
+                                                        throw failure.getCause();
+                                                    }
+                                                }))) {
+            hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "room", "");
+            var descriptorKey = new AtomicReference<ZLinkStoreKey>();
+            var rollbackGate = new Gate();
+            hosts.sourceStore.onWrite =
+                    request -> {
+                        if (descriptorKey.get() == null) {
+                            request.mutations().stream()
+                                    .filter(
+                                            mutation ->
+                                                    mutation.key().value().contains("mesh-node"))
+                                    .findFirst()
+                                    .ifPresent(
+                                            mutation ->
+                                                    descriptorKey.compareAndSet(
+                                                            null, mutation.key()));
+                        }
+                    };
+            var move = hosts.relocate(Duration.ofMillis(250)).toCompletableFuture();
+            try {
+                await(hosts.sourceStore.relocatingPublished);
+                await(prepareEntered);
+                assertTrue(descriptorKey.get() != null);
+                hosts.sourceStore.heldWrite.set(new HeldCall(descriptorKey.get(), rollbackGate));
+                await(rollbackGate.entered);
+
+                var closed = hosts.source.closeAsync(Duration.ofSeconds(30)).toCompletableFuture();
+                awaitCondition(
+                        () -> hosts.source.status().state() == ZLinkFrameworkRuntimeState.DRAINING);
+                rollbackGate.release.complete(null);
+                prepareResult.completeExceptionally(new IllegalStateException("test cleanup"));
+
+                var result = move.get(5, TimeUnit.SECONDS);
+                assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome());
+                assertEquals(ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED, result.reason());
+                closed.get(5, TimeUnit.SECONDS);
+            } finally {
+                rollbackGate.release.complete(null);
+                prepareResult.completeExceptionally(new IllegalStateException("test cleanup"));
+            }
+        }
+    }
+
+    @Test
+    void directCloseAfterCompletedRelocationKeepsExistingResult() throws Exception {
+        try (var hosts = new Hosts()) {
+            hosts.createOnSource(Kind.SPOT_WIDE_SPOT, "room", "");
+            var moved =
+                    hosts.relocate(Duration.ofSeconds(30))
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS);
+            assertEquals(ZLinkFrameworkRelocationOutcome.RELOCATED, moved.outcome());
+            assertEquals(ZLinkFrameworkRelocationReason.NONE, moved.reason());
+
+            hosts.source
+                    .closeAsync(Duration.ofSeconds(30))
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            assertEquals(moved, hosts.source.status().relocationResult().orElseThrow());
+        }
+
+        try (var hosts = new Hosts()) {
+            hosts.beginHeldCreationOnSource(Kind.ACTOR, "pending");
+            try {
+                var timedOut =
+                        hosts.relocate(Duration.ofMillis(150))
+                                .toCompletableFuture()
+                                .get(5, TimeUnit.SECONDS);
+                assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, timedOut.outcome());
+                assertEquals(ZLinkFrameworkRelocationReason.DEADLINE_EXCEEDED, timedOut.reason());
+
+                var closed = hosts.source.closeAsync(Duration.ofSeconds(30)).toCompletableFuture();
+                clearGates();
+                closed.get(5, TimeUnit.SECONDS);
+                assertEquals(timedOut, hosts.source.status().relocationResult().orElseThrow());
+            } finally {
+                clearGates();
+            }
+        }
     }
 
     @Test
@@ -194,6 +325,7 @@ final class ZLinkHostCloseOrderTest {
                     awaitCondition(
                             () -> ZLinkSerialExecutionQueueTestAccess.nextSequence(lane) > next);
                 } else {
+                    await(hosts.sourceStore.relocatingPublished);
                     awaitCondition(
                             () -> ZLinkSerialExecutionQueueTestAccess.hasSharedGateWork(lane));
                 }

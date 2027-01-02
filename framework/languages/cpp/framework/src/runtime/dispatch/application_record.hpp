@@ -271,6 +271,8 @@ struct receive_record_t
     std::function<void ()> complete_stateful_dispatch;
     std::function<void ()> before_application_handler;
     std::shared_ptr<serial_application_record_t> application_record;
+    std::optional<std::uint64_t> deadline_unix_ms;
+    std::optional<std::chrono::steady_clock::time_point> received_request_deadline;
     std::optional<std::chrono::steady_clock::time_point> operation_deadline;
     std::chrono::system_clock::time_point received_at = std::chrono::system_clock::now ();
 };

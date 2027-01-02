@@ -2365,7 +2365,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             for (ZLinkInternalSpotNode node : nodes) {
                                 firstFailure = closeRuntimeComponent(node::close, firstFailure);
                             }
-                            timerExecutor.shutdownNow();
                             infrastructureExecutor.shutdown();
                             try {
                                 if (!infrastructureExecutor.awaitTermination(1, TimeUnit.SECONDS)) {
@@ -2384,6 +2383,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                     firstFailure.addSuppressed(interrupted);
                                 }
                             }
+                            timerExecutor.shutdownNow();
                             workerPool.close();
                             if (ownsContext) {
                                 firstFailure = closeRuntimeComponent(context::close, firstFailure);
@@ -2787,7 +2787,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     ScheduledFuture<?> scheduleInstanceSpotIdleCheck(Runnable task, long delayNanos) {
-        return timerExecutor.schedule(task, Math.max(1L, delayNanos), TimeUnit.NANOSECONDS);
+        if (closing || timerExecutor.isShutdown()) {
+            return null;
+        }
+        try {
+            return timerExecutor.schedule(task, Math.max(1L, delayNanos), TimeUnit.NANOSECONDS);
+        } catch (java.util.concurrent.RejectedExecutionException rejected) {
+            if (closing || timerExecutor.isShutdown()) {
+                return null;
+            }
+            throw rejected;
+        }
     }
 
     Instant actorJoinPreparationTime() {
@@ -2795,7 +2805,12 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     void scheduleActorJoinPreparationExpiry(Instant deadline, Runnable task) {
-        scheduleRelocationCleanup(deadline, actorJoinPreparationTime(), task);
+        Objects.requireNonNull(deadline, "deadline");
+        Objects.requireNonNull(task, "task");
+        timerExecutor.schedule(
+                task,
+                computeDelayNanos(actorJoinPreparationTime(), deadline),
+                TimeUnit.NANOSECONDS);
     }
 
     void scheduleRelocationCleanup(Instant deadline, Runnable task) {
@@ -2805,13 +2820,25 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     void scheduleRelocationCleanup(Instant deadline, Instant now, Runnable task) {
         Objects.requireNonNull(deadline, "deadline");
         Objects.requireNonNull(task, "task");
+        long delayNanos = computeDelayNanos(now, deadline);
+        try {
+            timerExecutor.schedule(task, delayNanos, TimeUnit.NANOSECONDS);
+        } catch (java.util.concurrent.RejectedExecutionException rejected) {
+            if (!timerExecutor.isShutdown()) {
+                throw rejected;
+            }
+            task.run();
+        }
+    }
+
+    private static long computeDelayNanos(Instant now, Instant deadline) {
         long delayNanos;
         try {
             delayNanos = Duration.between(now, deadline).toNanos();
         } catch (ArithmeticException overflow) {
             delayNanos = Long.MAX_VALUE;
         }
-        timerExecutor.schedule(task, Math.max(1L, delayNanos), TimeUnit.NANOSECONDS);
+        return Math.max(1L, delayNanos);
     }
 
     boolean isDraining() {
@@ -4368,7 +4395,25 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 () -> Instant.ofEpochMilli(instanceSpotActivationClock.millis()),
                 (remaining, wake) ->
                         timerExecutor.schedule(
-                                () -> infrastructureExecutor.execute(wake),
+                                () -> {
+                                    if (readySubmission.isDone()) {
+                                        return;
+                                    }
+                                    try {
+                                        infrastructureExecutor.execute(wake);
+                                    } catch (
+                                            java.util.concurrent.RejectedExecutionException
+                                                    rejected) {
+                                        if (!closing && !infrastructureExecutor.isShutdown()) {
+                                            throw rejected;
+                                        }
+                                        readySubmission.completeExceptionally(
+                                                new ZLinkFrameworkException(
+                                                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                                                        "Spot runtime is closing",
+                                                        rejected));
+                                    }
+                                },
                                 remaining.toMillis(),
                                 TimeUnit.MILLISECONDS),
                 readySubmission,

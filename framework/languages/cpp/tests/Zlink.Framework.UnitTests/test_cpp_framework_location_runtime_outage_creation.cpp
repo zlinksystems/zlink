@@ -621,6 +621,7 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
         ASSERT_TRUE (lost);
         ASSERT_TRUE (repository.release_owner_lease (*lost).result ());
         renew ();
+        rt::lease_access::wait_heartbeat_publish (runtime ());
         const auto claimed = runtime ().current_owner_token ();
         ASSERT_TRUE (claimed);
         ASSERT_NE (lost->lease_generation, claimed->lease_generation);

@@ -70,11 +70,12 @@ async Task RunAsync()
         StructureCheck.Run(root, Option("--structure"));
         return;
     }
+    var multi = args.Contains("--multi");
     if (args.Contains("--serve"))
     {
         log = new RunLog(root, []);
         StructureCheck.Run(root, null);
-        var server = new MatchRun(root, outcome, log.DirectoryPath, foreground: true);
+        var server = new MatchRun(root, outcome, log.DirectoryPath, foreground: true, multi: multi);
         await ServerHost.RunAsync(
             root,
             async ct =>
@@ -97,10 +98,10 @@ async Task RunAsync()
     }
     var attach = args.Contains("--attach");
     var selected = Scenarios.Select(Option("--scenario"));
-    if (attach)
+    if (attach || !multi)
         selected = RunLog.ForAttached(
             selected,
-            scenario => scenario == "update" ? "node replacement" : null
+            scenario => scenario == "update" ? "multi-node relocation (run with --multi)" : null
         );
     log = new RunLog(root, selected);
     if (selected.Length == 0)
@@ -119,7 +120,12 @@ async Task RunAsync()
         var ct = deadline.Token;
         log.Start(scenario);
         await using (
-            var active = new MatchRun(root, outcome, Path.Combine(log.DirectoryPath, scenario))
+            var active = new MatchRun(
+                root,
+                outcome,
+                Path.Combine(log.DirectoryPath, scenario),
+                multi: multi
+            )
         )
         {
             if (endpoints is null)

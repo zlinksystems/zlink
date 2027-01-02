@@ -15,7 +15,7 @@ namespace Zlink.Framework.UnitTests;
 /// Location runtime spec §5: work a local queue accepted before the gate paused runs exactly once
 /// after the gate reopens, without another message arriving to wake its queue.
 /// </summary>
-public sealed class HeldWorkResumeTests
+public sealed partial class HeldWorkResumeTests
 {
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
 
@@ -1579,7 +1579,7 @@ public sealed class HeldWorkResumeTests
     /// </summary>
     private sealed class RecoveryHost : IAsyncDisposable
     {
-        private readonly ControllableTimeProvider _time = new();
+        private readonly ControllableTimeProvider _time;
         private readonly LocationRuntimeTests.OutageLeaseStore _store;
         private readonly ZLinkLocationOptions _options = null!;
         private readonly ServiceProvider _services;
@@ -1597,6 +1597,7 @@ public sealed class HeldWorkResumeTests
             internal TaskCompletionSource Resumed { get; } = NewSignal();
         }
 
+        internal ControllableTimeProvider Clock => _time;
         internal HeldProbe Probe { get; } = new();
         internal ZLinkFrameworkRuntime Runtime { get; }
         internal ZLinkActorRuntimeState Actor { get; private set; } = null!;
@@ -1606,8 +1607,9 @@ public sealed class HeldWorkResumeTests
 
         internal void Called() => Interlocked.Increment(ref _calls);
 
-        private RecoveryHost(ZLinkUserSpotExecutionMode mode)
+        private RecoveryHost(ZLinkUserSpotExecutionMode mode, DateTimeOffset? initialUtcNow = null)
         {
+            _time = new(initialUtcNow);
             _store = new(new ZLinkInMemoryLocationRepository(_time));
             ZLinkLocationOptions options = null!;
             var services = new ServiceCollection().AddSingleton(Probe);
@@ -1651,10 +1653,11 @@ public sealed class HeldWorkResumeTests
             ZLinkUserSpotExecutionMode mode,
             bool instance = false,
             bool joined = true,
-            bool withNext = false
+            bool withNext = false,
+            DateTimeOffset? initialUtcNow = null
         )
         {
-            var host = new RecoveryHost(mode);
+            var host = new RecoveryHost(mode, initialUtcNow);
             try
             {
                 await host.InitializeAsync(instance, joined, withNext);
