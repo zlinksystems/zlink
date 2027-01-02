@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "allocation_counter.hpp"
 #include "runtime/channels/channel_host_service.hpp"
+#include "runtime/channels/channel_host_service_test_access.hpp"
+#include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/dispatch/application_job_queue.hpp"
 #include "runtime/mesh/service_mailbox.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/protocol/record_envelope.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -134,7 +137,7 @@ fw::task_t<reply_result_t> await_reply_parts (pending_reply_t pending)
     co_return co_await std::move (pending);
 }
 
-fw::serializer_registry_t make_serializers ()
+fw::serializer_registry_t make_serializers (const std::string &content_type = "application/json")
 {
     fw::serializer_registry_t serializers;
     serializers.add<batch_request_t> (
@@ -144,7 +147,7 @@ fw::serializer_registry_t make_serializers ()
       [] (const fw::encoded_payload_t &payload) {
           return batch_request_t{std::stoi (payload.to_string ())};
       },
-      "application/json");
+      content_type);
     serializers.add<batch_reply_t> (
       [] (const batch_reply_t &reply) {
           return fw::encoded_payload_t::from_string (std::to_string (reply.value));
@@ -152,19 +155,21 @@ fw::serializer_registry_t make_serializers ()
       [] (const fw::encoded_payload_t &payload) {
           return batch_reply_t{std::stoi (payload.to_string ())};
       },
-      "application/json");
+      content_type);
     return serializers;
 }
 
-rt::messaging::message_parts_t encode_request (const fw::serializer_registry_t &serializers,
-                                               const std::string &channel_name,
-                                               int value,
-                                               const std::string &correlation_id)
+rt::messaging::message_parts_t
+encode_request (const fw::serializer_registry_t &serializers,
+                const std::string &channel_name,
+                int value,
+                const std::string &correlation_id,
+                const std::string &packet_name = batch_request_t::packet_name)
 {
     rt::messaging::envelope_header_t header;
     header.kind = rt::messaging::message_kind_t::request;
     header.channel_name = channel_name;
-    header.message_name = batch_request_t::packet_name;
+    header.message_name = packet_name;
     header.topic = "request";
     header.correlation_id = correlation_id;
     return rt::messaging::envelope_codec_t{}.encode_parts (header, batch_request_t{value},
@@ -521,7 +526,8 @@ TEST (ChannelMailboxBatchEnqueueTest,
     fw::test::completion_poller_driver_t completions (client);
     auto monitor = client.monitor_open (zlink::monitor_event::connection_ready);
     client.connect (endpoint);
-    ASSERT_TRUE (wait_for_monitor_event (monitor, zlink::monitor_event::connection_ready, 5s));
+    ASSERT_TRUE (
+      wait_for_monitor_event (monitor, zlink::monitor_event::connection_ready, kSafetyTimeout));
 
     // Send 1 blocking request (value 0) followed by 32 fast requests in one burst.
     constexpr int kFastCount = 32;
@@ -595,7 +601,8 @@ TEST (ChannelMailboxBatchEnqueueTest, ShutdownAndStopDuringBurstCompletesCleanly
     fw::test::completion_poller_driver_t completions (client);
     auto monitor = client.monitor_open (zlink::monitor_event::connection_ready);
     client.connect (endpoint);
-    ASSERT_TRUE (wait_for_monitor_event (monitor, zlink::monitor_event::connection_ready, 5s));
+    ASSERT_TRUE (
+      wait_for_monitor_event (monitor, zlink::monitor_event::connection_ready, kSafetyTimeout));
 
     // Seal the mailbox, then send a burst of requests to exercise batch rejection on closed mailbox.
     host.begin_drain (std::chrono::steady_clock::now () + kSafetyTimeout);
@@ -621,11 +628,175 @@ TEST (ChannelMailboxBatchEnqueueTest, ShutdownAndStopDuringBurstCompletesCleanly
         const auto header = rt::messaging::envelope_codec_t{}.decode_header (view.head, false);
         ASSERT_TRUE (header);
         EXPECT_EQ (header.value ().kind, rt::messaging::message_kind_t::error);
+        ASSERT_TRUE (header.value ().error_code.has_value ());
+        EXPECT_EQ (*header.value ().error_code, "shutting_down");
     }
 
     state.release_blocking ();
     EXPECT_TRUE (
       host.wait_for_accepted_callbacks_until (std::chrono::steady_clock::now () + kSafetyTimeout));
     host.stop ();
+}
+
+TEST (ChannelMailboxBatchEnqueueTest, MidBatchExceptionStillProcessesEarlierMessages)
+{
+    auto context = std::make_shared<zlink::context_t> ();
+    context->options ().auto_hwm_enabled (false);
+
+    const std::string endpoint = unique_inproc_endpoint ("mid-batch-exception");
+    const std::string channel_name = "batch-exc";
+    const auto server_rid = zlink::routing_id_t::from ("framework-batch-mid-exc-server");
+
+    fw::dispatch_options_t options;
+    options.message_flow (fw::message_flow_log_mode_t::normal);
+    options.trace_sample_rate (0.0);
+    fw::detail::dispatch_options_access_t::set_observer_for_tests (
+      options, [] (const fw::message_flow_event_t &) {});
+
+    auto builder = fw::test::runtime_failure_builder ();
+    fw::detail::apply_dispatch_options (builder, options);
+    builder.channel (channel_name).enable_server ().set_routing_id (server_rid).bind (endpoint);
+    auto runtime = fw::detail::channel_runtime_t::from (builder.message_bus ());
+    runtime.bind_core_context (context);
+    auto serializers = make_serializers ("text/plain");
+    runtime.bind_serializers (serializers);
+
+    fw::service_collection_t services;
+    services.add_singleton<blocking_handler_state_t> ();
+    auto provider = services.build_provider ();
+    fw::handler_registry_t handlers;
+    handlers.on_request<blocking_and_fast_handler_t, batch_request_t, batch_reply_t> (
+      channel_name, "request", &blocking_and_fast_handler_t::handle, {.packet_name = "batch.req"});
+
+    std::atomic_size_t diagnostic_count{0};
+    if (auto runtime_failures = runtime.runtime_failures ()) {
+        runtime_failures->bind_runtime_reporter (
+          [&] (std::exception_ptr) { diagnostic_count.fetch_add (1, std::memory_order_relaxed); });
+    }
+
+    auto jobs =
+      std::make_shared<rt::application_job_queue_t> (rt::application_job_queue_configuration_t{
+        fw::application_job_queue_profile_t::balanced, std::nullopt, 1, 128});
+    auto listeners = std::make_shared<rt::listener_status_registry_t> ();
+    std::atomic_bool stop{false};
+    rt::manual_channel_server_test_access_t server (
+      builder.message_bus (), runtime.channel_snapshots ().front (), provider, serializers,
+      handlers, stop, jobs, listeners, std::make_unique<rt::offload_executor_t> ());
+
+    zlink::dealer_socket_t client (*context);
+    client.options ().linger (0ms);
+    fw::test::completion_poller_driver_t completions (client);
+    auto monitor = client.monitor_open (zlink::monitor_event::connection_ready);
+    client.connect (endpoint);
+    ASSERT_TRUE (
+      wait_for_monitor_event (monitor, zlink::monitor_event::connection_ready, kSafetyTimeout));
+
+    auto send_request = [&] (int value, const std::string &corr) {
+        auto parts = encode_request (serializers, channel_name, value, corr, "batch.req");
+        auto record =
+          rt::protocol::encode_record_parts (rt::protocol::record_kind_t::channel, parts.items ());
+        return client.request ().message (record).timeout (kSafetyTimeout).async ().reply;
+    };
+
+    // Turn 1 (warmup): drains connect monitor events, reserves _receive_batch, and warms up
+    // telemetry so subsequent turns have zero one-time allocations.
+    {
+        auto warmup = send_request (100, "warm-1");
+        ASSERT_TRUE (server.run_turn ());
+        const auto response = await_reply_parts (std::move (warmup)).result ();
+        ASSERT_TRUE (response && response.value ().size () == 1);
+    }
+
+    // Turn 2 (calibration): measure the exact receive-loop allocations for one message
+    // (before the mailbox node allocation in try_enqueue_batch_for_owner).
+    std::array<fw::tests::allocation_event_t, 64> events{};
+    fw::tests::allocation_event_log_t log{events.data (), events.size ()};
+    {
+        auto cal = send_request (101, "cal-1");
+        fw::tests::allocation_event_log = &log;
+        (void) fw::tests::measure_allocations ([&] { ASSERT_TRUE (server.run_turn ()); });
+        fw::tests::allocation_event_log = nullptr;
+        const auto response = await_reply_parts (std::move (cal)).result ();
+        ASSERT_TRUE (response && response.value ().size () == 1);
+    }
+    ASSERT_FALSE (log.overflow);
+    std::size_t per_message_allocs = 0;
+    while (per_message_allocs < log.count
+           && events[per_message_allocs].size != sizeof (mesh::service_mailbox_record_node_t)) {
+        ++per_message_allocs;
+    }
+    ASSERT_GT (per_message_allocs, 1u);
+    ASSERT_LT (per_message_allocs, log.count);
+
+    // Queue 4 requests together so they arrive in one receive batch.
+    constexpr int kCount = 4;
+    std::vector<pending_reply_t> pending;
+    pending.reserve (kCount);
+    for (int value = 1; value <= kCount; ++value) {
+        pending.push_back (send_request (value, "mid-" + std::to_string (value)));
+    }
+    std::this_thread::sleep_for (10ms);
+
+    // Turn 3: fail on the 3rd message prepare_application() allocation (after messages 1 and 2
+    // are already in _receive_batch). The catch block must enqueue messages 1 and 2 first rather
+    // than rejecting them as shutting_down, then Turn 4 delivers message 4.
+    fw::tests::allocations_before_failure = 2 * per_message_allocs + 1;
+    ASSERT_TRUE (server.run_turn ());
+    const bool failure_triggered = !fw::tests::allocations_before_failure.has_value ();
+    fw::tests::allocations_before_failure.reset ();
+    EXPECT_TRUE (failure_triggered);
+    EXPECT_GT (diagnostic_count.load (std::memory_order_relaxed), 0u);
+
+    for (int idx : {0, 1, 3}) {
+        const auto response = await_reply_parts (std::move (pending[idx])).result ();
+        ASSERT_TRUE (response && response.value ().size () == 1) << "idx=" << idx;
+        const auto view =
+          rt::protocol::decode_record (response.value (), rt::protocol::record_kind_t::channel);
+        const auto header = rt::messaging::envelope_codec_t{}.decode_header (view.head, false);
+        ASSERT_TRUE (header) << "idx=" << idx;
+        EXPECT_EQ (header.value ().kind, rt::messaging::message_kind_t::response)
+          << "idx=" << idx << " error_code="
+          << (header.value ().error_code ? std::string_view (*header.value ().error_code)
+                                         : std::string_view ("<none>"));
+        if (header.value ().kind == rt::messaging::message_kind_t::response) {
+            const std::string payload (reinterpret_cast<const char *> (view.payload.data ()),
+                                       view.payload.size ());
+            EXPECT_EQ (payload, std::to_string ((idx + 1) + 1)) << "idx=" << idx;
+        }
+    }
+
+    stop.store (true, std::memory_order_release);
+    server.stop ();
+}
+
+TEST (ChannelMailboxBatchEnqueueTest,
+      RejectsNonApplicationDomainAndClearsRecordsImmediatelyAfterSplice)
+{
+    mesh::service_mailbox_t mailbox ("orders");
+    bool throw_on_ready = false;
+    mailbox.bind_application_dispatch ({}, [&] (const std::string &) {
+        if (throw_on_ready)
+            throw std::runtime_error ("injected ready callback failure");
+    });
+
+    // Infrastructure domain records must be rejected with invalid_argument and stay intact.
+    std::vector<mesh::service_mailbox_record_t> infra_records;
+    infra_records.push_back (make_record ("", 1));
+    infra_records.back ().domain = mesh::service_mailbox_domain_t::infrastructure;
+    EXPECT_THROW ((void) mailbox.try_enqueue_batch_for_owner ("orders", infra_records),
+                  std::invalid_argument);
+    ASSERT_EQ (infra_records.size (), 1u);
+    EXPECT_TRUE (infra_records.front ().has_received_parts ());
+
+    // When an exception occurs after splice_back (e.g. ready callback throws), records must
+    // already be empty so the caller never double-rejects already-enqueued originals.
+    std::vector<mesh::service_mailbox_record_t> app_records;
+    app_records.push_back (make_record ("", 10));
+    app_records.push_back (make_record ("", 11));
+    throw_on_ready = true;
+    EXPECT_THROW ((void) mailbox.try_enqueue_batch_for_owner ("orders", app_records),
+                  std::runtime_error);
+    EXPECT_TRUE (app_records.empty ());
+    EXPECT_EQ (mailbox.pending_messages (mesh::service_mailbox_domain_t::application), 2u);
 }
 } // namespace

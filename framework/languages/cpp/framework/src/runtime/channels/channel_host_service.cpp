@@ -266,6 +266,7 @@ class channel_host_service_t::server_loop_t
             _receive_turn = _handler_executor->retain_internal_work ();
             mailbox.begin_application_receive_turn ();
             const auto receipt = messaging::request_receipt_t::now ();
+            std::exception_ptr receive_failure;
             try {
                 if (_receive_batch.capacity () < dispatch_limits::receive_batch_messages) {
                     _receive_batch.reserve (dispatch_limits::receive_batch_messages);
@@ -291,28 +292,34 @@ class channel_host_service_t::server_loop_t
                                                         &incoming.envelope_header)) {
                         incoming.receipt = receipt;
                         prepare_application (incoming, std::move (next_permit));
+                        static_assert (
+                          std::is_nothrow_move_constructible_v<mesh::service_mailbox_record_t>);
                         _receive_batch_bytes.push_back (bytes);
-                        try {
-                            _receive_batch.push_back (std::move (incoming));
-                        }
-                        catch (...) {
-                            _receive_batch_bytes.pop_back ();
-                            report_dispatch_rejection (incoming, true);
-                            incoming.application_permit.reset ();
-                            throw;
-                        }
+                        _receive_batch.push_back (std::move (incoming));
                     } else {
                         received.close ();
                     }
                     next_permit = (**permit).take ();
                 }
+            }
+            catch (...) {
+                receive_failure = std::current_exception ();
+            }
+            try {
                 enqueue_application_batch ();
             }
             catch (...) {
                 reject_pending_receive_batch ();
+                if (!receive_failure) {
+                    receive_failure = std::current_exception ();
+                } else {
+                    _runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
+                }
+            }
+            if (receive_failure) {
                 mailbox.end_application_receive_turn ();
                 _receive_turn.reset ();
-                _runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
+                _runtime.runtime_failures ()->report_diagnostic (receive_failure);
                 continue;
             }
             return true;
@@ -738,6 +745,14 @@ void manual_channel_server_test_access_t::run ()
     while (role.run ())
         role.publish ();
     _loop->_handler_executor->drain ();
+}
+bool manual_channel_server_test_access_t::run_turn ()
+{
+    channel_host_service_t::server_loop_t::receive_role_t role (*_loop);
+    if (!role.run ())
+        return false;
+    role.publish ();
+    return true;
 }
 void manual_channel_server_test_access_t::stop ()
 {

@@ -304,6 +304,40 @@ bool service_mailbox_t::try_enqueue (service_mailbox_record_t &&record,
     return try_enqueue_for_owner (owner, std::move (record), admitted);
 }
 
+void service_mailbox_t::prepare_enqueue_record_locked (
+  service_mailbox_record_t &record,
+  std::optional<std::chrono::system_clock::time_point> &cached_app_now) const
+{
+    if (std::holds_alternative<std::monostate> (record.received_at)) {
+        if (record.domain == service_mailbox_domain_t::infrastructure) {
+            record.received_at = std::chrono::steady_clock::now ();
+        } else {
+            if (!cached_app_now)
+                cached_app_now = _utc_clock ();
+            record.received_at = *cached_app_now;
+        }
+    }
+    if (record.domain == service_mailbox_domain_t::application && _state->application_prepare)
+        _state->application_prepare (record);
+}
+
+service_mailbox_t::application_ready_batch_t
+service_mailbox_t::commit_enqueued_locked (domain_t &target,
+                                           owner_queue_t &queue,
+                                           const std::string &owner,
+                                           records_t::iterator inserted,
+                                           std::size_t count,
+                                           std::size_t bytes)
+{
+    if (queue.unclaimed == queue.records.end ())
+        queue.unclaimed = inserted;
+    target.messages += count;
+    target.bytes += bytes;
+    refresh_ready_locked (*_state, target, owner);
+    return &target == &_state->application ? take_application_ready_locked (*_state)
+                                           : application_ready_batch_t{};
+}
+
 bool service_mailbox_t::try_enqueue_for_owner (const std::string &owner,
                                                service_mailbox_record_t &&record,
                                                const std::function<void ()> &admitted)
@@ -327,30 +361,18 @@ bool service_mailbox_t::try_enqueue_for_owner (const std::string &owner,
     if (_state->closed) {
         return false;
     }
-    if (std::holds_alternative<std::monostate> (record.received_at)) {
-        if (record.domain == service_mailbox_domain_t::infrastructure)
-            record.received_at = std::chrono::steady_clock::now ();
-        else
-            record.received_at = _utc_clock ();
-    }
     auto &queue = target.owners
                     .try_emplace (owner, record.domain == service_mailbox_domain_t::application
                                            ? application_owner_kind (owner)
                                            : std::nullopt)
                     .first->second;
-    if (record.domain == service_mailbox_domain_t::application && _state->application_prepare)
-        _state->application_prepare (record);
+    std::optional<std::chrono::system_clock::time_point> cached_app_now;
+    prepare_enqueue_record_locked (record, cached_app_now);
     if (admitted)
         admitted ();
     node->value = std::move (record);
     const auto inserted = queue.records.push_back (std::move (node));
-    if (queue.unclaimed == queue.records.end ())
-        queue.unclaimed = inserted;
-    ++target.messages;
-    target.bytes += retained;
-    refresh_ready_locked (*_state, target, owner);
-    auto ready = &target == &_state->application ? take_application_ready_locked (*_state)
-                                                 : application_ready_batch_t{};
+    auto ready = commit_enqueued_locked (target, queue, owner, inserted, 1, retained);
     lock.unlock ();
     dispatch_application_ready (_state, ready);
     return true;
@@ -366,7 +388,6 @@ bool service_mailbox_t::try_enqueue_batch_for_owner (
     }
     if (records.empty ())
         return true;
-    const auto batch_domain = records.front ().domain;
     // Allocate every list node outside the lock before moving any record out of records.
     // If allocation fails or the mailbox is closed, records stays intact and staged frees
     // itself off-lock on unwind.
@@ -377,8 +398,9 @@ bool service_mailbox_t::try_enqueue_batch_for_owner (
             throw std::invalid_argument (
               "service mailbox record requires an owner and retained payload");
         }
-        if (record.domain != batch_domain) {
-            throw std::invalid_argument ("service mailbox batch enqueue requires a single domain");
+        if (record.domain != service_mailbox_domain_t::application) {
+            throw std::invalid_argument (
+              "service mailbox batch enqueue supports application domain only");
         }
         // A queued original carries no claim credit; take mints it.
         record.transferred = {};
@@ -391,40 +413,15 @@ bool service_mailbox_t::try_enqueue_batch_for_owner (
         staged.push_back (std::move (node));
     }
     std::unique_lock lock (_state->mutex);
-    auto &target = domain (batch_domain);
+    auto &target = _state->application;
     if (_state->closed) {
         return false;
     }
-    bool need_timestamp = false;
-    for (const auto &record : records) {
-        if (std::holds_alternative<std::monostate> (record.received_at)) {
-            need_timestamp = true;
-            break;
-        }
-    }
-    std::chrono::steady_clock::time_point infra_now{};
-    std::chrono::system_clock::time_point app_now{};
-    if (need_timestamp) {
-        if (batch_domain == service_mailbox_domain_t::infrastructure)
-            infra_now = std::chrono::steady_clock::now ();
-        else
-            app_now = _utc_clock ();
-    }
-    auto &queue = target.owners
-                    .try_emplace (owner, batch_domain == service_mailbox_domain_t::application
-                                           ? application_owner_kind (owner)
-                                           : std::nullopt)
-                    .first->second;
+    auto &queue = target.owners.try_emplace (owner, application_owner_kind (owner)).first->second;
+    std::optional<std::chrono::system_clock::time_point> cached_app_now;
     for (std::size_t index = 0; index != records.size (); ++index) {
         auto &record = records[index];
-        if (std::holds_alternative<std::monostate> (record.received_at)) {
-            if (batch_domain == service_mailbox_domain_t::infrastructure)
-                record.received_at = infra_now;
-            else
-                record.received_at = app_now;
-        }
-        if (batch_domain == service_mailbox_domain_t::application && _state->application_prepare)
-            _state->application_prepare (record);
+        prepare_enqueue_record_locked (record, cached_app_now);
         if (admitted)
             admitted (record, index);
     }
@@ -435,13 +432,11 @@ bool service_mailbox_t::try_enqueue_batch_for_owner (
     }
     const auto count = staged.size ();
     const auto inserted = queue.records.splice_back (staged);
-    if (queue.unclaimed == queue.records.end ())
-        queue.unclaimed = inserted;
-    target.messages += count;
-    target.bytes += total_bytes;
-    refresh_ready_locked (*_state, target, owner);
-    auto ready = &target == &_state->application ? take_application_ready_locked (*_state)
-                                                 : application_ready_batch_t{};
+    // Once spliced, every record belongs to the mailbox; clear records immediately so any
+    // subsequent exception (e.g. ready-list allocation or notification) leaves nothing in
+    // records for the caller to reject.
+    records.clear ();
+    auto ready = commit_enqueued_locked (target, queue, owner, inserted, count, total_bytes);
     lock.unlock ();
     dispatch_application_ready (_state, ready);
     return true;

@@ -651,10 +651,11 @@ class service_mailbox_t
     bool try_enqueue_for_owner (const std::string &owner,
                                 service_mailbox_record_t &&record,
                                 const std::function<void ()> &admitted = {});
-    // Batch variant of try_enqueue_for_owner: allocates all list nodes outside the lock,
-    // enters the mailbox lock once for the whole batch, runs admitted(record, index) for
-    // each record under that lock, and splices the nodes in O(1). If the mailbox is closed
-    // or node allocation fails, records remains intact so the caller loses no originals.
+    // Batch variant of try_enqueue_for_owner for application records: allocates all list nodes
+    // outside the lock, enters the mailbox lock once for the whole batch, runs
+    // admitted(record, index) for each record under that lock, and splices the nodes in O(1).
+    // Clears records immediately once spliced into the queue, so anything left in records on
+    // return or exception is always strictly the records that were not enqueued.
     bool try_enqueue_batch_for_owner (
       const std::string &owner,
       std::vector<service_mailbox_record_t> &records,
@@ -789,6 +790,15 @@ class service_mailbox_t
                                       domain_t &domain,
                                       const std::string &owner,
                                       ready_step_t step = ready_step_t::changed);
+    void prepare_enqueue_record_locked (
+      service_mailbox_record_t &record,
+      std::optional<std::chrono::system_clock::time_point> &cached_app_now) const;
+    application_ready_batch_t commit_enqueued_locked (domain_t &target,
+                                                      owner_queue_t &queue,
+                                                      const std::string &owner,
+                                                      records_t::iterator inserted,
+                                                      std::size_t count,
+                                                      std::size_t bytes);
     domain_t &domain (service_mailbox_domain_t value);
     const domain_t &domain (service_mailbox_domain_t value) const;
     std::shared_ptr<service_mailbox_claim_t>
