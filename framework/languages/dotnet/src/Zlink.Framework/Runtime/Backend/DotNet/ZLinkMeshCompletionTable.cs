@@ -279,15 +279,18 @@ internal sealed class ZLinkMeshCompletionTable
         }
         drained?.TrySetResult();
         if (failure is not null)
+            LogCallbackFailure(failure);
+    }
+
+    internal static void LogCallbackFailure(Exception failure)
+    {
+        try
         {
-            try
-            {
-                ZLinkFrameworkDebugLog.TaskFailure("mesh-completion-callback", failure);
-            }
-            catch
-            {
-                // Diagnostics cannot keep the table's drain contract pending.
-            }
+            ZLinkFrameworkDebugLog.TaskFailure("mesh-completion-callback", failure);
+        }
+        catch
+        {
+            // Diagnostics cannot keep the table's drain contract pending.
         }
     }
 
@@ -312,6 +315,7 @@ internal sealed class ZLinkMeshCompletionTable
         private ManualResetValueTaskSourceCore<bool> _source;
         private Task? _admission;
         private Exception? _failure;
+        private bool _reservationReleased;
 
         internal PendingSend(ZLinkMeshCompletionTable owner, MeshOperationId operationId)
             : base(owner, operationId) { }
@@ -353,10 +357,28 @@ internal sealed class ZLinkMeshCompletionTable
 
         internal override void Execute()
         {
-            if (_failure is { } failure)
+            var failure = _failure;
+            _failure = null;
+            _reservationReleased = true;
+            Owner.ReleaseReservation(null);
+            if (failure is not null)
                 _source.SetException(failure);
             else
                 _source.SetResult(true);
+        }
+
+        internal override void Completed(Exception? failure)
+        {
+            _failure = null;
+            if (!_reservationReleased)
+            {
+                _reservationReleased = true;
+                Owner.ReleaseReservation(failure);
+            }
+            else if (failure is not null)
+            {
+                LogCallbackFailure(failure);
+            }
         }
 
         void IValueTaskSource.GetResult(short token) => _source.GetResult(token);

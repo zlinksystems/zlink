@@ -395,10 +395,15 @@ function dispatchWhilePending(fixture, events = []) {
       }
     }
   });
+  let resolveMessage;
+  const messageHandled = new Promise((resolve) => {
+    resolveMessage = resolve;
+  });
   const message = {
     returnResponse: false,
     handle() {
       events.push('message');
+      resolveMessage();
     }
   };
   stage.staging.hidden = new Map([[key.value, { actor: {}, replayPackets: [message] }]]);
@@ -415,6 +420,7 @@ function dispatchWhilePending(fixture, events = []) {
   const completion = runtime.beginTargetFinalize('mesh', stagingId, stage);
   return {
     completion,
+    messageHandled,
     opened: () => opened,
     join: async () => {
       await runtime.awaitPreviousActorRelocation('actor');
@@ -439,10 +445,7 @@ test('one renewal timeout bounds a stalled Deferred Join cleanup', { timeout: 20
   };
   const flow = dispatchWhilePending(fixture, events);
   try {
-    await Promise.race([
-      flow.completion,
-      new Promise((resolve) => setTimeout(resolve, 100))
-    ]);
+    await Promise.race([flow.completion, flow.messageHandled]);
     assert.deepEqual(events, ['marker', 'OnJoinCompleted', 'message']);
   } finally {
     resume();

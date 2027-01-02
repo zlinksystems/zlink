@@ -476,6 +476,20 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
         }
 
         @Override
+        public CompletionStage<AuthoritySettlement> settleAuthority(
+                RoutingId targetNodeRid,
+                ZLinkSpotRetireControl.Fence fence,
+                Instant preserveAt,
+                java.util.function.Consumer<
+                                systems.zlink.framework.runtime.internal.relocation
+                                        .ZLinkAuthorityUnsettledAtStopException>
+                        onStopDeadline,
+                ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt,
+                boolean preserveImmediately) {
+            return settlement.thenApply(outcome -> new AuthoritySettlement(outcome, null));
+        }
+
+        @Override
         public CompletionStage<Void> abort(
                 RoutingId targetNodeRid, ZLinkSpotRetireControl.Fence fence, Duration timeout) {
             return CompletableFuture.completedFuture(null);
