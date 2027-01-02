@@ -721,234 +721,238 @@ export class ZLinkActorPlacementCoordinator {
 
     const creating = reserved.creating;
     const reservationId = reserved.reservationId;
-    const leaseSignal = createTargetSettlementStopSignal(
-      ownsLive,
-      host.subscribeLeaseEnded,
-      signal,
-      host.shutdownSignal
-    );
-    let local: Awaited<ReturnType<typeof materialize>> | undefined;
-    let discardPromise: Promise<void> | undefined;
-    const discardOnce = (candidate?: Awaited<ReturnType<typeof materialize>>): Promise<void> => {
-      const item = candidate ?? local;
-      if (item === undefined || item.result === 'failed') return Promise.resolve();
-      const fn = item.discard ?? item.onDiscarded;
-      if (fn === undefined) return Promise.resolve();
-      discardPromise ??= Promise.resolve(fn()).catch(() => undefined);
-      return discardPromise;
-    };
-    const abortReservation = () =>
-      settleTargetCreationWithKey({
-        store: this.options.store,
-        authorityKey,
-        initialAuthority: creating,
-        reservationId,
-        operation,
+    try {
+      const leaseSignal = createTargetSettlementStopSignal(
         ownsLive,
-        leaseLost: leaseSignal.signal,
-        submit: (authority) =>
-          this.options.store.abort({
-            key,
-            reservationId,
-            expectedStoreVersion: authority.storeVersion.value,
-            target
-          }),
-        isApplied: (res) => res.kind !== 'stale'
-      }).finally(() => leaseSignal.dispose());
-    try {
-      signal.throwIfAborted();
-      const callbackDecision = this.options.admission?.checkExecutionTerm(creationTerm);
-      if (callbackDecision === 'paused' || callbackDecision === 'lost') {
-        await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
-      }
-      signal.throwIfAborted();
-      const materializing = materialize(requestPayload, creating, signal);
-      const observed = materializing.then(async (materialized) => {
-        local = materialized;
-        if (signal.aborted) {
-          await discardOnce(materialized);
-        }
-        return materialized;
-      });
-      // Prevent unhandled rejection if materialize rejects after caller cancellation.
-      observed.catch(() => undefined);
-      local = await awaitWithAbort(observed, signal);
-      signal.throwIfAborted();
-      if (local.result !== 'failed' && BigInt(Date.now()) >= record.deadlineUnixMs) {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
-          `Actor '${record.actorId}' creation deadline elapsed before Ready commit.`,
-          true
-        );
-      }
-    } catch (error) {
-      // If materialize already finished (including same-turn cancel), discard local object
-      // before aborting the Store reservation. If materialize is still running, release the
-      // Store reservation immediately and let observed discard the late result once it finishes.
-      await discardOnce();
-      // Rule 3: failure before callback OR cancellation during callback ONLY aborts reservation;
-      // NEVER write terminal Failed.
-      const aborted = await abortReservation();
-      if (aborted.kind === 'applied') {
-        tracker?.finishReservation(reservationId);
-      } else if (aborted.kind === 'terminalFound') {
-        tracker?.finishReservation(reservationId);
-        return remoteActorCreateResult(aborted.terminalEnvelope, record.targetNodeRid);
-      } else if (aborted.kind === 'leaseEnded') {
-        throw new TargetOutcomeUnconfirmedError();
-      }
-      if (signal.aborted) throw signal.reason ?? error;
-      if (isCreationPreparationError(error)) throw error;
-      throw error;
-    }
-
-    const rejectedRef: ActorRef = {
-      actorId: record.actorId,
-      objectGeneration: creating.objectGeneration,
-      meshName: host.meshName,
-      nodeRid: host.nodeRid
-    };
-    let terminalEnvelope: Buffer;
-    let completionKind: 'created' | 'rejected' | 'failed' = local.result;
-    let completionError: unknown = local.result === 'failed' ? local.error : undefined;
-    let settled;
-    try {
+        host.subscribeLeaseEnded,
+        signal,
+        host.shutdownSignal
+      );
+      let local: Awaited<ReturnType<typeof materialize>> | undefined;
+      let discardPromise: Promise<void> | undefined;
+      const discardOnce = (candidate?: Awaited<ReturnType<typeof materialize>>): Promise<void> => {
+        const item = candidate ?? local;
+        if (item === undefined || item.result === 'failed') return Promise.resolve();
+        const fn = item.discard ?? item.onDiscarded;
+        if (fn === undefined) return Promise.resolve();
+        discardPromise ??= Promise.resolve(fn()).catch(() => undefined);
+        return discardPromise;
+      };
+      const abortReservation = () =>
+        settleTargetCreationWithKey({
+          store: this.options.store,
+          authorityKey,
+          initialAuthority: creating,
+          reservationId,
+          operation,
+          ownsLive,
+          leaseLost: leaseSignal.signal,
+          submit: (authority) =>
+            this.options.store.abort({
+              key,
+              reservationId,
+              expectedStoreVersion: authority.storeVersion.value,
+              target
+            }),
+          isApplied: (res) => res.kind !== 'stale'
+        }).finally(() => leaseSignal.dispose());
       try {
-        terminalEnvelope = encodeActorTerminal(
-          local.result === 'created'
-            ? {
-                result: 'created',
-                actor: { ...local.actor, objectGeneration: creating.objectGeneration },
-                reply: local.reply
-              }
-            : local.result === 'rejected'
-              ? { result: 'rejected', actor: rejectedRef, reply: local.reply }
-              : { result: 'failed' }
-        );
-        if (terminalEnvelope.byteLength > CREATION_TERMINAL_ENVELOPE_MAX_BYTES) {
-          throw new RangeError(
-            `Creation terminal envelope must not exceed ${CREATION_TERMINAL_ENVELOPE_MAX_BYTES} bytes.`
+        signal.throwIfAborted();
+        const callbackDecision = this.options.admission?.checkExecutionTerm(creationTerm);
+        if (callbackDecision === 'paused' || callbackDecision === 'lost') {
+          await this.options.admission?.waitForExecutionTerm(creationTerm, signal);
+        }
+        signal.throwIfAborted();
+        const materializing = materialize(requestPayload, creating, signal);
+        const observed = materializing.then(async (materialized) => {
+          local = materialized;
+          if (signal.aborted) {
+            await discardOnce(materialized);
+          }
+          return materialized;
+        });
+        // Prevent unhandled rejection if materialize rejects after caller cancellation.
+        observed.catch(() => undefined);
+        local = await awaitWithAbort(observed, signal);
+        signal.throwIfAborted();
+        if (local.result !== 'failed' && BigInt(Date.now()) >= record.deadlineUnixMs) {
+          throw createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
+            `Actor '${record.actorId}' creation deadline elapsed before Ready commit.`,
+            true
           );
         }
       } catch (error) {
-        completionKind = 'failed';
-        completionError = createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
-          `Actor creation reply could not be encoded: ${error instanceof Error ? error.message : String(error)}`,
-          false,
-          error
-        );
-        terminalEnvelope = ACTOR_CREATE_FAILED_TERMINAL;
-      }
-      if (completionKind === 'failed') {
+        // If materialize already finished (including same-turn cancel), discard local object
+        // before aborting the Store reservation. If materialize is still running, release the
+        // Store reservation immediately and let observed discard the late result once it finishes.
         await discardOnce();
+        // Rule 3: failure before callback OR cancellation during callback ONLY aborts reservation;
+        // NEVER write terminal Failed.
+        const aborted = await abortReservation();
+        if (aborted.kind === 'applied') {
+          tracker?.finishReservation(reservationId);
+        } else if (aborted.kind === 'terminalFound') {
+          tracker?.finishReservation(reservationId);
+          return remoteActorCreateResult(aborted.terminalEnvelope, record.targetNodeRid);
+        } else if (aborted.kind === 'leaseEnded') {
+          throw new TargetOutcomeUnconfirmedError();
+        }
+        if (signal.aborted) throw signal.reason ?? error;
+        if (isCreationPreparationError(error)) throw error;
+        throw error;
       }
-      const completionPayload =
-        completionKind === 'created' && local.result === 'created'
-          ? {
-              kind: 'created' as const,
-              readyPayload: encodeActorAuthorityIdentity({
-                actorType: record.stableType,
-                actor: { ...local.actor, objectGeneration: creating.objectGeneration },
-                meshName: creating.allocation.descriptor.meshName,
-                ownerNodeGeneration: creating.allocation.descriptorLifecycleGeneration,
-                owner: {
-                  ownerId: creating.ownerId,
-                  leaseGeneration: creating.ownerLeaseGeneration
-                },
-                spotId: local.entrySpotId,
-                spotGeneration: local.entrySpotGeneration,
-                spotKind: ZLinkSpotKind.Entry
-              }),
-              terminal: terminalPublication(record, terminalEnvelope)
-            }
-          : completionKind === 'rejected'
+
+      const rejectedRef: ActorRef = {
+        actorId: record.actorId,
+        objectGeneration: creating.objectGeneration,
+        meshName: host.meshName,
+        nodeRid: host.nodeRid
+      };
+      let terminalEnvelope: Buffer;
+      let completionKind: 'created' | 'rejected' | 'failed' = local.result;
+      let completionError: unknown = local.result === 'failed' ? local.error : undefined;
+      let settled;
+      try {
+        try {
+          terminalEnvelope = encodeActorTerminal(
+            local.result === 'created'
+              ? {
+                  result: 'created',
+                  actor: { ...local.actor, objectGeneration: creating.objectGeneration },
+                  reply: local.reply
+                }
+              : local.result === 'rejected'
+                ? { result: 'rejected', actor: rejectedRef, reply: local.reply }
+                : { result: 'failed' }
+          );
+          if (terminalEnvelope.byteLength > CREATION_TERMINAL_ENVELOPE_MAX_BYTES) {
+            throw new RangeError(
+              `Creation terminal envelope must not exceed ${CREATION_TERMINAL_ENVELOPE_MAX_BYTES} bytes.`
+            );
+          }
+        } catch (error) {
+          completionKind = 'failed';
+          completionError = createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
+            `Actor creation reply could not be encoded: ${error instanceof Error ? error.message : String(error)}`,
+            false,
+            error
+          );
+          terminalEnvelope = ACTOR_CREATE_FAILED_TERMINAL;
+        }
+        if (completionKind === 'failed') {
+          await discardOnce();
+        }
+        const completionPayload =
+          completionKind === 'created' && local.result === 'created'
             ? {
-                kind: 'rejected' as const,
+                kind: 'created' as const,
+                readyPayload: encodeActorAuthorityIdentity({
+                  actorType: record.stableType,
+                  actor: { ...local.actor, objectGeneration: creating.objectGeneration },
+                  meshName: creating.allocation.descriptor.meshName,
+                  ownerNodeGeneration: creating.allocation.descriptorLifecycleGeneration,
+                  owner: {
+                    ownerId: creating.ownerId,
+                    leaseGeneration: creating.ownerLeaseGeneration
+                  },
+                  spotId: local.entrySpotId,
+                  spotGeneration: local.entrySpotGeneration,
+                  spotKind: ZLinkSpotKind.Entry
+                }),
                 terminal: terminalPublication(record, terminalEnvelope)
               }
-            : {
-                kind: 'failed' as const,
-                terminal: terminalPublication(record, terminalEnvelope)
-              };
+            : completionKind === 'rejected'
+              ? {
+                  kind: 'rejected' as const,
+                  terminal: terminalPublication(record, terminalEnvelope)
+                }
+              : {
+                  kind: 'failed' as const,
+                  terminal: terminalPublication(record, terminalEnvelope)
+                };
 
-      settled = await settleTargetCreationWithKey({
-        store: this.options.store,
-        authorityKey,
-        initialAuthority: creating,
-        reservationId,
-        operation,
-        ownsLive,
-        leaseLost: leaseSignal.signal,
-        submit: (authority) =>
-          this.options.store.completeCreation({
-            key,
-            reservationId,
-            expectedStoreVersion: authority.storeVersion.value,
-            target,
-            completion: completionPayload
-          }),
-        isApplied: (res) => res.kind === completionKind
-      });
-    } catch (error) {
-      await discardOnce();
-      throw error;
-    } finally {
-      leaseSignal.dispose();
-    }
-    if (settled.kind === 'leaseEnded') {
-      await discardOnce();
-      throw new TargetOutcomeUnconfirmedError();
-    }
-    if (settled.kind === 'reservationEnded') {
-      await discardOnce();
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.ActorLocationStale,
-        `Actor '${record.actorId}' creation reservation ended before settlement.`,
-        true
-      );
-    }
-    tracker?.finishReservation(reservationId);
-    if (settled.kind === 'terminalFound') {
-      const matchesOwnCreated =
-        completionKind === 'created' &&
-        local.result === 'created' &&
-        Buffer.compare(settled.terminalEnvelope, terminalEnvelope) === 0;
-      if (matchesOwnCreated && local.result === 'created') {
-        const ready = settled.authority;
-        if (ready.kind === 'snapshot' && sameAuthorityIncarnation(ready, creating)) {
-          local.onPublished?.(ready);
-          return actorResult(
-            'created',
-            { ...local.actor, objectGeneration: creating.objectGeneration },
-            local.reply
-          );
-        }
+        settled = await settleTargetCreationWithKey({
+          store: this.options.store,
+          authorityKey,
+          initialAuthority: creating,
+          reservationId,
+          operation,
+          ownsLive,
+          leaseLost: leaseSignal.signal,
+          submit: (authority) =>
+            this.options.store.completeCreation({
+              key,
+              reservationId,
+              expectedStoreVersion: authority.storeVersion.value,
+              target,
+              completion: completionPayload
+            }),
+          isApplied: (res) => res.kind === completionKind
+        });
+      } catch (error) {
+        await discardOnce();
+        throw error;
+      } finally {
+        leaseSignal.dispose();
       }
-      await discardOnce();
-      return remoteActorCreateResult(settled.terminalEnvelope, record.targetNodeRid);
-    }
+      if (settled.kind === 'leaseEnded') {
+        await discardOnce();
+        throw new TargetOutcomeUnconfirmedError();
+      }
+      if (settled.kind === 'reservationEnded') {
+        await discardOnce();
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.ActorLocationStale,
+          `Actor '${record.actorId}' creation reservation ended before settlement.`,
+          true
+        );
+      }
+      tracker?.finishReservation(reservationId);
+      if (settled.kind === 'terminalFound') {
+        const matchesOwnCreated =
+          completionKind === 'created' &&
+          local.result === 'created' &&
+          Buffer.compare(settled.terminalEnvelope, terminalEnvelope) === 0;
+        if (matchesOwnCreated && local.result === 'created') {
+          const ready = settled.authority;
+          if (ready.kind === 'snapshot' && sameAuthorityIncarnation(ready, creating)) {
+            local.onPublished?.(ready);
+            return actorResult(
+              'created',
+              { ...local.actor, objectGeneration: creating.objectGeneration },
+              local.reply
+            );
+          }
+        }
+        await discardOnce();
+        return remoteActorCreateResult(settled.terminalEnvelope, record.targetNodeRid);
+      }
 
-    // settled.kind === 'applied'
-    if (completionKind === 'failed') {
-      throw completionError;
-    }
-    if (completionKind === 'created' && local.result === 'created') {
-      const value = settled.value;
-      if (value.kind === 'created' && local.onPublished !== undefined) {
-        local.onPublished(value.ready);
+      // settled.kind === 'applied'
+      if (completionKind === 'failed') {
+        throw completionError;
+      }
+      if (completionKind === 'created' && local.result === 'created') {
+        const value = settled.value;
+        if (value.kind === 'created' && local.onPublished !== undefined) {
+          local.onPublished(value.ready);
+        }
+        return actorResult(
+          'created',
+          { ...local.actor, objectGeneration: creating.objectGeneration },
+          local.reply
+        );
       }
       return actorResult(
-        'created',
-        { ...local.actor, objectGeneration: creating.objectGeneration },
-        local.reply
+        'rejected',
+        rejectedRef,
+        local.result === 'rejected' ? local.reply : undefined
       );
+    } finally {
+      tracker?.releaseUnconfirmedReservation(reservationId);
     }
-    return actorResult(
-      'rejected',
-      rejectedRef,
-      local.result === 'rejected' ? local.reply : undefined
-    );
   }
 }
 
