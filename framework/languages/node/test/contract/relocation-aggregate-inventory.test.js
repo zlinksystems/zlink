@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { readRelocationStream } = require('./helpers/relocation-stream');
 const { goldenPath, schemaPath } = require('../../scripts/wire-paths');
@@ -9,10 +10,7 @@ const { fixtureInventory, providerKey } = require('./helpers/aggregate-inventory
 const {
   ZLinkAggregateInventoryStore
 } = require('../../packages/framework/dist/runtime/locations/aggregate-inventory-store');
-const {
-  ZLinkInMemoryProviderLocationStore,
-  storeKey
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+const { storeKey } = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 
 const {
   encodeAuthorityKey
@@ -47,7 +45,7 @@ async function loadRecords(provider, records) {
 
 for (const vector of golden.cases) {
   test(`§8.3 inventory round trip: ${vector.name}`, async () => {
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const source = new ZLinkAggregateInventoryStore(provider);
     const { fence, records, entries, participants, digest } = fixtureInventory(vector);
     if (vector === golden.directJoin) {
@@ -78,7 +76,7 @@ for (const vector of golden.cases) {
 }
 
 test('§8.3 membership mutation size limits apply to the stored body', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const inventory = new ZLinkAggregateInventoryStore(provider);
   const { fence, participants } = fixtureInventory(golden.cases[0]);
   const maximum = schema.bounds.find(({ name }) => name === 'maintenanceAggregateBytes').value;
@@ -104,7 +102,7 @@ test('§8.3 membership mutation size limits apply to the stored body', async () 
 
 for (const damaged of [false, true]) {
   test(`Node target Restore attempt 2 ${damaged ? 'rejects damaged' : 'restores'} Node source inventory`, async () => {
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const store = new ZLinkAggregateInventoryStore(provider);
     const key = encodeAuthorityKey('user_spot', 'room');
     const memberKey = encodeAuthorityKey('actor', 'player');
@@ -345,7 +343,7 @@ for (const damaged of [false, true]) {
 
 for (const staleMember of [false, true]) {
   test(`SpotWide sealed inventory ${staleMember ? 'rejects a changed member' : 'accepts a representative-only capture'}`, async () => {
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     await spotWideMatrix(provider, staleMember, true);
     await spotWideMatrix(provider, staleMember, false);
   });
@@ -600,7 +598,7 @@ for (const [scenario, expectedError, state, arrange, vectorName = 'small-3'] of 
   ]
 ]) {
   test(`X01 inventory cleanup handles ${scenario}`, async (t) => {
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const repository = new ZLinkLocationStoreRepository(provider);
     const vector = golden.cases.find(({ name }) => name === vectorName);
     const { fence, records } = fixtureInventory(vector);
@@ -693,7 +691,7 @@ for (const [scenario, expectedError, state, arrange, vectorName = 'small-3'] of 
 
 for (const state of ['preparing', 'prepared']) {
   test(`X01 inventory cleanup preserves a claimed ${state} inventory`, async (t) => {
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const { fence, records } = fixtureInventory(
       golden.cases.find(({ name }) => name === 'small-3')
     );

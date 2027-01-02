@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { repeatCount } = require('../helpers/repeat-count');
@@ -66,7 +67,7 @@ async function fixture(t, kind, initial, timeoutMs = 1000) {
   await discovery.requestSources.observeLiveDescriptors('play', rows);
   const { host, meshRuntime } = createStartedMeshHost({
     registration: framework.createFrameworkRegistration({
-      locations: { storeInstance: new framework.ZLinkInMemoryProviderLocationStore() },
+      locations: { storeInstance: createEmptyInMemoryLocationStoreForTesting() },
       spotNodes: {
         play: { router: { bind: 'tcp://local-play', routingId: 'node-a' }, objectRole: 'client' }
       }

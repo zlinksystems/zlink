@@ -14,7 +14,7 @@ import {
 import { macrotaskBoundary } from '../abort';
 import { logDiagnostic } from '../diagnostics/diagnostic-log';
 import type { ZLinkLocationOwnerToken } from './internal-location-contracts';
-import { storeKey } from './in-memory-provider-location-store';
+import { storeKey } from './provider-store-helpers';
 import { isIndeterminateLocationStoreFailure } from './location-store-failure';
 import {
   RELOCATION_REPLY_PREFIX,

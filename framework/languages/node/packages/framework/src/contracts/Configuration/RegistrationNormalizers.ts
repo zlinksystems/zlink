@@ -364,10 +364,7 @@ export function hasActorManager(registration: ZLinkFrameworkRegistration): boole
         : Object.keys(node.actorFactories ?? {}).length > 0) ||
       Object.keys(node.actorFactoryRegistrations ?? {}).length > 0
   );
-  return (
-    hasObjectCapability &&
-    (registration.locations.useInMemoryStores || registration.locations.storeInstance !== undefined)
-  );
+  return hasObjectCapability && registration.locations.storeInstance !== undefined;
 }
 
 export function hasSpotPublisherClient(registration: ZLinkFrameworkRegistration): boolean {
@@ -619,7 +616,6 @@ export function normalizeLocationRegistration(
   value: ZLinkFrameworkRegistrationOptions['locations']
 ): ZLinkLocationRegistration {
   return {
-    useInMemoryStores: value?.useInMemoryStores === true,
     storeInstance: value?.storeInstance,
     options: value?.options === undefined ? {} : { ...value.options }
   };

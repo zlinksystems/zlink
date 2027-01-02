@@ -5,7 +5,9 @@ const assert = require('node:assert/strict');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const nestjs = require('../../packages/nestjs/dist');
-const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
+const { ZLinkFrameworkErrorKind,
+  ZLinkInMemoryLocationStore
+} = require('../../packages/framework/dist');
 const {
   ZLinkExecutionBarrier,
   ZLinkSerialExecutionQueue,
@@ -124,7 +126,7 @@ for (const phase of ['join', 'joined', 'leave']) {
         spot: () => Room,
         packetName: 'LateApplication'
       })(LateApplicationHandler);
-      const builder = nestjs.zlinkFramework().options({ locations: { useInMemoryStores: true } });
+      const builder = nestjs.zlinkFramework().options({ locations: { storeInstance: new ZLinkInMemoryLocationStore() } });
       builder
         .addRouteMesh('play')
         .listen(`inproc://close4432-${phase}-${awaitClose}`)
