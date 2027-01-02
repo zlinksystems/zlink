@@ -15,6 +15,10 @@
 - 모든 Framework 호출에 동기 종료자 `submit()`을 추가했습니다. (#125)
 - C++ STREAM client connector에 채널별 비신뢰 송신 `unreliable(channel)`을 추가했습니다. (#439)
 
+## 공개 API 변경
+
+- 공식 메모리 위치 저장소 `zlink::framework::in_memory_location_store_t`를 추가했습니다(`<zlink/framework.hpp>` 포함). 모든 역할을 한 process에서 돌리는 서버는 바깥 저장소 없이 `options.add_location_store(std::make_shared<zlink::framework::in_memory_location_store_t>());`로 등록해 쓸 수 있습니다. 저장한 내용은 process가 끝나면 함께 사라지며, 여러 process가 서로를 찾아야 하는 구성에서는 쓰지 않습니다.
+
 ## 동작 변경
 
 - 새 서버가 Mesh 상태 조회에 보이기까지 Location runtime의 `PollingInterval`만큼 걸릴 수 있습니다. (#1803)

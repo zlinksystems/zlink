@@ -339,7 +339,12 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
 
     CompletionStage<Void> admitRoute(
             ZLinkBackendReceived received, CompletableFuture<Void> admission) {
-        var hostRejection = host.spotHostAdmissionFailure(context.spotId());
+        // Before publication the activation owns admission for the retained first request.
+        boolean published = host.isPublished(this);
+        var hostRejection =
+                published
+                        ? host.spotHostAdmissionFailure(context.spotId())
+                        : host.spotCloseFailure(context.spotId());
         if (hostRejection != null) {
             received.close();
             if (admission != null) admission.completeExceptionally(hostRejection);
@@ -419,7 +424,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
         // wait (04-application-job-queue-and-backpressure §3). It also has to be in the owner queue
         // before publication opens that queue: the first message runs first, the others follow it.
         CompletionStage<Void> dispatched =
-                host.isPublished(this)
+                published
                                 || systems.zlink.framework.runtime.internal.dispatch
                                         .ZLinkApplicationJobContext.hasTransferableQueuedOwnership()
                         ? host.admitExistingOrNewApplicationJob(

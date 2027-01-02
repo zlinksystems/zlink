@@ -649,8 +649,14 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ContextOnlySpotFactoryReceivesExactF
     EXPECT_TRUE (client->observed) << client->last_error;
     EXPECT_EQ ("context-mesh", observed_mesh);
     EXPECT_EQ ("context-node", observed_node);
+    std::uint64_t expected_generation = 1;
+    if (const auto floor_read = store->read ({"zlink:v12:generation-floor"}).result ().value ();
+        const auto *found = std::get_if<zlink::framework::store_found_t> (&floor_read)) {
+        expected_generation = std::stoull (std::string (
+          reinterpret_cast<const char *> (found->value.bytes.data ()), found->value.bytes.size ()));
+    }
     EXPECT_EQ ("local-user-spot", observed_spot);
-    EXPECT_EQ (1u, observed_generation);
+    EXPECT_EQ (expected_generation, observed_generation);
     EXPECT_EQ (1, destruction_count->load (std::memory_order_relaxed))
       << "host teardown must release the Spot instance/context ownership cycle";
 }

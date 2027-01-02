@@ -119,7 +119,8 @@ int main (int, char **)
         using namespace zlink::framework;
         using namespace zlink::framework::runtime;
 
-        in_memory_location_store_t store;
+        auto empty = zlink::framework::detail::in_memory_location_store_access_t::create_empty ();
+        auto &store = *empty;
         provider_location_repository_t repository (store);
         repository.configure_release_wait (std::chrono::milliseconds::zero ());
 
@@ -209,7 +210,9 @@ int main (int, char **)
         const auto &ack_vector = value_vector ("authorityIsolationAck");
         for (const auto marker_name :
              {"authorityIsolationMarker-pending", "authorityIsolationMarker-confirmed"}) {
-            in_memory_location_store_t store;
+            auto empty =
+              zlink::framework::detail::in_memory_location_store_access_t::create_empty ();
+            auto &store = *empty;
             provider_location_repository_t repository (store);
             const store_key_t owner_counter{"zlink:v11:owner-counter"};
             const auto counter_write =
@@ -276,7 +279,8 @@ int main (int, char **)
         using namespace zlink::framework;
         using namespace zlink::framework::runtime;
 
-        in_memory_location_store_t store;
+        auto empty = zlink::framework::detail::in_memory_location_store_access_t::create_empty ();
+        auto &store = *empty;
         provider_location_repository_t repository (store);
         repository.configure_release_wait (std::chrono::milliseconds::zero ());
 

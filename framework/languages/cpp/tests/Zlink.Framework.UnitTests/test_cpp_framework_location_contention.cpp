@@ -161,6 +161,15 @@ TEST_P (LocationContention, DistinctActorsDoNotContend)
         return request;
     };
 
+    auto expected_generation = expected.at ("objectGeneration").get<std::uint64_t> ();
+    if (const auto floor_read = provider->read ({"zlink:v12:generation-floor"}).result ().value ();
+        const auto *found = std::get_if<store_found_t> (&floor_read)) {
+        const auto floor = std::stoull (std::string (
+          reinterpret_cast<const char *> (found->value.bytes.data ()), found->value.bytes.size ()));
+        EXPECT_GE (floor, expected_generation);
+        expected_generation = floor;
+    }
+
     store.reads = 0;
     store.scans = 0;
     store.writes = 0;
@@ -178,8 +187,8 @@ TEST_P (LocationContention, DistinctActorsDoNotContend)
             const auto *record = std::get_if<object_reserved_t> (&reserved.value ());
             if (!record)
                 return;
-            if (record->fence.object_generation == expected.at ("objectGeneration")
-                && record->fence.authority_owner_generation == expected.at ("objectGeneration"))
+            if (record->fence.object_generation == expected_generation
+                && record->fence.authority_owner_generation == expected_generation)
                 ++first_generation;
             const creation_terminal_publication_t terminal{
               {request.target.node_rid, 1, {1, static_cast<std::uint64_t> (actor + 1)}},

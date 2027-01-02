@@ -23,6 +23,7 @@
 #include <zlink/framework/contracts/eventing/health.hpp>
 #include <zlink/framework/contracts/handlers/handler_registry.hpp>
 #include <zlink/framework/contracts/http/http.hpp>
+#include <zlink/framework/contracts/locations/in_memory_location_store.hpp>
 #include <zlink/framework/contracts/locations/runtime_query.hpp>
 #include <zlink/framework/contracts/placement.hpp>
 #include <zlink/framework/contracts/messaging/message.hpp>

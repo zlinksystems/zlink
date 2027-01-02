@@ -599,11 +599,12 @@ final class ZLinkRelocatedTimerLifecycleTest {
         "true,false,none",
         "true,true,none",
         "false,true,initialize",
-        "false,true,admission"
+        "false,true,directClose",
+        "false,true,drain"
     })
     @SuppressWarnings("unchecked")
     void coldInstanceKeepsTimerAndCloseBehindFirstTerminal(
-            boolean handlerFails, boolean requestClose, String failedTransition) throws Exception {
+            boolean handlerFails, boolean requestClose, String transition) throws Exception {
         ReadyTimerInstance.reset(handlerFails, requestClose);
         var configured = controlledOptions();
         var options = configured.options();
@@ -621,7 +622,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
                         factory -> factory.disableRelocation());
         String spotId = "ready-instance-" + UUID.randomUUID();
         var initializationFailure =
-                new IllegalStateException("initialization " + failedTransition + " failed");
+                new IllegalStateException("initialization " + transition + " failed");
         var original =
                 new systems.zlink.framework.runtime.internal.locations
                         .ZLinkProviderLocationRepository(locationStore);
@@ -648,12 +649,12 @@ final class ZLinkRelocatedTimerLifecycleTest {
                 assertEquals(0, spot.ticks);
                 assertFalse(ReadyTimerInstance.handlerStarted.isDone());
                 if (requestClose) assertFalse(spot.closeRequested.toCompletableFuture().isDone());
-                if (failedTransition.equals("initialize") || failedTransition.equals("admission")) {
-                    if (failedTransition.equals("initialize")) {
+                if (transition.equals("initialize") || transition.equals("directClose")) {
+                    if (transition.equals("initialize")) {
                         ReadyTimerInstance.initializeRelease.completeExceptionally(
                                 initializationFailure);
                     } else {
-                        controlled.markDraining();
+                        controlled.framework.close();
                         ReadyTimerInstance.initializeRelease.complete(null);
                     }
                     assertThrows(
@@ -667,6 +668,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
                     assertEquals(0, spot.ticks);
                     return;
                 }
+                if (transition.equals("drain")) controlled.markDraining();
                 ReadyTimerInstance.initializeRelease.complete(null);
                 ReadyTimerInstance.handlerStarted.get(3, java.util.concurrent.TimeUnit.SECONDS);
                 assertEquals(0, spot.ticks, "timer must wait for the first handler");

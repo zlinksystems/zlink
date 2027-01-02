@@ -167,12 +167,49 @@ bool verify_remote_actor_create_target_owns_completion ()
     // mean it tried to complete the target-owned reservation after the reply.
     const auto source_terminal_reads =
       source_location_store->terminal_reads.load (std::memory_order_acquire);
+    std::uint64_t expected_generation = 1;
+    if (const auto floor_read =
+          location_store->read ({"zlink:v12:generation-floor"}).result ().value ();
+        const auto *found = std::get_if<zlink::framework::store_found_t> (&floor_read)) {
+        const std::string text (reinterpret_cast<const char *> (found->value.bytes.data ()),
+                                found->value.bytes.size ());
+        expected_generation = std::stoull (text);
+    }
+    const auto encode_creation_terminal_empty = [] (std::uint64_t generation) {
+        std::vector<std::byte> varint;
+        std::uint64_t value = generation;
+        do {
+            auto byte = static_cast<unsigned char> (value & 0x7fu);
+            value >>= 7;
+            if (value != 0)
+                byte |= 0x80u;
+            varint.push_back (static_cast<std::byte> (byte));
+        } while (value != 0);
+        const std::string_view actor_id = "actor-a";
+        const auto inner_len =
+          static_cast<unsigned char> (2 + actor_id.size () + 1 + varint.size ());
+        const auto outer_len = static_cast<unsigned char> (2 + inner_len);
+        std::vector<std::byte> encoded = {
+          std::byte{0x08}, std::byte{0x01},
+          std::byte{0x1a}, std::byte{outer_len},
+          std::byte{0x12}, std::byte{inner_len},
+          std::byte{0x0a}, static_cast<std::byte> (actor_id.size ())};
+        for (const char ch : actor_id)
+            encoded.push_back (static_cast<std::byte> (static_cast<unsigned char> (ch)));
+        encoded.push_back (std::byte{0x10});
+        encoded.insert (encoded.end (), varint.begin (), varint.end ());
+        return encoded;
+    };
     // creation-operation-terminal-v2.json, creationTerminalEmpty.
     const auto node_terminal = bytes_from_hex ("08011a0d120b0a076163746f722d611001");
     bool cpp_schema_encoded = false;
     {
         std::lock_guard lock (target_location_store->terminal_mutex);
-        cpp_schema_encoded = target_location_store->published_terminal == node_terminal;
+        cpp_schema_encoded = encode_creation_terminal_empty (1) == node_terminal
+                             && authority_snapshot
+                             && authority_snapshot->object_generation == expected_generation
+                             && target_location_store->published_terminal
+                                  == encode_creation_terminal_empty (expected_generation);
     }
     source_location_store->terminal_override = node_terminal;
     const auto node_terminal_replay =
@@ -208,7 +245,7 @@ bool verify_remote_actor_create_target_owns_completion ()
     // This distinct Actor ID starts at the fresh Store's generation floor.
     const bool exceptional_reply_replayed =
       exception_created && exception_created->actor.actor_id ().value () == "actor-exception-replay"
-      && exception_created->actor.object_generation () == 1
+      && exception_created->actor.object_generation () == expected_generation
       && source_location_store->terminal_reads.load (std::memory_order_acquire)
            == exceptional_terminal_reads_before + 2;
 

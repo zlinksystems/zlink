@@ -1,5 +1,7 @@
 'use strict';
-const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
+const {
+  createEmptyInMemoryLocationStoreForTesting
+} = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const test = require('node:test');
@@ -16,8 +18,9 @@ const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const telemetry = require('./helpers/telemetry-log-capture');
-const { ServiceWireFrameworkErrorCode: code } =
-  require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const {
+  ServiceWireFrameworkErrorCode: code
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 const timeout = 10_000;
 const actorId = 'relocating-actor';
@@ -155,10 +158,8 @@ for (const kind of ['actor', 'user_spot']) {
           for (const app of apps.reverse()) await app.close();
         }
       });
-      async function start(rid, peerRid, endpoint) {
-        const builder = nest
-          .zlinkFramework()
-          .addLocationStore(locationStore);
+      async function start(rid) {
+        const builder = nest.zlinkFramework().addLocationStore(locationStore);
         builder.configureDispatch().messageFlow('normal');
         builder.configureInboundDispatch().maxQueuedApplicationJobs(1n);
         builder
@@ -170,7 +171,6 @@ for (const kind of ['actor', 'user_spot']) {
           .ownerLeaseRenewTimeoutMs(500);
         const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(rid);
         route.channel(mesh).server();
-        if (peerRid !== undefined) route.peerConnections().connect(peerRid, endpoint);
         if (rid === observerRid) route.objects().client();
         else
           route
@@ -214,7 +214,7 @@ for (const kind of ['actor', 'user_spot']) {
         await source.actor.requestToActor(actorId, new Join()).submit();
         assert.equal((await join.promise).status, 'accepted');
       }
-      const target = await start(targetRid, sourceRid, source.descriptor.endpoint);
+      const target = await start(targetRid);
       await target.app
         .get(nest.ZLINK_SPOT_MANAGER)
         .getOrCreate(otherSpotId, 'room')
@@ -225,16 +225,16 @@ for (const kind of ['actor', 'user_spot']) {
         .getOrCreate(otherActorId, 'player')
         .inMesh(mesh)
         .submit();
-      const observer = await start(observerRid, targetRid, target.descriptor.endpoint);
-      await until(
-        () =>
-          source.node
-            .peers()
-            .some(
-              (peer) =>
-                String(peer.routingId) === targetRid &&
-                target.node.stateful.raw.isPeerRouteReady(sourceRid) === true
-            ) && observer.node.stateful.raw.isPeerRouteReady(targetRid) === true
+      const observer = await start(observerRid);
+      const hosts = [source, target, observer];
+      await until(() =>
+        hosts.every((from) =>
+          hosts.every(
+            (to) =>
+              from === to ||
+              from.node.stateful.raw.isPeerRouteReady(String(to.descriptor.rid)) === true
+          )
+        )
       );
 
       const runtime = target.host.serviceRelocation;

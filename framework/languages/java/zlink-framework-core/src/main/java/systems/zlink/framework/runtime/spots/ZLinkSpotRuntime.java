@@ -257,7 +257,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             new ZLinkActivationAdmission(Integer.MAX_VALUE);
     private final ZLinkActivationAdmission membershipAdmissions =
             new ZLinkActivationAdmission(Integer.MAX_VALUE);
-    private final Set<CompletableFuture<Void>> relocationInitializations =
+    private final Set<CompletableFuture<Void>> pendingInitializations =
             ConcurrentHashMap.newKeySet();
     private BooleanSupplier relocationStopReached = () -> false;
     private volatile Runnable finalInventoryReadObserver;
@@ -280,6 +280,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     final ZLinkSpotRelocationReplyRoutes relocationReplyRoutes =
             new ZLinkSpotRelocationReplyRoutes();
     private final ZLinkSpotOutboundScope outboundScope = new ZLinkSpotOutboundScope();
+    private final Set<CompletableFuture<Void>> instanceAdmissions = ConcurrentHashMap.newKeySet();
     private final Set<CompletableFuture<Void>> instanceReadyWaits = ConcurrentHashMap.newKeySet();
     private volatile boolean instanceReadyStopped;
     private volatile boolean closing;
@@ -946,11 +947,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                 @Override
                                                 public <T> CompletionStage<T> admit(
                                                         Supplier<CompletionStage<T>> work) {
-                                                    return activationAdmission(
-                                                                    nodeRegistration.meshName())
-                                                            .admit(
-                                                                    "Instance Spot activation",
-                                                                    work);
+                                                    return admitInstance(
+                                                            nodeRegistration.meshName(), work);
                                                 }
 
                                                 @Override
@@ -2403,7 +2401,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         sealAdmissionsForShutdown();
         closing = true;
         if (userSpotLocationRuntime != null) userSpotLocationRuntime.cancelCommittedCleanup();
-        endRelocationInitializations();
+        endPendingInitializations();
     }
 
     public CompletionStage<Void> beginDrain() {
@@ -2423,7 +2421,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     public void bindRelocationShutdown(
             CompletionStage<Throwable> forced, BooleanSupplier stopReached) {
         relocationStopReached = stopReached;
-        forced.thenRun(this::endRelocationInitializations);
+        forced.thenRun(this::endPendingInitializations);
         forced.thenRun(this::stopInstanceReady);
     }
 
@@ -2433,16 +2431,16 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         instanceReadyWaits.forEach(wait -> wait.complete(null));
     }
 
-    private void endRelocationInitializations() {
-        relocationInitializations.forEach(
+    private void endPendingInitializations() {
+        pendingInitializations.forEach(
                 wait -> wait.completeExceptionally(new TargetShutdownCancellationException()));
     }
 
-    CompletionStage<Void> awaitRelocationInitialization(
+    CompletionStage<Void> awaitActivationInitialization(
             Supplier<CompletionStage<Void>> initialize) {
         // Register before checking the deadline so a concurrent forced stop sees this wait.
         var wait = new CompletableFuture<Void>();
-        relocationInitializations.add(wait);
+        pendingInitializations.add(wait);
         if (closing || relocationStopReached.getAsBoolean()) {
             wait.completeExceptionally(new TargetShutdownCancellationException());
         } else if (!wait.isDone()) {
@@ -2458,7 +2456,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         }
         return wait.handle(
                 (ignored, failure) -> {
-                    relocationInitializations.remove(wait);
+                    pendingInitializations.remove(wait);
                     if (relocationStopReached.getAsBoolean()) {
                         throw new TargetShutdownCancellationException();
                     }
@@ -2467,6 +2465,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     }
                     return null;
                 });
+    }
+
+    CompletionStage<Void> awaitInstanceInitialization(
+            String spotId, Supplier<CompletionStage<Void>> initialize) {
+        return awaitActivationInitialization(initialize)
+                .exceptionallyCompose(
+                        failure ->
+                                CompletableFuture.failedFuture(
+                                        SpotActivationBase.isTargetShutdownCancellation(failure)
+                                                ? spotShutdownFailure(spotId)
+                                                : unwrapCompletion(failure)));
     }
 
     /** Refuses new placements. The stage ends with the placements admitted before. */
@@ -2545,6 +2554,43 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         observed.whenComplete((ignored, failure) -> relocationReplies.remove(observed));
     }
 
+    private <T> CompletionStage<T> admitInstance(
+            String meshName, Supplier<CompletionStage<T>> work) {
+        // Register before admission so shutdown cannot miss a creation that won the seal race.
+        var settled = new CompletableFuture<Void>();
+        instanceAdmissions.add(settled);
+        try {
+            var result = activationAdmission(meshName).admit("Instance Spot activation", work);
+            result.whenComplete((ignored, failure) -> finishInstanceAdmission(settled));
+            return result;
+        } catch (RuntimeException | Error failure) {
+            finishInstanceAdmission(settled);
+            throw failure;
+        }
+    }
+
+    private void finishInstanceAdmission(CompletableFuture<Void> settled) {
+        // Creation errors belong to the caller. Shutdown only needs the admission to have ended.
+        settled.complete(null);
+        instanceAdmissions.remove(settled);
+    }
+
+    private CompletionStage<Void> awaitInstanceTurns() {
+        // An initializing Instance is registered only after its first request has been enqueued.
+        return CompletableFuture.allOf(instanceAdmissions.toArray(CompletableFuture[]::new))
+                .thenCompose(
+                        ignored -> {
+                            var waits = new ArrayList<CompletableFuture<Void>>();
+                            for (var spot : instanceSpotActivations.values()) {
+                                waits.add(spot.context.awaitQuiescence().toCompletableFuture());
+                            }
+                            for (var node : nodes) {
+                                waits.add(node.instanceActivationTerminals().toCompletableFuture());
+                            }
+                            return CompletableFuture.allOf(waits.toArray(CompletableFuture[]::new));
+                        });
+    }
+
     public CompletionStage<Void> awaitDrainBarrier() {
         // Publication registers the reply stages before the host enters this barrier.
         var replies =
@@ -2553,6 +2599,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         .toArray(CompletableFuture[]::new);
         return CompletableFuture.allOf(
                 spotLifecycle.awaitApplicationTurns().toCompletableFuture(),
+                awaitInstanceTurns().toCompletableFuture(),
                 CompletableFuture.allOf(replies));
     }
 
@@ -2855,11 +2902,24 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     ZLinkFrameworkException spotHostAdmissionFailure(String spotId) {
-        return draining || closing
-                ? ZLinkFrameworkErrorOrigin.framework(
-                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                        "Spot runtime is draining: " + spotId)
+        return draining ? spotShutdownFailure(spotId) : spotCloseFailure(spotId);
+    }
+
+    ZLinkFrameworkException spotCloseFailure(String spotId) {
+        return closing || instanceReadyStopped || relocationStopReached.getAsBoolean()
+                ? spotShutdownFailure(spotId)
                 : null;
+    }
+
+    private static ZLinkFrameworkException spotShutdownFailure(String spotId) {
+        return ZLinkFrameworkErrorOrigin.framework(
+                ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Spot runtime is draining: " + spotId);
+    }
+
+    private static boolean isFrameworkShutdown(Throwable failure) {
+        return ZLinkFrameworkErrorOrigin.isFramework(failure)
+                && ((ZLinkFrameworkException) failure).kind()
+                        == ZLinkFrameworkErrorKind.SHUTTING_DOWN;
     }
 
     ZLinkActorSessionCoordinator actorSessions() {
@@ -3252,6 +3312,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                     if (operationOwner.remainingTimeout(operation.id()).isZero())
                                         return operation.thenApply(ignored -> null);
                                     operationOwner.releaseRelocationReplyAfterRefusal(operation);
+                                    operation.retractSent();
                                     var omitted = next;
                                     var previous = refusal;
                                     CompletionStage<Void> refresh =
@@ -4736,6 +4797,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                             var cause = unwrapCompletion(failure);
                             return CompletableFuture.failedFuture(
                                     cause instanceof CancellationException
+                                                    || isFrameworkShutdown(cause)
                                             ? cause
                                             : new ZLinkObjectCreationDeadline.ApplicationFailure(
                                                     cause));
@@ -4795,7 +4857,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             byte[] ready,
             long deadlineUnixMs,
             CompletableFuture<Void> readySubmission) {
-        var rejection = spotHostAdmissionFailure(spotId);
+        // The first request already passed admission. Direct close still prevents publication.
+        var rejection = spotCloseFailure(spotId);
         if (rejection != null) return CompletableFuture.failedFuture(rejection);
         // §5.1: a result under an ended lease is neither recorded nor used.
         creation.requireHeld();
