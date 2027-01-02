@@ -871,7 +871,9 @@ bool matches_own_created_terminal (const target_settle_result_t &settled,
                 == fence.target.node_lifecycle_generation;
 }
 
-task_t<target_settle_result_t> settle_target_creation (target_settle_context_t context)
+template <typename Matches>
+static task_t<target_settle_result_t> settle_owned_creation (target_settle_context_t context,
+                                                             Matches still_owned)
 {
     const auto delay = context.ops.delay ? context.ops.delay : default_delay;
     if (!is_live (context.ops))
@@ -938,9 +940,7 @@ task_t<target_settle_result_t> settle_target_creation (target_settle_context_t c
                                                  observed.value ().authority};
             }
             const auto *snapshot = std::get_if<authority_snapshot_t> (&observed.value ().authority);
-            if (!snapshot
-                || !matches_own_creating (*snapshot, context.initial_authority,
-                                          context.reservation_id)) {
+            if (!snapshot || !still_owned (*snapshot, context)) {
                 co_return target_settle_result_t{settle_outcome_t::reservation_ended, std::nullopt,
                                                  observed.value ().authority};
             }
@@ -954,6 +954,42 @@ task_t<target_settle_result_t> settle_target_creation (target_settle_context_t c
             break;
         }
     }
+}
+
+
+task_t<target_settle_result_t> settle_target_creation (target_settle_context_t context)
+{
+    return settle_owned_creation (std::move (context), [] (const authority_snapshot_t &snapshot,
+                                                           const target_settle_context_t &context) {
+        return matches_own_creating (snapshot, context.initial_authority, context.reservation_id);
+    });
+}
+
+task_t<void> release_uncommitted_spot (std::shared_ptr<location_repository_t> store,
+                                       target_reservation_ops_t ops,
+                                       authority_key_t key,
+                                       authority_snapshot_t ready)
+{
+    // The Created terminal survives withdrawal. Recover a lost delete answer from
+    // the authority alone and retry only while our exact version is still present.
+    auto erase = [store, key] (const authority_snapshot_t &current) -> task_t<bool> {
+        const auto result = co_await store->compare_exchange_authority (key, current.store_version,
+                                                                        authority_delete_t{});
+        if (std::holds_alternative<authority_conflict_t> (result))
+            co_return false;
+        if (!std::holds_alternative<authority_deleted_t> (result))
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "Spot authority release failed");
+        co_return true;
+    };
+    target_settle_context_t context{std::move (ops), std::move (key),  std::move (ready), {},
+                                    std::nullopt,    std::move (erase)};
+    (void) co_await settle_owned_creation (
+      std::move (context),
+      [] (const authority_snapshot_t &current, const target_settle_context_t &initial) {
+          return initial.initial_authority.store_version == current.store_version
+                 && initial.initial_authority.same_incarnation (current);
+      });
 }
 
 task_t<stored_terminal_read_result_t>

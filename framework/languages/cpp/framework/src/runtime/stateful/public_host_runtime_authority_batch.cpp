@@ -1588,6 +1588,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                                    finish_in_flight, failure_mapper, failure);
                     };
 
+                    auto applied_ready = std::make_shared<std::optional<authority_snapshot_t>> ();
                     const auto settle_terminal =
                       [&] (bool accepted, bool rejected,
                            std::vector<std::byte> envelope) -> task_t<settle_outcome_t> {
@@ -1601,9 +1602,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                  authority_snapshot_t creating_snapshot,
                                  object_reservation_fence_t fence, stateful::object_ref_t exact_ref,
                                  activation_terminal_t &preparation_terminal,
+                                 std::shared_ptr<std::optional<authority_snapshot_t>> applied_ready,
                                  const object_creation_t &attempt, const auto &finish_in_flight,
-                                 bool accepted, bool rejected, std::vector<std::byte> envelope)
-                                 -> task_t<settle_outcome_t> {
+                                 bool accepted, bool rejected,
+                                 std::vector<std::byte> envelope) -> task_t<settle_outcome_t> {
                             const auto ready_payload =
                               accepted ? ready_user_spot_authority_payload (
                                            exact_ref, request.stable_type, fence.target)
@@ -1618,8 +1620,6 @@ public_host_runtime_t::dispatch_user_spot_batch (
                               messaging::request_deadline_utc_from_unix_ms (
                                 request.deadline_unix_ms)};
                             // The Store response can outlive the attempt when the lease ends.
-                            auto applied_ready =
-                              std::make_shared<std::optional<authority_snapshot_t>> ();
                             const auto shutdown_stop =
                               self ? self->relocation_stop_token () : std::stop_token{};
                             const auto complete =
@@ -1672,8 +1672,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                     && matches_own_created_terminal (settled, operation,
                                                                      publication.terminal_envelope,
                                                                      key.kind, fence)) {
+                                    *applied_ready = settled.ready_snapshot ();
                                     if (confirm && *confirm)
-                                        co_await (*confirm) (settled.ready_snapshot ());
+                                        co_await (*confirm) (*applied_ready);
                                     co_return settle_outcome_t::applied;
                                 }
                                 const auto decoded = mesh_node_host_service_detail::
@@ -1710,12 +1711,15 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                 co_return settle_outcome_t::reservation_ended;
                             }
                             if (accepted && confirm && *confirm)
-                                co_await (*confirm) (std::move (*applied_ready));
+                                co_await (*confirm) (*applied_ready);
                             tracked.mark_creation_finished ();
                             co_return settle_outcome_t::applied;
                         }(self.get (), store, ops, tracked, request, operation, key,
-                                 creating_snapshot, fence, exact_ref, preparation_terminal, attempt,
-                                 finish_in_flight, accepted, rejected, std::move (envelope));
+                                                                  creating_snapshot, fence,
+                                                                  exact_ref, preparation_terminal,
+                                                                  applied_ready, attempt,
+                                                                  finish_in_flight, accepted,
+                                                                  rejected, std::move (envelope));
                     };
 
                     std::vector<std::byte> creation_payload_bytes;
@@ -1859,40 +1863,76 @@ public_host_runtime_t::dispatch_user_spot_batch (
                               std::move (materialized.application_reply));
                         co_return;
                     }
-                    const auto settled = co_await settle_terminal (
-                      true, false, std::move (prepared_terminal.envelope));
-                    if (settled != settle_outcome_t::applied || attempt.discarded ()) {
-                        co_await end_preparation (preparation_terminal, attempt);
+                    const auto publication_result = co_await await_result (
+                      settle_terminal (true, false, std::move (prepared_terminal.envelope)));
+                    if (!publication_result && !*applied_ready) {
                         (void) self->_objects.abort_create (local.attempt);
-                        if (settled == settle_outcome_t::lease_ended || attempt.discarded ())
+                        const auto cleanup =
+                          co_await await_result (end_preparation (preparation_terminal, attempt));
+                        const auto failure =
+                          failure_mapper.target_failure_reply (publication_result.exception ())
+                            .value ();
+                        co_await abort_only (failure);
+                        if (!cleanup)
+                            self->_options.mesh.runtime_failures->report (cleanup.exception ());
+                        co_return;
+                    }
+                    if (publication_result
+                        && (publication_result.value () != settle_outcome_t::applied
+                            || attempt.discarded ())) {
+                        (void) self->_objects.abort_create (local.attempt);
+                        co_await end_preparation (preparation_terminal, attempt);
+                        if (publication_result.value () == settle_outcome_t::lease_ended
+                            || attempt.discarded ())
                             co_await attempt.clean_up (key, fence);
-                        if (settled == settle_outcome_t::applied)
+                        if (publication_result.value () == settle_outcome_t::applied)
                             finish_in_flight (
                               true, 0, 0, protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
                         co_return;
                     }
-                    auto local_commit = co_await self->_objects.commit_create_async (local.attempt);
-                    if (local_commit != stateful::stateful_error_t::none) {
-                        const auto reconciled =
-                          co_await self->_objects.begin_reserved_object_async (
-                            exact_ref, request.stable_type, *creation_payload_frame);
-                        if (reconciled.status == stateful::create_status_t::existing
-                            && reconciled.object == exact_ref)
-                            local_commit = stateful::stateful_error_t::none;
-                        else if ((reconciled.status == stateful::create_status_t::reserved
-                                  || reconciled.status == stateful::create_status_t::joined)
-                                 && reconciled.attempt != 0)
-                            local_commit =
-                              co_await self->_objects.commit_create_async (reconciled.attempt);
+                    bool published = false;
+                    if (publication_result) {
+                        const auto committed = co_await await_result (
+                          self->_objects.commit_create_async (local.attempt));
+                        published = committed && committed.value () == stateful::stateful_error_t::none;
+                        if (!published) {
+                            const auto recovery = co_await await_result (
+                              self->_objects.begin_reserved_object_async (
+                                exact_ref, request.stable_type, *creation_payload_frame));
+                            if (recovery) {
+                                const auto &reconciled = recovery.value ();
+                                published = reconciled.status == stateful::create_status_t::existing
+                                            && reconciled.object == exact_ref;
+                                if ((reconciled.status == stateful::create_status_t::reserved
+                                     || reconciled.status == stateful::create_status_t::joined)
+                                    && reconciled.attempt != 0) {
+                                    const auto retry = co_await await_result (
+                                      self->_objects.commit_create_async (reconciled.attempt));
+                                    published = retry && retry.value () == stateful::stateful_error_t::none;
+                                    if (!published)
+                                        (void) self->_objects.abort_create (reconciled.attempt);
+                                }
+                            }
+                        }
                     }
-                    if (local_commit != stateful::stateful_error_t::none) {
-                        co_await end_preparation (preparation_terminal, attempt);
-                        finish_in_flight (false,
+                    if (!published) {
+                        (void) self->_objects.abort_create (local.attempt);
+                        const auto cleanup =
+                          co_await await_result (end_preparation (preparation_terminal, attempt));
+                        if (*applied_ready
+                            && applied_ready->value ().object_generation == fence.object_generation
+                            && applied_ready->value ().authority_owner_generation
+                                 == fence.authority_owner_generation)
+                            co_await release_uncommitted_spot (
+                              store, ops, spot_authority_key (request.spot_id), **applied_ready);
+                        finish_in_flight (!ops.owns_live (),
                                           static_cast<std::uint32_t> (
                                             protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
                                           static_cast<std::uint32_t> (
                                             protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
                                           protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
+                        if (!cleanup)
+                            self->_options.mesh.runtime_failures->report (cleanup.exception ());
                         co_return;
                     }
                     if (attempt.discarded ()) {
@@ -1911,21 +1951,31 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 };
                 // Dispatch kUserSpotCreate asynchronously (matching kActorCreate) so a paused
                 // Store write does not head-of-line block concurrent creations for the same SpotId.
+                auto reservation = reserve_owned_infrastructure_task ();
+                if (!reservation) {
+                    const auto failure =
+                      failure_mapper.target_failure_reply (framework_error_kind_t::shutting_down)
+                        .value ();
+                    finish_in_flight (false, failure.terminal_result, failure.failure_code,
+                                      protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
+                    continue;
+                }
                 auto launched = run_user_spot_create (
                   shared_from_this (), store, materializer, std::move (ops), std::move (tracker),
                   failure_mapper, request, std::move (creation_payload_frame), local_status,
                   attempt, owner_token, finish_in_flight);
-                detail::observe_task_completion (launched, [self = shared_from_this (),
-                                                            finish_in_flight, owns_live] (
-                                                             const result_t<void> &outcome) {
-                    if (outcome)
-                        return;
-                    const auto failure = dispatch_failure_reply (outcome);
-                    finish_in_flight (!owns_live (), failure.terminal_result, failure.failure_code,
-                                      protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0,
-                                      std::nullopt, outcome.exception ());
-                    self->_options.mesh.runtime_failures->report (outcome.exception ());
-                });
+                detail::observe_task_completion (
+                  launched, [self = shared_from_this (), reservation = std::move (reservation),
+                             finish_in_flight, owns_live] (const result_t<void> &outcome) {
+                      if (outcome)
+                          return;
+                      const auto failure = dispatch_failure_reply (outcome);
+                      finish_in_flight (!owns_live (), failure.terminal_result,
+                                        failure.failure_code,
+                                        protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0,
+                                        std::nullopt, outcome.exception ());
+                      self->_options.mesh.runtime_failures->report (outcome.exception ());
+                  });
                 continue;
             }
 

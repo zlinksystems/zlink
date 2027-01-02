@@ -104,5 +104,6 @@ void verify_aggregate_saved_request_terminal_identity ();
 void verify_restored_request_completes_local_native_alias ();
 void verify_public_host_dispatches_durable_reply_relay ();
 
-bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only = false);
+bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only = false,
+                                                         std::string_view scenario = {});
 }
