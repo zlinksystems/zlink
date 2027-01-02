@@ -631,11 +631,12 @@ export class ZLinkManagedTimer implements ZLinkTimer {
     this.timeout = startOutsideStateLane(() =>
       schedulerFor(this.clock).schedule(() => {
         this.timeout = undefined;
+        const generation = this.captureGeneration;
         let completeRunning!: () => void;
         this.running = new Promise<void>((resolve) => {
           completeRunning = resolve;
         });
-        void this.fire(completeRunning).catch(async (cause) => {
+        void this.fire(generation, completeRunning).catch(async (cause) => {
           try {
             await this.lane.run(() => {
               this.dispatchFailure ??= { cause };
@@ -648,7 +649,7 @@ export class ZLinkManagedTimer implements ZLinkTimer {
     );
   }
 
-  private async fire(completeRunning: () => void): Promise<void> {
+  private async fire(generation: number, completeRunning: () => void): Promise<void> {
     const prepared = await this.lane.run(() => this.prepareFireCore());
     if (prepared === undefined) {
       completeRunning();
@@ -687,7 +688,7 @@ export class ZLinkManagedTimer implements ZLinkTimer {
       }
       // Capture owns an unstarted tick even if the source resumed before rejection.
       const captured = await this.lane.run(() => {
-        if (prepared.generation === this.captureGeneration || this.shouldWaitForRunningOnCancel()) {
+        if (generation === this.captureGeneration || this.shouldWaitForRunningOnCancel()) {
           return false;
         }
         this.running = undefined;
@@ -813,15 +814,13 @@ export class ZLinkManagedTimer implements ZLinkTimer {
     return { running: this.shouldWaitForRunningOnCancel() ? this.running : undefined };
   }
 
-  private prepareFireCore():
-    { readonly tick: ZLinkTimerTick; readonly generation: number } | undefined {
+  private prepareFireCore(): { readonly tick: ZLinkTimerTick } | undefined {
     if (this.disposed) return undefined;
     this.pendingScheduledIndex ??= this.selectScheduledIndex();
     const pending = this.pendingTick(this.pendingScheduledIndex);
     const startedElapsedMs = this.elapsedMs();
     const scheduledElapsedMs = Number(pending.scheduledIndex) * this.periodMs;
     return {
-      generation: this.captureGeneration,
       tick: {
         name: this.name,
         deliveryIndex: pending.deliveryIndex,

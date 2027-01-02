@@ -100,7 +100,7 @@ function observed(tick) {
  * overrun policy decides the second tick; the second tick waits for admission
  * (the source execution barrier is sealed) and has not started at capture.
  */
-function createTimer(name, options, clock, delivered, admission, cursor) {
+function createTimer(name, options, clock, delivered, admission, cursor, shouldWait) {
   let started = false;
   let fires = 0;
   const timer = new ZLinkManagedTimer(
@@ -116,7 +116,7 @@ function createTimer(name, options, clock, delivered, admission, cursor) {
       if (tick.deliveryIndex === 1n) clock.advance(2 * PERIOD_MS + 50);
     },
     undefined,
-    () => started,
+    shouldWait ?? (() => started),
     clock,
     cursor === undefined ? {} : { paused: true, cursor }
   );
@@ -487,13 +487,64 @@ async function sealedSourceWithPendingTick() {
   return { activation, capture, clock, delivered, failures, timers };
 }
 
+for (const order of ['reject first', 'resume first']) {
+  test(`capture queued before tick preparation: ${order}`, async () => {
+    const clock = createClock(0, SOURCE_UNIX_ORIGIN);
+    const delivered = [];
+    const admission = deferred();
+    const schedule = clock.setTimeout;
+    let capture;
+    let timer;
+    clock.setTimeout = (callback, delay) => {
+      const handle = schedule(callback, delay);
+      if (delivered.length === 1 && capture === undefined) {
+        // Queue capture while the first completion still owns the lane.
+        queueMicrotask(() => {
+          capture = timer.captureRelocation('HeartbeatHandler');
+          clock.fireNext();
+        });
+      }
+      return handle;
+    };
+    timer = createTimer(
+      'heartbeat',
+      {
+        ...policies[0][1],
+        stopOnUnhandledException: true
+      },
+      clock,
+      delivered,
+      admission,
+      undefined,
+      () => false
+    );
+    clock.fireNext();
+    await settle();
+    const state = await capture;
+    assert.equal(state.pendingTicks.length, 1);
+    if (order === 'resume first') timer.resume();
+    admission.reject(new Error('execution barrier sealed'));
+    await settle();
+    if (order === 'reject first') timer.resume();
+    assert.equal(clock.live, 1);
+    clock.fireNext();
+    await settle();
+    assert.deepEqual(
+      delivered.map((tick) => tick.deliveryIndex),
+      [1n, 2n]
+    );
+    assert.equal(delivered[1].scheduledIndex, state.pendingTicks[0].scheduledIndex);
+    assert.equal(clock.live, 1);
+    await timer.dispose();
+  });
+}
+
 for (const order of ['reject first', 'resume first', 'capture twice', 'commit']) {
   test(`pending admission during relocation: ${order}`, async () => {
     const { timer, admission, clock, delivered, state } = await captureWithPendingTick({
       ...policies[0][1],
       stopOnUnhandledException: true
     });
-    const running = timer.running;
     if (order === 'resume first' || order === 'capture twice') timer.resume();
     if (order === 'capture twice') {
       const second = await timer.captureRelocation('HeartbeatHandler');
@@ -501,7 +552,7 @@ for (const order of ['reject first', 'resume first', 'capture twice', 'commit'])
       timer.resume();
     }
     admission.reject(new Error('execution barrier sealed'));
-    await running;
+    await settle();
     if (order === 'commit') {
       await timer.dispose();
       timer.resume();
