@@ -12,6 +12,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import java.lang.ref.WeakReference;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -35,6 +36,8 @@ final class ZLinkRouteMeshObserveRetentionTest {
             awaitReady(runtime);
             AtomicInteger delivered = new AtomicInteger();
             AtomicInteger stopping = new AtomicInteger();
+            CompletableFuture<Void> initialDelivered = new CompletableFuture<>();
+            CompletableFuture<Void> terminalDelivered = new CompletableFuture<>();
             // Neither the publisher nor the Subscription is stored anywhere:
             // the subscription itself is what has to keep the publisher alive.
             runtime.routeMeshRuntime()
@@ -50,8 +53,12 @@ final class ZLinkRouteMeshObserveRetentionTest {
                                 public void onNext(
                                         ZLinkObservedStatus<ZLinkMeshNodeSnapshot> status) {
                                     delivered.incrementAndGet();
+                                    initialDelivered.complete(null);
                                     switch (status.status().state()) {
-                                        case STOPPING, STOPPED -> stopping.incrementAndGet();
+                                        case STOPPING, STOPPED -> {
+                                            stopping.incrementAndGet();
+                                            terminalDelivered.complete(null);
+                                        }
                                         default -> {}
                                     }
                                 }
@@ -62,15 +69,15 @@ final class ZLinkRouteMeshObserveRetentionTest {
                                 @Override
                                 public void onComplete() {}
                             });
-            awaitAtLeast(delivered, 1, "the first mesh snapshot");
+            initialDelivered.get(10, TimeUnit.SECONDS);
             int beforeCollection = delivered.get();
 
             forceCollection();
 
             runtime.shutdown(Duration.ofSeconds(2)).toCompletableFuture().get(5, TimeUnit.SECONDS);
-            awaitAtLeast(
-                    delivered,
-                    beforeCollection + 1,
+            terminalDelivered.get(10, TimeUnit.SECONDS);
+            assertTrue(
+                    delivered.get() > beforeCollection,
                     "a mesh snapshot observed after the collector ran");
             assertTrue(
                     stopping.get() > 0,
@@ -100,16 +107,5 @@ final class ZLinkRouteMeshObserveRetentionTest {
                 Thread.sleep(10);
             }
         }
-    }
-
-    private static void awaitAtLeast(AtomicInteger counter, int expected, String what)
-            throws InterruptedException {
-        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-        while (counter.get() < expected && System.nanoTime() < deadline) {
-            Thread.sleep(5);
-        }
-        assertTrue(
-                counter.get() >= expected,
-                "timed out waiting for " + what + " (observed " + counter.get() + ")");
     }
 }

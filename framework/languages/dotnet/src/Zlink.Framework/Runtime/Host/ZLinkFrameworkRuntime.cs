@@ -97,6 +97,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private ZLinkMessageFlowTracer? _flow;
     private readonly ILogger? _actorHandoffLogger;
     private readonly ILogger? _timerLogger;
+    private readonly ILogger? _shutdownLogger;
     private ZLinkRuntimeErrorSink? _generationErrorSink = new();
     private int _lifecyclePhase;
     private ZLinkFrameworkComponentState? _state;
@@ -136,6 +137,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         var loggerFactory = services.GetService<ILoggerFactory>();
         _actorHandoffLogger = loggerFactory?.CreateLogger("Zlink.Framework.ActorHandoff");
         _timerLogger = loggerFactory?.CreateLogger("Zlink.Framework.SpotTimer");
+        _shutdownLogger = loggerFactory?.CreateLogger("Zlink.Framework.Shutdown");
         _actorHandoffAdmissions = new ZLinkActorHandoffAdmissions(
             registration.TimeProvider,
             LogActorHandoff,
@@ -858,6 +860,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     /// </summary>
     internal bool IsOwnerAdmissionOpen =>
         _locationRuntime is null || _locationRuntime.IsOwnerAdmissionOpen;
+
+    internal ZLinkLocationRuntime? LocationRuntime => _locationRuntime;
 
     internal long CurrentLocationExecutionTerm => _locationRuntime?.CurrentTerm ?? 0;
 
@@ -2106,9 +2110,6 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                     var streams = await stateToDispose
                         .RunStateAsync(() => stateToDispose.StreamNodes.Values.ToArray())
                         .ConfigureAwait(false);
-                    var logger = Services
-                        .GetService<ILoggerFactory>()
-                        ?.CreateLogger("Zlink.Framework.Shutdown");
                     await using var observation = ZLinkShutdownObservation.Start(
                         Registration.TimeProvider,
                         items =>
@@ -2128,7 +2129,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                                     spot._serial.CollectRunning(items);
                             }
                         },
-                        running => logger?.LogWarning("Shutdown pending {Running}", running)
+                        running =>
+                            _shutdownLogger?.LogWarning("Shutdown pending {Running}", running)
                     );
                     foreach (var node in nodes)
                         await applicationFailures

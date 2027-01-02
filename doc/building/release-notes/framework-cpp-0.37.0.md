@@ -9,7 +9,7 @@
 
 ## Public API Changes
 
-- Added the official in-memory Location Store `zlink::framework::in_memory_location_store_t` (included from `<zlink/framework.hpp>`). A server that runs every role in one process can register it without an external store using `options.add_location_store(std::make_shared<zlink::framework::in_memory_location_store_t>());`. Stored records disappear when the process exits; do not use it when multiple processes need to discover each other. (ZL-384)
+- Added the official in-memory Location Store `zlink::framework::in_memory_location_store_t` (included from `<zlink/framework.hpp>`). A server that runs every role in one process can register it without an external store using `options.add_location_store(std::make_shared<zlink::framework::in_memory_location_store_t>());`. Stored records disappear when the process exits; do not use it when multiple processes need to discover each other.
 
 ## Behavior changes
 
