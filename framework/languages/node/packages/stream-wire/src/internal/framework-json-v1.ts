@@ -1157,7 +1157,15 @@ export interface FrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array = Uint8Ar
 
 interface Utf8WriteState<TBuffer extends Uint8Array> {
   buf: TBuffer;
+  words: Int32Array | undefined;
   pos: number;
+  ancestors: object[];
+}
+
+function makeWordsView(buf: Uint8Array): Int32Array | undefined {
+  return (buf.byteOffset & 3) === 0
+    ? new Int32Array(buf.buffer, buf.byteOffset, buf.byteLength >>> 2)
+    : undefined;
 }
 
 /** @internal Creates a single-pass UTF-8 encoder that writes framework-json-v1 bytes directly. */
@@ -1179,7 +1187,13 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
 
   const policy: JsonValuePolicy = { encodeBytes, protobufTypes };
   const stringify = createFrameworkJsonV1Stringifier(encodeBytes, primitiveBrands, protobufTypes);
-  let sharedScratch = utf8.allocUnsafe(UTF8_SCRATCH_INITIAL_BYTES);
+  const initialScratch = utf8.allocUnsafe(UTF8_SCRATCH_INITIAL_BYTES);
+  const sharedState: Utf8WriteState<TBuffer> = {
+    buf: initialScratch,
+    words: makeWordsView(initialScratch),
+    pos: 0,
+    ancestors: []
+  };
   let scratchBusy = false;
 
   function frameworkJsonV1Replacer(
@@ -1200,6 +1214,7 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
     const grown = utf8.allocUnsafe(nextLength);
     utf8.copy(state.buf, grown, 0, 0, state.pos);
     state.buf = grown;
+    state.words = makeWordsView(grown);
   }
 
   function writeRawStringUtf8(state: Utf8WriteState<TBuffer>, text: string): void {
@@ -1210,7 +1225,7 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
 
   function writeAscii(state: Utf8WriteState<TBuffer>, text: string): void {
     const len = text.length;
-    ensure(state, len);
+    if (state.pos + len > state.buf.length) ensure(state, len);
     const buf = state.buf;
     let pos = state.pos;
     for (let i = 0; i < len; i++) {
@@ -1219,17 +1234,85 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
     state.pos = pos;
   }
 
+  function writeTrue(state: Utf8WriteState<TBuffer>): void {
+    if (state.pos + 4 > state.buf.length) ensure(state, 4);
+    const buf = state.buf;
+    let pos = state.pos;
+    buf[pos++] = 0x74;
+    buf[pos++] = 0x72;
+    buf[pos++] = 0x75;
+    buf[pos++] = 0x65;
+    state.pos = pos;
+  }
+
+  function writeFalse(state: Utf8WriteState<TBuffer>): void {
+    if (state.pos + 5 > state.buf.length) ensure(state, 5);
+    const buf = state.buf;
+    let pos = state.pos;
+    buf[pos++] = 0x66;
+    buf[pos++] = 0x61;
+    buf[pos++] = 0x6c;
+    buf[pos++] = 0x73;
+    buf[pos++] = 0x65;
+    state.pos = pos;
+  }
+
+  function writeNull(state: Utf8WriteState<TBuffer>): void {
+    if (state.pos + 4 > state.buf.length) ensure(state, 4);
+    const buf = state.buf;
+    let pos = state.pos;
+    buf[pos++] = 0x6e;
+    buf[pos++] = 0x75;
+    buf[pos++] = 0x6c;
+    buf[pos++] = 0x6c;
+    state.pos = pos;
+  }
+
+  // Only valid when every byte in buf[start..end) is guaranteed to be 0x00..0x7F.
+  function isCleanAsciiBytes(
+    buf: Uint8Array,
+    words: Int32Array | undefined,
+    start: number,
+    end: number
+  ): boolean {
+    if (words === undefined || end - start < 16) {
+      for (let i = start; i < end; i++) {
+        if (asciiEscapeTable[buf[i]!] !== 0) return false;
+      }
+      return true;
+    }
+    let i = start;
+    const alignedStart = (start + 3) & ~3;
+    for (; i < alignedStart; i++) {
+      if (asciiEscapeTable[buf[i]!] !== 0) return false;
+    }
+    let wi = i >>> 2;
+    const wEnd = end >>> 2;
+    let bad = 0;
+    for (; wi < wEnd; wi++) {
+      const w = words[wi]!;
+      const q = w ^ 0x22222222;
+      const s = w ^ 0x5c5c5c5c;
+      bad |= (w - 0x20202020) | (q - 0x01010101) | (s - 0x01010101);
+    }
+    if ((bad & 0x80808080) !== 0) return false;
+    for (i = wEnd << 2; i < end; i++) {
+      if (asciiEscapeTable[buf[i]!] !== 0) return false;
+    }
+    return true;
+  }
+
   function writeJsonStringUtf8(state: Utf8WriteState<TBuffer>, value: string): void {
     const len = value.length;
     if (len < 48) {
-      ensure(state, len + 2);
+      if (state.pos + len + 2 > state.buf.length) ensure(state, len + 2);
       const buf = state.buf;
       const start = state.pos;
       let pos = start;
       buf[pos++] = 0x22;
       for (let i = 0; i < len; i++) {
         const ch = value.charCodeAt(i);
-        if (ch >= 0x20 && ch < 0x80 && ch !== 0x22 && ch !== 0x5c) {
+        if (ch < 0x80 && asciiEscapeTable[ch] === 0) {
           buf[pos++] = ch;
         } else {
           state.pos = start;
@@ -1244,20 +1327,13 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
     const start = state.pos;
     if (len > UTF8_DIRECT_SPECULATIVE_LIMIT) {
       if (utf8.byteLengthUtf8(value) === len) {
-        ensure(state, len + 2);
+        if (state.pos + len + 2 > state.buf.length) ensure(state, len + 2);
         const buf = state.buf;
         const contentStart = start + 1;
         buf[start] = 0x22;
         utf8.writeUtf8(buf, value, contentStart, len);
         const end = contentStart + len;
-        let clean = true;
-        for (let i = contentStart; i < end; i++) {
-          if (asciiEscapeTable[buf[i]!] !== 0) {
-            clean = false;
-            break;
-          }
-        }
-        if (clean) {
+        if (isCleanAsciiBytes(buf, state.words, contentStart, end)) {
           buf[end] = 0x22;
           state.pos = end + 1;
           return;
@@ -1267,7 +1343,7 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
       writeRawStringUtf8(state, JSON.stringify(value));
       return;
     }
-    ensure(state, len * 3 + 2);
+    if (state.pos + len * 3 + 2 > state.buf.length) ensure(state, len * 3 + 2);
     const buf = state.buf;
     const contentStart = start + 1;
     buf[start] = 0x22;
@@ -1276,14 +1352,7 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
       // UTF-8 writes 1 byte per code unit iff every code unit is 0x00..0x7F
       // (no non-ASCII characters and no lone surrogates).
       const end = contentStart + len;
-      let clean = true;
-      for (let i = contentStart; i < end; i++) {
-        if (asciiEscapeTable[buf[i]!] !== 0) {
-          clean = false;
-          break;
-        }
-      }
-      if (clean) {
+      if (isCleanAsciiBytes(buf, state.words, contentStart, end)) {
         buf[end] = 0x22;
         state.pos = end + 1;
         return;
@@ -1291,6 +1360,42 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
     }
     state.pos = start;
     writeRawStringUtf8(state, JSON.stringify(value));
+  }
+
+  function writeJsonKeyUtf8(state: Utf8WriteState<TBuffer>, key: string, withComma: boolean): void {
+    const len = key.length;
+    if (len < 48) {
+      if (state.pos + len + 4 > state.buf.length) ensure(state, len + 4);
+      const buf = state.buf;
+      const start = state.pos;
+      let pos = start;
+      if (withComma) buf[pos++] = 0x2c;
+      const quoteStart = pos;
+      buf[pos++] = 0x22;
+      for (let i = 0; i < len; i++) {
+        const ch = key.charCodeAt(i);
+        if (ch < 0x80 && asciiEscapeTable[ch] === 0) {
+          buf[pos++] = ch;
+        } else {
+          state.pos = quoteStart;
+          writeRawStringUtf8(state, JSON.stringify(key));
+          if (state.pos + 1 > state.buf.length) ensure(state, 1);
+          state.buf[state.pos++] = 0x3a;
+          return;
+        }
+      }
+      buf[pos++] = 0x22;
+      buf[pos++] = 0x3a;
+      state.pos = pos;
+      return;
+    }
+    if (withComma) {
+      if (state.pos + 1 > state.buf.length) ensure(state, 1);
+      state.buf[state.pos++] = 0x2c;
+    }
+    writeJsonStringUtf8(state, key);
+    if (state.pos + 1 > state.buf.length) ensure(state, 1);
+    state.buf[state.pos++] = 0x3a;
   }
 
   function writeProjectedValueUtf8(
@@ -1312,11 +1417,12 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
       return true;
     }
     if (type === 'boolean') {
-      writeAscii(state, value === true ? 'true' : 'false');
+      if (value === true) writeTrue(state);
+      else writeFalse(state);
       return true;
     }
     if (value === null) {
-      writeAscii(state, 'null');
+      writeNull(state);
       return true;
     }
     if (type === 'bigint') {
@@ -1325,7 +1431,7 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
         throw new RangeError('framework-json-v1 64-bit integer is outside the supported range.');
       }
       const digits = big.toString(10);
-      ensure(state, digits.length + 2);
+      if (state.pos + digits.length + 2 > state.buf.length) ensure(state, digits.length + 2);
       const buf = state.buf;
       let pos = state.pos;
       buf[pos++] = 0x22;
@@ -1384,11 +1490,11 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
       }
       ancestors.push(obj);
       const len = obj.length;
-      ensure(state, 1);
+      if (state.pos + 1 > state.buf.length) ensure(state, 1);
       state.buf[state.pos++] = 0x5b;
       for (let i = 0; i < len; i++) {
         if (i > 0) {
-          ensure(state, 1);
+          if (state.pos + 1 > state.buf.length) ensure(state, 1);
           state.buf[state.pos++] = 0x2c;
         }
         const item: unknown = obj[i];
@@ -1401,15 +1507,16 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
         } else if (t === 'string') {
           writeJsonStringUtf8(state, item as string);
         } else if (t === 'boolean') {
-          writeAscii(state, item === true ? 'true' : 'false');
+          if (item === true) writeTrue(state);
+          else writeFalse(state);
         } else if (item === null || t === 'undefined' || t === 'symbol') {
-          writeAscii(state, 'null');
+          writeNull(state);
         } else if (!writeProjectedValueUtf8(state, item, '' + i, ancestors)) {
-          writeAscii(state, 'null');
+          writeNull(state);
         }
       }
       ancestors.pop();
-      ensure(state, 1);
+      if (state.pos + 1 > state.buf.length) ensure(state, 1);
       state.buf[state.pos++] = 0x5d;
       return true;
     }
@@ -1428,7 +1535,7 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
     const keys = Object.keys(obj);
     ancestors.push(obj);
     const record = obj as Record<string, unknown>;
-    ensure(state, 1);
+    if (state.pos + 1 > state.buf.length) ensure(state, 1);
     state.buf[state.pos++] = 0x7b;
     let first = true;
     for (let i = 0; i < keys.length; i++) {
@@ -1437,57 +1544,28 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
       const t = typeof item;
       if (t === 'undefined' || t === 'symbol') continue;
       if (t === 'string') {
-        if (first) first = false;
-        else {
-          ensure(state, 1);
-          state.buf[state.pos++] = 0x2c;
-        }
-        writeJsonStringUtf8(state, k);
-        ensure(state, 1);
-        state.buf[state.pos++] = 0x3a;
+        writeJsonKeyUtf8(state, k, !first);
+        first = false;
         writeJsonStringUtf8(state, item as string);
       } else if (t === 'number') {
         if (!Number.isFinite(item)) {
           throw new TypeError('framework-json-v1 only accepts finite JSON numbers.');
         }
-        if (first) first = false;
-        else {
-          ensure(state, 1);
-          state.buf[state.pos++] = 0x2c;
-        }
-        writeJsonStringUtf8(state, k);
-        ensure(state, 1);
-        state.buf[state.pos++] = 0x3a;
+        writeJsonKeyUtf8(state, k, !first);
+        first = false;
         writeAscii(state, '' + (item as number));
       } else if (t === 'boolean') {
-        if (first) first = false;
-        else {
-          ensure(state, 1);
-          state.buf[state.pos++] = 0x2c;
-        }
-        writeJsonStringUtf8(state, k);
-        ensure(state, 1);
-        state.buf[state.pos++] = 0x3a;
-        writeAscii(state, item === true ? 'true' : 'false');
+        writeJsonKeyUtf8(state, k, !first);
+        first = false;
+        if (item === true) writeTrue(state);
+        else writeFalse(state);
       } else if (item === null) {
-        if (first) first = false;
-        else {
-          ensure(state, 1);
-          state.buf[state.pos++] = 0x2c;
-        }
-        writeJsonStringUtf8(state, k);
-        ensure(state, 1);
-        state.buf[state.pos++] = 0x3a;
-        writeAscii(state, 'null');
+        writeJsonKeyUtf8(state, k, !first);
+        first = false;
+        writeNull(state);
       } else {
         const mark = state.pos;
-        if (!first) {
-          ensure(state, 1);
-          state.buf[state.pos++] = 0x2c;
-        }
-        writeJsonStringUtf8(state, k);
-        ensure(state, 1);
-        state.buf[state.pos++] = 0x3a;
+        writeJsonKeyUtf8(state, k, !first);
         if (writeProjectedValueUtf8(state, item, k, ancestors)) {
           first = false;
         } else {
@@ -1496,7 +1574,7 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
       }
     }
     ancestors.pop();
-    ensure(state, 1);
+    if (state.pos + 1 > state.buf.length) ensure(state, 1);
     state.buf[state.pos++] = 0x7d;
     return true;
   }
@@ -1519,33 +1597,42 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
       writeRawStringUtf8(state, stringify(value, schema, replacer));
       return;
     }
-    if (!writeProjectedValueUtf8(state, value, '', [])) {
+    if (!writeProjectedValueUtf8(state, value, '', state.ancestors)) {
       throw new TypeError('framework-json-v1 payload is not a JSON value.');
     }
   }
 
-  function finishShared(state: Utf8WriteState<TBuffer>): void {
-    sharedScratch =
-      state.buf.length > UTF8_SCRATCH_MAX_RETAINED_BYTES
-        ? utf8.allocUnsafe(UTF8_SCRATCH_INITIAL_BYTES)
-        : state.buf;
+  function acquireState(): Utf8WriteState<TBuffer> {
+    if (!scratchBusy) {
+      scratchBusy = true;
+      sharedState.pos = 0;
+      sharedState.ancestors.length = 0;
+      return sharedState;
+    }
+    const buf = utf8.allocUnsafe(4096);
+    return { buf, words: makeWordsView(buf), pos: 0, ancestors: [] };
+  }
+
+  function releaseState(state: Utf8WriteState<TBuffer>): void {
+    if (state !== sharedState) return;
+    state.ancestors.length = 0;
+    if (state.buf.length > UTF8_SCRATCH_MAX_RETAINED_BYTES) {
+      const fresh = utf8.allocUnsafe(UTF8_SCRATCH_INITIAL_BYTES);
+      state.buf = fresh;
+      state.words = makeWordsView(fresh);
+    }
     scratchBusy = false;
   }
 
   function encode(value: unknown, schema?: ZLinkJsonSchema, replacer?: JsonReplacer): TBuffer {
-    const useShared = !scratchBusy;
-    if (useShared) scratchBusy = true;
-    const state: Utf8WriteState<TBuffer> = {
-      buf: useShared ? sharedScratch : utf8.allocUnsafe(4096),
-      pos: 0
-    };
+    const state = acquireState();
     try {
       encodeIntoState(state, value, schema, replacer);
       const owned = utf8.allocUnsafe(state.pos);
       utf8.copy(state.buf, owned, 0, 0, state.pos);
       return owned;
     } finally {
-      if (useShared) finishShared(state);
+      releaseState(state);
     }
   }
 
@@ -1554,17 +1641,12 @@ export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
     schema: ZLinkJsonSchema | undefined,
     fn: (bytes: Uint8Array) => TResult
   ): TResult {
-    const useShared = !scratchBusy;
-    if (useShared) scratchBusy = true;
-    const state: Utf8WriteState<TBuffer> = {
-      buf: useShared ? sharedScratch : utf8.allocUnsafe(4096),
-      pos: 0
-    };
+    const state = acquireState();
     try {
       encodeIntoState(state, value, schema);
       return fn(state.buf.subarray(0, state.pos));
     } finally {
-      if (useShared) finishShared(state);
+      releaseState(state);
     }
   }
 

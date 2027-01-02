@@ -830,3 +830,132 @@ test('compact-length and schema fast paths match scanner results and errors on v
     }
   }
 });
+
+test('UTF-8 encoder matches JSON.stringify bytes for Korean, emoji, lone surrogates, controls and escapes', () => {
+  const controlChars = Array.from({ length: 0x20 }, (_, code) => String.fromCharCode(code)).join(
+    ''
+  );
+  const samples = [
+    // Short (<48) Korean, emoji, lone surrogates, controls, escapes, and DEL (0x7f)
+    { k: '한글 테스트', 한글키: '값' },
+    { emoji: '😀🎉👨‍👩‍👧‍👦', '🔑': '🚀' },
+    { loneHigh: '\ud800', loneLow: '\udfff', mixed: 'a\ud800b\udfffc', '\ud800key': 'v' },
+    { ctrl: controlChars, esc: 'quote"slash\\del\x7f', 'k"\\\n': 'v\t\r\b\f' },
+    // Medium (48..16384): exercises speculative UTF-8 write + SWAR ASCII scan
+    {
+      cleanAscii: 'a'.repeat(128),
+      cleanWithDel: 'a'.repeat(60) + '\x7f' + 'b'.repeat(60),
+      korean: '한글'.repeat(40),
+      emoji: '😀🎉'.repeat(30),
+      loneStart: '\ud800' + 'a'.repeat(64),
+      loneMid: 'a'.repeat(33) + '\udfff' + 'b'.repeat(33),
+      loneEnd: 'a'.repeat(64) + '\ud800',
+      ['longKey_' + 'x'.repeat(60)]: 'ok',
+      ['longEscKey_' + 'x'.repeat(50) + '"']: 'ok'
+    },
+    // Long (>16384, UTF8_DIRECT_SPECULATIVE_LIMIT): exercises byteLengthUtf8 + SWAR scan
+    {
+      cleanLong: 'z'.repeat(20_000),
+      koreanLong: '가'.repeat(10_000),
+      emojiLong: '😀'.repeat(10_000),
+      loneLong: 'a'.repeat(10_000) + '\ud800' + 'b'.repeat(10_000),
+      escLong: 'a'.repeat(10_000) + '\\' + 'b'.repeat(10_000)
+    }
+  ];
+
+  // Exercise every SWAR alignment offset (0..7) and tail offset for control/quote/backslash
+  for (const ch of ['\x00', '\x01', '\x1f', '"', '\\']) {
+    for (const offset of [0, 1, 2, 3, 4, 5, 6, 7, 56, 57, 58, 59, 60, 61, 62, 63]) {
+      const s = 'a'.repeat(offset) + ch + 'b'.repeat(64 - offset);
+      samples.push({ offset, s });
+    }
+    // Also at unaligned head/tail in >16KiB string
+    samples.push({ bigHead: 'a'.repeat(3) + ch + 'b'.repeat(17_000) });
+    samples.push({ bigTail: 'a'.repeat(17_000) + ch + 'b'.repeat(2) });
+  }
+
+  for (const sample of samples) {
+    const expected = Buffer.from(JSON.stringify(sample), 'utf8');
+    const encoded = nodeJson.encodeFrameworkJsonV1Utf8(sample);
+    assert.deepEqual(Buffer.from(encoded), expected);
+    const borrowed = nodeJson.withBorrowedFrameworkJsonV1Utf8(sample, undefined, (bytes) =>
+      Buffer.from(bytes)
+    );
+    assert.deepEqual(borrowed, expected);
+  }
+});
+
+test('UTF-8 encoder handles payloads larger than initial and max-retained scratch buffers', () => {
+  // Exceeds UTF8_SCRATCH_INITIAL_BYTES (65_536)
+  const overInitial = { kind: 'over-initial', body: 'A'.repeat(90_000), note: '한글😀' };
+  const expectedInitial = Buffer.from(JSON.stringify(overInitial), 'utf8');
+  assert.deepEqual(Buffer.from(nodeJson.encodeFrameworkJsonV1Utf8(overInitial)), expectedInitial);
+
+  // Exceeds UTF8_SCRATCH_MAX_RETAINED_BYTES (1_048_576) and triggers scratch shrink on release
+  const overMax = { kind: 'over-max', body: 'B'.repeat(1_200_000), tail: '끝"\\\n' };
+  const expectedMax = Buffer.from(JSON.stringify(overMax), 'utf8');
+  const borrowedMax = nodeJson.withBorrowedFrameworkJsonV1Utf8(overMax, undefined, (bytes) =>
+    Buffer.from(bytes)
+  );
+  assert.deepEqual(borrowedMax, expectedMax);
+
+  // Subsequent encode after shrink must still work cleanly with the reset scratch & words view
+  const afterReset = {
+    ok: true,
+    clean: 'c'.repeat(128),
+    esc: 'd'.repeat(60) + '"' + 'e'.repeat(10)
+  };
+  assert.deepEqual(
+    Buffer.from(nodeJson.encodeFrameworkJsonV1Utf8(afterReset)),
+    Buffer.from(JSON.stringify(afterReset), 'utf8')
+  );
+});
+
+test('UTF-8 encoder supports re-entrant encoding inside withBorrowed callback and getters', () => {
+  const outerValue = { outer: '한글😀', pad: 'x'.repeat(100) };
+  const innerValue = { inner: 'nested"\\\ud800', pad: 'y'.repeat(100) };
+  const expectedOuter = Buffer.from(JSON.stringify(outerValue), 'utf8');
+  const expectedInner = Buffer.from(JSON.stringify(innerValue), 'utf8');
+
+  let innerEncoded;
+  let innerBorrowed;
+  const outerSnapshotAfterInner = nodeJson.withBorrowedFrameworkJsonV1Utf8(
+    outerValue,
+    undefined,
+    (outerBytes) => {
+      innerEncoded = Buffer.from(nodeJson.encodeFrameworkJsonV1Utf8(innerValue));
+      innerBorrowed = nodeJson.withBorrowedFrameworkJsonV1Utf8(innerValue, undefined, (bytes) =>
+        Buffer.from(bytes)
+      );
+      return Buffer.from(outerBytes);
+    }
+  );
+  assert.deepEqual(innerEncoded, expectedInner);
+  assert.deepEqual(innerBorrowed, expectedInner);
+  assert.deepEqual(outerSnapshotAfterInner, expectedOuter);
+
+  // Re-entrant encode triggered from an object getter while outer encode is active
+  let getterInnerBytes;
+  const reentrantObj = {
+    before: 'a'.repeat(64),
+    get trigger() {
+      getterInnerBytes = Buffer.from(
+        nodeJson.encodeFrameworkJsonV1Utf8({ nested: '한글', raw: 'z'.repeat(80) })
+      );
+      return 'after-nested';
+    },
+    after: '😀'
+  };
+  const outerBytes = Buffer.from(nodeJson.encodeFrameworkJsonV1Utf8(reentrantObj));
+  assert.deepEqual(
+    getterInnerBytes,
+    Buffer.from(JSON.stringify({ nested: '한글', raw: 'z'.repeat(80) }), 'utf8')
+  );
+  assert.deepEqual(
+    outerBytes,
+    Buffer.from(
+      JSON.stringify({ before: 'a'.repeat(64), trigger: 'after-nested', after: '😀' }),
+      'utf8'
+    )
+  );
+});
