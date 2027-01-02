@@ -370,6 +370,8 @@ mesh_node_host_service_t::create_actor (bool exclusive,
         }
 
         const auto &reserved = reserved_outcome.value ().result;
+        unconfirmed_reservation_tracker_t::creation_scope_t creation_scope{
+          reserved_outcome.value ().tracked};
         if (const auto *already = std::get_if<target_reserve_already_completed_t> (&reserved))
             co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
               already->terminal, node_rid_t::from_string (target.rid.to_string ()),

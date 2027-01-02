@@ -1447,6 +1447,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     }
                     const auto &reserve_result = reserved_outcome.value ().result;
                     auto tracked = reserved_outcome.value ().tracked;
+                    unconfirmed_reservation_tracker_t::creation_scope_t creation_scope{tracked};
                     if (const auto *completed =
                           std::get_if<target_reserve_already_completed_t> (&reserve_result)) {
                         const auto decoded =
