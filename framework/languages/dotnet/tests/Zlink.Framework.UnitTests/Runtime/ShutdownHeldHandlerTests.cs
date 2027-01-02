@@ -137,7 +137,9 @@ public sealed class ShutdownHeldHandlerTests
     {
         var store = new ZLinkInMemoryLocationStore();
         var probe = new Probe { Late = late };
-        using var server = Build(store, probe, work, 0);
+        using var reservedPort = TestPortReservation.Acquire();
+        var port = reservedPort.Port;
+        using var server = Build(store, probe, work, port);
         await server.StartAsync();
         var runtime = server.Services.GetRequiredService<IZLinkFrameworkRuntime>();
         var listener = work switch
@@ -147,7 +149,7 @@ public sealed class ShutdownHeldHandlerTests
             _ => runtime.GetListenerStatus(ZLinkListenerKind.RouteMesh, Mesh),
         };
         var serverEndpoint = listener.Endpoint ?? throw new InvalidOperationException();
-        var port = new Uri(serverEndpoint).Port;
+        Assert.Equal(port, new Uri(serverEndpoint).Port);
         var serverRid = work == Work.MeshNode ? NodeRid(server) : default;
         using var caller = work is Work.Fanout or Work.SpotLocal or Work.ActorLocal
             ? null

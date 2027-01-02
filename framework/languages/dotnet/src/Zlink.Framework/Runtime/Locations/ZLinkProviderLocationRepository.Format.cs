@@ -14,11 +14,11 @@ internal sealed partial class ZLinkProviderLocationRepository
         try
         {
             var store = await PreparedStoreAsync(cancellationToken).ConfigureAwait(false);
-            return new ZLinkStorePreparationResult.Ready(store.Id);
+            return new ZLinkStorePreparationResult.Ready(store.Id, store.Membership);
         }
-        catch (StoreChangedException)
+        catch (StoreChangedException error)
         {
-            return new ZLinkStorePreparationResult.StoreChanged();
+            return new ZLinkStorePreparationResult.StoreChanged(error.Store.Membership);
         }
     }
 
@@ -35,7 +35,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         }
         catch (StoreChangedException error)
         {
-            _provider.NotifyStoreChanged();
+            NotifyStoreChanged(error.Store);
             throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, error.Message);
         }
     }
@@ -126,7 +126,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             }
 
             if (!await IsStillJoinedAsync(store, cancellationToken).ConfigureAwait(false))
-                throw new StoreChangedException();
+                throw new StoreChangedException(store);
             var current = await _provider
                 .ReadAsync(FormatKey, cancellationToken)
                 .ConfigureAwait(false);

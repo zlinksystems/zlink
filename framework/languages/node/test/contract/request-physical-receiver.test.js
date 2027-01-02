@@ -3362,6 +3362,7 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
       };
       const authorityStore = relocationAuthorityStore(() => sourceAuthority)();
       const runtime = new ZLinkHostServiceRelocationRuntime({
+        currentOwner: () => ({ ownerId: 'source-owner', leaseGeneration: 3n }),
         spotManager: () => undefined,
         requests,
         meshNode: () => backend,
