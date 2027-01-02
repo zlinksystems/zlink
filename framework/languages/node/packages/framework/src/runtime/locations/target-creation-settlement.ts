@@ -135,10 +135,26 @@ interface TrackedReservationEntry {
  */
 export class ZLinkUnconfirmedReservationTracker {
   private readonly entries = new Map<string, TrackedReservationEntry>();
+  private readonly pendingReady = new Set<{
+    owner: ZLinkLocationOwnerToken;
+    cleanup: () => Promise<boolean>;
+  }>();
   private settling = false;
 
+  async releaseReady(
+    owner: ZLinkLocationOwnerToken,
+    cleanup: () => Promise<boolean>
+  ): Promise<void> {
+    try {
+      if (await cleanup()) return;
+    } catch {
+      // The application has already received its publication error. Renewal handles DataLost.
+    }
+    this.pendingReady.add({ owner, cleanup });
+  }
+
   get size(): number {
-    return this.entries.size;
+    return this.entries.size + this.pendingReady.size;
   }
 
   track(
@@ -237,7 +253,7 @@ export class ZLinkUnconfirmedReservationTracker {
     store: Pick<ZLinkAuthorityStore & ZLinkObjectCreationStore, 'readAuthority' | 'abort'>,
     currentOwner: () => ZLinkLocationOwnerToken | undefined
   ): Promise<void> | undefined {
-    if (this.entries.size === 0 || this.settling) return undefined;
+    if (this.size === 0 || this.settling) return undefined;
     this.settling = true;
     return this.cleanupEndedReservations(store, currentOwner).finally(() => {
       this.settling = false;
@@ -264,6 +280,15 @@ export class ZLinkUnconfirmedReservationTracker {
         firstDataLost ??= error;
       } finally {
         this.endCleanup(entry, resolved);
+      }
+    }
+    for (const entry of [...this.pendingReady]) {
+      try {
+        if (!sameOwner(currentOwner(), entry.owner) || (await entry.cleanup())) {
+          this.pendingReady.delete(entry);
+        }
+      } catch (error) {
+        if (isDataLost(error)) firstDataLost ??= error;
       }
     }
     if (firstDataLost !== undefined) throw firstDataLost;

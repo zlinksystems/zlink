@@ -996,18 +996,41 @@ export class ZLinkUserSpotCreationCoordinator {
         );
       }
       tracker?.finishReservation(reservationId);
+      const publication = local.publication;
+      const confirmReady = async (ready: ZLinkAuthoritySnapshot) => {
+        try {
+          this.options.publishReadyRoute?.(
+            ready.allocation.descriptor.meshName,
+            readySpotRoute(record.spotId, ready),
+            ready
+          );
+          await publication?.publish();
+        } catch (error) {
+          const release = async () => {
+            await abortPublicationSafely(publication);
+            await discard?.();
+            this.forgetReadyRoute(spot.spotId, ready);
+            const cleanup = () => this.releaseReady(record.spotId, ready, ownsLive);
+            if (tracker) await tracker.releaseReady(owner, cleanup);
+            else await cleanup();
+          };
+          void release().catch(() => undefined);
+          throw error;
+        }
+      };
       if (settled.kind === 'terminalFound') {
         const matchesOwnCreated =
           !isRejected && Buffer.compare(settled.terminalEnvelope, terminalEnvelope) === 0;
         if (matchesOwnCreated) {
           const ready = settled.authority;
-          if (ready.kind === 'snapshot' && ready.objectGeneration === creating.objectGeneration) {
-            this.options.publishReadyRoute?.(
-              ready.allocation.descriptor.meshName,
-              readySpotRoute(record.spotId, ready),
-              ready
-            );
-            await local.publication?.publish();
+          if (
+            ready.kind === 'snapshot' &&
+            ready.objectGeneration === creating.objectGeneration &&
+            ready.ownerId === creating.ownerId &&
+            ready.ownerLeaseGeneration === creating.ownerLeaseGeneration &&
+            ready.authorityOwnerGeneration === creating.authorityOwnerGeneration
+          ) {
+            await confirmReady(ready);
             return { result: { spot, state: local.state, reply: local.reply }, spot, encodedReply };
           }
         }
@@ -1027,12 +1050,7 @@ export class ZLinkUserSpotCreationCoordinator {
         ...spot,
         objectGeneration: ready.objectGeneration
       };
-      this.options.publishReadyRoute?.(
-        ready.allocation.descriptor.meshName,
-        readySpotRoute(record.spotId, ready),
-        ready
-      );
-      await local.publication?.publish();
+      await confirmReady(ready);
       return {
         result: { spot: readySpot, state: local.state, reply: local.reply },
         spot: readySpot,
@@ -1153,6 +1171,41 @@ export class ZLinkUserSpotCreationCoordinator {
     };
     onCommitted();
     return authority;
+  }
+
+  private async releaseReady(
+    spotId: string,
+    ready: ZLinkAuthoritySnapshot,
+    ownsLive: () => boolean
+  ): Promise<boolean> {
+    const authorityKey = encodeAuthorityKey('user_spot', spotId);
+    if (!ownsLive()) return true;
+    const signal = AbortSignal.timeout(
+      this.options.ownerLeaseRenewTimeoutMs ||
+        zlinkRuntimeDefaultLocationOptions.ownerLeaseRenewTimeoutMs
+    );
+    const current = await awaitWithAbort(
+      this.options.store.readAuthority(authorityKey, signal),
+      signal
+    );
+    if (current.kind !== 'snapshot') return true;
+    const decoded = decodeServiceReadySpotAuthority(current.payload);
+    if (
+      current.ownerId !== ready.ownerId ||
+      current.ownerLeaseGeneration !== ready.ownerLeaseGeneration ||
+      current.objectGeneration !== ready.objectGeneration ||
+      current.authorityOwnerGeneration !== ready.authorityOwnerGeneration ||
+      current.allocation.state !== 'active' ||
+      decoded?.kind !== 'user_spot' ||
+      decoded.spotId !== spotId ||
+      !ownsLive()
+    )
+      return true;
+    const result = await awaitWithAbort(
+      this.writeOwnedAuthority(authorityKey, current.storeVersion, { kind: 'delete' }, signal),
+      signal
+    );
+    return result.kind === 'deleted';
   }
 
   forgetReadyRoute(spotId: RoutingId, snapshot: ZLinkAuthoritySnapshot): void {

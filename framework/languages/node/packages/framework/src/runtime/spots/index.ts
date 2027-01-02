@@ -1823,9 +1823,14 @@ export class DefaultZLinkSpotManager {
       this.options.admission?.requireRequest('Spot Ready confirmation', meshName);
     }
     const published = this.activations.publish(meshName, spotId);
-    if (published !== undefined)
+    if (published === undefined) return;
+    try {
       this.options.locationLifecycle?.bindSpotExecution(meshName, spotId, published.spot);
-    await published?.serialExecutor.finishPreparation();
+      await published.serialExecutor.finishPreparation();
+    } catch (error) {
+      await this.discardUserSpotActivation(meshName, spotId, published).catch(() => undefined);
+      throw error;
+    }
   }
 
   async abortUserSpotPublication(
@@ -1837,19 +1842,25 @@ export class DefaultZLinkSpotManager {
     const activation = this.activations.activationForClose(meshName, spotId);
     if (activation?.serialExecutor.isPreparing !== true) return;
 
-    const discard = async () => {
-      await this.activationLifecycle.cleanupFailedIncarnation(activation);
-      if (this.activations.activationForClose(meshName, spotId) === activation) {
-        this.activations.finishClose(meshName, spotId, activation);
-      }
-      await activation.serialExecutor.close();
-    };
+    const discard = () => this.discardUserSpotActivation(meshName, spotId, activation);
     if (signal?.aborted === true) {
       // A running lifecycle callback can hold the execution gate past the operation deadline.
       this.options.detachedTaskRunner.runDetached('Discard cancelled User Spot creation', discard);
       return;
     }
     await discard();
+  }
+
+  private async discardUserSpotActivation(
+    meshName: string,
+    spotId: RoutingId,
+    activation: ZLinkSpotActivation
+  ): Promise<void> {
+    await this.activationLifecycle.cleanupFailedIncarnation(activation);
+    if (this.activations.activationForClose(meshName, spotId) === activation) {
+      this.activations.finishClose(meshName, spotId, activation);
+    }
+    await activation.serialExecutor.close();
   }
 
   resolveLocalSpotRoute(spotId: RoutingId): ZLinkSpotRouteTarget | undefined {

@@ -395,7 +395,11 @@ test('User Spot creation aborts an uncommitted Ready write so the same ID can be
     }),
     store: {
       async reserve() {
-        return { kind: 'reserved', reservationId: authority.pendingCreation.reservationId, creating: authority };
+        return {
+          kind: 'reserved',
+          reservationId: authority.pendingCreation.reservationId,
+          creating: authority
+        };
       },
       async readAuthority() {
         return authority;
@@ -1643,3 +1647,31 @@ for (const instance of [false, true]) {
     assert.equal(manager[inspectRuntime]().activeActivationCount, 0);
   });
 }
+
+test('User Spot publication retains the prepared activation', async (t) => {
+  const runtime = owner();
+  t.after(() => runtime.dispose());
+  await runtime.create();
+  assert.ok(runtime.manager.resolveRelocationActivation('mesh', 'ready-room'));
+});
+
+test('User Spot publication preserves the preparation error and releases the activation', async (t) => {
+  const runtime = owner();
+  t.after(() => runtime.dispose());
+  const registry = runtime.manager.activations;
+  const publish = registry.publish.bind(registry);
+  const original = new Error('preparation');
+  registry.publish = (...args) => {
+    const activation = publish(...args);
+    const executor = activation.serialExecutor;
+    const finish = executor.finishPreparation.bind(executor);
+    executor.finishPreparation = async () => {
+      await finish();
+      assert.equal(executor.isPreparing, false);
+      throw original;
+    };
+    return activation;
+  };
+  await assert.rejects(runtime.create(), (error) => error === original);
+  assert.equal(registry.activationForClose('mesh', 'ready-room'), undefined);
+});
