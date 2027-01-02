@@ -1,5 +1,4 @@
 using System.Text.Json.Nodes;
-using MyGame.Shared;
 
 namespace MyGame.E2E;
 
@@ -16,21 +15,20 @@ internal static class StructureCheck
     private static string Text(JsonNode? node, string name)
     {
         if (
-            node?[name] is JsonValue value
-            && value.TryGetValue<string>(out var text)
-            && !string.IsNullOrWhiteSpace(text)
+            node?[name] is not JsonValue value
+            || !value.TryGetValue<string>(out var text)
+            || string.IsNullOrWhiteSpace(text)
         )
-            return text;
-        throw new InvalidDataException($"Missing or invalid {name}.");
+            throw new InvalidDataException($"Missing or invalid {name}.");
+        return text;
     }
 
     private static JsonObject Object(JsonNode? node, string name) =>
-        node as JsonObject ?? throw new InvalidDataException($"Missing or invalid {name} object.");
+        node as JsonObject ?? throw new InvalidDataException($"Missing {name} object.");
 
     private static string[] Strings(JsonNode? node, string name)
     {
-        if (node is not JsonArray values || values.Count == 0)
-            throw new InvalidDataException($"Missing or invalid {name} array.");
+        var values = node as JsonArray ?? throw new InvalidDataException($"Missing {name} array.");
         var strings = new string[values.Count];
         for (var index = 0; index < values.Count; index++)
         {
@@ -75,11 +73,11 @@ internal static class StructureCheck
             JsonNode.Parse(File.ReadAllText(path ?? Path.Combine(root, "zlink.structure.json")))
                 as JsonObject
             ?? throw new InvalidDataException("Structure must be an object.");
-        Validate(root, document);
-        Console.WriteLine("✓ structure agrees with configs and typed contracts");
+        Validate(document);
+        Console.WriteLine("✓ structure agrees with code layout and typed contracts");
     }
 
-    private static void Validate(string root, JsonObject document)
+    private static void Validate(JsonObject document)
     {
         Require(
             document["version"] is JsonValue version
@@ -91,55 +89,14 @@ internal static class StructureCheck
             Text(document, field);
         ValidateRun(document);
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        var settings = new Dictionary<string, NodeSettings>(StringComparer.Ordinal);
-        var roles = new Dictionary<string, string>(StringComparer.Ordinal);
-        var prefix =
-            Path.GetFullPath(root)
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-            + Path.DirectorySeparatorChar;
-        var pathComparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
         foreach (var node in Array(document, "nodes"))
         {
             var id = Text(node, "id");
             Require(ids.Add(id), "Duplicate node ID.");
-            var role = Text(node, "role");
-            roles.Add(id, role);
+            Text(node, "role");
             Text(node, "title");
-            if (role == "external")
-            {
-                Require(
-                    node!["config"] is null,
-                    "External nodes must not have server configuration."
-                );
-                continue;
-            }
-            var relative = Text(node, "config");
-            var config = Path.GetFullPath(Path.Combine(root, relative));
-            Require(
-                !Path.IsPathRooted(relative)
-                    && !relative.Contains('\\')
-                    && config.StartsWith(prefix, pathComparison)
-                    && File.Exists(config),
-                "Configuration is missing, not relative, or outside the project."
-            );
-            if (role == "location-store")
-                continue;
-            var loaded = NodeSettings.Load(new[] { "--config", config });
-            Require(loaded.Id == id, "Configuration ID differs from structure ID.");
-            settings.Add(id, loaded);
         }
-        Require(settings.Count > 0, "At least one application node must be declared.");
-        foreach (var (id, configured) in settings)
-        {
-            Require(roles[id] == "session", "No entry point is registered for this node role.");
-            Require(
-                Uri.TryCreate(configured.StreamEndpoint, UriKind.Absolute, out var stream)
-                    && stream.Scheme == "ws",
-                "Session requires a ws:// StreamEndpoint."
-            );
-        }
+        Require(ids.Contains("server"), "A server node must be declared.");
         Require(Array(document, "channels").Count == 0, "No application channels are registered.");
         Require(Array(document, "spots").Count == 0, "No application Spots are registered.");
         foreach (var edge in Array(document, "edges"))

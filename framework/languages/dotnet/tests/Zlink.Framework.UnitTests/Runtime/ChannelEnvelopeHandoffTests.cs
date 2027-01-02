@@ -75,14 +75,16 @@ public sealed class ChannelEnvelopeHandoffTests
             null,
             null
         );
+        var dispatchHeader = ZLinkDispatchHeader.From(header);
         Task Baseline() =>
             pipeline.DispatchAsync(
                 "work",
                 default(ZLinkMultipartPayloadView),
-                header,
+                dispatchHeader,
                 gate,
-                static (_, _, _, _) => throw new InvalidOperationException(),
-                static (gate, _) =>
+                static (ZLinkChannelReplyGate _, ZLinkEnvelopeHeaderWrite _, object? _, Type? _) =>
+                    throw new InvalidOperationException(),
+                static (ZLinkChannelReplyGate gate, ZLinkEnvelopeHeaderWrite _) =>
                 {
                     gate.TryInvoke(static () => { });
                     return ValueTask.CompletedTask;
