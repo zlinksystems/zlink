@@ -587,10 +587,10 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             try {
                 get(gate.started());
                 var stopped = f.host.shutdown(Duration.ofSeconds(finishInitialization ? 10 : 1));
-                RetainedHost.awaitCondition(
-                        "host did not start draining",
-                        () -> f.host.status().state() == ZLinkFrameworkRuntimeState.DRAINING);
                 if (finishInitialization) {
+                    RetainedHost.awaitCondition(
+                            "host did not start draining",
+                            () -> f.host.status().state() == ZLinkFrameworkRuntimeState.DRAINING);
                     gate.release().complete(null);
                     get(CompletableFuture.anyOf(handler.started(), first));
                     assertTrue(handler.started().isDone());
@@ -605,11 +605,28 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                     assertEquals(
                             ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED, result.reason());
                     assertFalse(gate.release().isDone());
-                    assertThrows(ExecutionException.class, () -> first.get(5, TimeUnit.SECONDS));
+                    assertFails(ZLinkFrameworkErrorKind.SHUTTING_DOWN, first);
                     assertEquals(0, f.state.instanceCalls.get());
                 }
             } finally {
                 handler.release().complete(null);
+                gate.release().complete(null);
+            }
+        }
+    }
+
+    @Test
+    void directCloseRejectsInitializingInstanceFirstRequest() throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var gate = f.holdNext(f.state.initializing);
+            var first = f.start(RetainedHost.INSTANCE);
+            try {
+                get(gate.started());
+                f.host.close();
+                gate.release().complete(null);
+                assertFails(ZLinkFrameworkErrorKind.SHUTTING_DOWN, first);
+                assertEquals(0, f.state.instanceCalls.get());
+            } finally {
                 gate.release().complete(null);
             }
         }
