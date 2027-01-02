@@ -10,6 +10,12 @@
 #include "core/pipe.hpp"
 #include "core/command.hpp"
 #include "api/socket/socket_api_internal.hpp"
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 void setUp ()
 {
@@ -643,6 +649,232 @@ void test_decoder_admits_one_record_over_hwm_at_a_time ()
     pipe.close ();
 }
 
+
+struct routing_id_read_gate_t
+{
+    std::mutex sync;
+    std::condition_variable cv;
+    std::thread::id owner_thread;
+    bool gated_once;
+    zlink::pipe_t *gated_pipe;
+    bool entered;
+    bool allow_read;
+    bool completed;
+    std::atomic<int> activate_write_count;
+
+    routing_id_read_gate_t () :
+        owner_thread (std::this_thread::get_id ()),
+        gated_once (false),
+        gated_pipe (NULL),
+        entered (false),
+        allow_read (false),
+        completed (false),
+        activate_write_count (0)
+    {
+    }
+
+    static void on_routing_id_read (zlink::pipe_t *pipe_,
+                                    bool before_account_,
+                                    void *userdata_)
+    {
+        routing_id_read_gate_t *const gate =
+          static_cast<routing_id_read_gate_t *> (userdata_);
+        if (std::this_thread::get_id () == gate->owner_thread)
+            return;
+        std::unique_lock<std::mutex> lock (gate->sync);
+        if (before_account_) {
+            if (gate->gated_once)
+                return;
+            gate->gated_once = true;
+            gate->gated_pipe = pipe_;
+            gate->entered = true;
+            gate->cv.notify_all ();
+            gate->cv.wait_for (lock, std::chrono::seconds (5),
+                               [gate] () { return gate->allow_read; });
+        } else if (pipe_ == gate->gated_pipe) {
+            gate->completed = true;
+            gate->cv.notify_all ();
+        }
+    }
+
+    static void on_decoder_credit (zlink::pipe_t *,
+                                   zlink::pipe_decoder_credit_test_point_t point_,
+                                   void *userdata_)
+    {
+        if (point_ == zlink::pipe_decoder_before_activate_write) {
+            routing_id_read_gate_t *const gate =
+              static_cast<routing_id_read_gate_t *> (userdata_);
+            gate->activate_write_count.fetch_add (1, std::memory_order_acq_rel);
+        }
+    }
+};
+
+void test_inproc_dealer_router_first_oversize_send_before_routing_id_read ()
+{
+    void *ctx = zlink_ctx_new ();
+    TEST_ASSERT_NOT_NULL (ctx);
+    void *router = zlink_socket (ctx, ZLINK_SOCKET_ROUTER);
+    void *dealer = zlink_socket (ctx, ZLINK_SOCKET_DEALER);
+    TEST_ASSERT_NOT_NULL (router);
+    TEST_ASSERT_NOT_NULL (dealer);
+
+    const uint64_t hwm = 1;
+    const int linger = 0;
+    const int rcvtimeo = 2000;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_RCVHWM, &hwm, sizeof (hwm)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_LINGER, &linger, sizeof (linger)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_RCVTIMEO, &rcvtimeo, sizeof (rcvtimeo)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_SNDHWM, &hwm, sizeof (hwm)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_LINGER, &linger, sizeof (linger)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_routing_id (dealer, "dealer-zl505", 12));
+
+    const char *endpoint = "inproc://zl505-first-oversize-send";
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router, endpoint));
+
+    routing_id_read_gate_t gate;
+    zlink::test_set_pipe_routing_id_read_hook (
+      &routing_id_read_gate_t::on_routing_id_read, &gate);
+    zlink::test_set_pipe_decoder_credit_hook (
+      &routing_id_read_gate_t::on_decoder_credit, &gate);
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, endpoint));
+
+    // Wait for router async bind/identify_peer to pause right before
+    // accounting the internal routing_id preamble.
+    {
+        std::unique_lock<std::mutex> lock (gate.sync);
+        TEST_ASSERT_TRUE (gate.cv.wait_for (
+          lock, std::chrono::seconds (2), [&gate] () { return gate.entered; }));
+    }
+
+    const size_t payload_size = 64 * 1024;
+    std::vector<unsigned char> payload (payload_size, 0x5Au);
+
+    auto try_send_64k = [&] (zlink_completion_id_t *id_out_) {
+        zlink_msg_t msg;
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                               zlink_msg_init_size (&msg, payload_size));
+        memcpy (zlink_msg_data (&msg), payload.data (), payload_size);
+        const zlink_submit_result_t rc = zlink_send (
+          dealer, &msg, 1, ZLINK_SEND_FLAGS_DONTWAIT, NULL, id_out_);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&msg));
+        return rc;
+    };
+
+    // 1. First 64KiB send must succeed immediately even while routing_id is
+    //    not yet consumed by router.
+    zlink_completion_id_t comp_id = 0;
+    const zlink_submit_result_t first_rc = try_send_64k (&comp_id);
+    if (first_rc != ZLINK_SUBMIT_OK) {
+        {
+            std::lock_guard<std::mutex> lock (gate.sync);
+            gate.allow_read = true;
+            gate.cv.notify_all ();
+        }
+        zlink::test_set_pipe_routing_id_read_hook (NULL, NULL);
+        zlink::test_set_pipe_decoder_credit_hook (NULL, NULL);
+        zlink_close (dealer);
+        zlink_close (router);
+        zlink_ctx_term (ctx);
+        TEST_FAIL_MESSAGE ("first 64KiB send was rejected while routing_id was unread");
+    }
+
+    // 2. Second 64KiB send must be rejected (pipe holds first oversize app msg).
+    zlink_completion_id_t second_id = 0;
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED,
+                           try_send_64k (&second_id));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
+    TEST_ASSERT_NOT_EQUAL (0, second_id);
+
+    // 3. Allow router to consume ONLY the internal routing_id frame (no app recv).
+    {
+        std::unique_lock<std::mutex> lock (gate.sync);
+        gate.allow_read = true;
+        gate.cv.notify_all ();
+        TEST_ASSERT_TRUE (gate.cv.wait_for (
+          lock, std::chrono::seconds (2), [&gate] () { return gate.completed; }));
+    }
+
+    // Reading only the internal routing_id must NOT trigger activate_write or
+    // reopen sending.
+    TEST_ASSERT_EQUAL_INT (
+      0, gate.activate_write_count.load (std::memory_order_acquire));
+    zlink_completion_id_t third_id = 0;
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED,
+                           try_send_64k (&third_id));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
+
+    // 4. After router receives the first app message, sending reopens.
+    zlink_msg_t recv_msg;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init (&recv_msg));
+    const zlink_routing_id_t *rid = NULL;
+    zlink_reply_token_t token = 0;
+    size_t more = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &rid, &token, &recv_msg, 1, &more,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_NOT_NULL (rid);
+    TEST_ASSERT_EQUAL_UINT64 (12, rid->size);
+    TEST_ASSERT_EQUAL_MEMORY ("dealer-zl505", rid->data, 12);
+    TEST_ASSERT_EQUAL_UINT64 (payload_size, zlink_msg_size (&recv_msg));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&recv_msg));
+
+    void *poller = zlink_poller_new ();
+    TEST_ASSERT_NOT_NULL (poller);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_poller_add (poller, dealer, NULL, ZLINK_POLLCOMPLETION));
+    zlink_poller_event_t ev = {};
+    TEST_ASSERT_EQUAL_INT (1, zlink_poller_wait (poller, &ev, 1, 2000, NULL));
+    zlink_completion_t completion = {};
+    completion.struct_size = sizeof (completion);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_completion_recv (dealer, &completion, ZLINK_RECV_FLAGS_DONTWAIT));
+    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, completion.kind);
+    zlink_completion_close (&completion);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_poller_destroy (&poller));
+
+    zlink_completion_id_t reopened_id = 0;
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, try_send_64k (&reopened_id));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init (&recv_msg));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &rid, &token, &recv_msg, 1, &more,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT64 (payload_size, zlink_msg_size (&recv_msg));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&recv_msg));
+
+    zlink::test_set_pipe_routing_id_read_hook (NULL, NULL);
+    zlink::test_set_pipe_decoder_credit_hook (NULL, NULL);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (dealer));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (router));
+
+    // 5. After closing the connection, snapshot accounted bytes return to 0.
+    zlink_auto_hwm_budget_snapshot_t snap = {};
+    snap.abi_version = ZLINK_AUTO_HWM_BUDGET_SNAPSHOT_ABI_V1;
+    snap.struct_size = sizeof (snap);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK, zlink_ctx_get_auto_hwm_budget_snapshot (ctx, &snap));
+    TEST_ASSERT_EQUAL_UINT64 (0, snap.current_accounted_bytes);
+    TEST_ASSERT_EQUAL_UINT64 (0, snap.provisional_accounted_bytes);
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (ctx));
+}
+
 int main ()
 {
     UNITY_BEGIN ();
@@ -660,5 +892,6 @@ int main ()
     RUN_TEST (test_decoder_small_last_frame_crosses_hwm_behind_large_first_frame);
     RUN_TEST (test_decoder_last_frame_follows_hwm_changes_while_waiting);
     RUN_TEST (test_decoder_admits_one_record_over_hwm_at_a_time);
+    RUN_TEST (test_inproc_dealer_router_first_oversize_send_before_routing_id_read);
     return UNITY_END ();
 }

@@ -1003,6 +1003,189 @@ void test_error_reply_completion_decodes_errno_and_hides_invalid_payloads ()
 }
 
 
+
+void test_router_tcp_wire_identity_dropped_without_accounting_or_rid_override ()
+{
+    void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
+    const uint64_t payload_size = 16;
+    const uint64_t frame_bytes = payload_size + sizeof (zlink_msg_t);
+    const int recv_timeout = 2000;
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_set_option (server, ZLINK_OPT_RCVHWM, &frame_bytes,
+                        sizeof (frame_bytes)));
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_set_option (server, ZLINK_OPT_RCVTIMEO, &recv_timeout,
+                        sizeof (recv_timeout)));
+
+    char endpoint[MAX_SOCKET_STRING];
+    bind_loopback_ipv4 (server, endpoint, sizeof (endpoint));
+    const uint64_t initial_direction_count =
+      read_hwm_snapshot ().active_directional_queue_count;
+
+    fd_t raw = connect_socket (endpoint, AF_INET, IPPROTO_TCP);
+    TEST_ASSERT_NOT_EQUAL (retired_fd, raw);
+    TEST_ASSERT_TRUE (send_paired_dealer_handshake (
+      raw, "ready-rid-1", 301, 1, 0, test_zmp_wire::socket_dealer));
+    TEST_ASSERT_TRUE (wait_for_raw_ready (raw));
+    TEST_ASSERT_TRUE (wait_for_active_directional_queue_count (
+      initial_direction_count + 2));
+
+    // Internal routing_id attachment frame must not charge application bytes.
+    TEST_ASSERT_TRUE (wait_for_current_accounted_bytes (0));
+    TEST_ASSERT_EQUAL_UINT64 (
+      0, read_hwm_snapshot ().provisional_accounted_bytes);
+
+    // Send oversize wire IDENTITY and IDENTITY|MORE frames exceeding RCVHWM.
+    std::vector<unsigned char> spoof_id (frame_bytes * 2, 'X');
+    TEST_ASSERT_TRUE (send_zmp_frame (
+      raw, test_zmp_wire::zmp_flag_identity, spoof_id.data (),
+      spoof_id.size ()));
+    TEST_ASSERT_TRUE (send_zmp_frame (
+      raw, test_zmp_wire::zmp_flag_identity | test_zmp_wire::zmp_flag_more,
+      spoof_id.data (), spoof_id.size ()));
+
+    const unsigned char payload[payload_size] = {
+      'h', 'e', 'l', 'l', 'o', '-', 'a', 'f',
+      't', 'e', 'r', '-', 'i', 'd', '0', '1'};
+    TEST_ASSERT_TRUE (send_zmp_frame (raw, 0, payload, sizeof (payload)));
+
+    zlink_msg_t msg;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&msg));
+    const zlink_routing_id_t *source_rid = NULL;
+    uint64_t request_seq = 0;
+    size_t has_more = 1;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (server, &source_rid, &request_seq, &msg, 1, &has_more,
+                         static_cast<zlink_recv_flags_t> (0)));
+    TEST_ASSERT_NOT_NULL (source_rid);
+    TEST_ASSERT_EQUAL_UINT64 (11, source_rid->size);
+    TEST_ASSERT_EQUAL_MEMORY ("ready-rid-1", source_rid->data, 11);
+    TEST_ASSERT_EQUAL_UINT64 (1, has_more);
+    TEST_ASSERT_EQUAL_UINT64 (payload_size, zlink_msg_size (&msg));
+    TEST_ASSERT_EQUAL_MEMORY (payload, zlink_msg_data (&msg), payload_size);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&msg));
+
+    TEST_ASSERT_TRUE (wait_for_current_accounted_bytes (0));
+    TEST_ASSERT_EQUAL_UINT64 (
+      0, read_hwm_snapshot ().provisional_accounted_bytes);
+    TEST_ASSERT_EQUAL_UINT64 (
+      0, read_hwm_snapshot ().deferred_origin_credit_bytes);
+
+    close (raw);
+
+    // Reconnect and verify clean delivery and zero accounted bytes after close.
+    fd_t raw2 = connect_socket (endpoint, AF_INET, IPPROTO_TCP);
+    TEST_ASSERT_NOT_EQUAL (retired_fd, raw2);
+    TEST_ASSERT_TRUE (send_paired_dealer_handshake (
+      raw2, "ready-rid-2", 302, 1, 0, test_zmp_wire::socket_dealer));
+    TEST_ASSERT_TRUE (wait_for_raw_ready (raw2));
+    TEST_ASSERT_TRUE (send_zmp_frame (raw2, 0, payload, sizeof (payload)));
+
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&msg));
+    source_rid = NULL;
+    request_seq = 0;
+    has_more = 1;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (server, &source_rid, &request_seq, &msg, 1, &has_more,
+                         static_cast<zlink_recv_flags_t> (0)));
+    TEST_ASSERT_NOT_NULL (source_rid);
+    TEST_ASSERT_EQUAL_UINT64 (11, source_rid->size);
+    TEST_ASSERT_EQUAL_MEMORY ("ready-rid-2", source_rid->data, 11);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&msg));
+
+    close (raw2);
+    test_context_socket_close_zero_linger (server);
+    TEST_ASSERT_TRUE (wait_for_current_accounted_bytes (0));
+    TEST_ASSERT_EQUAL_UINT64 (
+      0, read_hwm_snapshot ().provisional_accounted_bytes);
+}
+
+void test_router_tcp_multipart_wire_identity_closes_connection_and_releases_bytes ()
+{
+    void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
+    const int recv_timeout = 2000;
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_set_option (server, ZLINK_OPT_RCVTIMEO, &recv_timeout,
+                        sizeof (recv_timeout)));
+
+    char endpoint[MAX_SOCKET_STRING];
+    bind_loopback_ipv4 (server, endpoint, sizeof (endpoint));
+
+    fd_t raw_bad_mid = connect_socket (endpoint, AF_INET, IPPROTO_TCP);
+    fd_t raw_bad_end = connect_socket (endpoint, AF_INET, IPPROTO_TCP);
+    fd_t raw_good = connect_socket (endpoint, AF_INET, IPPROTO_TCP);
+    TEST_ASSERT_NOT_EQUAL (retired_fd, raw_bad_mid);
+    TEST_ASSERT_NOT_EQUAL (retired_fd, raw_bad_end);
+    TEST_ASSERT_NOT_EQUAL (retired_fd, raw_good);
+
+    TEST_ASSERT_TRUE (send_paired_dealer_handshake (
+      raw_bad_mid, "bad-mid", 311, 1, 0, test_zmp_wire::socket_dealer));
+    TEST_ASSERT_TRUE (wait_for_raw_ready (raw_bad_mid));
+    TEST_ASSERT_TRUE (send_paired_dealer_handshake (
+      raw_bad_end, "bad-end", 312, 1, 0, test_zmp_wire::socket_dealer));
+    TEST_ASSERT_TRUE (wait_for_raw_ready (raw_bad_end));
+    TEST_ASSERT_TRUE (send_paired_dealer_handshake (
+      raw_good, "good-peer", 313, 1, 0, test_zmp_wire::socket_dealer));
+    TEST_ASSERT_TRUE (wait_for_raw_ready (raw_good));
+
+    std::vector<unsigned char> part1 (64, 'A');
+    std::vector<unsigned char> id_part (32, 'I');
+
+    // Case A: IDENTITY|MORE in the middle of an application multipart.
+    TEST_ASSERT_TRUE (send_zmp_frame (
+      raw_bad_mid, test_zmp_wire::zmp_flag_more, part1.data (), part1.size ()));
+    TEST_ASSERT_TRUE (send_zmp_frame (
+      raw_bad_mid, test_zmp_wire::zmp_flag_identity | test_zmp_wire::zmp_flag_more,
+      id_part.data (), id_part.size ()));
+    TEST_ASSERT_TRUE (wait_for_raw_close (raw_bad_mid, true));
+    TEST_ASSERT_TRUE (wait_for_current_accounted_bytes (0));
+    TEST_ASSERT_EQUAL_UINT64 (
+      0, read_hwm_snapshot ().provisional_accounted_bytes);
+
+    // Case B: IDENTITY at the end of an application multipart.
+    TEST_ASSERT_TRUE (send_zmp_frame (
+      raw_bad_end, test_zmp_wire::zmp_flag_more, part1.data (), part1.size ()));
+    TEST_ASSERT_TRUE (send_zmp_frame (
+      raw_bad_end, test_zmp_wire::zmp_flag_identity, id_part.data (),
+      id_part.size ()));
+    TEST_ASSERT_TRUE (wait_for_raw_close (raw_bad_end, true));
+    TEST_ASSERT_TRUE (wait_for_current_accounted_bytes (0));
+    TEST_ASSERT_EQUAL_UINT64 (
+      0, read_hwm_snapshot ().provisional_accounted_bytes);
+
+    // Sibling connection must remain unaffected and deliver normally.
+    const unsigned char good_payload[7] = {'g', 'o', 'o', 'd', '-', 'o', 'k'};
+    TEST_ASSERT_TRUE (
+      send_zmp_frame (raw_good, 0, good_payload, sizeof (good_payload)));
+    zlink_msg_t msg;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&msg));
+    const zlink_routing_id_t *source_rid = NULL;
+    uint64_t request_seq = 0;
+    size_t has_more = 1;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (server, &source_rid, &request_seq, &msg, 1, &has_more,
+                         static_cast<zlink_recv_flags_t> (0)));
+    TEST_ASSERT_NOT_NULL (source_rid);
+    TEST_ASSERT_EQUAL_UINT64 (9, source_rid->size);
+    TEST_ASSERT_EQUAL_MEMORY ("good-peer", source_rid->data, 9);
+    TEST_ASSERT_EQUAL_UINT64 (1, has_more);
+    TEST_ASSERT_EQUAL_UINT64 (sizeof (good_payload), zlink_msg_size (&msg));
+    TEST_ASSERT_EQUAL_MEMORY (good_payload, zlink_msg_data (&msg),
+                              sizeof (good_payload));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&msg));
+
+    close (raw_good);
+    close (raw_bad_end);
+    close (raw_bad_mid);
+    test_context_socket_close_zero_linger (server);
+    TEST_ASSERT_TRUE (wait_for_current_accounted_bytes (0));
+    TEST_ASSERT_EQUAL_UINT64 (
+      0, read_hwm_snapshot ().provisional_accounted_bytes);
+}
+
 int main (void)
 {
     UNITY_BEGIN ();
@@ -1031,6 +1214,10 @@ int main (void)
     RUN_ZMP_METADATA_TEST (
       test_network_incomplete_multipart_stops_at_receiver_max_message_size);
     RUN_ZMP_METADATA_TEST (test_tcp_hidden_identity_releases_decoder_reservation);
+    RUN_ZMP_METADATA_TEST (
+      test_router_tcp_wire_identity_dropped_without_accounting_or_rid_override);
+    RUN_ZMP_METADATA_TEST (
+      test_router_tcp_multipart_wire_identity_closes_connection_and_releases_bytes);
     RUN_ZMP_METADATA_TEST (test_tcp_decoder_hwm_isolated_by_origin_connection);
     RUN_ZMP_METADATA_TEST (test_paired_ready_hello_identity_mismatch_is_closed);
     RUN_ZMP_METADATA_TEST (test_paired_ready_requires_valid_lane_count);
