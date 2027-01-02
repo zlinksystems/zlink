@@ -35,7 +35,9 @@ import { routingIdsEqual } from '../routing-id';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import {
   ZLinkUnconfirmedReservationTracker,
-  reserveTargetCreation
+  createTargetSettlementStopSignal,
+  reserveTargetCreation,
+  settleTargetCreationWithKey
 } from '../locations/target-creation-settlement';
 
 interface PendingReservation {
@@ -49,6 +51,7 @@ export interface ZLinkInstanceActivationAuthorityOptions {
   readonly ownerAdmissionOpen?: () => boolean;
   readonly owner: () => ZLinkLocationOwnerToken | undefined;
   readonly shutdownSignal?: AbortSignal;
+  readonly subscribeLeaseEnded?: (onEnded: () => void) => () => void;
   readonly tracker?: ZLinkUnconfirmedReservationTracker;
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
   readonly onReady?: (
@@ -283,61 +286,86 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
   ): Promise<{ readonly kind: 'committed' | 'lost'; readonly route: ServiceInstanceRouteFence }> {
     const { creating, owner } = this.requirePending(reservation);
     requireCommitIdentity(target, reservation, creating, spot, this.options.meshName);
-    let result: Awaited<ReturnType<ZLinkObjectCreationStore['commit']>>;
-    try {
-      result = await this.options.store.commit(
-        {
-          key: { kind: 'instance_spot', globalId: target.targetSpotId },
-          reservationId: reservation.token,
-          expectedStoreVersion: creating.storeVersion.value,
-          target: this.creationTarget(target, owner),
-          readyPayload: encodeServiceInstanceAuthorityPayload({
-            state: 'ready',
-            stableType: spot.stableType,
-            spotId: spot.ref.spotId,
-            ownerId: owner.ownerId,
-            ownerLeaseGeneration: owner.leaseGeneration,
-            ownerMeshName: this.options.meshName,
-            ownerNodeRid: target.targetNodeRid,
-            ownerNodeGeneration: target.targetNodeGeneration
-          })
-        },
-        this.options.shutdownSignal
-      );
-    } catch (error) {
-      const failure =
-        error instanceof ZLinkFrameworkException
-          ? error
-          : createInternalFrameworkException(
-              ZLinkFrameworkInternalErrorKind.RequestFailed,
-              'Instance Spot Ready commit Store operation failed.',
-              false,
-              error
-            );
-      return this.judgeCommit(target, reservation, failure);
+    const readyPayload = encodeServiceInstanceAuthorityPayload({
+      state: 'ready',
+      stableType: spot.stableType,
+      spotId: spot.ref.spotId,
+      ownerId: owner.ownerId,
+      ownerLeaseGeneration: owner.leaseGeneration,
+      ownerMeshName: this.options.meshName,
+      ownerNodeRid: target.targetNodeRid,
+      ownerNodeGeneration: target.targetNodeGeneration
+    });
+    const key = authorityKey(target.targetSpotId);
+    let failure: Error = new Error('Instance activation commit lost its reservation.');
+    let cancelledWrite = false;
+    const ownsLive = () =>
+      sameOwner(this.options.owner(), owner) && !this.options.shutdownSignal?.aborted;
+    const stop = createTargetSettlementStopSignal(
+      ownsLive,
+      this.options.subscribeLeaseEnded,
+      undefined,
+      this.options.shutdownSignal
+    );
+    const settled = await settleTargetCreationWithKey({
+      store: this.options.store,
+      authorityKey: key,
+      initialAuthority: creating,
+      reservationId: reservation.token,
+      operation: undefined,
+      ownsLive,
+      leaseLost: stop.signal,
+      submit: async (current) => {
+        try {
+          const result = await this.options.store.commit(
+            {
+              key: { kind: 'instance_spot', globalId: target.targetSpotId },
+              reservationId: reservation.token,
+              expectedStoreVersion: current.storeVersion.value,
+              target: this.creationTarget(target, owner),
+              readyPayload
+            },
+            this.options.shutdownSignal
+          );
+          if (result.kind !== 'committed' && result.kind !== 'alreadyCommitted') {
+            failure = new Error(`Instance activation commit failed: ${result.kind}.`);
+          }
+          return result;
+        } catch (error) {
+          cancelledWrite = this.options.shutdownSignal?.aborted === true;
+          failure =
+            error instanceof ZLinkFrameworkException
+              ? error
+              : createInternalFrameworkException(
+                  ZLinkFrameworkInternalErrorKind.RequestFailed,
+                  'Instance Spot Ready commit Store operation failed.',
+                  false,
+                  error
+                );
+          throw error;
+        }
+      },
+      isApplied: (result) => {
+        if (result.kind === 'generationExhausted') throw failure;
+        return result.kind === 'committed' || result.kind === 'alreadyCommitted';
+      }
+    }).finally(() => stop.dispose());
+    if (settled.kind === 'applied') {
+      const result = settled.value;
+      if (result.kind === 'committed' || result.kind === 'alreadyCommitted') {
+        return this.committed(target, reservation, result.ready);
+      }
     }
-    return result.kind === 'committed' || result.kind === 'alreadyCommitted'
-      ? this.committed(target, reservation, result.ready)
-      : this.judgeCommit(
-          target,
-          reservation,
-          new Error(`Instance activation commit failed: ${result.kind}.`)
-        );
-  }
-
-  /** §10: the record decides a commit without a result. Only it can make this generation Ready. */
-  private async judgeCommit(
-    target: ServiceInstanceActivationTarget,
-    reservation: ServiceInstanceActivationReservation,
-    failure: Error
-  ): ReturnType<ServiceAsyncInstanceActivationAuthority['commit']> {
-    const { creating, owner } = this.requirePending(reservation);
-    const current = await this.options.store
-      .readAuthority(authorityKey(target.targetSpotId))
-      .catch(() => {
-        throw failure;
-      });
-    if (current.kind !== 'snapshot') throw failure;
+    let observed = settled.kind === 'reservationEnded' ? settled.authority : undefined;
+    // Host relocation §14 permits one final observation of a cancelled write, never a resubmit.
+    if (cancelledWrite && sameOwner(this.options.owner(), owner)) {
+      const finalRead = await this.options.store.readAuthority(key).catch(() => undefined);
+      if (finalRead?.kind === 'snapshot') observed = finalRead;
+    }
+    if (observed?.kind !== 'snapshot' || !sameOwner(this.options.owner(), owner)) {
+      throw failure;
+    }
+    const current = observed;
     const read = readyRead(current, target, readInstanceAuthorityPayload(current));
     if (read.kind !== 'ready') throw failure;
     if (

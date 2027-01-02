@@ -1190,15 +1190,169 @@ test('renewal forgets a continued reservation whose Ready response was lost', as
   assert.equal(tracker.size, 0);
 });
 
+async function reserveInstanceReady(store, owner, options = {}) {
+  const authority = new ZLinkInstanceActivationAuthority({
+    store,
+    meshName: MESH,
+    owner: () => owner,
+    ...options
+  });
+  const target = {
+    targetNodeRid: TARGET_RID,
+    targetNodeGeneration: TARGET_GEN,
+    targetSpotId: 'inst-1',
+    stableType: 'Lobby',
+    descriptorVersion: '1'
+  };
+  const reserved = await authority.reserve(target, BigInt(Date.now() + 5_000));
+  assert.equal(reserved.kind, 'reserved');
+  const commit = () =>
+    authority.commit(target, reserved.reservation, {
+      kind: 'instance',
+      stableType: 'Lobby',
+      ref: { spotId: 'inst-1', generation: reserved.reservation.attempt },
+      authorityOwnerGeneration: reserved.reservation.authorityOwnerGeneration
+    });
+  return { authority, target, commit };
+}
+
+test('Instance Spot Ready recovery', async () => {
+  const { repo, owner } = await createRepoFixture();
+  const tracker = new ZLinkUnconfirmedReservationTracker();
+  let writes = 0;
+  let failRead = false;
+  const store = Object.assign(Object.create(repo), repo, {
+    async commit(...args) {
+      if (++writes === 1) {
+        failRead = true;
+        throw new Error('commit unavailable');
+      }
+      return repo.commit(...args);
+    },
+    async readAuthority(...args) {
+      if (failRead) {
+        failRead = false;
+        throw new Error('read unavailable');
+      }
+      return repo.readAuthority(...args);
+    }
+  });
+  const { authority, target, commit } = await reserveInstanceReady(store, owner, { tracker });
+  const result = await commit();
+  assert.equal(result.kind, 'committed');
+  assert.equal((await authority.read(target)).kind, 'ready');
+  assert.equal(writes, 2);
+  assert.equal(failRead, false);
+  assert.equal(tracker.size, 0);
+});
+
+test('Instance Ready stops at generation exhaustion', async () => {
+  const { repo, owner } = await createRepoFixture();
+  let writes = 0;
+  const store = Object.assign(Object.create(repo), repo, {
+    async commit() {
+      assert.equal(++writes, 1);
+      return { kind: 'generationExhausted' };
+    }
+  });
+  const { commit } = await reserveInstanceReady(store, owner);
+  await assert.rejects(commit(), /generationExhausted/);
+  assert.equal(writes, 1);
+});
+
+test('Instance Ready recovers a committed generation without repeating the write', async () => {
+  const { repo, owner } = await createRepoFixture();
+  let writes = 0;
+  const store = Object.assign(Object.create(repo), repo, {
+    async commit(...args) {
+      writes++;
+      await repo.commit(...args);
+      throw new Error('lost reply');
+    }
+  });
+  const { commit } = await reserveInstanceReady(store, owner);
+  assert.equal((await commit()).kind, 'committed');
+  assert.equal(writes, 1);
+});
+
+for (const end of ['missing', 'replacement']) {
+  test(`Instance Ready fences a delayed write after ${end}`, async () => {
+    const { repo, owner } = await createRepoFixture();
+    let late;
+    let writes = 0;
+    const store = Object.assign(Object.create(repo), repo, {
+      async commit(request) {
+        writes++;
+        late = () => repo.commit(request);
+        const { key, reservationId, expectedStoreVersion, target } = request;
+        await repo.abort({ key, reservationId, expectedStoreVersion, target });
+        if (end === 'replacement') await reserveInstanceReady(repo, owner);
+        throw new Error('reply lost');
+      }
+    });
+    const { commit } = await reserveInstanceReady(store, owner);
+    await assert.rejects(commit(), /Ready commit Store operation failed/);
+    const key = encodeAuthorityKey('instance_spot', 'inst-1');
+    const before = await repo.readAuthority(key);
+    assert.equal(before.kind, end === 'missing' ? 'missing' : 'snapshot');
+    const result = await late();
+    assert.ok(!['committed', 'alreadyCommitted'].includes(result.kind));
+    const after = await repo.readAuthority(key);
+    assert.equal(after.kind, before.kind);
+    assert.equal(after.pendingCreation?.reservationId, before.pendingCreation?.reservationId);
+    assert.equal(writes, 1);
+  });
+}
+
+for (const end of ['shutdown', 'lease']) {
+  test(`Instance Ready stops on ${end} while reading back`, async () => {
+    const { repo, owner } = await createRepoFixture();
+    const shutdown = new AbortController();
+    let writes = 0;
+    let reads = 0;
+    let lose;
+    const store = Object.assign(Object.create(repo), repo, {
+      async commit() {
+        writes++;
+        throw new Error('unavailable');
+      },
+      async readAuthority(...args) {
+        if (!writes) return repo.readAuthority(...args);
+        reads++;
+        if (end === 'shutdown') shutdown.abort();
+        else lose();
+        throw new Error('unavailable');
+      }
+    });
+    let held = true;
+    const { commit } = await reserveInstanceReady(store, owner, {
+      owner: () => (held ? owner : undefined),
+      shutdownSignal: shutdown.signal,
+      subscribeLeaseEnded: (callback) => {
+        lose = () => {
+          held = false;
+          callback();
+        };
+        return () => {};
+      }
+    });
+    await assert.rejects(commit());
+    assert.equal(writes, 1);
+    assert.equal(reads, 1);
+  });
+}
+
 test('Instance Spot renewal waits for local discard after an unconfirmed Ready write', async () => {
   const { repo, owner } = await createRepoFixture();
   const tracker = new ZLinkUnconfirmedReservationTracker();
+  const shutdown = new AbortController();
   const store = Object.assign(Object.create(repo), repo, {
     async reserve(...args) {
       await repo.reserve(...args);
       throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, 'lost Reserve reply');
     },
     async commit() {
+      shutdown.abort();
       throw new Error('commit unavailable');
     },
     async abort() {
@@ -1208,6 +1362,7 @@ test('Instance Spot renewal waits for local discard after an unconfirmed Ready w
   const authority = new ZLinkInstanceActivationAuthority({
     store,
     tracker,
+    shutdownSignal: shutdown.signal,
     meshName: MESH,
     owner: () => owner
   });
