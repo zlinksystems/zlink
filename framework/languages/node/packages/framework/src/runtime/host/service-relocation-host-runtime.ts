@@ -1398,14 +1398,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   ): Promise<boolean> {
     const command = wire.command;
     if (command === replyRelayCommand) {
-      const relay = projectMaintenanceReplyRelay(wire, payload);
-      const node = this.requireMeshNode(meshName);
-      const reservation = node.takeRelocatedTerminalReservation?.(relay.operation);
+      const reservation = takeReplyRelayReservation(record);
+      let relay: ServiceMaintenanceReplyRelay;
       let accepted: {
         readonly terminal: Promise<ServiceMaintenanceReplyRelayAck['status']>;
         readonly requestSource: ServiceMaintenanceReplyRelayAck['requestSource'];
       };
       try {
+        relay = projectMaintenanceReplyRelay(wire, payload);
         accepted = await this.handleReplyRelay(meshName, relay, record.sourceNodeRid, signal);
       } catch (error) {
         reservation?.release();
@@ -3852,7 +3852,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             targetFence,
             () => controlDeadlineAtMs,
             window,
-            relocationMetric
+            relocationMetric,
+            !relayReadyAccepted
           );
           if (settlement !== 'source') break;
           const released = await this.releaseSourceAuthority(
@@ -4218,7 +4219,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     target: ServiceWireRelocationTarget,
     restoreDeadlineAtMs: () => number,
     window: SourceCutoverWindow | undefined,
-    relocationMetric?: ZLinkRelocationMetricOperation
+    relocationMetric?: ZLinkRelocationMetricOperation,
+    preserveImmediately = false
   ): Promise<SourceAuthorityCommit | 'source' | 'lost'> {
     return await this.untilStopDeadline((activeStopDeadline) =>
       this.runSourceSettlement(
@@ -4228,7 +4230,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         restoreDeadlineAtMs,
         window,
         activeStopDeadline,
-        relocationMetric
+        relocationMetric,
+        preserveImmediately
       )
     );
   }
@@ -4283,7 +4286,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     restoreDeadlineAtMs: () => number,
     window: SourceCutoverWindow | undefined,
     activeStopDeadline: () => AbortSignal | undefined,
-    relocationMetric: ZLinkRelocationMetricOperation | undefined
+    relocationMetric: ZLinkRelocationMetricOperation | undefined,
+    preserveImmediately: boolean
   ): Promise<SourceAuthorityCommit | 'source' | 'lost'> {
     const owner = { ownerId: primary.ownerId, leaseGeneration: primary.ownerLeaseGeneration };
     const store = this.requireLocationStore();
@@ -4351,9 +4355,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         if (now >= evidenceDeadlineMs) return 'lost';
       }
       // Host shutdown requested (host relocation §14) or the Restore deadline authorizes the
-      // Preserve fence. A bare runtime stop authorizes it only once the cutover reached the
-      // target, which may commit; an uncertain PREPARE with no cutover ends as stopped.
+      // Preserve fence. Relocation flow §9 also starts Preserve immediately before cutover
+      // when PREPARE has no matching terminal. A bare runtime stop authorizes it only once
+      // the cutover reached the target, which may commit; an uncertain PREPARE with no
+      // cutover ends as stopped.
       const preserve =
+        (!this.disposed && preserveImmediately) ||
         performance.now() >= restoreDeadlineAtMs() ||
         this.options.shutdownRequested?.().aborted === true ||
         (this.disposed && window !== undefined);
@@ -6009,15 +6016,22 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         reject: (error) => finish(() => reject(error))
       };
       const isAborted = (): boolean => signal?.aborted === true;
+      let routeGeneration = 0;
       let activeSend: Promise<void> | undefined;
       const send = (): Promise<void> => {
         if (activeSend !== undefined) return activeSend;
-        activeSend = submit().finally(() => {
+        const generation = routeGeneration;
+        activeSend = submit(generation).finally(() => {
           activeSend = undefined;
+          // A replay queued behind an old route needs its own submission.
+          if (generation !== routeGeneration) {
+            if (pending.timer !== undefined) clearTimeout(pending.timer);
+            if (releaseReplay !== undefined) void send();
+          }
         });
         return activeSend;
       };
-      const submit = async (): Promise<void> => {
+      const submit = async (generation: number): Promise<void> => {
         const fail = (error: unknown): void => {
           if (this.pendingReplyRelays.get(key) !== pending) {
             return;
@@ -6071,11 +6085,34 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         const order =
           binding === undefined ? undefined : this.requireMeshNode(meshName).sessionOrder;
         if (binding !== undefined && unregister === undefined) {
-          const replay = order?.replayBeforeSubmit(binding);
-          if (replay !== undefined) {
+          let replay = order?.replayBeforeSubmit(binding);
+          while (replay !== undefined) {
             await replay;
+            replay = order?.replayBeforeSubmit(binding);
             if (this.pendingReplyRelays.get(key) !== pending) return;
           }
+        }
+        // The route may have changed during the retained row or lease read.
+        if (generation !== routeGeneration) return;
+        // Reserve the first send before the transport can report route loss.
+        if (binding !== undefined && unregister === undefined) {
+          unregister = order?.retain(
+            binding,
+            key,
+            () => {
+              if (this.pendingReplyRelays.get(key) !== pending) return Promise.resolve();
+              return new Promise<void>((release) => {
+                releaseReplay = release;
+                void send();
+              });
+            },
+            () => {
+              routeGeneration++;
+              if (pending.timer !== undefined) clearTimeout(pending.timer);
+              releaseReplay?.();
+              releaseReplay = undefined;
+            }
+          );
         }
         try {
           const submitted = await this.sendInfrastructureControl(
@@ -6084,21 +6121,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             encodeMaintenanceReplyRelay(request)
           );
           if (submitted === SubmitResult.Ok && this.pendingReplyRelays.get(key) === pending) {
+            if (generation !== routeGeneration) return;
             admitted?.();
             releaseReplay?.();
             releaseReplay = undefined;
-            if (binding !== undefined && unregister === undefined) {
-              unregister = order?.retain(binding, key, () => {
-                if (this.pendingReplyRelays.get(key) !== pending) return Promise.resolve();
-                if (pending.timer !== undefined) clearTimeout(pending.timer);
-                return new Promise<void>((release) => {
-                  releaseReplay = release;
-                  void send();
-                });
-              });
-            }
           }
         } catch (error) {
+          if (generation !== routeGeneration) return;
           handleFailure(error, isTransientReplyRelayDeliveryFailure(error));
           return;
         }
@@ -10436,4 +10465,14 @@ async function notifySourcePreservedActorJoinFailure(
   } finally {
     actorJoinProfile.releaseClaim?.();
   }
+}
+
+function takeReplyRelayReservation(record: ReceiveRecord) {
+  const taken = record.takeBoundSessionReservation?.();
+  if (taken !== undefined) return taken;
+  const pending = record.serviceIngress?.boundSessionReservation;
+  if (record.serviceIngress !== undefined && pending !== undefined) {
+    record.serviceIngress.boundSessionReservation = undefined;
+  }
+  return pending;
 }

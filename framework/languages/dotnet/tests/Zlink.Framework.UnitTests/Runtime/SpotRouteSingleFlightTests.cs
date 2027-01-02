@@ -398,9 +398,115 @@ public sealed class SpotRouteSingleFlightTests
         Assert.Equal(2, fixture.Store.AuthorityReadCount);
     }
 
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("creating")]
+    [InlineData("closing")]
+    public async Task Concurrent_NonReady_Spot_Resolutions_Bound_Store_Reads_And_Do_Not_Cache(
+        string state
+    )
+    {
+        var fixture = await CreateFixtureAsync();
+        var spot = InMemoryLocationStoreTests.Spot(OwnerA, $"spot-sf-nonready-{state}");
+        var key = new ZLinkSpotLocationKey(spot.SpotId);
+
+        if (state is "creating" or "closing")
+        {
+            var snap = Assert.IsType<ZLinkAuthoritySnapshot>(
+                await AuthorityLocationTestFixture.PublishSpotAsync(fixture.Inner, spot)
+            );
+            Assert.True(
+                ZLinkUserSpotAuthorityPayloadCodec.TryDecode(snap.Payload.Span, out var decoded)
+            );
+            var targetState =
+                state == "creating"
+                    ? ZLinkUserSpotAuthorityState.Creating
+                    : ZLinkUserSpotAuthorityState.Closing;
+            var mutatedPayload = ZLinkUserSpotAuthorityPayloadCodec.Encode(
+                decoded with { State = targetState }
+            );
+            Assert.IsType<ZLinkAuthorityCompareExchangeResult.Stored>(
+                await fixture.Inner.CompareExchangeAuthorityAsync(
+                    ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spot.SpotId),
+                    snap.StoreVersion,
+                    new ZLinkAuthorityMutation.Put(
+                        mutatedPayload,
+                        ZLinkAuthorityGenerationTransition.Preserve,
+                        null,
+                        null
+                    )
+                )
+            );
+        }
+
+        var gate1 = fixture.Store.EnqueueGate();
+        var gate2 = fixture.Store.EnqueueGate();
+        var callers = Enumerable
+            .Range(0, 8)
+            .Select(_ => fixture.Resolvers.ResolveSpotRowWithStatusAsync(key).AsTask())
+            .ToArray();
+
+        await gate1.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await fixture.ResolverTime.WaitForTimestampCallsAsync(8).WaitAsync(TimeSpan.FromSeconds(5));
+        await WaitForLaneDrainAsync(fixture.Resolvers);
+        gate1.Release.TrySetResult();
+
+        await gate2.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // Wait until all 7 remaining joiners have entered BeginOrJoinSpotReadAsync for read #2
+        // (8 timestamp calls from read #1 + 7 timestamp calls from read #2 = 15).
+        await fixture.ResolverTime.WaitForTimestampCallsAsync(15).WaitAsync(TimeSpan.FromSeconds(5));
+        await WaitForLaneDrainAsync(fixture.Resolvers);
+        gate2.Release.TrySetResult();
+
+        var results = await Task.WhenAll(callers).WaitAsync(TimeSpan.FromSeconds(5));
+        var expectedKind =
+            state == "closing"
+                ? ZLinkLocationResolutionKind.Closing
+                : ZLinkLocationResolutionKind.Missing;
+        Assert.All(results, res => Assert.Equal(expectedKind, res.Kind));
+        Assert.Equal(2, fixture.Store.AuthorityReadCount);
+
+        // Non-Ready results must not populate cache.
+        var followUp = await fixture
+            .Resolvers.ResolveSpotRowWithStatusAsync(key)
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(expectedKind, followUp.Kind);
+        Assert.Equal(3, fixture.Store.AuthorityReadCount);
+    }
+
+    [Fact]
+    public async Task Joiner_Cancellation_Does_Not_Affect_Initiator_Or_Other_Joiners()
+    {
+        var fixture = await CreateFixtureAsync();
+        var spot = InMemoryLocationStoreTests.Spot(OwnerA, "spot-sf-joiner-cancel");
+        await AuthorityLocationTestFixture.PublishSpotAsync(fixture.Inner, spot);
+        var key = new ZLinkSpotLocationKey(spot.SpotId);
+
+        var gate = fixture.Store.EnqueueGate();
+        var callA = fixture.Resolvers.ResolveSpotRowAsync(key).AsTask();
+        await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        using var ctsB = new CancellationTokenSource();
+        var callB = fixture.Resolvers.ResolveSpotRowAsync(key, ctsB.Token).AsTask();
+        var callC = fixture.Resolvers.ResolveSpotRowAsync(key).AsTask();
+        await WaitForLaneDrainAsync(fixture.Resolvers);
+
+        ctsB.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => callB);
+
+        gate.Release.TrySetResult();
+        var resA = await callA;
+        var resC = await callC;
+        Assert.Equal(OwnerA, resA?.OwnerId);
+        Assert.Equal(OwnerA, resC?.OwnerId);
+        Assert.Equal(1, fixture.Store.AuthorityReadCount);
+    }
+
     private static async Task<Fixture> CreateFixtureAsync(ZLinkLocationOptions? options = null)
     {
         var time = new ManualTimeProvider();
+        var resolverTime = new ObservingTimeProvider(time);
         var inner = new ZLinkInMemoryLocationRepository(time);
         await inner.ClaimLiveOwnerAsync(OwnerA, LeaseTtl);
         await inner.ClaimLiveOwnerAsync(OwnerB, LeaseTtl);
@@ -412,17 +518,68 @@ public sealed class SpotRouteSingleFlightTests
             store,
             tracker,
             options: effectiveOptions,
-            timeProvider: time
+            timeProvider: resolverTime
         );
-        return new Fixture(inner, store, resolvers, time);
+        return new Fixture(inner, store, resolvers, time, resolverTime);
     }
 
     private sealed record Fixture(
         ZLinkInMemoryLocationRepository Inner,
         GatedAuthorityStore Store,
         ZLinkStoreLocationResolvers Resolvers,
-        ManualTimeProvider Time
+        ManualTimeProvider Time,
+        ObservingTimeProvider ResolverTime
     );
+
+    private sealed class ObservingTimeProvider(TimeProvider inner) : TimeProvider
+    {
+        private readonly object _gate = new();
+        private int _timestampCalls;
+        private readonly List<(int Target, TaskCompletionSource Signal)> _waiters = [];
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow();
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override long GetTimestamp()
+        {
+            var value = inner.GetTimestamp();
+            List<TaskCompletionSource>? toSignal = null;
+            lock (_gate)
+            {
+                _timestampCalls++;
+                for (var i = _waiters.Count - 1; i >= 0; i--)
+                {
+                    if (_timestampCalls >= _waiters[i].Target)
+                    {
+                        toSignal ??= [];
+                        toSignal.Add(_waiters[i].Signal);
+                        _waiters.RemoveAt(i);
+                    }
+                }
+            }
+            if (toSignal is not null)
+            {
+                foreach (var signal in toSignal)
+                    signal.TrySetResult();
+            }
+            return value;
+        }
+
+        internal Task WaitForTimestampCallsAsync(int target)
+        {
+            lock (_gate)
+            {
+                if (_timestampCalls >= target)
+                    return Task.CompletedTask;
+                var tcs = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                _waiters.Add((target, tcs));
+                return tcs.Task;
+            }
+        }
+    }
 
     private sealed class ReadGate(bool pauseAfterRead, Exception? failWith)
     {
