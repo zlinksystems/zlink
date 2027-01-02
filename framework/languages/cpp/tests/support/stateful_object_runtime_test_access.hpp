@@ -2,7 +2,11 @@
 #pragma once
 
 #include "state_lane_test_access.hpp"
+#include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
+#include <chrono>
+#include <string_view>
+#include <vector>
 #include <cstddef>
 #include <future>
 
@@ -63,6 +67,37 @@ struct stateful_object_runtime_test_access_t
     static std::promise<void> hold_lane (stateful_object_runtime_t &objects)
     {
         return state_lane_test_access_t::hold_lane (objects._lane);
+    }
+
+    static bool wait_until_object_removed (stateful_object_runtime_t &objects,
+                                           object_kind_t kind,
+                                           std::string_view key,
+                                           std::chrono::steady_clock::duration budget)
+    {
+        const auto deadline = std::chrono::steady_clock::now () + budget;
+        const stateful_object_runtime_t::object_key_t target{kind, std::string (key)};
+        for (;;) {
+            std::shared_ptr<detail::lane_completion_waiter_t> waiter;
+            const bool present = objects._lane.run_sync ([&] {
+                if (!objects._objects.contains (target))
+                    return false;
+                waiter = std::make_shared<detail::lane_completion_waiter_t> ();
+                objects._quiescence_waiters.push_back (waiter);
+                return true;
+            });
+            if (!present)
+                return true;
+            const auto remaining = deadline - std::chrono::steady_clock::now ();
+            if (remaining <= std::chrono::steady_clock::duration::zero ()) {
+                objects._lane.run_sync ([&] { std::erase (objects._quiescence_waiters, waiter); });
+                return false;
+            }
+            if (!waiter->task ().result_for (
+                  std::chrono::ceil<std::chrono::milliseconds> (remaining))) {
+                objects._lane.run_sync ([&] { std::erase (objects._quiescence_waiters, waiter); });
+                return false;
+            }
+        }
     }
 
     static std::size_t reserved_actor_count_on_lane (stateful_object_runtime_t &objects)

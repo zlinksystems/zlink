@@ -472,6 +472,23 @@ public sealed partial class HostRelocationSealStageTests
                 Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
             }
         );
+        var connectorEvents = new ConcurrentQueue<string>();
+        using var connectorDisconnectedSub = connector.OnDisconnected(
+            (disconnected, _) =>
+            {
+                connectorEvents.Enqueue($"disconnected(closeReason={disconnected.CloseReason})");
+                return ValueTask.CompletedTask;
+            }
+        );
+        using var connectorErrorSub = connector.OnErrorReceived(
+            (error, _) =>
+            {
+                connectorEvents.Enqueue(
+                    $"error(code={error.Code}, message={error.Message}, exception={error.Exception?.GetType().Name})"
+                );
+                return ValueTask.CompletedTask;
+            }
+        );
         await connector.Connect.Async();
         await connector.Send(new SealStageBind(actorId)).Async();
         await handler.Bound.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -572,7 +589,10 @@ public sealed partial class HostRelocationSealStageTests
             await connector.Send(new SealStageWork("after-relocation")).Async();
             await trace.WaitAsync("afterRelocationPush");
             Assert.Equal("after-relocation", (await nextPush).Payload.Marker);
-            Assert.False(handler.Disconnected.Task.IsCompleted);
+            Assert.False(
+                handler.Disconnected.Task.IsCompleted,
+                $"Session disconnected unexpectedly after first relocation. {handler.FormatDisconnectDiagnostics(connector, connectorEvents)}"
+            );
             if (relocateAgain)
             {
                 await source.StopAsync();
@@ -620,7 +640,10 @@ public sealed partial class HostRelocationSealStageTests
                         .Request(new SealStageSessionInfoRequest())
                         .Async<SealStageSessionInfo>()
                 );
-                Assert.False(handler.Disconnected.Task.IsCompleted);
+                Assert.False(
+                    handler.Disconnected.Task.IsCompleted,
+                    $"Session disconnected unexpectedly after second relocation. {handler.FormatDisconnectDiagnostics(connector, connectorEvents)}"
+                );
                 await connector.Close.Async();
                 return;
             }
@@ -639,6 +662,54 @@ public sealed partial class HostRelocationSealStageTests
             trace.ReleaseSealStageWork.TrySetResult();
             await sessionTime.RunWithRealTimeAdvanceAsync(() => session.StopAsync());
         }
+    }
+
+    [Fact]
+    public void SealStageHandler_formats_disconnect_reason_path_and_native_value()
+    {
+        var nativeDetails = SealStageHandler.FormatServerDisconnect(
+            "sess-1",
+            [
+                new ZLinkStreamError(
+                    ZLinkStreamSessionError.TransportError,
+                    "Disconnected",
+                    ZLinkDisconnectReason.TransportError
+                ),
+            ],
+            ZlinkStreamCloseReason.TransportError,
+            ZLinkMessageFlowReason.StaleTarget,
+            disposeOwnsClose: false,
+            terminalFailure: null,
+            stackTrace: null
+        );
+        Assert.Contains("path=native-disconnected", nativeDetails);
+        Assert.Contains("closeReason=TransportError", nativeDetails);
+        Assert.Contains("nativeDisconnectReason=TransportError(4)", nativeDetails);
+
+        var protocolDetails = SealStageHandler.FormatServerDisconnect(
+            "sess-2",
+            [new ZLinkStreamError(ZLinkStreamSessionError.Internal, "bad frame header")],
+            ZlinkStreamCloseReason.ProtocolError,
+            ZLinkMessageFlowReason.StaleTarget,
+            disposeOwnsClose: false,
+            terminalFailure: null,
+            stackTrace: null
+        );
+        Assert.Contains("path=protocol-error", protocolDetails);
+        Assert.Contains("closeReason=ProtocolError", protocolDetails);
+        Assert.Contains("message=bad frame header", protocolDetails);
+
+        var drainDetails = SealStageHandler.FormatServerDisconnect(
+            "sess-3",
+            [],
+            ZlinkStreamCloseReason.ServerDrain,
+            ZLinkMessageFlowReason.Shutdown,
+            disposeOwnsClose: false,
+            terminalFailure: null,
+            stackTrace: null
+        );
+        Assert.Contains("path=shutdown-or-drain", drainDetails);
+        Assert.Contains("closeReason=ServerDrain", drainDetails);
     }
 
     // Relocation 04 §4.2, §4.4, §4.6, §7 and §10 (#1877): a member frame that
@@ -2164,12 +2235,116 @@ internal sealed record SealStageInFlightRequest;
 
 internal sealed class SealStageHandler
 {
+    private readonly ConcurrentQueue<ZLinkStreamError> _errors = new();
+    private string? _disconnectDetails;
+
     internal Func<ZLinkSessionActor, CancellationToken, Task>? InFlight { get; set; }
 
     internal TaskCompletionSource Bound { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource Disconnected { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal void RecordError(ZLinkStreamError error) => _errors.Enqueue(error);
+
+    internal void RecordDisconnected(IZLinkSessionContext context)
+    {
+        var runtime = (context as ZLinkSessionContext)?.SessionRuntime;
+        var details = FormatServerDisconnect(
+            context.SessionId,
+            _errors.ToArray(),
+            runtime?.TerminalCloseReason,
+            runtime?.EgressStopReason,
+            runtime?.TerminalDisposeOwnsClose,
+            runtime?.TerminalFailure,
+            Environment.StackTrace
+        );
+        Volatile.Write(ref _disconnectDetails, details);
+        Disconnected.TrySetResult();
+    }
+
+    internal string FormatDisconnectDiagnostics(
+        IZlinkStreamConnector connector,
+        IEnumerable<string> connectorEvents
+    )
+    {
+        var server =
+            Volatile.Read(ref _disconnectDetails)
+            ?? FormatServerDisconnect(
+                "<unknown>",
+                _errors.ToArray(),
+                closeReason: null,
+                egressStopReason: null,
+                disposeOwnsClose: null,
+                terminalFailure: null,
+                stackTrace: null
+            );
+        var clientEvents = string.Join("; ", connectorEvents);
+        return $"{server}; connectorCloseReason={connector.CloseReason?.ToString() ?? "<none>"}; connectorEvents=[{clientEvents}]";
+    }
+
+    internal static string FormatServerDisconnect(
+        string sessionId,
+        IReadOnlyList<ZLinkStreamError> errors,
+        ZlinkStreamCloseReason? closeReason,
+        ZLinkMessageFlowReason? egressStopReason,
+        bool? disposeOwnsClose,
+        Exception? terminalFailure,
+        string? stackTrace
+    )
+    {
+        var path = ClassifyDisconnectPath(errors, closeReason, disposeOwnsClose);
+        var formattedErrors =
+            errors.Count == 0
+                ? "<none>"
+                : string.Join(
+                    ", ",
+                    errors.Select(error =>
+                        $"{error.Error}(message={error.Message ?? "<null>"}, nativeDisconnectReason={(error.DisconnectReason is { } reason ? $"{reason}({(int)reason})" : "<none>")})"
+                    )
+                );
+        var stackSummary = FormatCompactStack(stackTrace);
+        return $"session={sessionId}; path={path}; closeReason={closeReason?.ToString() ?? "<none>"}; egressStopReason={egressStopReason?.ToString() ?? "<none>"}; disposeOwnsClose={disposeOwnsClose?.ToString() ?? "<none>"}; terminalFailure={(terminalFailure is null ? "<none>" : $"{terminalFailure.GetType().Name}: {terminalFailure.Message}")}; sessionErrors=[{formattedErrors}]; onDisconnectedStack=[{stackSummary}]";
+    }
+
+    private static string ClassifyDisconnectPath(
+        IReadOnlyList<ZLinkStreamError> errors,
+        ZlinkStreamCloseReason? closeReason,
+        bool? disposeOwnsClose
+    )
+    {
+        if (errors.Any(static error => error.DisconnectReason is not null))
+            return "native-disconnected";
+        if (
+            closeReason == ZlinkStreamCloseReason.ProtocolError
+            || errors.Any(static error => error.Error == ZLinkStreamSessionError.Internal)
+        )
+            return "protocol-error";
+        if (closeReason is ZlinkStreamCloseReason.IdleTimeout or ZlinkStreamCloseReason.HeartbeatTimeout)
+            return "liveness-timeout";
+        if (closeReason == ZlinkStreamCloseReason.ServerDrain || disposeOwnsClose == true)
+            return "shutdown-or-drain";
+        if (closeReason == ZlinkStreamCloseReason.ClientClose)
+            return "session-close";
+        if (closeReason == ZlinkStreamCloseReason.TransportError)
+            return "transport-error";
+        return "unknown";
+    }
+
+    private static string FormatCompactStack(string? stackTrace)
+    {
+        if (string.IsNullOrWhiteSpace(stackTrace))
+            return "<none>";
+        var frames = stackTrace
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(static line => line.Trim())
+            .Where(static line =>
+                !line.Contains("Environment.get_StackTrace", StringComparison.Ordinal)
+                && !line.Contains("SealStageHandler.RecordDisconnected", StringComparison.Ordinal)
+            )
+            .Take(6);
+        return string.Join(" <- ", frames);
+    }
 }
 
 internal sealed class SealStageSession(
@@ -2185,12 +2360,15 @@ internal sealed class SealStageSession(
 
     public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken)
     {
-        handler.Disconnected.TrySetResult();
+        handler.RecordDisconnected(Context);
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask OnErrorAsync(ZLinkStreamError error, CancellationToken cancellationToken) =>
-        ValueTask.CompletedTask;
+    public ValueTask OnErrorAsync(ZLinkStreamError error, CancellationToken cancellationToken)
+    {
+        handler.RecordError(error);
+        return ValueTask.CompletedTask;
+    }
 
     public async ValueTask OnDispatchAsync(
         ZLinkSessionDispatchContext dispatch,
