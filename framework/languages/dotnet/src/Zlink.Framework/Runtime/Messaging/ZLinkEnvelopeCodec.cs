@@ -616,7 +616,6 @@ internal static class ZLinkEnvelopeCodec
         );
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int ValidateAndMeasureMetadataEntry(
         in ZLinkEnvelopeHeaderWrite header,
         string key,
@@ -646,6 +645,7 @@ internal static class ZLinkEnvelopeCodec
         return 1 + ZLinkEnvelopeHeaderWire.VarintSize((uint)entrySize) + entrySize;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int ValidateAndCountWriteString(
         in ZLinkEnvelopeHeaderWrite header,
         string? value

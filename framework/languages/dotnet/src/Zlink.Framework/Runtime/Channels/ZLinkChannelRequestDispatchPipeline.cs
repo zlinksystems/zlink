@@ -168,6 +168,8 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
         }
     }
 
+    // A reply that waits for room is Replied when Core takes it, and not at all when it is
+    // dropped or replaced (client-server channel section 5.4).
     private void TraceReplied<TState>(
         ZLinkDispatchFlowScope scope,
         TState replyState,
