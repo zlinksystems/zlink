@@ -19,12 +19,7 @@ const DEFAULT_ACTIVE_ACTIVATION_BATCH_SIZE = 64;
 export { ZLinkSpotActivation } from './spot-activation-state';
 
 export interface ZLinkSpotCreationAttempt {
-  readonly meshName: string;
-  readonly spotId: RoutingId;
-  readonly spotType: Type<ZLinkSpot>;
-  readonly staged: boolean;
   readonly isDiscarded: boolean;
-  readonly activation: ZLinkSpotActivation | undefined;
   attachActivation(activation: ZLinkSpotActivation): boolean;
   publish(): ZLinkSpotActivation | undefined;
   discard(): ZLinkSpotActivation | undefined;
@@ -32,7 +27,6 @@ export interface ZLinkSpotCreationAttempt {
 
 interface PendingSpotActivation {
   readonly spotType: Type<ZLinkSpot>;
-  readonly staged: boolean;
   state: 'active' | 'published' | 'discarded';
   activation: ZLinkSpotActivation | undefined;
   ready: Promise<ZLinkLocalSpotCreateResult>;
@@ -57,6 +51,8 @@ export class ZLinkSpotActivationRegistry {
   private nextId = 1;
   private readonly activations = new Map<string, ZLinkSpotActivation>();
   private readonly staged = new Set<string>();
+  // The Store reservation owns a staged Spot until publication, even after detach.
+  private readonly unpublished = new WeakSet<ZLinkSpotActivation>();
   private readonly stagedAttempts = new Map<string, PendingSpotActivation>();
   private readonly pending = new Map<string, PendingSpotActivation>();
   private readonly closing = new Map<string, ZLinkSpotCloseOperation>();
@@ -132,6 +128,11 @@ export class ZLinkSpotActivationRegistry {
 
   activeActivations(): readonly ZLinkSpotActivation[] {
     return [...this.activations.values()];
+  }
+
+  canReleaseLocation(activation: ZLinkSpotActivation): boolean {
+    const current = this.activationForClose(activation.meshName, activation.spotId);
+    return !this.unpublished.has(activation) && (current === undefined || current === activation);
   }
 
   activationForClose(meshName: string, spotId: RoutingId): ZLinkSpotActivation | undefined {
@@ -335,22 +336,9 @@ export class ZLinkSpotActivationRegistry {
     const pending = this.pending.get(key);
     if (pending === undefined) {
       const staged = options?.staged === true;
-      const entry = {
-        spotType,
-        staged,
-        state: 'active' as 'active' | 'published' | 'discarded',
-        activation: undefined as ZLinkSpotActivation | undefined
-      } as PendingSpotActivation;
       const attempt: ZLinkSpotCreationAttempt = {
-        meshName,
-        spotId,
-        spotType,
-        staged,
         get isDiscarded() {
           return entry.state === 'discarded';
-        },
-        get activation() {
-          return entry.activation;
         },
         attachActivation: (activation) => {
           if (entry.state !== 'active' || this.pending.get(key) !== entry) {
@@ -358,17 +346,18 @@ export class ZLinkSpotActivationRegistry {
           }
           this.registerIncarnation(activation);
           entry.activation = activation;
+          if (staged) this.unpublished.add(activation);
           return true;
         },
         publish: () => {
-          if (entry.state !== 'active') return undefined;
+          if (entry.state !== 'active' || this.stagedAttempts.get(key) !== entry) return undefined;
           entry.state = 'published';
-          if (this.stagedAttempts.get(key) === entry) {
-            this.stagedAttempts.delete(key);
+          this.stagedAttempts.delete(key);
+          if (entry.activation === undefined || this.activations.get(key) !== entry.activation) {
+            return undefined;
           }
-          return entry.activation !== undefined && this.activations.get(key) === entry.activation
-            ? entry.activation
-            : undefined;
+          this.unpublished.delete(entry.activation);
+          return this.publish(meshName, spotId);
         },
         discard: () => {
           if (entry.state === 'discarded') return entry.activation;
@@ -388,13 +377,17 @@ export class ZLinkSpotActivationRegistry {
           return entry.activation;
         }
       };
-      Object.assign(entry, { attempt });
-      this.pending.set(key, entry);
-      if (staged) {
-        this.stagedAttempts.set(key, entry);
-      }
+      // Install ownership before the factory can suspend or observe cancellation.
       const ready = Promise.resolve().then(() => create(attempt));
-      entry.ready = ready;
+      const entry: PendingSpotActivation = {
+        spotType,
+        state: 'active',
+        activation: undefined,
+        attempt,
+        ready
+      };
+      this.pending.set(key, entry);
+      if (staged) this.stagedAttempts.set(key, entry);
       const tracked = ready.finally(() => {
         if (this.pending.get(key) === entry) {
           this.pending.delete(key);

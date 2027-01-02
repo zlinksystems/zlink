@@ -1059,9 +1059,21 @@ export class ZLinkSpotActivationLifecycle {
           `Spot '${String(activation.spotId)}' execution authority was discarded during creation.`
         );
       }
+      const checkCreation = () => {
+        throwIfAborted(signal);
+        if (
+          attempt?.isDiscarded === true ||
+          this.options.admission?.checkExecutionTerm(activation.createdInTerm) === 'lost'
+        ) {
+          throw new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.Unavailable,
+            `Spot '${String(activation.spotId)}' lost execution authority during creation.`
+          );
+        }
+      };
       let createResponse: ZLinkSpotCreateResponse | undefined;
       await activation.serial.postBarrierTurn(async () => {
-        throwIfAborted(signal);
+        checkCreation();
         application.running = true;
         await this.configureSpot(activation);
         application.running = false;
@@ -1079,7 +1091,7 @@ export class ZLinkSpotActivationLifecycle {
             signal
           }
         );
-        throwIfAborted(signal);
+        checkCreation();
         const onCreate = activation.spot.onCreate;
         if (onCreate !== undefined) {
           application.running = true;
@@ -1089,7 +1101,7 @@ export class ZLinkSpotActivationLifecycle {
         if (createResponse?.accepted === false) {
           return;
         }
-        throwIfAborted(signal);
+        checkCreation();
         application.running = true;
         await activation.spot.onInitialize?.(signal);
         application.running = false;

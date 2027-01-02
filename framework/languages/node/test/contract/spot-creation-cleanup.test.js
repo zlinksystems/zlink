@@ -21,12 +21,10 @@ const {
 
 function createDeferred() {
   let resolve;
-  let reject;
-  const promise = new Promise((res, rej) => {
+  const promise = new Promise((res) => {
     resolve = res;
-    reject = rej;
   });
-  return { promise, resolve, reject };
+  return { promise, resolve };
 }
 
 function makeDetachedRunner() {
@@ -98,6 +96,8 @@ test('User Spot cancel during onCreate returns immediately and allows immediate 
   const spotId = 'cancel-recreate-spot';
   const firstEntered = createDeferred();
   const firstRelease = createDeferred();
+  const firstDisposed = createDeferred();
+  let releaseCount = 0;
   let createCalls = 0;
   let closeCalls = 0;
 
@@ -118,7 +118,24 @@ test('User Spot cancel during onCreate returns immediately and allows immediate 
 
   const spotManager = new framework.DefaultZLinkSpotManager({
     detachedTaskRunner: makeDetachedRunner(),
-    spotFactories: [BlockingCreateSpot]
+    spotFactories: [BlockingCreateSpot],
+    locationLifecycle: {
+      trackExecution() {},
+      bindSpotExecution() {},
+      forgetExecution() {},
+      async releaseSpot() {
+        releaseCount += 1;
+      }
+    },
+    createNativeSpot: () => ({
+      lifecycleGeneration: BigInt(createCalls + 1),
+      dispose() {
+        firstDisposed.resolve();
+      },
+      onMessage() {
+        return () => {};
+      }
+    })
   });
 
   let currentGeneration = 0n;
@@ -180,30 +197,17 @@ test('User Spot cancel during onCreate returns immediately and allows immediate 
     return coordinator.handleRemoteCreate(
       remoteRecord(spotId, low),
       Buffer.from('{}'),
-      async (_payload, auth, createSignal) => {
-        try {
-          const result = await creation.materialize(
-            BlockingCreateSpot,
-            {},
-            {
-              stableType: 'room',
-              objectGeneration: auth.objectGeneration,
-              authorityOwnerGeneration: auth.authorityOwnerGeneration
-            },
-            createSignal
-          );
-          return {
-            ...result,
-            publication: {
-              publish: () => creation.publish(),
-              abort: () => creation.discard()
-            }
-          };
-        } catch (error) {
-          await creation.discard(createSignal);
-          throw error;
-        }
-      },
+      async (_payload, auth, createSignal) =>
+        creation.materialize(
+          BlockingCreateSpot,
+          {},
+          {
+            stableType: 'room',
+            objectGeneration: auth.objectGeneration,
+            authorityOwnerGeneration: auth.authorityOwnerGeneration
+          },
+          createSignal
+        ),
       async (cleanupSignal) => {
         await creation.discard(cleanupSignal);
       },
@@ -229,10 +233,10 @@ test('User Spot cancel during onCreate returns immediately and allows immediate 
 
   // Let attempt 1's blocked callback finish; it must not tear down attempt 2's active Spot.
   firstRelease.resolve();
-  await new Promise((r) => setImmediate(r));
-  await new Promise((r) => setImmediate(r));
+  await firstDisposed.promise;
   assert.notEqual(await spotManager.find('play', spotId), null);
   assert.equal(closeCalls, 0);
+  assert.equal(releaseCount, 0);
 });
 
 test('Owner lease loss during async provider instantiation hides Spot, skips callbacks, and allows later creation', async () => {
@@ -327,6 +331,7 @@ test('Owner lease loss during async provider instantiation hides Spot, skips cal
   // Provider finishes instantiating after lease loss.
   providerRelease.resolve();
   await assert.rejects(pending);
+  assert.equal(leaseListeners.size, 0);
 
   assert.equal(await spotManager.find('play', spotId), null);
   assert.deepEqual(await spotManager.list('play'), []);
@@ -408,8 +413,8 @@ test('User Spot creation discard cleans up without authority error and coordinat
     coordinator.handleRemoteCreate(
       remoteRecord(spotId, 1n),
       Buffer.from('{}'),
-      async (_payload, auth, createSignal) => {
-        const result = await creation.materialize(
+      async (_payload, auth, createSignal) =>
+        creation.materialize(
           DiscardableSpot,
           {},
           {
@@ -418,15 +423,7 @@ test('User Spot creation discard cleans up without authority error and coordinat
             authorityOwnerGeneration: auth.authorityOwnerGeneration
           },
           createSignal
-        );
-        return {
-          ...result,
-          publication: {
-            publish: () => creation.publish(),
-            abort: () => creation.discard()
-          }
-        };
-      },
+        ),
       async (cleanupSignal) => {
         await creation.discard(cleanupSignal);
       },
@@ -460,5 +457,22 @@ test('User Spot creation discard cleans up without authority error and coordinat
     ),
     (error) => error === discardBoom
   );
-});
 
+  // A failed disposal must still let the Store settle a live reservation.
+  authorityRow = authority(spotId, 'reserved', 'res-3', 3n);
+  await assert.rejects(
+    coordinator.handleRemoteCreate(
+      remoteRecord(spotId, 3n),
+      Buffer.from('{}'),
+      async () => {
+        throw new Error('onCreate failed');
+      },
+      async () => {
+        throw discardBoom;
+      },
+      new AbortController().signal
+    ),
+    (error) => error === discardBoom
+  );
+  assert.equal(authorityRow.kind, 'missing');
+});

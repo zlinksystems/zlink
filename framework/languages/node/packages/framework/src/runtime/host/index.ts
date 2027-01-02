@@ -3477,28 +3477,16 @@ export class ZLinkFrameworkRuntimeHost
                     requestPayload,
                     this.options.registration.messageSerializers
                   );
-                  try {
-                    const result = await creation.materialize(
-                      selected.implementation as never,
-                      request,
-                      {
-                        stableType: record.stableType,
-                        objectGeneration: authority.objectGeneration,
-                        authorityOwnerGeneration: authority.authorityOwnerGeneration
-                      },
-                      createSignal
-                    );
-                    return {
-                      ...result,
-                      publication: {
-                        publish: () => creation.publish(),
-                        abort: () => creation.discard()
-                      }
-                    };
-                  } catch (error) {
-                    await creation.discard(createSignal);
-                    throw error;
-                  }
+                  return creation.materialize(
+                    selected.implementation as never,
+                    request,
+                    {
+                      stableType: record.stableType,
+                      objectGeneration: authority.objectGeneration,
+                      authorityOwnerGeneration: authority.authorityOwnerGeneration
+                    },
+                    createSignal
+                  );
                 },
                 async (cleanupSignal) => {
                   await creation.discard(cleanupSignal);

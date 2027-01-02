@@ -190,7 +190,6 @@ export interface ZLinkUserSpotCreationHandle {
     authority: ZLinkNativeSpotAuthority,
     signal?: AbortSignal
   ): Promise<ZLinkLocalSpotCreateResult>;
-  publish(): Promise<void>;
   discard(signal?: AbortSignal): Promise<void>;
 }
 
@@ -594,6 +593,8 @@ export class DefaultZLinkSpotManager {
         // The relocation target owns the authority of a relocated Spot.
         if (activation.isRelocated) return Promise.resolve();
         if (activation.domain.kind === 'user') {
+          // Cancelled preparation may finish after a replacement has claimed the same id.
+          if (!this.activations.canReleaseLocation(activation)) return Promise.resolve();
           return this.locationClaim.release(
             meshName,
             spotId,
@@ -1860,7 +1861,8 @@ export class DefaultZLinkSpotManager {
       return cleanupPromise;
     };
     const discard = async (signal?: AbortSignal) => {
-      if (attempt === undefined) return;
+      if (attempt === undefined || (cleanupPromise !== undefined && signal?.aborted === true))
+        return;
       const activation = attempt.discard();
       if (activation === undefined) return;
       const cleanup = cleanupActivation(activation);
@@ -1874,6 +1876,17 @@ export class DefaultZLinkSpotManager {
       }
       await cleanup;
     };
+    const publish = async () => {
+      if (attempt === undefined) return;
+      if (this.options.admission?.isInMembershipOperation !== true) {
+        this.options.admission?.requireRequest('Spot Ready confirmation', meshName);
+      }
+      const published = attempt.publish();
+      if (published !== undefined) {
+        this.options.locationLifecycle?.bindSpotExecution(meshName, spotId, published.spot);
+        await published.serialExecutor.finishPreparation();
+      }
+    };
     return {
       materialize: async (spotType, request, authority, signal) => {
         const onAbort = () => {
@@ -1881,7 +1894,7 @@ export class DefaultZLinkSpotManager {
         };
         signal?.addEventListener('abort', onAbort, { once: true });
         try {
-          return await this.getOrCreateWithAuthority(
+          const result = await this.getOrCreateWithAuthority(
             meshName,
             spotType,
             spotId,
@@ -1898,19 +1911,12 @@ export class DefaultZLinkSpotManager {
               }
             }
           );
+          return { ...result, publication: { publish, abort: () => discard() } };
+        } catch (error) {
+          await discard(signal);
+          throw error;
         } finally {
           signal?.removeEventListener('abort', onAbort);
-        }
-      },
-      publish: async () => {
-        if (attempt === undefined) return;
-        if (this.options.admission?.isInMembershipOperation !== true) {
-          this.options.admission?.requireRequest('Spot Ready confirmation', meshName);
-        }
-        const published = attempt.publish();
-        if (published !== undefined) {
-          this.options.locationLifecycle?.bindSpotExecution(meshName, spotId, published.spot);
-          await published.serialExecutor.finishPreparation();
         }
       },
       discard
