@@ -76,7 +76,7 @@ The package is `zlink.framework.service.v1` and the C# namespace is `Zlink.Frame
 - **The required capability is `framework-service-v15`.** The two have different roles: `wire_major` carries the
   version as a `hello` field, and the capability is the value admission requires. Where each value is checked is
   fixed by [06 §4](06-wire-protocol.en.md#4-admission-and-connection-fence).
-- **A 0.37.x or older node does not connect to a 0.38.0 node.** The previous format's `hello` either fails to
+- **A 0.36.x or older node does not connect to a 0.37.0 node.** The previous format's `hello` either fails to
   parse as the new `ServiceRecord` or is rejected because `wire_major` differs.
 - **No message carries a `version` field.** The version of a durable format is set separately in [§10](#10-durable-envelope).
 
@@ -106,7 +106,7 @@ The field number inside the oneof is the command ID, and each command has its ow
 
 ## 4. Field Numbers and Enums
 
-- **Numbers start at 1, are dense, and declaration order is number order.** 0.38.0 is the first protobuf version, so the
+- **Numbers start at 1, are dense, and declaration order is number order.** 0.37.0 is the first protobuf version, so the
   numbers of the earlier implementation are not inherited. `reserved` is used only when a field is deleted afterward.
   The exception is the command ID of `ServiceRecord`, which follows [§3](#3-message-layout).
 - **When a field is deleted or its meaning changes, its number and name are left as `reserved`.** No other field reuses a
@@ -229,7 +229,7 @@ Bytes that remain in storage outlive the process and need format identification 
   which protobuf reads as a tag for field number 0, so parsing fails and the old value fails explicitly. The Store does not
   interpret these bytes and only retains them, and the retention is until five minutes after the first deadline
   ([Location runtime §7](../05-location-relocation/01-location-runtime.en.md#7-creating-an-actor-or-user-spot)). So with no migration, deploy after
-  the deadline plus five minutes of any in-flight creation. This sentence also belongs in the upgrade section of the 0.38.0 release notes.
+  the deadline plus five minutes of any in-flight creation. This sentence also belongs in the upgrade section of the 0.37.0 release notes.
 - **The decoder checks the magic, the version, the length, and the checksum all before it parses the body.** Any mismatch is a
   failure, and there is no partial restore. The body's parse and validator follow [§8](#8-the-generated-validator) and
   [§9](#9-invalid-input-and-decode-results). The storage provider does not interpret these bytes.
