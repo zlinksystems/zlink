@@ -218,7 +218,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       return await operation();
     } catch (error) {
       if (
-        firstRequest &&
+        firstRequest === true &&
         error instanceof ZLinkFrameworkException &&
         error.kind === ZLinkFrameworkErrorKind.Unavailable
       ) {
