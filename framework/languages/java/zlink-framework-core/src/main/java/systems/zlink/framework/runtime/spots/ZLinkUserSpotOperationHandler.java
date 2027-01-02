@@ -272,39 +272,51 @@ final class ZLinkUserSpotOperationHandler
                                                 "User Spot reservation failed: "
                                                         + result.getClass().getSimpleName()));
                             }
-                            ZLinkObjectReservation reservation = reserved.reservation();
-                            var admission = new Admission(reservation, factory);
-                            if (creation != null) {
-                                creation.reservedAs(reservation);
-                                try {
-                                    creation.requireHeld(reservation.targetOwner());
-                                } catch (ZLinkFrameworkException lost) {
-                                    return abortCreation(
-                                            reservation,
-                                            creation,
-                                            createMoving(
-                                                    "User Spot owner lease ended after reserve"));
-                                }
-                                var previous =
-                                        creation.precedingLocalGeneration(
-                                                admission.reservation(), intent.deadlineUnixMs());
-                                if (previous != null)
-                                    return previous.exceptionallyCompose(
-                                                    failure ->
-                                                            abortCreation(
-                                                                            admission.reservation(),
-                                                                            creation,
-                                                                            unwrap(failure))
-                                                                    .thenApply(
-                                                                            ignored -> (Void) null))
-                                            .thenCompose(
-                                                    ignored ->
-                                                            createFromPayload(
-                                                                    request, operation, creation,
-                                                                    admission));
-                            }
-                            return createFromPayload(request, operation, creation, admission);
+                            var reservation = reserved.reservation();
+                            return createReserved(
+                                            request, operation, creation, reservation, factory)
+                                    .whenComplete(
+                                            (ignored, failure) ->
+                                                    runtime.unconfirmedReservationTracker()
+                                                            .releaseUnconfirmedReservation(
+                                                                    reservation
+                                                                            .reservationVersion()));
                         });
+    }
+
+    private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> createReserved(
+            ZLinkInternalMeshNode.UserSpotCreateRequest request,
+            ZLinkCreationOperationIdentity operation,
+            Creation creation,
+            ZLinkObjectReservation reservation,
+            RelocatableSpotFactory<?> factory) {
+        var admission = new Admission(reservation, factory);
+        if (creation != null) {
+            creation.reservedAs(reservation);
+            try {
+                creation.requireHeld(reservation.targetOwner());
+            } catch (ZLinkFrameworkException lost) {
+                return abortCreation(
+                        reservation,
+                        creation,
+                        createMoving("User Spot owner lease ended after reserve"));
+            }
+            var previous =
+                    creation.precedingLocalGeneration(
+                            admission.reservation(), request.intent().deadlineUnixMs());
+            if (previous != null)
+                return previous.exceptionallyCompose(
+                                failure ->
+                                        abortCreation(
+                                                        admission.reservation(),
+                                                        creation,
+                                                        unwrap(failure))
+                                                .thenApply(ignored -> (Void) null))
+                        .thenCompose(
+                                ignored ->
+                                        createFromPayload(request, operation, creation, admission));
+        }
+        return createFromPayload(request, operation, creation, admission);
     }
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> createFromPayload(

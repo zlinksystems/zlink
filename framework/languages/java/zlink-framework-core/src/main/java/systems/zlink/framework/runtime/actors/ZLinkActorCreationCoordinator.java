@@ -639,56 +639,21 @@ public final class ZLinkActorCreationCoordinator
                                                                 + result.getClass()
                                                                         .getSimpleName())));
                             }
-                            ZLinkObjectReservation reservation = reserved.reservation();
-                            if (creation != null) {
-                                creation.reservedAs(reservation);
-                                try {
-                                    creation.requireHeld(reservation.targetOwner());
-                                } catch (ZLinkFrameworkException lost) {
-                                    return abortReserved(
+                            var reservation = reserved.reservation();
+                            return createReserved(
                                             request,
-                                            reservation,
+                                            operation,
                                             creation,
-                                            unavailable("Actor owner lease ended after reserve"));
-                                }
-                            }
-                            if (System.currentTimeMillis() >= intent.deadlineUnixMs()) {
-                                return abortReserved(
-                                        request,
-                                        reservation,
-                                        creation,
-                                        ZLinkObjectCreationDeadline.exceeded(null));
-                            }
-                            if (creation != null) {
-                                var older =
-                                        creation.precedingLocalGeneration(
-                                                reservation, intent.deadlineUnixMs());
-                                if (older != null)
-                                    return older.handle((ignored, failure) -> failure)
-                                            .thenCompose(
-                                                    failure ->
-                                                            failure == null
-                                                                    ? awaitRetirementAndCreate(
-                                                                            request,
-                                                                            operation,
-                                                                            creation,
-                                                                            reservation,
-                                                                            entrySpotId
-                                                                                    .orElseThrow(),
-                                                                            nodeGeneration)
-                                                                    : abortReserved(
-                                                                            request,
-                                                                            reservation,
-                                                                            creation,
-                                                                            unwrap(failure)));
-                            }
-                            return awaitRetirementAndCreate(
-                                    request,
-                                    operation,
-                                    creation,
-                                    reservation,
-                                    entrySpotId.orElseThrow(),
-                                    nodeGeneration);
+                                            reservation,
+                                            entrySpotId.orElseThrow(),
+                                            nodeGeneration)
+                                    .whenComplete(
+                                            (ignored, failure) ->
+                                                    actors.locations
+                                                            .unconfirmedReservationTracker()
+                                                            .releaseUnconfirmedReservation(
+                                                                    reservation
+                                                                            .reservationVersion()));
                         })
                 .exceptionallyCompose(
                         failure -> {
@@ -699,6 +664,55 @@ public final class ZLinkActorCreationCoordinator
                             }
                             return replayAfterConflict(operation, cause);
                         });
+    }
+
+    private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> createReserved(
+            ZLinkInternalMeshNode.ActorCreateRequest request,
+            ZLinkCreationOperationIdentity operation,
+            Creation creation,
+            ZLinkObjectReservation reservation,
+            String entrySpotId,
+            long nodeGeneration) {
+        if (creation != null) {
+            creation.reservedAs(reservation);
+            try {
+                creation.requireHeld(reservation.targetOwner());
+            } catch (ZLinkFrameworkException lost) {
+                return abortReserved(
+                        request,
+                        reservation,
+                        creation,
+                        unavailable("Actor owner lease ended after reserve"));
+            }
+        }
+        if (System.currentTimeMillis() >= request.intent().deadlineUnixMs()) {
+            return abortReserved(
+                    request, reservation, creation, ZLinkObjectCreationDeadline.exceeded(null));
+        }
+        if (creation != null) {
+            var older =
+                    creation.precedingLocalGeneration(
+                            reservation, request.intent().deadlineUnixMs());
+            if (older != null)
+                return older.handle((ignored, failure) -> failure)
+                        .thenCompose(
+                                failure ->
+                                        failure == null
+                                                ? awaitRetirementAndCreate(
+                                                        request,
+                                                        operation,
+                                                        creation,
+                                                        reservation,
+                                                        entrySpotId,
+                                                        nodeGeneration)
+                                                : abortReserved(
+                                                        request,
+                                                        reservation,
+                                                        creation,
+                                                        unwrap(failure)));
+        }
+        return awaitRetirementAndCreate(
+                request, operation, creation, reservation, entrySpotId, nodeGeneration);
     }
 
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> awaitRetirementAndCreate(

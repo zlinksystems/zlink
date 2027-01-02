@@ -4628,33 +4628,39 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             return CompletableFuture.failedFuture(
                                                     unwrapCompletion(failure));
                                         });
+        CompletionStage<Void> activation;
         try {
-            return createInstanceUnderRight(
-                    reservation.targetOwner(),
-                    reservation,
-                    creation ->
-                            activateReservedInstance(
-                                            meshName,
-                                            factory.spotType(),
-                                            route,
-                                            backendSpot,
-                                            creation,
-                                            enqueueFirst,
-                                            () ->
-                                                    commitInstanceReady(
-                                                            store,
-                                                            creation,
-                                                            reservation,
-                                                            route.targetSpotId(),
-                                                            creating,
-                                                            ready,
-                                                            deadlineUnixMs,
-                                                            readySubmission),
-                                            admitJoined)
-                                    .exceptionallyCompose(abort));
+            activation =
+                    createInstanceUnderRight(
+                            reservation.targetOwner(),
+                            reservation,
+                            creation ->
+                                    activateReservedInstance(
+                                                    meshName,
+                                                    factory.spotType(),
+                                                    route,
+                                                    backendSpot,
+                                                    creation,
+                                                    enqueueFirst,
+                                                    () ->
+                                                            commitInstanceReady(
+                                                                    store,
+                                                                    creation,
+                                                                    reservation,
+                                                                    route.targetSpotId(),
+                                                                    creating,
+                                                                    ready,
+                                                                    deadlineUnixMs,
+                                                                    readySubmission),
+                                                    admitJoined)
+                                            .exceptionallyCompose(abort));
         } catch (ZLinkFrameworkException closed) {
-            return abort.apply(closed);
+            activation = abort.apply(closed);
         }
+        return activation.whenComplete(
+                (ignored, failure) ->
+                        unconfirmedReservationTracker()
+                                .releaseUnconfirmedReservation(reservation.reservationVersion()));
     }
 
     private CompletionStage<Void> activateReservedInstance(

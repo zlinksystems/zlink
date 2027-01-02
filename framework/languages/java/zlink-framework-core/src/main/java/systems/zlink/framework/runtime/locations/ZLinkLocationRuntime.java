@@ -2683,6 +2683,16 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     }
                 }
             }
+
+            @Override
+            public void releaseUnconfirmedReservation(String reservationId) {
+                if (reservationId == null) return;
+                for (UnconfirmedReservation entry : unconfirmedReservations) {
+                    if (reservationId.equals(entry.reservationId)) {
+                        entry.releaseContinued();
+                    }
+                }
+            }
         };
     }
 
@@ -2708,6 +2718,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         private State state = State.PROCESSING;
         private int inFlightWrites;
         private int unansweredWrites;
+        private boolean continued;
         private boolean processingEnded;
 
         UnconfirmedReservation(
@@ -2761,6 +2772,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 state = State.RESOLVED;
                 tracked.remove(this);
             } else {
+                continued = true;
                 state = State.CONTINUED;
             }
             return true;
@@ -2769,6 +2781,16 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         synchronized void markCreationFinished(Set<UnconfirmedReservation> tracked) {
             state = State.RESOLVED;
             tracked.remove(this);
+        }
+
+        synchronized void releaseContinued() {
+            if (state != State.CONTINUED) return;
+            // Continuing proved Reserve applied. Recheck its outcome after creation ends.
+            state = State.AWAITING_CLEANUP;
+        }
+
+        synchronized boolean mayStillApply() {
+            return unansweredWrites > 0 && !continued;
         }
 
         synchronized void finishProcessing(Set<UnconfirmedReservation> tracked) {
@@ -2803,7 +2825,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             if (inFlightWrites > 0) {
                 return false;
             }
-            if (state == State.AWAITING_CLEANUP && unansweredWrites > 0) {
+            if (state == State.AWAITING_CLEANUP) {
                 state = State.CLEANING;
                 return true;
             }
@@ -2840,7 +2862,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                             if (read instanceof ZLinkAuthorityMissing) {
                                 // §7.1: while this lease is live, a single Missing read does not
                                 // prove an unanswered write cannot still apply later.
-                                return CompletableFuture.completedFuture(!ownLeaseLive);
+                                return CompletableFuture.completedFuture(
+                                        !ownLeaseLive || !entry.mayStillApply());
                             }
                             if (!(read instanceof ZLinkAuthoritySnapshot current)) {
                                 return CompletableFuture.completedFuture(false);
@@ -2852,7 +2875,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                             if (!entry.reservationId.equals(storedReservationId)) {
                                 // §7.1: another record may later be removed, leaving Missing for
                                 // our unanswered write while this lease is still live.
-                                return CompletableFuture.completedFuture(!ownLeaseLive);
+                                return CompletableFuture.completedFuture(
+                                        !ownLeaseLive || !entry.mayStillApply());
                             }
                             ZLinkObjectReservation reservation =
                                     ZLinkObjectReservation.fromSnapshot(
