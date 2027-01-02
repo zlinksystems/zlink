@@ -10,6 +10,46 @@ public sealed class RequestSubmissionTurnTests
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(10);
 
     [Fact]
+    public async Task Native_cancellation_before_owner_callback_preserves_caller_token()
+    {
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = new ZLinkManagedMeshNode(context, "native-cancel-first");
+        using var caller = new CancellationTokenSource();
+        var registered = new TaskCompletionSource<ZLinkManagedMeshNode.PendingOperation<int>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var request = node.RunDeadlineRequestAsync(
+            Budget,
+            caller.Token,
+            completion => completion.Parts.Count,
+            produce: null,
+            submit: pending =>
+                registered.SetResult((ZLinkManagedMeshNode.PendingOperation<int>)pending)
+        );
+        var operation = await registered.Task.WaitAsync(Budget);
+        // Cancellation callbacks run newest first: bridge, physical completion, owner.
+        ZLinkPreAdmissionCancellation bridge = null!;
+        using var physical = caller.Token.Register(() =>
+            node.ObserveNativeDeadlineReplyAsync(
+                    operation,
+                    Task.FromCanceled<IReadOnlyList<Message>>(bridge.Token),
+                    completion => completion.Parts.Count,
+                    preAdmission: bridge
+                )
+                .GetAwaiter()
+                .GetResult()
+        );
+        bridge = ZLinkPreAdmissionCancellation.Rent(caller.Token);
+        caller.Cancel();
+
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            request.WaitAsync(Budget)
+        );
+        Assert.Equal(caller.Token, error.CancellationToken);
+        Assert.Equal(0, node.PendingOperationCount);
+    }
+
+    [Fact]
     public async Task Owner_resolved_lifecycle_request_submits_after_the_host_drain_signal()
     {
         await using var pair = await Pair.CreateAsync(connect: false);
@@ -221,6 +261,7 @@ public sealed class RequestSubmissionTurnTests
                 Assert.Equal(1, pair.Source.PendingOperationCount);
                 pair.Clock.Timestamp++;
                 pair.Source.ExpireOperations();
+                cancellation.Cancel();
             }
             Exception? terminal = null;
             if (winner != "reply")

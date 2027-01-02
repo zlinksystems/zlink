@@ -68,6 +68,8 @@ internal sealed class ZLinkPreAdmissionCancellation : IDisposable
 
     internal CancellationToken Token => _source.Token;
 
+    internal CancellationToken CallerToken => _callerCancellation;
+
     internal void ObserveAdmission(Task admitted)
     {
         if (admitted.IsCompleted)

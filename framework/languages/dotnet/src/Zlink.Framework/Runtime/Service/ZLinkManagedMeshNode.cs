@@ -13372,6 +13372,16 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             // Keep the native errno and stack unless normalization changes the result.
             physicalFailure = result == error.Result ? error : new ZlinkRequestException(result);
         }
+        catch (OperationCanceledException error)
+            when (preAdmission is not null
+                && preAdmission.CallerToken.IsCancellationRequested
+                && error.CancellationToken == preAdmission.Token
+            )
+        {
+            // The binding can win the race with the caller callback. Restore the caller token
+            // before Complete releases the bridge.
+            physicalFailure = new OperationCanceledException(preAdmission.CallerToken);
+        }
         catch (Exception error)
         {
             physicalFailure = error;
