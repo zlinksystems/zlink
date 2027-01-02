@@ -199,7 +199,15 @@ export class ZLinkFanoutLocationRuntime {
   ): Promise<void> {
     const pending = this.pendingRemoval;
     if (pending !== undefined) {
-      await this.removePublisher(pending.descriptor, pending.owner, signal);
+      const owner = this.requireOwnerToken();
+      // An earlier lease cannot delete this lease's row. Its cleanup must
+      // not gate a claim or takeover by the current owner.
+      if (
+        owner.ownerId === pending.owner.ownerId &&
+        owner.leaseGeneration === pending.owner.leaseGeneration
+      ) {
+        await this.removeLatePublisher(pending.descriptor, pending.owner, signal);
+      }
       this.pendingRemoval = undefined;
     }
     if (generation === this.generation) await work();
@@ -217,7 +225,7 @@ export class ZLinkFanoutLocationRuntime {
     });
     if (recorded) return;
     this.pendingRemoval = { descriptor, owner };
-    await this.removePublisher(descriptor, owner);
+    await this.removeLatePublisher(descriptor, owner);
     this.pendingRemoval = undefined;
   }
 
@@ -587,6 +595,17 @@ export class ZLinkFanoutLocationRuntime {
 
   private storeOwnerLease(ownerId: string, signal?: AbortSignal) {
     return this.stores.ownerLeaseStore.readOwnerLease(ownerId, signal);
+  }
+
+  private async removeLatePublisher(
+    descriptor: ZLinkFanoutPublisherDescriptor,
+    owner: ZLinkLocationOwnerToken,
+    signal?: AbortSignal
+  ): Promise<void> {
+    await this.locationRuntime.writeDescriptor(
+      (writeSignal) => this.removePublisher(descriptor, owner, writeSignal),
+      signal
+    );
   }
 
   private async removePublisher(

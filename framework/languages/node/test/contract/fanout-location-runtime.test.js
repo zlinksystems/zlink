@@ -829,10 +829,14 @@ test('fanout closes an unregistered socket when opening triggers stop', async (t
   assert.deepEqual(calls, ['open', 'close']);
 });
 
-async function delayedPublisher(t, renew = false) {
+async function delayedPublisher(t, { renew = false, options } = {}) {
   const store = new internal.ZLinkInMemoryLocationStore();
   const stores = locationStores(store);
-  const local = new internal.ZLinkLocationRuntime({ stores, ownerId: 'publisher' });
+  const local = new internal.ZLinkLocationRuntime({
+    stores,
+    ownerId: 'publisher',
+    options
+  });
   await local.start('publisher-node');
   const registration = internal.createFrameworkRegistration({
     channels: { events: { routingId: 'events-publisher', publisher: {} } },
@@ -867,7 +871,7 @@ async function delayedPublisher(t, renew = false) {
   await entered.promise;
   await runtime.stop();
   endpoint = 'tcp://127.0.0.1:45102';
-  return { runtime, store, starting, release, endpoint };
+  return { runtime, store, starting, release, endpoint, local };
 }
 
 test('fanout removes a claim acknowledged after stop', { timeout: 3000 }, async (t) => {
@@ -933,7 +937,9 @@ test(
   'fanout leaves the restarted publisher intact after a delayed renewal',
   { timeout: 3000 },
   async (t) => {
-    const { runtime, store, starting, release, endpoint } = await delayedPublisher(t, true);
+    const { runtime, store, starting, release, endpoint } = await delayedPublisher(t, {
+      renew: true
+    });
     assert.deepEqual((await store.listFanoutPublishers('events')).items, []);
     const restart = runtime.start();
     release.resolve();
@@ -945,3 +951,43 @@ test(
     );
   }
 );
+
+test('fanout skips failed cleanup from an older lease', { timeout: 3000 }, async (t) => {
+  const { runtime, store, starting, release, endpoint, local } = await delayedPublisher(t);
+  const remove = store.removeFanoutPublisher.bind(store);
+  const old = local.currentOwnerToken;
+  store.removeFanoutPublisher = async (key, owner, signal) => {
+    if (owner.leaseGeneration === old.leaseGeneration) throw new Error('obsolete removal');
+    return remove(key, owner, signal);
+  };
+  release.resolve();
+  await assert.rejects(starting, /obsolete removal/);
+  await local.stop();
+  await local.start('publisher-node');
+  assert.notEqual(local.currentOwnerToken.leaseGeneration, old.leaseGeneration);
+  await runtime.start();
+  const page = await store.listFanoutPublishers('events');
+  assert.deepEqual(
+    page.items.map((row) => [row.endpoint, row.leaseGeneration]),
+    [[endpoint, local.currentOwnerToken.leaseGeneration]]
+  );
+});
+
+test('fanout bounds an unresponsive late removal before retrying', { timeout: 3000 }, async (t) => {
+  const { runtime, store, starting, release, endpoint } = await delayedPublisher(t, {
+    options: { ownerLeaseRenewTimeoutMs: 100 }
+  });
+  const remove = store.removeFanoutPublisher.bind(store);
+  store.removeFanoutPublisher = () => {
+    store.removeFanoutPublisher = remove;
+    return new Promise(() => {});
+  };
+  const restart = runtime.start();
+  release.resolve();
+  await assert.rejects(starting, { name: 'ZLinkDescriptorPublicationUnconfirmedError' });
+  await restart;
+  assert.deepEqual(
+    (await store.listFanoutPublishers('events')).items.map((row) => row.endpoint),
+    [endpoint]
+  );
+});
