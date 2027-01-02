@@ -92,18 +92,16 @@ interface ZLinkRelocationTransitionClient {
             Instant preserveAt,
             Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline,
             ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt) {
-        return settleAuthority(targetNodeRid, fence, preserveAt, onStopDeadline);
+        return settleAuthority(targetNodeRid, fence, preserveAt, onStopDeadline, receipt, false);
     }
 
-    default CompletionStage<AuthoritySettlement> settleAuthority(
+    CompletionStage<AuthoritySettlement> settleAuthority(
             RoutingId targetNodeRid,
             ZLinkSpotRetireControl.Fence fence,
             Instant preserveAt,
             Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline,
             ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt,
-            boolean preserveImmediately) {
-        return settleAuthority(targetNodeRid, fence, preserveAt, onStopDeadline, receipt);
-    }
+            boolean preserveImmediately);
 
     record AuthoritySettlement(
             Settlement outcome,

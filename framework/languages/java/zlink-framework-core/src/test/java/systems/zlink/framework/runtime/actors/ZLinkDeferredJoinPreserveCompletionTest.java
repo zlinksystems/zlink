@@ -40,6 +40,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -123,7 +124,7 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                     await(dropReady ? rejected : store.targetCommitHeld);
                     assertEquals(0, evidence.sourceCallbackCount.get());
                     if (!dropReady) {
-                        Thread.sleep(150);
+                        await(store.firstSettlementReadAfterCutover);
                         assertFalse(
                                 store.sourcePreserved.isDone(),
                                 "cutover must not start Preserve before restoreDeadline");
@@ -174,7 +175,7 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
         var evidence = new Observations();
         var clock = new JoinClock();
         observations = evidence;
-        var shared = new ZLinkInMemoryLocationStore();
+        var shared = new ZLinkInMemoryLocationRepository();
         var store = new PreserveFirstStore(shared);
         store.holdPreserveApplied = true;
         try (var source = start(options(SOURCE, store.sourceStore, null, false), clock)) {
@@ -683,6 +684,8 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
 
     private static final class PreserveFirstStore {
         final CompletableFuture<Void> targetCommitHeld = new CompletableFuture<>();
+        final CompletableFuture<Void> firstSettlementReadAfterCutover = new CompletableFuture<>();
+        final AtomicBoolean sourceCaptured = new AtomicBoolean();
         final CompletableFuture<Void> targetCommitRelease = new CompletableFuture<>();
         final CompletableFuture<Void> sourcePreserved = new CompletableFuture<>();
         final CompletableFuture<Void> preserveAppliedHeld = new CompletableFuture<>();
@@ -709,7 +712,13 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                                 return settlementReadsRelease.thenCompose(
                                         ignored -> delegate.read(key, cancellation));
                             }
-                            return delegate.read(key, cancellation);
+                            return delegate.read(key, cancellation)
+                                    .whenComplete(
+                                            (result, error) -> {
+                                                if (sourceCaptured.get() && key.equals(ACTOR_ROW)) {
+                                                    firstSettlementReadAfterCutover.complete(null);
+                                                }
+                                            });
                         }
 
                         @Override
@@ -725,6 +734,17 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                                             put ->
                                                     sourceOwnerLeaseKey.compareAndSet(
                                                             null, put.key()));
+                            boolean captured =
+                                    request.mutations().stream()
+                                            .filter(ZLinkStorePut.class::isInstance)
+                                            .map(ZLinkStorePut.class::cast)
+                                            .filter(put -> put.key().equals(ACTOR_ROW))
+                                            .anyMatch(
+                                                    put ->
+                                                            "captured"
+                                                                    .equals(
+                                                                            relocationPhase(
+                                                                                    put.bytes())));
                             boolean aborted =
                                     request.mutations().stream()
                                             .filter(ZLinkStorePut.class::isInstance)
@@ -739,6 +759,11 @@ final class ZLinkDeferredJoinPreserveCompletionTest {
                             return delegate.write(request, cancellation)
                                     .thenCompose(
                                             result -> {
+                                                if (captured
+                                                        && result
+                                                                instanceof ZLinkStoreWriteApplied) {
+                                                    sourceCaptured.set(true);
+                                                }
                                                 if (aborted
                                                         && result
                                                                 instanceof ZLinkStoreWriteApplied) {

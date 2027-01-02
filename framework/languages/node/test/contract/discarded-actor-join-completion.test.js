@@ -706,16 +706,24 @@ test('Relocation flow §9: pre-ready connection loss starts Preserve before rest
   assert.equal(h.completions[0].kind, ZLinkFrameworkErrorKind.Unavailable);
 });
 
-test('Relocation flow §9: after cutover (window defined) Preserve waits for restore deadline', async (t) => {
+test('Relocation flow §9: after READY non-retriable cutover submit error waits for restore deadline without Preserve', async (t) => {
   const h = await createDiscardedJoinHarness(t);
-  const key = encodeAuthorityKey('actor', 'actor-cutover');
+  h.state.setJoinedSpot('entry', undefined, 1n, 1n);
+  const key = encodeAuthorityKey('actor', 'actor-1');
+  let preserveCalls = 0;
+  let authorityReads = 0;
+  let authorityVersion = 1;
+  const firstSettlementRead = deferred();
+  const stopController = new AbortController();
   const target = {
     rid: 'target',
-    lifecycleGeneration: 1n,
-    endpoints: ['tcp://127.0.0.1:41002']
+    lifecycleGeneration: 2n,
+    ownerId: 'target-owner',
+    leaseGeneration: 2n,
+    applicationVersion: 1n,
+    entrySpotId: 'entry-target'
   };
-  let preserveCalls = 0;
-  const currentAuthority = {
+  let currentAuthority = {
     kind: 'snapshot',
     key,
     storeVersion: { value: 'source-version-1' },
@@ -730,27 +738,52 @@ test('Relocation flow §9: after cutover (window defined) Preserve waits for res
       descriptor: { meshName: 'mesh', rid: 'node-a' },
       descriptorLifecycleGeneration: 1n
     },
-    relocation: {
-      relocationId: '00000000-0000-0000-0000-000000000002',
-      targetAttemptGeneration: 1n,
-      phase: 'prepared'
-    },
-    payload: Buffer.alloc(0)
+    payload: encodeActorAuthorityPayload({
+      state: 'ready',
+      stableType: 'JoinActor',
+      actorId: 'actor-1',
+      currentSpotId: 'entry',
+      currentSpotGeneration: 1n,
+      currentSpotKind: ZLinkSpotKind.Entry,
+      ownerId: 'source-owner',
+      ownerLeaseGeneration: 1n,
+      meshName: 'mesh',
+      nodeRid: 'node-a',
+      nodeGeneration: 1n
+    })
   };
-  const stopController = new AbortController();
   const runtime = new ZLinkHostServiceRelocationRuntime({
-    config: {
-      meshes: new Map([
-        ['mesh', { actorFactoryRegistrations: { JoinActor: { relocation: { kind: 'recreate' } } } }]
+    registration: {
+      spotNodes: new Map([
+        [
+          'mesh',
+          {
+            actorFactoryRegistrations: {
+              JoinActor: { relocation: { kind: 'recreate' } }
+            }
+          }
+        ]
       ])
     },
     meshNode: () => ({
       status: () => ({ routingId: 'node-a', lifecycleGeneration: 1n }),
-      observePeerRoute: () => ({ ready: false, selectedGeneration: 0n })
+      observePeerRoute: () => ({ ready: false, generation: 1n })
     }),
     currentOwner: () => ({ ownerId: 'source-owner', leaseGeneration: 1n }),
     shutdownDeadline: () => stopController.signal,
+    actorTransfer: {
+      async prepareMaintenanceSession() {
+        return {
+          handoffBacklog: [],
+          takeRelocationRelay: () => [],
+          rollback: async () => {},
+          commit: async () => {},
+          discard: async () => {}
+        };
+      }
+    },
     spotManager: () => ({
+      executeActorTurn: (_mesh, _spotId, _actorId, fn) => fn(),
       formalRemoteActorAdmissions: {
         discardUnclaimedAccepted() {}
       }
@@ -758,6 +791,10 @@ test('Relocation flow §9: after cutover (window defined) Preserve waits for res
     liveDescriptors: async () => [target],
     locationStore: () => ({
       async readAuthority() {
+        authorityReads += 1;
+        if (currentAuthority.relocation !== undefined) {
+          firstSettlementRead.resolve();
+        }
         return currentAuthority;
       },
       async readOwnerLease(ownerId) {
@@ -769,12 +806,20 @@ test('Relocation flow §9: after cutover (window defined) Preserve waits for res
         };
       },
       async compareExchangeAuthority(_key, _expectedVersion, mutation) {
-        if (mutation.generationTransition === 'preserve') {
+        if (mutation.relocation?.phase === 'aborted') {
           preserveCalls += 1;
         }
+        authorityVersion += 1;
+        const storeVersion = { value: `source-version-${authorityVersion}` };
+        currentAuthority = {
+          ...currentAuthority,
+          storeVersion,
+          relocation: mutation.relocation
+        };
         return {
+          ...currentAuthority,
           kind: 'stored',
-          storeVersion: { value: 'source-version-2' },
+          storeVersion,
           snapshot: currentAuthority,
           storeNow: new Date(0)
         };
@@ -782,42 +827,68 @@ test('Relocation flow §9: after cutover (window defined) Preserve waits for res
     })
   });
   t.after(() => runtime.dispose());
-  const envelope = {
-    aggregateId: '00000000-0000-0000-0000-000000000002',
-    targetAttemptGeneration: 1n,
-    participants: [
-      {
-        objectKind: 'actor',
-        objectId: 'actor-cutover',
-        key: key.value,
-        objectGeneration: 1n,
-        authorityOwnerGeneration: 1n
-      }
-    ]
+  runtime.waitForRelocationBudgetHeadroom = async () => {};
+  runtime.sendRelocationStateChunks = async () => {};
+  runtime.sendControl = async (_mesh, _targetRid, request, signal, _deadline, onSubmitted) => {
+    await onSubmitted(signal);
+    return {
+      kind: 'ready',
+      relocation: request.relocation,
+      targetAttemptGeneration: request.targetAttemptGeneration,
+      coordinator: request.coordinator,
+      target: request.target,
+      object: request.object,
+      senderRole: 'target'
+    };
   };
-  const targetFence = {
-    nodeRid: target.rid,
-    nodeGeneration: target.lifecycleGeneration,
-    ownerId: 'target-owner',
-    ownerLeaseGeneration: 1n
+  let cutoverSubmitted = 0;
+  runtime.submitControlFrame = async (_mesh, _targetRid, _frame, kind) => {
+    if (kind === 'cutover') {
+      cutoverSubmitted += 1;
+    }
+    throw new Error('non-retriable cutover submit failure');
   };
-  const fakeWindow = {
-    targetRid: target.rid,
+
+  const restoreDeadlineAtMs = performance.now() + 15_000;
+  const movedPromise = runtime.relocateActorJoin({
     meshName: 'mesh',
-    submittedRouteGeneration: 0n,
-    records: [],
-    cutover: undefined
-  };
-  const settlementPromise = runtime.settleSourceAuthority(
-    envelope,
-    currentAuthority,
-    targetFence,
-    () => performance.now() + 15_000,
-    fakeWindow
-  );
-  await new Promise((resolve) => setTimeout(resolve, 150));
+    actor: h.actor,
+    state: h.state,
+    target: {
+      routerChannelId: 'mesh',
+      targetNodeRid: target.rid,
+      targetNodeGeneration: target.lifecycleGeneration,
+      spotId: 'spot-target',
+      spotKind: ZLinkSpotKind.User,
+      targetSpotGeneration: 1n
+    },
+    relocationId: '00000000-0000-0000-0000-000000000002',
+    operationId: { high: 9n, low: 3n },
+    completionRequested: true,
+    deadlineAtMs: restoreDeadlineAtMs,
+    releaseClaim: () => {}
+  });
+  movedPromise.catch(() => {});
+
+  const moved = await movedPromise;
+  const cleanupPromise = moved.sourceCleanup();
+  cleanupPromise.catch(() => {});
+
+  await Promise.race([
+    firstSettlementRead.promise,
+    new Promise((_, reject) =>
+      setTimeout(
+        () => reject(new Error('Timed out waiting for first settlement Store read')),
+        3_000
+      )
+    )
+  ]);
+  // Yield one turn so any immediate Preserve write after the first read would have been issued.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(cutoverSubmitted, 1);
+  assert.ok(authorityReads >= 1);
   assert.equal(preserveCalls, 0);
   stopController.abort();
-  await assert.rejects(settlementPromise);
+  await assert.rejects(cleanupPromise);
   assert.equal(preserveCalls, 0);
 });

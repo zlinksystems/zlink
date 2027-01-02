@@ -821,6 +821,8 @@ TEST (ActorMaintenanceJoinSettlementContracts,
         std::atomic<int> poll_reads{0};
         std::atomic<int> preserve_calls{0};
         std::atomic<bool> finish_target_committed{false};
+        std::shared_ptr<fw::task_completion_source_t<void>> first_poll_read =
+          std::make_shared<fw::task_completion_source_t<void>> ();
         std::shared_ptr<fw::task_completion_source_t<void>> preserve_started =
           std::make_shared<fw::task_completion_source_t<void>> ();
         std::shared_ptr<fw::task_completion_source_t<void>> release_preserve =
@@ -838,6 +840,7 @@ TEST (ActorMaintenanceJoinSettlementContracts,
             }
             if (!preserve) {
                 poll_reads.fetch_add (1, std::memory_order_relaxed);
+                first_poll_read->complete (fw::result_t<void>::success ());
                 co_return st::source_relocation_settlement_t{
                   st::relocation_authority_t::unsettled, {}, false};
             }
@@ -1017,7 +1020,7 @@ TEST (ActorMaintenanceJoinSettlementContracts,
 
         auto pending = maintenance.relocate (actor, "target", {"target-owner", 1}, 1024 * 1024,
                                              st::inventory_digest_t{}, wire, {}, 0);
-        std::this_thread::sleep_for (150ms);
+        ASSERT_TRUE (authority->first_poll_read->task ().result_for (3s));
         EXPECT_GT (authority->poll_reads.load (std::memory_order_relaxed), 0);
         EXPECT_EQ (authority->preserve_calls.load (std::memory_order_relaxed), 0);
         authority->finish_target_committed.store (true, std::memory_order_release);

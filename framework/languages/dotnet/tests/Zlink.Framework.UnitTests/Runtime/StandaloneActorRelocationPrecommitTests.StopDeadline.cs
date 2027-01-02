@@ -65,7 +65,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     [Fact]
     public async Task Source_settlement_honors_preserveImmediately_before_restore_deadline()
     {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var source = await PrepareCapturedSourceAsync(inner);
         var store = new UndecidedPreserveStore(inner);
         using var restoreDeadline = new CancellationTokenSource();
