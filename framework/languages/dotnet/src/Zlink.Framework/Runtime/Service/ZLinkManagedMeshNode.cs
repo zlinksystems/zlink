@@ -101,6 +101,10 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     );
 
     private readonly Dictionary<BoundSessionOrderKey, Task> _boundSessionSendTails = new();
+    private readonly Dictionary<
+        (BoundSessionOrderKey Binding, uint Channel),
+        Task
+    > _boundSessionUnreliableTails = new();
     private readonly Func<ISocketMonitor, ISocketMonitor>? _decorateSocketMonitor;
     private readonly Func<IPoller> _receivePollerFactory;
     private readonly Dictionary<ZLinkChannelName, uint> _channels = new();
@@ -1887,7 +1891,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         {
             try
             {
-                await SubmitOrderedBoundSessionAsync(
+                await SubmitBoundSessionAsync(
                         peer,
                         new BoundSessionOrderKey(
                             record.Actor.ActorId,
@@ -1895,6 +1899,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                             sessionRid,
                             record.ExpectedBindingGeneration
                         ),
+                        record,
                         wire,
                         cancellationToken
                     )
@@ -1935,7 +1940,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         {
             submission =
                 ScheduleRoutedOperation(() =>
-                    SubmitOrderedBoundSessionAsync(
+                    SubmitBoundSessionAsync(
                         peer,
                         new BoundSessionOrderKey(
                             record.Actor.ActorId,
@@ -1943,6 +1948,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                             sessionRid,
                             record.ExpectedBindingGeneration
                         ),
+                        record,
                         wire,
                         cancellationToken
                     )
@@ -1994,6 +2000,23 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             "The mesh node is closed for bound Session submissions."
         );
 
+    private Task SubmitBoundSessionAsync(
+        ZLinkMeshDirectPeer peer,
+        BoundSessionOrderKey binding,
+        Pb.BoundSessionSend record,
+        Message wire,
+        CancellationToken cancellationToken
+    ) =>
+        record.HasChannel
+            ? SubmitUnreliableBoundSessionAsync(
+                peer,
+                binding,
+                record.Channel,
+                wire,
+                cancellationToken
+            )
+            : SubmitOrderedBoundSessionAsync(peer, binding, wire, cancellationToken);
+
     // Routed scheduler turns establish source order. Keep the actor's tail until
     // Core admission completes, including any wait for a writable route.
     private async Task SubmitOrderedBoundSessionAsync(
@@ -2017,14 +2040,63 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             .ConfigureAwait(false);
     }
 
+    // 04-session/02-session-actor-binding §5: unreliable pushes stay out of the
+    // reliable bound-session order queue, while same-channel pushes remain
+    // serialized so a newer value never overtakes an older one on the wire.
+    private async Task SubmitUnreliableBoundSessionAsync(
+        ZLinkMeshDirectPeer peer,
+        BoundSessionOrderKey binding,
+        uint channel,
+        Message wire,
+        CancellationToken cancellationToken
+    )
+    {
+        using var owner = wire;
+        using var connection = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            peer.Connection
+        );
+        var submission = InUnreliableChannelOrderAsync(
+            (binding, channel),
+            token => SendDirectRecordAsync(peer.PhysicalRoutingId, wire, token),
+            connection.Token
+        );
+        await AwaitPeerSubmissionAsync(submission, peer.Connection, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     internal Task? BindingSubmissionTail(BoundSessionOrderKey binding) =>
         _boundSessionSendTails.GetValueOrDefault(binding);
 
-    private async Task InBindingOrderAsync(
+    private Task InBindingOrderAsync(
         BoundSessionOrderKey binding,
         Func<CancellationToken, ValueTask> submit,
         CancellationToken cancellationToken
+    ) =>
+        InOrderQueueAsync(
+            _boundSessionSendTails,
+            binding,
+            async token =>
+            {
+                await ReplayBindingRepliesAsync(binding, token);
+                await submit(token);
+            },
+            cancellationToken
+        );
+
+    private Task InUnreliableChannelOrderAsync(
+        (BoundSessionOrderKey Binding, uint Channel) key,
+        Func<CancellationToken, ValueTask> submit,
+        CancellationToken cancellationToken
+    ) => InOrderQueueAsync(_boundSessionUnreliableTails, key, submit, cancellationToken);
+
+    private async Task InOrderQueueAsync<TKey>(
+        Dictionary<TKey, Task> tails,
+        TKey key,
+        Func<CancellationToken, ValueTask> submit,
+        CancellationToken cancellationToken
     )
+        where TKey : notnull
     {
         var stopping = ReceiveStopToken;
         using var terminal =
@@ -2033,7 +2105,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                 : null;
         var token =
             terminal?.Token ?? (cancellationToken.CanBeCanceled ? cancellationToken : stopping);
-        var previous = BindingSubmissionTail(binding);
+        var previous = tails.GetValueOrDefault(key);
         var send = SendAfterAsync();
         if (send.IsCompleted)
         {
@@ -2041,9 +2113,9 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             return;
         }
         // A cancelled waiter returns immediately, but its successors still wait
-        // for every earlier submission on this binding.
+        // for every earlier submission on this key.
         var tail = previous is { IsCompleted: false } ? Task.WhenAll(previous, send) : send;
-        _boundSessionSendTails[binding] = tail;
+        tails[key] = tail;
         _ = RemoveCompletedTailAsync();
         await send;
 
@@ -2053,8 +2125,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                 ConfigureAwaitOptions.ContinueOnCapturedContext
                     | ConfigureAwaitOptions.SuppressThrowing
             );
-            if (ReferenceEquals(BindingSubmissionTail(binding), tail))
-                _boundSessionSendTails.Remove(binding);
+            if (ReferenceEquals(tails.GetValueOrDefault(key), tail))
+                tails.Remove(key);
         }
 
         async Task SendAfterAsync()
@@ -2067,7 +2139,6 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                             | ConfigureAwaitOptions.SuppressThrowing
                     );
             token.ThrowIfCancellationRequested();
-            await ReplayBindingRepliesAsync(binding, token);
             await submit(token);
         }
     }
