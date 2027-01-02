@@ -916,6 +916,18 @@ function createCountingProvider() {
   };
 }
 
+function isReadyAuthorityWrite(request) {
+  return request.mutations.some((mutation) => {
+    if (mutation.kind !== 'put' || !mutation.key.value.startsWith('authority\0')) return false;
+    try {
+      const parsed = JSON.parse(Buffer.from(mutation.bytes).toString('utf8'));
+      return parsed.allocation?.state === 'active' && parsed.pendingCreation == null;
+    } catch {
+      return false;
+    }
+  });
+}
+
 async function createRealHost({ store, configure }) {
   const builder = nestjs.zlinkFramework();
   builder.addLocationStore(store);
@@ -1041,7 +1053,7 @@ test('only a live membership claim admits a detached creation after admission cl
 });
 
 for (const kind of ['actor', 'spot']) {
-  for (const scenario of ['live', 'cancelled', 'deadline', 'stop']) {
+  for (const scenario of ['before-write', 'live', 'cancelled', 'deadline', 'stop']) {
     test(
       `real host Shutdown waits for held Ready write during ${kind} creation (${scenario})`,
       { timeout: 20_000 },
@@ -1067,8 +1079,20 @@ for (const kind of ['actor', 'spot']) {
         Injectable({ scope: Scope.TRANSIENT })(OpenSpot);
         Injectable({ scope: Scope.TRANSIENT })(TestActorFactory);
 
+        const provider = new ZLinkInMemoryProviderLocationStore();
+        const beforeWrite = scenario === 'before-write';
+        if (beforeWrite) {
+          const write = provider.write.bind(provider);
+          t.mock.method(provider, 'write', async (request, signal) => {
+            if (isReadyAuthorityWrite(request)) {
+              readyEntered.resolve();
+              await readyRelease.promise;
+            }
+            return write(request, signal);
+          });
+        }
         const { context, runtime } = await createRealHost({
-          store: new ZLinkInMemoryProviderLocationStore(),
+          store: provider,
           configure: (_builder, mesh, providers) => {
             const objects = mesh.objects().server();
             if (kind === 'actor') {
@@ -1083,15 +1107,17 @@ for (const kind of ['actor', 'spot']) {
           }
         });
 
-        // Hold a successful answer outside the provider so its own close is independent.
-        const store = runtime.locationOwner.currentStores.locationStore;
-        const complete = store.completeCreation.bind(store);
-        t.mock.method(store, 'completeCreation', async (...args) => {
-          const result = await complete(...args);
-          readyEntered.resolve();
-          await readyRelease.promise;
-          return result;
-        });
+        if (!beforeWrite) {
+          // Hold a successful answer outside the provider so its own close is independent.
+          const store = runtime.locationOwner.currentStores.locationStore;
+          const complete = store.completeCreation.bind(store);
+          t.mock.method(store, 'completeCreation', async (...args) => {
+            const result = await complete(...args);
+            readyEntered.resolve();
+            await readyRelease.promise;
+            return result;
+          });
+        }
 
         // A remote caller can leave independently of the target. Keep the target request
         // live even at the host deadline to check that the host can end settlement by itself.
@@ -1124,6 +1150,15 @@ for (const kind of ['actor', 'spot']) {
 
           const deadlineMs = 5_000;
           if (scenario === 'deadline') t.mock.timers.enable({ apis: ['setTimeout'] });
+          const drainEntered = deferred();
+          if (beforeWrite) {
+            const drain = runtime.admission.awaitZero.bind(runtime.admission);
+            t.mock.method(runtime.admission, 'awaitZero', (...args) => {
+              const pending = drain(...args);
+              drainEntered.resolve();
+              return pending;
+            });
+          }
           const shutdown = scenario === 'stop' ? runtime.stop() : runtime.shutdown({ deadlineMs });
           if (scenario === 'deadline' || scenario === 'stop') {
             if (scenario === 'deadline') {
@@ -1142,14 +1177,18 @@ for (const kind of ['actor', 'spot']) {
             return;
           }
 
+          const shutdownDone = t.mock.fn();
+          shutdown.then(shutdownDone, shutdownDone);
+          if (beforeWrite) await Promise.race([drainEntered.promise, shutdown]);
           await new Promise((resolve) => setImmediate(resolve));
+          assert.equal(shutdownDone.mock.callCount(), 0, 'shutdown must wait for Ready');
           assert.equal(runtime.admission.hasActiveMembershipOperations, true);
           assert.equal(publication.mock.callCount(), 0);
           readyRelease.resolve();
           const published = await target;
           if (actor) assert.equal(published.tail.createResult, 'created');
           else assert.equal(published.result.state, ZLinkSpotCreateState.Created);
-          if (scenario === 'live') {
+          if (beforeWrite || scenario === 'live') {
             const created = await creation;
             if (actor) assert.equal(created.status, 'created');
             else assert.equal(created.state, ZLinkSpotCreateState.Created);
