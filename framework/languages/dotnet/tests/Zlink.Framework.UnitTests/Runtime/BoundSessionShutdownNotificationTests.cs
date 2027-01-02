@@ -13,6 +13,7 @@ using Zlink.Framework.Contracts.Handlers;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Contracts.Streams;
+using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
@@ -412,6 +413,12 @@ public sealed class BoundSessionShutdownNotificationTests
             var gatewayRuntime = gateway.Services.GetRequiredService<ZLinkFrameworkRuntime>();
             var gatewayOptions = gateway.Services.GetRequiredService<GatewayOptions>();
 
+            var mesh = Assert.IsType<ZLinkBackendSpotNodeWrapper>(
+                gatewayRuntime.GetSpotNodeRuntime(Mesh).Node
+            );
+            TimeSpan? linger = null;
+            mesh.NativeNode._beforeSocketDispose = socket => linger = socket.Options.Linger;
+
             var shutdownTimeout = TimeSpan.FromMilliseconds(200);
             var deadlineArmed = gatewayClock.WaitForNextTimerAsync(shutdownTimeout);
             var shutdown = gatewayFramework.ShutdownAsync(shutdownTimeout).AsTask();
@@ -420,27 +427,16 @@ public sealed class BoundSessionShutdownNotificationTests
 
             // Host relocation §14: expire the deadline only while no Store call is in flight,
             // so the test deterministically observes DeadlineExceeded and checks mesh close linger.
-            var elapsed = new Stopwatch();
             await StopDeadlineExpiry.ExpireWhenStoreIsIdleAsync(
                 gatewayRuntime.Registration.Locations,
                 () =>
-                {
-                    elapsed.Start();
-                    return gatewayClock.AdvanceMonotonicAndFireTimerAsync(
-                        shutdownTimeout,
-                        shutdownTimeout
-                    );
-                }
+                    gatewayClock.AdvanceMonotonicAndFireTimerAsync(shutdownTimeout, shutdownTimeout)
             );
             var result = await shutdown.WaitAsync(ObserveTimeout);
-            elapsed.Stop();
 
             Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, result.Outcome);
             Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, result.Reason);
-            Assert.True(
-                elapsed.Elapsed < TimeSpan.FromSeconds(1),
-                $"Expected force-stop after expired deadline not to wait for 1s mesh linger, elapsed={elapsed.Elapsed}."
-            );
+            Assert.Equal(TimeSpan.Zero, linger);
         }
         finally
         {

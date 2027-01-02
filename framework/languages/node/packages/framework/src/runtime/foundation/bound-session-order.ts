@@ -14,6 +14,7 @@ export type BoundSessionKey = Pick<
 
 interface OutstandingRelay {
   readonly node: string;
+  readonly invalidate?: () => void;
   readonly resend: () => Promise<void>;
 }
 
@@ -48,11 +49,16 @@ export class BoundSessionOrder {
   }
 
   /** The existing pending 33 owns the bytes. Rearm it at the head on route loss. */
-  retain(binding: BoundSessionKey, operation: string, resend: () => Promise<void>): () => void {
+  retain(
+    binding: BoundSessionKey,
+    operation: string,
+    resend: () => Promise<void>,
+    invalidate?: () => void
+  ): () => void {
     const key = bindingKey(binding);
     const outstanding = this.retained.get(key) ?? new Map<string, OutstandingRelay>();
     this.retained.set(key, outstanding);
-    outstanding.set(operation, { node: binding.sessionOwnerNodeRid, resend });
+    outstanding.set(operation, { node: binding.sessionOwnerNodeRid, resend, invalidate });
     return () => {
       outstanding.delete(operation);
       if (outstanding.size === 0) this.retained.delete(key);
@@ -70,12 +76,16 @@ export class BoundSessionOrder {
       const first = outstanding.values().next().value;
       if (first === undefined || !routingIdsEqual(first.node, node)) continue;
       const retained = [...outstanding.values()];
+      for (const entry of retained) entry.invalidate?.();
       // A later turn may already be writing its row. Replay independently of that
       // turn and fence its wire submission even if the write finishes first.
       const replay = async () => {
-        for (const entry of retained) await entry.resend();
+        for (const entry of retained) {
+          if (this.replays.get(key) !== head) return;
+          await entry.resend();
+        }
       };
-      const head = (this.replays.get(key) ?? Promise.resolve()).then(replay);
+      const head = Promise.resolve().then(replay);
       this.replays.set(key, head);
       void head.finally(() => {
         if (this.replays.get(key) === head) this.replays.delete(key);
