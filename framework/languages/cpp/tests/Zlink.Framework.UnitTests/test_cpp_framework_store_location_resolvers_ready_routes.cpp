@@ -4,6 +4,7 @@
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/host_readiness.hpp"
 #include "../support/location_reclaim_clock.hpp"
+#include "../support/auto_connect_cache_test_access.hpp"
 
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
@@ -55,6 +56,11 @@
 #include "../support/store_location_resolver_repository_fixture.hpp"
 #include "../support/store_location_resolver_user_spot_fixture.hpp"
 #include "../support/auto_connect_cache_test_access.hpp"
+
+namespace zlink::framework::test
+{
+void close_test_completion_owner ();
+}
 
 namespace
 {
@@ -1115,35 +1121,32 @@ TEST (ZLinkFrameworkStoreLocationResolvers, RouteCacheAgeCountsFromReadStartNotF
     store.set_authority ("zla1:a:9:actor-age",
                          make_ready_actor_authority ("actor-age", "spot-age", "10", owner));
 
-    std::atomic<bool> slow_first_read{true};
-    store.on_read_authority = [&slow_first_read] (zlink::framework::authority_key_t,
-                                                  zlink::framework::location_store_cancellation_t,
-                                                  auto base_call) {
-        if (slow_first_read.exchange (false)) {
-            std::this_thread::sleep_for (120ms);
-        }
+    auto now = std::chrono::steady_clock::now ();
+    store.on_read_authority = [&now] (zlink::framework::authority_key_t,
+                                      zlink::framework::location_store_cancellation_t,
+                                      auto base_call) {
+        now += 120ms;
         return base_call ();
     };
 
     location_options_t options;
     options.route_cache_max_age = 160ms;
     store_location_resolvers_t resolvers (store, options);
+    zlink::framework::runtime::auto_connect_cache_test_access_t::use_route_clock (resolvers, now);
 
-    // Spot: read takes 120ms. Sleeping 70ms after completion puts elapsed time at ~190ms from
-    // start (> 160ms max_age) while only 70ms from completion (< 160ms). Must re-read Store.
+    // Both reads finish 120ms after starting. At 190ms only a start-based entry has expired.
     store.authority_read_count = 0;
     ASSERT_TRUE (resolvers.resolve_spot_address ({}, "spot-age").result ().value ());
     EXPECT_EQ (1u, store.authority_read_count.load ());
-    std::this_thread::sleep_for (70ms);
+    now += 70ms;
     ASSERT_TRUE (resolvers.resolve_spot_address ({}, "spot-age").result ().value ());
     EXPECT_EQ (2u, store.authority_read_count.load ());
 
     // Actor: same read-start-time age contract.
-    slow_first_read.store (true);
     store.authority_read_count = 0;
     ASSERT_TRUE (resolvers.resolve_actor_address ("actor-age").result ().value ());
     EXPECT_EQ (1u, store.authority_read_count.load ());
-    std::this_thread::sleep_for (70ms);
+    now += 70ms;
     ASSERT_TRUE (resolvers.resolve_actor_address ("actor-age").result ().value ());
     EXPECT_EQ (2u, store.authority_read_count.load ());
 }
@@ -1341,11 +1344,13 @@ TEST (ZLinkFrameworkStoreLocationResolvers, SpotSingleFlightDoesNotJoinExpiredIn
 
     location_options_t options;
     options.route_cache_max_age = 60ms;
+    auto now = std::chrono::steady_clock::now ();
     store_location_resolvers_t resolvers (store, options);
+    zlink::framework::runtime::auto_connect_cache_test_access_t::use_route_clock (resolvers, now);
 
     auto leader_a = resolvers.resolve_spot_address ({}, "spot-r4");
     ASSERT_TRUE (first_entered->task ().result_for (3s));
-    std::this_thread::sleep_for (80ms);
+    now += 80ms;
 
     // Leader A has exceeded route_cache_max_age, so caller B must not join A.
     const auto res_b = resolvers.resolve_spot_address ({}, "spot-r4").result_for (3s);
@@ -1459,6 +1464,78 @@ TEST (ZLinkFrameworkStoreLocationResolvers, SpotSingleFlightJoinerResumesOffLead
     EXPECT_EQ (1u, store.authority_read_count.load ());
 }
 
+static void check_spot_joiner_shutdown (bool use_runtime)
+{
+    using namespace std::chrono_literals;
+    namespace fw = zlink::framework;
+    if (!use_runtime)
+        fw::test::close_test_completion_owner ();
+    auto completion_owner = std::make_unique<fw::completion_owner_t> ();
+    gated_location_repository_t store;
+    auto pending = std::make_shared<fw::task_completion_source_t<fw::authority_read_result_t>> ();
+    int reads = 0;
+    store.on_read_authority = [pending, &reads] (fw::authority_key_t,
+                                                 fw::location_store_cancellation_t, auto) {
+        ++reads;
+        return pending->task ();
+    };
+    location_options_t options;
+    options.route_cache_max_age = 1h;
+    store_location_resolvers_t resolvers (store, options);
+    auto leader = resolvers.resolve_spot_address ({}, "spot-ctx");
+    ASSERT_EQ (1, reads);
+    // A stopped executor may consume the callback before rejecting submission.
+    fw::runtime::auto_connect_cache_test_access_t::set_joiner_capture (
+      resolvers, use_runtime ? +[] (fw::detail::completion_dispatcher_borrow_t *dispatcher)
+                                  -> fw::detail::task_scheduler_t {
+          *dispatcher = fw::detail::borrow_completion_dispatcher ();
+          return [] (std::function<void ()>) {
+              throw fw::framework_exception_t (fw::framework_error_kind_t::shutting_down,
+                                               "executor stopped before delivery");
+          };
+      } : +[] (fw::detail::completion_dispatcher_borrow_t *dispatcher)
+             -> fw::detail::task_scheduler_t {
+          *dispatcher = fw::detail::borrow_completion_dispatcher ();
+          return {};
+      });
+    auto joiner = resolvers.resolve_spot_address ({}, "spot-ctx");
+    ASSERT_EQ (1, reads);
+    if (!use_runtime) {
+        completion_owner.reset ();
+        ASSERT_TRUE (fw::detail::observe_completion_dispatcher ().expired ());
+    }
+    pending->complete (fw::result_t<fw::authority_read_result_t>::failure (
+      fw::framework_error_kind_t::shutting_down, "store stopped"));
+    for (auto *caller : {&leader, &joiner}) {
+        const auto result = caller->result_for (3s);
+        ASSERT_TRUE (result);
+        ASSERT_FALSE (result->has_value ());
+        EXPECT_EQ (fw::framework_error_kind_t::shutting_down, result->error_kind ());
+    }
+}
+
+TEST (ZLinkFrameworkStoreLocationResolvers, SpotJoinerSurvivesDispatcherShutdown)
+{
+    // The harness owns a dispatcher for the entire suite. Close it only in a child.
+    ASSERT_EXIT (
+      {
+          check_spot_joiner_shutdown (false);
+          if (::testing::Test::HasFailure ())
+              std::cerr << ::testing::UnitTest::GetInstance ()
+                             ->current_test_info ()
+                             ->result ()
+                             ->GetTestPartResult (0)
+                             .summary ();
+          std::_Exit (::testing::Test::HasFailure () ? 1 : 0);
+      },
+      ::testing::ExitedWithCode (0), "");
+}
+
+TEST (ZLinkFrameworkStoreLocationResolvers, SpotJoinerSurvivesRuntimeShutdown)
+{
+    check_spot_joiner_shutdown (true);
+}
+
 TEST (ZLinkFrameworkStoreLocationResolvers, SpotSingleFlightExpiryRevalidationBurstCoalesced)
 {
     using namespace std::chrono_literals;
@@ -1469,14 +1546,16 @@ TEST (ZLinkFrameworkStoreLocationResolvers, SpotSingleFlightExpiryRevalidationBu
 
     location_options_t options;
     options.route_cache_max_age = 50ms;
+    auto now = std::chrono::steady_clock::now ();
     store_location_resolvers_t resolvers (store, options);
+    zlink::framework::runtime::auto_connect_cache_test_access_t::use_route_clock (resolvers, now);
 
     // Warm the cache.
     ASSERT_TRUE (resolvers.resolve_spot_address ({}, "spot-50ms").result ().value ());
     EXPECT_EQ (1u, store.authority_read_count.load ());
 
-    // Wait for the 50ms route cache TTL to expire, then send 16 concurrent reads.
-    std::this_thread::sleep_for (60ms);
+    // Advance past the 50ms route cache TTL, then send 16 concurrent reads.
+    now += 60ms;
     auto entered = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
     auto release = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
     store.on_read_authority = [entered, release] (zlink::framework::authority_key_t,

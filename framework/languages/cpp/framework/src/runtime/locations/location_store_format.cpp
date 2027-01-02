@@ -755,13 +755,15 @@ store_location_resolvers_t::resolve_spot_address (std::string mesh_name, std::st
 namespace
 {
 
-detail::task_scheduler_t make_spot_joiner_scheduler (const void *owner_token)
+detail::task_scheduler_t make_spot_joiner_scheduler (
+  const void *owner_token,
+  decltype (&detail::capture_runtime_native_continuation_scheduler) capture)
 {
     auto held_turn = detail::current_held_serial_turn ();
     auto turn_scheduler = held_turn ? detail::held_serial_turn_scheduler (std::move (held_turn))
                                     : detail::task_scheduler_t{};
     detail::completion_dispatcher_borrow_t dispatcher{};
-    auto runtime_scheduler = detail::capture_runtime_native_continuation_scheduler (&dispatcher);
+    auto runtime_scheduler = capture (&dispatcher);
     if (!dispatcher) {
         try {
             dispatcher = detail::borrow_completion_dispatcher ();
@@ -778,7 +780,8 @@ detail::task_scheduler_t make_spot_joiner_scheduler (const void *owner_token)
             if (work)
                 work ();
         };
-        std::function<void ()> dispatch = [turn_scheduler, resume = std::move (resume)] () mutable {
+        // Keep the original continuation until a scheduler accepts its copy.
+        auto dispatch = [turn_scheduler, resume = std::move (resume)] () mutable {
             if (turn_scheduler) {
                 turn_scheduler (std::move (resume));
             } else {
@@ -787,7 +790,7 @@ detail::task_scheduler_t make_spot_joiner_scheduler (const void *owner_token)
         };
         if (runtime_scheduler) {
             try {
-                runtime_scheduler (std::move (dispatch));
+                runtime_scheduler (dispatch);
                 return;
             }
             catch (const framework_exception_t &error) {
@@ -797,7 +800,7 @@ detail::task_scheduler_t make_spot_joiner_scheduler (const void *owner_token)
         }
         if (dispatcher) {
             try {
-                detail::dispatch_completion (std::move (dispatch), false, owner_token, dispatcher);
+                detail::dispatch_completion (dispatch, false, owner_token, dispatcher);
                 return;
             }
             catch (const framework_exception_t &error) {
@@ -805,8 +808,7 @@ detail::task_scheduler_t make_spot_joiner_scheduler (const void *owner_token)
                     throw;
             }
         }
-        if (dispatch)
-            dispatch ();
+        dispatch ();
     };
 }
 
@@ -817,7 +819,7 @@ task_t<std::optional<spot_address_t>> store_location_resolvers_t::resolve_spot_a
 {
     for (;;) {
         const auto confirmed = _store->confirmed_store_time ();
-        const auto read_started_at = std::chrono::steady_clock::now ();
+        const auto read_started_at = _route_now ();
         route_lookup_t lookup;
         std::uint64_t start_recovery_generation = 0;
         std::uint64_t read_sequence = 0;
@@ -866,7 +868,8 @@ task_t<std::optional<spot_address_t>> store_location_resolvers_t::resolve_spot_a
         }
 
         if (joined) {
-            auto joiner_scheduler = make_spot_joiner_scheduler (joined->completion.get ());
+            auto joiner_scheduler =
+              make_spot_joiner_scheduler (joined->completion.get (), _capture_joiner);
             auto waited = co_await await_result (detail::with_task_resume_scheduler (
               joined->completion->task (), std::move (joiner_scheduler)));
             if (!waited.has_value ()) {
@@ -1127,7 +1130,7 @@ store_location_resolvers_t::resolve_actor_address (std::string actor_id)
       lookup.handle.has_entry ()
         ? lookup.handle.recovery_generation
         : _lane.run ([&] { return current_recovery_generation_owned (); }).get ();
-    const auto read_started_at = std::chrono::steady_clock::now ();
+    const auto read_started_at = _route_now ();
     const auto read_sequence = owner_lease_read_order_t::begin (0).sequence;
     auto read_result = co_await await_result (
       _store->read_authority (actor_authority_key (actor_id), read_sequence));
@@ -1199,7 +1202,7 @@ store_location_resolvers_t::resolve_actor_session_binding_address (actor_ref_t a
     };
     const auto start_recovery_generation =
       _lane.run ([&] { return current_recovery_generation_owned (); }).get ();
-    const auto read_started_at = std::chrono::steady_clock::now ();
+    const auto read_started_at = _route_now ();
     const auto read_sequence = owner_lease_read_order_t::begin (0).sequence;
     const auto actor_id = std::string (actor.actor_id ().value ());
     auto read = co_await _store->read_authority (actor_authority_key (actor_id), read_sequence);
@@ -1293,7 +1296,7 @@ store_location_resolvers_t::lookup_route (route_cache_table_t<spot_address_t> &r
     if (_options.route_cache_max_age <= std::chrono::milliseconds::zero ())
         return {};
     const auto confirmed = _store->confirmed_store_time ();
-    const auto now = std::chrono::steady_clock::now ();
+    const auto now = _route_now ();
     return _lane
       .run ([&] () -> route_lookup_t {
           return routes.lookup (key, now, _options, current_recovery_generation_owned (),
@@ -1310,7 +1313,7 @@ store_location_resolvers_t::find_cached_route (route_cache_table_t<spot_address_
     if (_options.route_cache_max_age <= std::chrono::milliseconds::zero ())
         return std::nullopt;
     const auto confirmed = _store->confirmed_store_time ();
-    const auto now = std::chrono::steady_clock::now ();
+    const auto now = _route_now ();
     return _lane
       .run ([&] () -> std::optional<spot_address_t> {
           const auto generation = current_recovery_generation_owned (expected_generation);
@@ -1348,7 +1351,7 @@ store_location_resolvers_t::fallback_after_failure (route_cache_table_t<spot_add
     if (!handle.has_entry () || !route_cache_policy_t::is_communication_failure (kind))
         return std::nullopt;
     const auto confirmed = _store->confirmed_store_time ();
-    const auto now = std::chrono::steady_clock::now ();
+    const auto now = _route_now ();
     return _lane
       .run ([&] {
           return routes.record_retry_failed (key, handle, now, _options,

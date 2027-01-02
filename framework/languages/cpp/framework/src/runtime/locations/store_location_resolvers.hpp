@@ -42,6 +42,10 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
                                          public actor_address_resolver_t,
                                          public location_readiness_t
 {
+    std::function<std::chrono::steady_clock::time_point ()> _route_now =
+      std::chrono::steady_clock::now;
+    decltype (&detail::capture_runtime_native_continuation_scheduler) _capture_joiner =
+      &detail::capture_runtime_native_continuation_scheduler;
     friend struct auto_connect_cache_test_access_t;
 
   public:

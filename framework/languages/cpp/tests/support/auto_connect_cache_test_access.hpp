@@ -13,6 +13,19 @@ namespace zlink::framework::runtime
 {
 struct auto_connect_cache_test_access_t
 {
+    static void
+    set_joiner_capture (store_location_resolvers_t &cache,
+                        decltype (&detail::capture_runtime_native_continuation_scheduler) capture)
+    {
+        cache._capture_joiner = capture;
+    }
+
+    static void use_route_clock (store_location_resolvers_t &cache,
+                                 std::chrono::steady_clock::time_point &now)
+    {
+        cache._route_now = [&now] { return now; };
+    }
+
     static state_lane_t &lane (store_location_resolvers_t &cache) { return cache._lane; }
 
     static void seed (store_location_resolvers_t &cache)
