@@ -5,6 +5,7 @@ import {
   OPTIONAL_PROPERTY_DEPS_METADATA,
   PARAMTYPES_METADATA,
   PROPERTY_DEPS_METADATA,
+  SCOPE_OPTIONS_METADATA,
   SELF_DECLARED_DEPS_METADATA
 } from '@nestjs/common/constants';
 import { ContextIdFactory, DiscoveryService, ModuleRef } from '@nestjs/core';
@@ -361,6 +362,7 @@ export function createRuntimeHost(
     createProviderResolver(moduleRef, discovery, registration)
   ) as RuntimeHostWithNestLifecycle;
   runtime.onModuleInit = async () => {
+    completeNestHandlerFactories(nestHandlerFactories(registration), moduleRef);
     await runtime.start();
   };
   runtime.onModuleDestroy = async () => {
@@ -409,8 +411,8 @@ function createProviderResolver(
       }
     }
   }
-  function prepareHandler(type: Type): (() => unknown) | undefined {
-    return registeredNestHandlerFactory(factories, type, moduleRef).scopeFree;
+  function prepareHandler(type: Type): { readonly scopeFree?: () => unknown } {
+    return registeredNestHandlerFactory(factories, type, moduleRef);
   }
   for (const type of types) prepareHandler(type);
   function createHandler<T>(
@@ -520,6 +522,7 @@ function createProviderResolver(
 }
 
 const NEST_HANDLER_FACTORIES = Symbol('Nest handler factories');
+const completedNestHandlerFactories = new WeakSet<NestHandlerFactories>();
 export type NestHandlerFactories = Map<Type, NestHandlerFactory>;
 type PreparedNestRegistration = ZLinkFrameworkRegistration & {
   [NEST_HANDLER_FACTORIES]?: NestHandlerFactories;
@@ -533,14 +536,25 @@ export function nestHandlerFactories(
   return (owner[NEST_HANDLER_FACTORIES] ??= prepared ?? new Map());
 }
 
+export function completeNestHandlerFactories(
+  factories: NestHandlerFactories,
+  moduleRef: ModuleRef
+): void {
+  if (completedNestHandlerFactories.has(factories)) return;
+  for (const factory of factories.values()) factory.complete(moduleRef);
+  completedNestHandlerFactories.add(factories);
+}
+
 export function registeredNestHandlerFactory<T>(
   factories: NestHandlerFactories,
   type: Type<T>,
-  moduleRef: ModuleRef
+  moduleRef: ModuleRef,
+  providerToken?: InjectionToken
 ): NestHandlerFactory<T> {
   let factory = factories.get(type);
   if (factory === undefined) {
-    factory = prepareNestHandlerFactory(type, moduleRef);
+    factory = createPreparedNestHandlerFactory(type, providerToken);
+    if (completedNestHandlerFactories.has(factories)) factory.complete(moduleRef);
     factories.set(type, factory);
   }
   return factory as NestHandlerFactory<T>;
@@ -557,51 +571,83 @@ export type NestHandlerFactory<T = unknown> = ((
   moduleRef: ModuleRef,
   contextId: import('@nestjs/core').ContextId,
   dependencies: Map<unknown, unknown>
-) => T | Promise<T>) & { readonly scopeFree?: () => T };
+) => T | Promise<T>) & {
+  scopeFree?: () => T;
+  complete(moduleRef: ModuleRef): void;
+};
 
-export function prepareNestHandlerFactory<T>(
+export function prepareNestHandlerFactory<T>(type: Type<T>): NestHandlerFactory<T> {
+  return createPreparedNestHandlerFactory(type);
+}
+
+function createPreparedNestHandlerFactory<T>(
   type: Type<T>,
-  moduleRef?: ModuleRef
+  providerToken?: InjectionToken
 ): NestHandlerFactory<T> {
   const { reflected, optional } = nestConstructorDependencies(type);
   const parameters = reflected.map((token, index) =>
-    prepareNestDependency(nestDependencyToken(token), optional.has(index), moduleRef)
+    prepareNestDependency(nestDependencyToken(token), optional.has(index))
   );
-  const optionalProperties = new Set<string | symbol>(
-    (Reflect.getMetadata(OPTIONAL_PROPERTY_DEPS_METADATA, type) as
-      readonly (string | symbol)[] | undefined) ?? []
-  );
-  const properties = (
-    (Reflect.getMetadata(PROPERTY_DEPS_METADATA, type) as
-      readonly { readonly key: string | symbol; readonly type: InjectionToken }[] | undefined) ?? []
-  ).map((property) => ({
+  const properties = nestPropertyDependencies(type).map((property) => ({
     key: property.key,
-    resolve: prepareNestDependency(
-      nestDependencyToken(property.type),
-      optionalProperties.has(property.key),
-      moduleRef
-    )
+    resolve: prepareNestDependency(property.token, property.optional)
   }));
   const Constructor = type as unknown as new (...args: unknown[]) => T;
-  if (parameters.length === 0 && properties.length === 0) {
-    const activate = () => new Constructor();
-    return Object.assign(activate, { scopeFree: activate });
-  }
-  return (moduleRef, contextId, dependencies) => {
+  const activate = ((
+    ref: ModuleRef,
+    contextId: import('@nestjs/core').ContextId,
+    dependencies: Map<unknown, unknown>
+  ) => {
     const create = (arguments_: unknown[]) =>
       injectNestHandlerProperties(
         new Constructor(...arguments_),
         properties,
         0,
-        moduleRef,
+        ref,
         contextId,
         dependencies
       );
-    const arguments_ = parameters.map((resolve) => resolve(moduleRef, contextId, dependencies));
+    const arguments_ = parameters.map((parameter) =>
+      parameter.resolve(ref, contextId, dependencies)
+    );
     return arguments_.some(isNestPromiseLike)
       ? Promise.all(arguments_).then(create)
       : create(arguments_);
+  }) as NestHandlerFactory<T>;
+  activate.complete = (moduleRef) => {
+    const staticGetters = new Map<unknown, () => unknown>();
+    for (const parameter of parameters) parameter.complete(moduleRef, staticGetters);
+    for (const property of properties) property.resolve.complete(moduleRef, staticGetters);
+    const declaredScope = declaredClassScope(type) ?? Scope.DEFAULT;
+    let handlerScope = declaredScope;
+    try {
+      handlerScope = moduleRef.introspect(
+        (providerToken ?? type) as Parameters<ModuleRef['introspect']>[0]
+      ).scope;
+    } catch (error) {
+      if (!(error instanceof UnknownElementException) || providerToken !== undefined) throw error;
+    }
+    if (
+      declaredScope !== Scope.DEFAULT ||
+      handlerScope !== Scope.DEFAULT ||
+      parameters.some((parameter) => parameter.resolveDefault === undefined) ||
+      properties.some((property) => property.resolve.resolveDefault === undefined)
+    )
+      return;
+    const paramResolvers = parameters.map((parameter) => parameter.resolveDefault!);
+    const propResolvers = properties.map((property) => ({
+      key: property.key,
+      resolve: property.resolve.resolveDefault!
+    }));
+    activate.scopeFree = () => {
+      const arguments_ = paramResolvers.map((resolve) => resolve());
+      const instance = new Constructor(...arguments_);
+      for (const property of propResolvers)
+        assignNestHandlerProperty(instance, property.key, property.resolve());
+      return instance;
+    };
   };
+  return activate;
 }
 
 type NestDependencyResolver = (
@@ -610,34 +656,93 @@ type NestDependencyResolver = (
   dependencies: Map<unknown, unknown>
 ) => unknown;
 
-function prepareNestDependency(
-  token: unknown,
-  optional: boolean,
-  moduleRef?: ModuleRef
-): NestDependencyResolver {
-  let lookup = (ref: ModuleRef, contextId: import('@nestjs/core').ContextId): unknown =>
-    ref.resolve(token as Parameters<ModuleRef['resolve']>[0], contextId, { strict: false });
-  if (moduleRef !== undefined) {
-    try {
-      if (
-        moduleRef.introspect(token as Parameters<ModuleRef['introspect']>[0]).scope ===
-        Scope.DEFAULT
-      ) {
-        lookup = (ref) => ref.get(token as Parameters<ModuleRef['get']>[0], { strict: false });
+interface PreparedNestDependency {
+  resolve: NestDependencyResolver;
+  resolveDefault?: () => unknown;
+  complete(moduleRef: ModuleRef, staticGetters: Map<unknown, () => unknown>): void;
+}
+
+function prepareNestDependency(token: unknown, optional: boolean): PreparedNestDependency {
+  let lookup: (ref: ModuleRef, contextId: import('@nestjs/core').ContextId) => unknown = (
+    ref,
+    contextId
+  ) => ref.resolve(token as Parameters<ModuleRef['resolve']>[0], contextId, { strict: false });
+  const prepared: PreparedNestDependency = {
+    resolve: (ref, contextId, dependencies) =>
+      resolveNestHandlerDependency(dependencies, token, optional, lookup, ref, contextId),
+    complete(moduleRef, staticGetters) {
+      let scope: Scope;
+      try {
+        scope = moduleRef.introspect(token as Parameters<ModuleRef['introspect']>[0]).scope;
+      } catch (error) {
+        if (!(error instanceof UnknownElementException) || !optional) throw error;
+        lookup = () => undefined;
+        prepared.resolveDefault = () => undefined;
+        return;
       }
-    } catch (error) {
-      if (!(error instanceof UnknownElementException) || !optional) throw error;
+      if (scope !== Scope.DEFAULT) return;
+      lookup = (ref) => ref.get(token as Parameters<ModuleRef['get']>[0], { strict: false });
+      let getter = staticGetters.get(token);
+      if (getter === undefined) {
+        let resolved = false;
+        let cached: unknown;
+        getter = () => {
+          if (resolved) return cached;
+          try {
+            const value = moduleRef.get(token as Parameters<ModuleRef['get']>[0], {
+              strict: false
+            });
+            if (!isNestPromiseLike(value)) {
+              cached = value;
+              resolved = true;
+            }
+            return value;
+          } catch (error) {
+            if (!optional) throw error;
+            cached = undefined;
+            resolved = true;
+            return undefined;
+          }
+        };
+        staticGetters.set(token, getter);
+      }
+      prepared.resolveDefault = getter;
     }
-  }
-  return (ref, contextId, dependencies) =>
-    resolveNestHandlerDependency(dependencies, token, optional, lookup, ref, contextId);
+  };
+  return prepared;
+}
+
+function declaredClassScope(target: unknown): Scope | undefined {
+  if (typeof target !== 'function') return undefined;
+  const options = Reflect.getMetadata(SCOPE_OPTIONS_METADATA, target) as
+    { readonly scope?: Scope } | undefined;
+  return options?.scope;
+}
+
+function nestPropertyDependencies(type: Type): ReadonlyArray<{
+  readonly key: string | symbol;
+  readonly token: unknown;
+  readonly optional: boolean;
+}> {
+  const declared = Reflect.getMetadata(PROPERTY_DEPS_METADATA, type) as
+    readonly { readonly key: string | symbol; readonly type: InjectionToken }[] | undefined;
+  if (declared === undefined || declared.length === 0) return [];
+  const optionalProperties = new Set<string | symbol>(
+    (Reflect.getMetadata(OPTIONAL_PROPERTY_DEPS_METADATA, type) as
+      readonly (string | symbol)[] | undefined) ?? []
+  );
+  return declared.map((property) => ({
+    key: property.key,
+    token: nestDependencyToken(property.type),
+    optional: optionalProperties.has(property.key)
+  }));
 }
 
 function injectNestHandlerProperties<T>(
   instance: T,
   properties: readonly {
     readonly key: string | symbol;
-    readonly resolve: NestDependencyResolver;
+    readonly resolve: PreparedNestDependency;
   }[],
   index: number,
   moduleRef: ModuleRef,
@@ -646,7 +751,7 @@ function injectNestHandlerProperties<T>(
 ): T | Promise<T> {
   for (; index < properties.length; index++) {
     const property = properties[index]!;
-    const dependency = property.resolve(moduleRef, contextId, dependencies);
+    const dependency = property.resolve.resolve(moduleRef, contextId, dependencies);
     if (isNestPromiseLike(dependency)) {
       const next = index + 1;
       return Promise.resolve(dependency).then((value) => {

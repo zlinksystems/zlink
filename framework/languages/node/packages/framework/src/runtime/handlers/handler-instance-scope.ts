@@ -10,8 +10,12 @@ export interface ZLinkHandlerInstanceScope {
 }
 
 interface ZLinkHandlerInstanceScopeFactory {
-  prepare?(type: Type): void | (() => unknown);
+  prepare?(type: Type): void | PreparedHandlerInstance;
   create(context?: ZLinkMessageContext): ZLinkHandlerInstanceScope;
+}
+
+export interface PreparedHandlerInstance<T = unknown> {
+  readonly scopeFree?: () => T;
 }
 
 interface Deferred<T> {
@@ -46,16 +50,16 @@ export function registerHandlerInstanceScopeFactory(
 export function prepareHandlerInstance<T>(
   providerResolver: ZLinkProviderResolver | undefined,
   type: Type<T>
-): (() => T) | undefined {
-  if (providerResolver === undefined) return () => new type();
+): PreparedHandlerInstance<T> {
+  if (providerResolver === undefined) return { scopeFree: () => new type() };
   const factory = (providerResolver as unknown as Record<PropertyKey, unknown>)[
     HANDLER_SCOPE_FACTORY
   ];
   if (isHandlerInstanceScopeFactory(factory)) {
-    const activate = factory.prepare?.(type);
-    if (activate !== undefined) return activate as () => T;
+    const prepared = factory.prepare?.(type);
+    if (prepared !== undefined) return prepared as PreparedHandlerInstance<T>;
   }
-  return undefined;
+  return {};
 }
 
 export async function runInHandlerInstanceScope<T>(

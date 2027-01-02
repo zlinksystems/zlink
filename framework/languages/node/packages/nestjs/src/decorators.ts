@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { InjectionToken } from '@nestjs/common';
+import { INJECTABLE_WATERMARK } from '@nestjs/common/constants';
 import type {
   Type,
   ZLinkActor,
@@ -57,7 +58,7 @@ export function zlinkSpotActorRequestHandler<TSpot extends ZLinkSpot, TActor ext
   options: ZLinkNestSpotActorRequestHandlerOptions<TSpot, TActor>
 ): ClassDecorator {
   return (target: Function) => {
-    Injectable()(target as Type);
+    ensureInjectable(target as Type);
     appendNestSpotActorHandlerMetadata(target as Type, {
       actor: options.actor,
       handlerType: target as Type,
@@ -73,7 +74,7 @@ export function zlinkSpotPacketHandler<TSpot extends ZLinkSpot | ZLinkInstanceSp
   options: ZLinkNestSpotPacketHandlerOptions<TSpot>
 ): ClassDecorator {
   return (target: Function) => {
-    Injectable()(target as Type);
+    ensureInjectable(target as Type);
     appendNestSpotHandlerMetadata(target as Type, {
       handlerType: target as Type,
       kind: 'spotPacket',
@@ -87,7 +88,7 @@ export function zlinkEntrySpotPacketHandler<TEntrySpot extends ZLinkEntrySpot>(
   options: ZLinkNestEntrySpotPacketHandlerOptions<TEntrySpot>
 ): ClassDecorator {
   return (target: Function) => {
-    Injectable()(target as Type);
+    ensureInjectable(target as Type);
     appendNestSpotHandlerMetadata(target as Type, {
       entrySpot: options.entrySpot,
       handlerType: target as Type,
@@ -101,7 +102,7 @@ export function zlinkSpotSubscriptionHandler<TSpot extends ZLinkSpot>(
   options: ZLinkNestSpotSubscriptionHandlerOptions<TSpot>
 ): ClassDecorator {
   return (target: Function) => {
-    Injectable()(target as Type);
+    ensureInjectable(target as Type);
     appendNestSpotHandlerMetadata(target as Type, {
       handlerType: target as Type,
       kind: 'spotSubscription',
@@ -116,7 +117,7 @@ export function zlinkEntrySpotSubscriptionHandler<TEntrySpot extends ZLinkEntryS
   options: ZLinkNestEntrySpotSubscriptionHandlerOptions<TEntrySpot>
 ): ClassDecorator {
   return (target: Function) => {
-    Injectable()(target as Type);
+    ensureInjectable(target as Type);
     appendNestSpotHandlerMetadata(target as Type, {
       entrySpot: options.entrySpot,
       handlerType: target as Type,
@@ -131,7 +132,7 @@ export function zlinkSpotActorSendHandler<TSpot extends ZLinkSpot, TActor extend
   options: ZLinkNestSpotActorSendHandlerOptions<TSpot, TActor>
 ): ClassDecorator {
   return (target: Function) => {
-    Injectable()(target as Type);
+    ensureInjectable(target as Type);
     appendNestSpotActorHandlerMetadata(target as Type, {
       actor: options.actor,
       handlerType: target as Type,
@@ -148,7 +149,7 @@ export function zlinkEntrySpotActorRequestHandler<
   TActor extends ZLinkActor
 >(options: ZLinkNestEntrySpotActorRequestHandlerOptions<TEntrySpot, TActor>): ClassDecorator {
   return (target: Function) => {
-    Injectable()(target as Type);
+    ensureInjectable(target as Type);
     appendNestSpotActorHandlerMetadata(target as Type, {
       actor: options.actor,
       entrySpot: options.entrySpot,
@@ -165,7 +166,7 @@ export function zlinkEntrySpotActorSendHandler<
   TActor extends ZLinkActor
 >(options: ZLinkNestEntrySpotActorSendHandlerOptions<TEntrySpot, TActor>): ClassDecorator {
   return (target: Function) => {
-    Injectable()(target as Type);
+    ensureInjectable(target as Type);
     appendNestSpotActorHandlerMetadata(target as Type, {
       actor: options.actor,
       entrySpot: options.entrySpot,
@@ -181,7 +182,7 @@ export function zlinkSpotTimerHandler<TSpot extends ZLinkSpot = ZLinkSpot>(
   options: ZLinkNestSpotTimerHandlerOptions<TSpot> = {}
 ): ClassDecorator {
   return (target: Function) => {
-    Injectable()(target as Type);
+    ensureInjectable(target as Type);
     markNestSpotTimerHandler(target as Type);
     if (options.name !== undefined && options.periodMs !== undefined) {
       appendNestSpotTimerHandlerMetadata(target as Type, {
@@ -204,7 +205,7 @@ export function zlinkHandler(
 ): ClassDecorator {
   validateHandlerGroupName(groupName);
   return (target: Function) => {
-    Injectable()(target as Type);
+    ensureInjectable(target as Type);
     appendNestHandlerMetadata(target as Type, {
       decodePayload: options.decodePayload,
       encodeResult: options.encodeResult,
@@ -214,6 +215,12 @@ export function zlinkHandler(
       packetName: packetName ?? inferPacketName(target as Type, target as Type)
     });
   };
+}
+
+function ensureInjectable(target: Type): void {
+  if (Reflect.getMetadata(INJECTABLE_WATERMARK, target) !== true) {
+    Injectable()(target);
+  }
 }
 
 function validateHandlerGroupName(groupName: string): void {

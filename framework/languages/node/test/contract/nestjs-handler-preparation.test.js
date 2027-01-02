@@ -157,3 +157,231 @@ test('prepared constructor and property dependencies share the current scope onl
   assert.equal(first.dependency, second.dependency);
   assert.notEqual(first.dependency, other.dependency);
 });
+
+test('dispatch-scope does not expose private NestJS request context release', () => {
+  const dispatchScope = require('../../packages/nestjs/dist/dispatch-scope');
+  assert.equal('releaseNestRequestContext' in dispatchScope, false);
+});
+
+test('default-scope handler with transitive request-scoped dependency does not use scopeFree fast path', async () => {
+  const { Injectable, Scope } = require('@nestjs/common');
+  const { SCOPE_OPTIONS_METADATA } = require('@nestjs/common/constants');
+  const { createManualRequestHandlers } = require('../../packages/nestjs/dist/handler-adapters');
+
+  let requestSequence = 0;
+  class RequestScopedLeaf {
+    constructor() {
+      this.id = ++requestSequence;
+    }
+  }
+  Injectable({ scope: Scope.REQUEST })(RequestScopedLeaf);
+
+  let intermediateSequence = 0;
+  class DefaultIntermediateService {
+    constructor(leaf) {
+      this.id = ++intermediateSequence;
+      this.leaf = leaf;
+    }
+  }
+  Injectable()(DefaultIntermediateService);
+  Reflect.defineMetadata('design:paramtypes', [RequestScopedLeaf], DefaultIntermediateService);
+
+  class DefaultHandler {
+    constructor(service) {
+      this.service = service;
+    }
+
+    handle() {
+      return { serviceId: this.service.id, leafId: this.service.leaf?.id };
+    }
+  }
+  Injectable()(DefaultHandler);
+  Reflect.defineMetadata('design:paramtypes', [DefaultIntermediateService], DefaultHandler);
+
+  const staleStaticPrototype = Object.create(DefaultIntermediateService.prototype);
+  let registeredContexts = 0;
+  const scopedByContext = new WeakMap();
+  const moduleRef = {
+    introspect(token) {
+      if (token === DefaultIntermediateService) return { scope: Scope.REQUEST };
+      const metadata =
+        typeof token === 'function'
+          ? Reflect.getMetadata(SCOPE_OPTIONS_METADATA, token)
+          : undefined;
+      return { scope: metadata?.scope ?? Scope.DEFAULT };
+    },
+    get(token) {
+      if (token === DefaultIntermediateService) {
+        return staleStaticPrototype;
+      }
+      throw new Error(`Unexpected static get for ${String(token)}`);
+    },
+    registerRequestByContextId(_request, contextId) {
+      registeredContexts += 1;
+      scopedByContext.set(contextId, new DefaultIntermediateService(new RequestScopedLeaf()));
+    },
+    async resolve(token, contextId) {
+      assert.equal(token, DefaultIntermediateService);
+      return scopedByContext.get(contextId);
+    }
+  };
+
+  const [registration] = createManualRequestHandlers(
+    [{ handlerType: DefaultHandler, packetName: 'GetItem' }],
+    moduleRef
+  );
+  const first = await registration.handler.handle(Buffer.from('{}'), {});
+  const second = await registration.handler.handle(Buffer.from('{}'), {});
+
+  assert.equal(registeredContexts, 2);
+  assert.deepEqual(first, { serviceId: 1, leafId: 1 });
+  assert.deepEqual(second, { serviceId: 2, leafId: 2 });
+
+  const factory = prepareNestHandlerFactory(DefaultHandler);
+  factory.complete(moduleRef);
+  assert.equal(factory.scopeFree, undefined);
+});
+
+test('indirect transient stays in its singleton while direct transient is created per message', async () => {
+  const { Injectable, Scope } = require('@nestjs/common');
+  const { createManualRequestHandlers } = require('../../packages/nestjs/dist/handler-adapters');
+  const { completeNestHandlerFactories } = require('../../packages/nestjs/dist/providers');
+  let nextId = 0;
+  class Leaf {
+    constructor() {
+      this.id = ++nextId;
+    }
+  }
+  Injectable({ scope: Scope.TRANSIENT })(Leaf);
+  class Middle {
+    constructor(leaf) {
+      this.leaf = leaf;
+    }
+  }
+  Injectable()(Middle);
+  Reflect.defineMetadata('design:paramtypes', [Leaf], Middle);
+  class IndirectHandler {
+    constructor(middle) {
+      this.middle = middle;
+    }
+    handle() {
+      return this.middle.leaf.id;
+    }
+  }
+  Reflect.defineMetadata('design:paramtypes', [Middle], IndirectHandler);
+  class DirectHandler {
+    constructor(leaf) {
+      this.leaf = leaf;
+    }
+    handle() {
+      return this.leaf.id;
+    }
+  }
+  Reflect.defineMetadata('design:paramtypes', [Leaf], DirectHandler);
+  const middle = new Middle(new Leaf());
+  let introspections = 0;
+  const moduleRef = {
+    introspect(token) {
+      introspections++;
+      return { scope: token === Leaf ? Scope.TRANSIENT : Scope.DEFAULT };
+    },
+    get(token) {
+      assert.equal(token, Middle);
+      return middle;
+    },
+    resolve(token) {
+      assert.equal(token, Leaf);
+      return Promise.resolve(new Leaf());
+    },
+    registerRequestByContextId() {}
+  };
+  const factories = new Map();
+  const handlers = createManualRequestHandlers(
+    [
+      { handlerType: IndirectHandler, packetName: 'Indirect' },
+      { handlerType: DirectHandler, packetName: 'Direct' }
+    ],
+    moduleRef,
+    factories
+  );
+  assert.equal(introspections, 0, 'registration must not introspect');
+  completeNestHandlerFactories(factories, moduleRef);
+  const inspectedAtStart = introspections;
+  const indirectFirst = await handlers[0].handler.handle(Buffer.from('{}'), {});
+  const indirectSecond = await handlers[0].handler.handle(Buffer.from('{}'), {});
+  const directFirst = await handlers[1].handler.handle(Buffer.from('{}'), {});
+  const directSecond = await handlers[1].handler.handle(Buffer.from('{}'), {});
+  assert.equal(indirectFirst, indirectSecond);
+  assert.notEqual(directFirst, directSecond);
+  assert.equal(introspections, inspectedAtStart, 'dispatch must not introspect');
+});
+
+test('completed default handler dispatches 100000 messages without Nest scope work', () => {
+  const { ContextIdFactory } = require('@nestjs/core');
+  const { createManualRequestHandlers } = require('../../packages/nestjs/dist/handler-adapters');
+  const { completeNestHandlerFactories } = require('../../packages/nestjs/dist/providers');
+  class Handler {
+    handle() {
+      return 1;
+    }
+  }
+  let introspections = 0;
+  let registrations = 0;
+  let contexts = 0;
+  const moduleRef = {
+    introspect() {
+      introspections++;
+      return { scope: 0 };
+    },
+    registerRequestByContextId() {
+      registrations++;
+    }
+  };
+  const factories = new Map();
+  const [registration] = createManualRequestHandlers(
+    [{ handlerType: Handler, packetName: 'Get' }],
+    moduleRef,
+    factories
+  );
+  assert.equal(introspections, 0);
+  completeNestHandlerFactories(factories, moduleRef);
+  const beforeDispatch = introspections;
+  const create = ContextIdFactory.create;
+  ContextIdFactory.create = function (...args) {
+    contexts++;
+    return create.apply(this, args);
+  };
+  try {
+    for (let i = 0; i < 100000; i++)
+      assert.equal(registration.handler.handle(Buffer.from('{}'), {}), 1);
+  } finally {
+    ContextIdFactory.create = create;
+  }
+  assert.equal(introspections, beforeDispatch);
+  assert.equal(contexts, 0);
+  assert.equal(registrations, 0);
+});
+
+test('handler registered after factory completion is classified immediately', () => {
+  const {
+    completeNestHandlerFactories,
+    registeredNestHandlerFactory
+  } = require('../../packages/nestjs/dist/providers');
+  class LateHandler {
+    handle() {
+      return 1;
+    }
+  }
+  let introspections = 0;
+  const moduleRef = {
+    introspect() {
+      introspections++;
+      return { scope: 0 };
+    }
+  };
+  const factories = new Map();
+  completeNestHandlerFactories(factories, moduleRef);
+  const factory = registeredNestHandlerFactory(factories, LateHandler, moduleRef);
+  assert.equal(introspections, 1);
+  assert.equal(factory.scopeFree().handle(), 1);
+});
