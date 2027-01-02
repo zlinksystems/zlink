@@ -473,7 +473,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     public boolean isSourceOwnerLeaseLost(
-            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken sourceOwner) {
+            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken
+                    sourceOwner) {
         if (sourceOwner != null) {
             return !locations.holdsOwnerLease(sourceOwner);
         }

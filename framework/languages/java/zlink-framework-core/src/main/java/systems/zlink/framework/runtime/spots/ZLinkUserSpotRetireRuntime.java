@@ -104,7 +104,8 @@ public final class ZLinkUserSpotRetireRuntime {
         }
     }
 
-    public static final class RelocationDiscardedObjectException extends RelocationBlockedException {
+    public static final class RelocationDiscardedObjectException
+            extends RelocationBlockedException {
         public RelocationDiscardedObjectException(String message) {
             super(ZLinkFrameworkRelocationReason.RELOCATION_FAILED, message);
         }
@@ -1039,10 +1040,10 @@ public final class ZLinkUserSpotRetireRuntime {
 
     private RuntimeException discardedActorFailure(
             String actorId,
-            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken sourceOwner) {
+            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken
+                    sourceOwner) {
         String message =
-                "Actor " + actorId
-                        + " was discarded after execution right loss during relocation";
+                "Actor " + actorId + " was discarded after execution right loss during relocation";
         return actors != null && actors.isSourceOwnerLeaseLost(sourceOwner)
                 ? new RelocationAuthorityErrorException(message)
                 : new RelocationDiscardedObjectException(message);

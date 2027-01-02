@@ -1290,8 +1290,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     if (authorityError !== undefined) throw authorityError.reason;
     const discardedError = settled.find(
       (value): value is PromiseRejectedResult =>
-        value.status === 'rejected' &&
-        value.reason instanceof ServiceRelocationDiscardedObjectError
+        value.status === 'rejected' && value.reason instanceof ServiceRelocationDiscardedObjectError
     );
     if (discardedError !== undefined && this.isSourceOwnerLeaseLost(sourceOwner)) {
       throw new ServiceRelocationAuthorityError(discardedError.reason.message, {

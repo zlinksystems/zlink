@@ -77,7 +77,8 @@ final class ZLinkActorSessionCoordinator {
     }
 
     boolean wasDiscardedByExecutionRightLoss(String actorId, long expectedGeneration) {
-        return actors != null && actors.wasDiscardedByExecutionRightLoss(actorId, expectedGeneration);
+        return actors != null
+                && actors.wasDiscardedByExecutionRightLoss(actorId, expectedGeneration);
     }
 
     systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken currentOwnerToken() {
@@ -85,7 +86,8 @@ final class ZLinkActorSessionCoordinator {
     }
 
     boolean isSourceOwnerLeaseLost(
-            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken sourceOwner) {
+            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken
+                    sourceOwner) {
         return actors != null && actors.isSourceOwnerLeaseLost(sourceOwner);
     }
 

@@ -1,6 +1,8 @@
 const relocationControlIngress = require('./helpers/relocation-control-ingress');
 const { decodeHeader } = require('./helpers/route-mesh-wire');
-const { decodeServiceWireFields } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const {
+  decodeServiceWireFields
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { observeDiagnosticSubmissions } = require('./helpers/diagnostic-submissions.cjs');
 const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
 const { createRelayHost } = require('./fixtures/relay-host');
@@ -31,8 +33,10 @@ const {
 const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { withTestSessionOwners } = require('./fixtures/session-owner-descriptors');
 
-const readSessionSeal = (bytes) => wire.projectSessionRelocationSeal(decodeServiceWireFields([bytes]).value);
-const readSessionSealed = (bytes) => wire.projectSessionRelocationSealed(decodeServiceWireFields([bytes]).value);
+const readSessionSeal = (bytes) =>
+  wire.projectSessionRelocationSeal(decodeServiceWireFields([bytes]).value);
+const readSessionSealed = (bytes) =>
+  wire.projectSessionRelocationSealed(decodeServiceWireFields([bytes]).value);
 
 async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
   const { host, relay: hostRelay } = createRelayHost({
@@ -519,247 +523,263 @@ const {
 
 for (const peerOrder of ['none', 'before failure', 'after failure', 'lost command']) {
   const lost = peerOrder === 'lost command';
-  test(lost
-    ? 'first command 42 is lost and the seal deadline releases the confirmed participant'
-    : `binding mismatch keeps the Spot dispatching and restores every prepared Session (${peerOrder})`, async () => {
-    const sealTimeoutMs = 600;
-    let deadlineStarted;
-    const entered = barrier();
-    const allowSeal = barrier();
-    const dropped = barrier();
-    const closedTerminal = barrier();
-    const allowPeer = barrier();
-    const peerPrepared = barrier();
-    const closed = await relocationHarness(
-      { source: 'source', owner: 'session-owner', session: 'closed-session', target: 'target' },
-      false,
-      {
-        ...(lost ? {
-          sealTimeoutMs,
-          dropSeal() {
-            if (deadlineStarted !== undefined) return false;
-            deadlineStarted = performance.now();
+  test(
+    lost
+      ? 'first command 42 is lost and the seal deadline releases the confirmed participant'
+      : `binding mismatch keeps the Spot dispatching and restores every prepared Session (${peerOrder})`,
+    async () => {
+      const sealTimeoutMs = 600;
+      let deadlineStarted;
+      const entered = barrier();
+      const allowSeal = barrier();
+      const dropped = barrier();
+      const closedTerminal = barrier();
+      const allowPeer = barrier();
+      const peerPrepared = barrier();
+      const closed = await relocationHarness(
+        { source: 'source', owner: 'session-owner', session: 'closed-session', target: 'target' },
+        false,
+        {
+          ...(lost
+            ? {
+                sealTimeoutMs,
+                dropSeal() {
+                  if (deadlineStarted !== undefined) return false;
+                  deadlineStarted = performance.now();
+                  entered.release();
+                  return true;
+                }
+              }
+            : {}),
+          beforeSeal: async () => {
+            if (lost) return;
             entered.release();
-            return true;
-          }
-        } : {}),
-        beforeSeal: async () => {
-          if (lost) return;
-          entered.release();
-          await allowSeal.joined;
+            await allowSeal.joined;
+          },
+          onDrop: (error) => dropped.release(error)
+        }
+      );
+      const peer =
+        peerOrder === 'none'
+          ? undefined
+          : await relocationHarness(
+              {
+                source: 'source',
+                owner: 'session-owner',
+                session: 'live-session',
+                target: 'target'
+              },
+              false,
+              {
+                actorId: 'live-peer',
+                useWireAbort: lost,
+                beforeSeal: () => allowPeer.joined
+              }
+            );
+      const events = [];
+      let peerSeal;
+      const activation = {
+        spotId: 'spot',
+        serial: new ZLinkSpotSerialTurnExecutor(),
+        captureRelocation() {
+          events.push('spot:capture');
+          return Promise.resolve({ timers: [] });
         },
-        onDrop: (error) => dropped.release(error)
-      }
-    );
-    const peer =
-      peerOrder === 'none'
-        ? undefined
-        : await relocationHarness(
-            { source: 'source', owner: 'session-owner', session: 'live-session', target: 'target' },
-            false,
-            {
-              actorId: 'live-peer',
-              useWireAbort: lost,
-              beforeSeal: () => allowPeer.joined
-            }
-          );
-    const events = [];
-    let peerSeal;
-    const activation = {
-      spotId: 'spot',
-      serial: new ZLinkSpotSerialTurnExecutor(),
-      captureRelocation() {
-        events.push('spot:capture');
-        return Promise.resolve({ timers: [] });
-      },
-      abortRelocation() {
-        events.push('spot:abort');
-        return true;
-      }
-    };
-    const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
-    const runtime = new ZLinkHostServiceRelocationRuntime({
-      registration: {
-        spotNodes: new Map([
-          [
-            'mesh',
-            {
-              spotFactoryRegistrations: { Spot: { relocation: { kind: 'recreate' } } },
-              actorFactoryRegistrations: { Actor: { relocation: { kind: 'recreate' } } }
-            }
-          ]
-        ])
-      },
-      locationStore: relocationAuthorityStore(async () => ({
-        kind: 'snapshot',
-        storeVersion: { value: 'v1' },
-        payload: Buffer.alloc(0),
-        objectGeneration: 5n,
-        authorityOwnerGeneration: 11n,
-        ownerId: 'owner',
-        ownerLeaseGeneration: 13n,
-        allocation: { state: 'active', objectKind: 'user_spot', stableType: 'Spot' },
-        storeNow: new Date()
-      })),
-      spotManager: () => ({
-        formalRemoteActorAdmissions: admissions,
-        pendingSpotCloseDecision: () => undefined,
-        isSpotClosing: () => false
-      }),
-      meshNode: () => ({
-        status: () => ({ routingId: 'source', lifecycleGeneration: 2n }),
-        freezeSpotRelocationIngress: async () => [],
-        sealSpotMessageFollowIngress() {
-          events.push('spot:follow-seal');
-          return { spotId: 'spot' };
-        },
-        abortSpotMessageFollowIngress() {
-          events.push('spot:follow-abort');
+        abortRelocation() {
+          events.push('spot:abort');
           return true;
+        }
+      };
+      const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
+      const runtime = new ZLinkHostServiceRelocationRuntime({
+        registration: {
+          spotNodes: new Map([
+            [
+              'mesh',
+              {
+                spotFactoryRegistrations: { Spot: { relocation: { kind: 'recreate' } } },
+                actorFactoryRegistrations: { Actor: { relocation: { kind: 'recreate' } } }
+              }
+            ]
+          ])
         },
-        commitSpotMessageFollowIngress() {}
-      }),
-      actorTransfer: {
-        async prepareMaintenanceSession(actor) {
-          if (actor === closed.actor) {
-            let sealed;
-            try {
-              sealed = await closed.seal();
-            } finally {
-              closedTerminal.release();
+        locationStore: relocationAuthorityStore(async () => ({
+          kind: 'snapshot',
+          storeVersion: { value: 'v1' },
+          payload: Buffer.alloc(0),
+          objectGeneration: 5n,
+          authorityOwnerGeneration: 11n,
+          ownerId: 'owner',
+          ownerLeaseGeneration: 13n,
+          allocation: { state: 'active', objectKind: 'user_spot', stableType: 'Spot' },
+          storeNow: new Date()
+        })),
+        spotManager: () => ({
+          formalRemoteActorAdmissions: admissions,
+          pendingSpotCloseDecision: () => undefined,
+          isSpotClosing: () => false
+        }),
+        meshNode: () => ({
+          status: () => ({ routingId: 'source', lifecycleGeneration: 2n }),
+          freezeSpotRelocationIngress: async () => [],
+          sealSpotMessageFollowIngress() {
+            events.push('spot:follow-seal');
+            return { spotId: 'spot' };
+          },
+          abortSpotMessageFollowIngress() {
+            events.push('spot:follow-abort');
+            return true;
+          },
+          commitSpotMessageFollowIngress() {}
+        }),
+        actorTransfer: {
+          async prepareMaintenanceSession(actor) {
+            if (actor === closed.actor) {
+              let sealed;
+              try {
+                sealed = await closed.seal();
+              } finally {
+                closedTerminal.release();
+              }
+              if (!lost) throw new Error('the mismatched Session seal unexpectedly succeeded');
+              return {
+                async rollback() {
+                  await closed.transfer.abortBoundSessionRouteSeal(
+                    closed.actor,
+                    closed.state,
+                    sealed
+                  );
+                }
+              };
             }
-            if (!lost) throw new Error('the mismatched Session seal unexpectedly succeeded');
+            peerSeal = await peer.seal();
+            events.push('peer:prepared');
+            peerPrepared.release();
             return {
               async rollback() {
-                await closed.transfer.abortBoundSessionRouteSeal(closed.actor, closed.state, sealed);
+                events.push('peer:rollback');
+                await peer.transfer.abortBoundSessionRouteSeal(peer.actor, peer.state, peerSeal);
               }
             };
           }
-          peerSeal = await peer.seal();
-          events.push('peer:prepared');
-          peerPrepared.release();
-          return {
-            async rollback() {
-              events.push('peer:rollback');
-              await peer.transfer.abortBoundSessionRouteSeal(peer.actor, peer.state, peerSeal);
-            }
-          };
         }
-      }
-    });
-    runtime.runCoordinator = async () => {
-      events.push('target:prepare');
-    };
-    const states = [closed, ...(peer ? [peer] : [])].map((h) => ({
-      meshName: 'mesh',
-      actorId: h.actor.context.actorId,
-      actor: h.actor,
-      actorType: 'Actor',
-      spotMembershipEpoch: 1n
-    }));
-    const failure = new Error('release the failed seal at its terminal boundary');
-    if (lost) allowPeer.release();
-    const operation = runtime.relocateSpotAggregate(
-      'mesh',
-      activation,
-      'user_spot',
-      states,
-      { rid: 'target', applicationVersion: 1n },
-      undefined,
-      closed.abort.signal
-    );
-    const outcome = operation.then(
-      () => null,
-      (error) => error
-    );
-    try {
-      await Promise.race([
-        entered.joined,
-        outcome.then((error) => {
-          throw error ?? new Error('capture ended before seal');
-        })
-      ]);
-      if (lost) {
-        // The request timer is unref'ed so it cannot keep the host alive.
-        const keepAlive = setTimeout(() => {}, 5000);
-        try {
-          const error = await outcome;
-          assert.equal(
-            closed.controls.filter((code) => code === wire.M6bServiceWireCommand.sessionRelocationSeal).length,
-            1
-          );
-          assert.equal(error?.kind, framework.ZLinkFrameworkErrorKind.DeadlineExceeded);
-          assert.ok(performance.now() - deadlineStarted >= sealTimeoutMs - 10);
-          assert.equal(closed.responses.length, 0);
-          assert.deepEqual(events, ['peer:prepared', 'peer:rollback']);
-          assert.deepEqual(peer.controls, [
-            wire.M6bServiceWireCommand.sessionRelocationSeal,
-            wire.M6bServiceWireCommand.sessionRelocationSealed,
-            wire.M6bServiceWireCommand.sessionRelocationRoute
-          ]);
-        } finally {
-          clearTimeout(keepAlive);
-        }
-      } else {
-        await closed.stream.close();
-        await closed.host.streamBindingRuntime.cleanup(closed.context);
-        await rebind(closed);
-        assert.equal(
-          (await closed.host.streamBindingRuntime.sessionRouteFence(closed.actor.context.actorId))
-            .bindingGeneration,
-          7n
-        );
-        if (peerOrder === 'before failure') {
-          allowPeer.release();
-          await peerPrepared.joined;
-        }
-        allowSeal.release();
-        assert.ok((await dropped.joined) instanceof framework.ZLinkRemoteBoundSessionFenceError);
-        closed.abort.abort(failure);
-        await closedTerminal.joined;
-        if (peerOrder === 'after failure') {
-          allowPeer.release();
-          await peerPrepared.joined;
-        }
-        assert.equal(await outcome, failure);
-      }
-      // Relocation 04 §4.1: member Sessions are sealed before the Spot stops
-      // dispatch, so a failed member seal leaves the Spot dispatching.
-      assert.deepEqual(
-        events.filter((event) => event.startsWith('spot:')),
-        [],
-        'a failed member seal must not stop Spot dispatch or Message Follow ingress'
+      });
+      runtime.runCoordinator = async () => {
+        events.push('target:prepare');
+      };
+      const states = [closed, ...(peer ? [peer] : [])].map((h) => ({
+        meshName: 'mesh',
+        actorId: h.actor.context.actorId,
+        actor: h.actor,
+        actorType: 'Actor',
+        spotMembershipEpoch: 1n
+      }));
+      const failure = new Error('release the failed seal at its terminal boundary');
+      if (lost) allowPeer.release();
+      const operation = runtime.relocateSpotAggregate(
+        'mesh',
+        activation,
+        'user_spot',
+        states,
+        { rid: 'target', applicationVersion: 1n },
+        undefined,
+        closed.abort.signal
       );
-      assert.equal(events.includes('target:prepare'), false);
-      if (peer) {
+      const outcome = operation.then(
+        () => null,
+        (error) => error
+      );
+      try {
+        await Promise.race([
+          entered.joined,
+          outcome.then((error) => {
+            throw error ?? new Error('capture ended before seal');
+          })
+        ]);
         if (lost) {
-          // Wire dispatch is one-way. Drain the owner before inspecting its seal.
-          await peer.drainControls();
+          // The request timer is unref'ed so it cannot keep the host alive.
+          const keepAlive = setTimeout(() => {}, 5000);
+          try {
+            const error = await outcome;
+            assert.equal(
+              closed.controls.filter(
+                (code) => code === wire.M6bServiceWireCommand.sessionRelocationSeal
+              ).length,
+              1
+            );
+            assert.equal(error?.kind, framework.ZLinkFrameworkErrorKind.DeadlineExceeded);
+            assert.ok(performance.now() - deadlineStarted >= sealTimeoutMs - 10);
+            assert.equal(closed.responses.length, 0);
+            assert.deepEqual(events, ['peer:prepared', 'peer:rollback']);
+            assert.deepEqual(peer.controls, [
+              wire.M6bServiceWireCommand.sessionRelocationSeal,
+              wire.M6bServiceWireCommand.sessionRelocationSealed,
+              wire.M6bServiceWireCommand.sessionRelocationRoute
+            ]);
+          } finally {
+            clearTimeout(keepAlive);
+          }
+        } else {
+          await closed.stream.close();
+          await closed.host.streamBindingRuntime.cleanup(closed.context);
+          await rebind(closed);
+          assert.equal(
+            (await closed.host.streamBindingRuntime.sessionRouteFence(closed.actor.context.actorId))
+              .bindingGeneration,
+            7n
+          );
+          if (peerOrder === 'before failure') {
+            allowPeer.release();
+            await peerPrepared.joined;
+          }
+          allowSeal.release();
+          assert.ok((await dropped.joined) instanceof framework.ZLinkRemoteBoundSessionFenceError);
+          closed.abort.abort(failure);
+          await closedTerminal.joined;
+          if (peerOrder === 'after failure') {
+            allowPeer.release();
+            await peerPrepared.joined;
+          }
+          assert.equal(await outcome, failure);
         }
-        assert.equal(
-          events.filter((event) => event === 'peer:rollback').length,
-          1,
-          'every successful participant must be restored, including a late completion'
+        // Relocation 04 §4.1: member Sessions are sealed before the Spot stops
+        // dispatch, so a failed member seal leaves the Spot dispatching.
+        assert.deepEqual(
+          events.filter((event) => event.startsWith('spot:')),
+          [],
+          'a failed member seal must not stop Spot dispatch or Message Follow ingress'
         );
-        assert.equal(
-          await peer.host.streamBindingRuntime.validateActorRouteSeal(
-            peer.actor.context.actorId,
-            peerSeal.relocationSealId
-          ),
-          false
-        );
-        assert.equal(peer.sent.at(-1).route.action, 'abort');
+        assert.equal(events.includes('target:prepare'), false);
+        if (peer) {
+          if (lost) {
+            // Wire dispatch is one-way. Drain the owner before inspecting its seal.
+            await peer.drainControls();
+          }
+          assert.equal(
+            events.filter((event) => event === 'peer:rollback').length,
+            1,
+            'every successful participant must be restored, including a late completion'
+          );
+          assert.equal(
+            await peer.host.streamBindingRuntime.validateActorRouteSeal(
+              peer.actor.context.actorId,
+              peerSeal.relocationSealId
+            ),
+            false
+          );
+          assert.equal(peer.sent.at(-1).route.action, 'abort');
+        }
+      } finally {
+        allowSeal.release();
+        allowPeer.release();
+        closed.abort.abort(failure);
+        await outcome;
+        await closed.close();
+        await peer?.close();
+        await runtime.dispose();
       }
-    } finally {
-      allowSeal.release();
-      allowPeer.release();
-      closed.abort.abort(failure);
-      await outcome;
-      await closed.close();
-      await peer?.close();
-      await runtime.dispose();
     }
-  });
+  );
 }
 
 test('Session owner records each participant and rejects any changed command 42 field', async () => {
@@ -990,7 +1010,10 @@ test('successor Actor capture carries the same Session to the next target after 
       })
     });
     const runtime = new ZLinkHostServiceRelocationRuntime({
-      currentOwner: () => ({ ownerId: authority.ownerId, leaseGeneration: authority.ownerLeaseGeneration }),
+      currentOwner: () => ({
+        ownerId: authority.ownerId,
+        leaseGeneration: authority.ownerLeaseGeneration
+      }),
       registration: {
         spotNodes: new Map([
           ['mesh', { actorFactoryRegistrations: { Player: { relocation: { kind: 'recreate' } } } }]
@@ -1145,10 +1168,14 @@ test('coordinator uses the first 43 per participant and never resends a terminal
 
 for (const binding of ['absent', 'same', 'successor', 'sealed']) {
   test(`in-flight disconnect runs once with ${binding} Actor binding`, async (t) => {
-    const { zlinkDefaultLocationOptions } = require('../../packages/framework/dist/contracts/Locations/Options');
+    const {
+      zlinkDefaultLocationOptions
+    } = require('../../packages/framework/dist/contracts/Locations/Options');
     if (binding === 'sealed') t.mock.timers.enable({ apis: ['setTimeout'] });
     const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
-    const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
+    const {
+      ZLinkBufferMessage
+    } = require('../../packages/framework/dist/runtime/backend/runtime-message');
     const packets = require('../../packages/framework/dist/runtime/actors/actor-packet-relay-wire');
     const protocol = require('../../packages/framework/dist/runtime/streams/protocol');
     const {
@@ -1175,32 +1202,34 @@ for (const binding of ['absent', 'same', 'successor', 'sealed']) {
       registration: framework.createFrameworkRegistration()
     });
     actorAdmission.register('mesh');
-    actorHost.setSpotManager(new DefaultZLinkSpotManager({
-      detachedTaskRunner: {},
-      async dispatchEntryActorDelivery({ origin, actorId, parts }) {
-        const state = new framework.ZLinkActorRuntimeState(actorId);
-        receiver = state;
-        if (currentBinding !== undefined)
-          state.installBoundSessionBinding({
-            routerChannelId: 'route',
-            targetNodeRid: 'session-owner',
-            spotId: 'entry',
-            sessionRid: 'session',
-            sessionOwnerId: 'session-owner-id',
-            sessionOwnerLeaseGeneration: 8n,
-            ...currentBinding
-          });
-        return new ZLinkSpotActorPacketDispatch({
-          spot: {},
-          spotId: () => 'spot',
-          registry: {},
-          resolveActor: () => ({ context: new DefaultZLinkActorContext(state) }),
-          onDisconnectActor: async () => {
-            callbacks++;
-          }
-        }).dispatch(undefined, origin, actorId, parts);
-      }
-    }));
+    actorHost.setSpotManager(
+      new DefaultZLinkSpotManager({
+        detachedTaskRunner: {},
+        async dispatchEntryActorDelivery({ origin, actorId, parts }) {
+          const state = new framework.ZLinkActorRuntimeState(actorId);
+          receiver = state;
+          if (currentBinding !== undefined)
+            state.installBoundSessionBinding({
+              routerChannelId: 'route',
+              targetNodeRid: 'session-owner',
+              spotId: 'entry',
+              sessionRid: 'session',
+              sessionOwnerId: 'session-owner-id',
+              sessionOwnerLeaseGeneration: 8n,
+              ...currentBinding
+            });
+          return new ZLinkSpotActorPacketDispatch({
+            spot: {},
+            spotId: () => 'spot',
+            registry: {},
+            resolveActor: () => ({ context: new DefaultZLinkActorContext(state) }),
+            onDisconnectActor: async () => {
+              callbacks++;
+            }
+          }).dispatch(undefined, origin, actorId, parts);
+        }
+      })
+    );
     const h = await relocationHarness(
       { source: 'source', owner: 'session-owner', session: 'session', target: 'target' },
       false,
@@ -1208,31 +1237,44 @@ for (const binding of ['absent', 'same', 'successor', 'sealed']) {
         async notifyDisconnected(actor) {
           submissions++;
           const parts = [
-            new ZLinkBufferMessage(protocol.encodeStreamHeader({
-              kind: protocol.ZLinkStreamMessageKind.Send,
-              codec: protocol.ZLinkStreamCodec.Raw,
-              flags: protocol.ZLinkStreamHeaderFlags.None,
-              name: packets.ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET,
-              metadata: new Map()
-            })),
+            new ZLinkBufferMessage(
+              protocol.encodeStreamHeader({
+                kind: protocol.ZLinkStreamMessageKind.Send,
+                codec: protocol.ZLinkStreamCodec.Raw,
+                flags: protocol.ZLinkStreamHeaderFlags.None,
+                name: packets.ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET,
+                metadata: new Map()
+              })
+            ),
             new ZLinkBufferMessage(encodeSessionDisconnected('session-owner', 4n, 6n))
           ];
           entered.release();
           try {
             await allowNotification.joined;
-            await actorHost.dispatchMeshRecord(() => 'remote', 'mesh', {
-              spotId: null,
-              actor: { actorId: actor.actorId, nodeRid: actor.ref.nodeRid, generation: actor.ref.objectGeneration }
-            }, {
-              kind: framework.ReceiveKind.ActorSend,
-              domain: framework.ReadyDomain.Application,
-              sourceNodeRid: 'session-owner',
-              sourceBindingGeneration: 0n,
-              parts,
-              reply() { assert.fail('ActorSend disconnect emitted a reply'); }
-            });
+            await actorHost.dispatchMeshRecord(
+              () => 'remote',
+              'mesh',
+              {
+                spotId: null,
+                actor: {
+                  actorId: actor.actorId,
+                  nodeRid: actor.ref.nodeRid,
+                  generation: actor.ref.objectGeneration
+                }
+              },
+              {
+                kind: framework.ReceiveKind.ActorSend,
+                domain: framework.ReadyDomain.Application,
+                sourceNodeRid: 'session-owner',
+                sourceBindingGeneration: 0n,
+                parts,
+                reply() {
+                  assert.fail('ActorSend disconnect emitted a reply');
+                }
+              }
+            );
           } finally {
-            parts.forEach(part => part.close());
+            parts.forEach((part) => part.close());
             delivered.release();
           }
         }
@@ -1279,7 +1321,10 @@ for (const binding of ['absent', 'same', 'successor', 'sealed']) {
       await h.host.streamBindingRuntime.cleanup(h.context);
       assert.equal(submissions, 1, 'Session owner submits at most once per retired binding');
       assert.equal(callbacks, binding === 'successor' ? 0 : 1);
-      assert.equal(receiver.boundSession?.bindingGeneration, binding === 'successor' ? 7n : undefined);
+      assert.equal(
+        receiver.boundSession?.bindingGeneration,
+        binding === 'successor' ? 7n : undefined
+      );
     } finally {
       allowNotification.release();
       await cleanup;

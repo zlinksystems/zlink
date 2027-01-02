@@ -282,7 +282,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
 
     private RuntimeException discardedActorFailure(
             String actorId,
-            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken sourceOwner) {
+            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken
+                    sourceOwner) {
         String message =
                 "Actor '"
                         + actorId
