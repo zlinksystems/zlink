@@ -3344,6 +3344,11 @@ export class ZLinkFrameworkRuntimeHost
       }
     };
     const coordinator = (this.userSpotCoordinator = new ZLinkUserSpotCreationCoordinator({
+      reportCleanupError: (error) =>
+        this.runtimeOrPreStartErrorSink.reportRuntimeTaskException(
+          'User Spot creation cleanup',
+          error
+        ),
       store: locationStore,
       leaseTracker,
       shutdownSignal: () => this.executionState?.abortController.signal,

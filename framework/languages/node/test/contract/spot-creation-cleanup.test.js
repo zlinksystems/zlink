@@ -435,7 +435,7 @@ test('User Spot creation discard cleans up without authority error and coordinat
   assert.deepEqual(await spotManager.list('play'), []);
   assert.equal(disposedNative, 1);
 
-  // 2. Non-cancel discard failure is not silently swallowed by the coordinator.
+  // Settlement failure takes precedence over discard failure.
   authorityRow = authority(spotId, 'reserved', 'res-2', 2n);
   const discardBoom = new Error('discard cleanup boom');
   await assert.rejects(
@@ -455,7 +455,7 @@ test('User Spot creation discard cleans up without authority error and coordinat
       },
       new AbortController().signal
     ),
-    (error) => error === discardBoom
+    /reservation ended before settlement/u
   );
 
   // A failed disposal must still let the Store settle a live reservation.
@@ -476,3 +476,148 @@ test('User Spot creation discard cleans up without authority error and coordinat
   );
   assert.equal(authorityRow.kind, 'missing');
 });
+
+for (const mode of ['reject', 'replay', 'cancel']) {
+  test(
+    'User Spot preserves ' + mode + ' when cleanup fails or stalls',
+    { timeout: 2000 },
+    async () => {
+      const spotId = 'cleanup-' + mode;
+      let authorityRow = authority(spotId, 'reserved', 'res-1', 1n);
+      let stored;
+      const errors = [];
+      const coordinator = new ZLinkUserSpotCreationCoordinator({
+        cleanupTimeoutMs: 40,
+        reportCleanupError: (error) => errors.push(error),
+        targetHost: () => ({
+          meshName: 'play',
+          nodeRid: 'target',
+          nodeGeneration: 4n,
+          owner: () => ({ ownerId: 'owner', leaseGeneration: 3n }),
+          state: () => ZLinkFrameworkRuntimeState.Serving,
+          canHostSpot: () => true
+        }),
+        store: {
+          async reserve() {
+            return { kind: 'reserved', reservationId: 'res-1', creating: authorityRow };
+          },
+          async readAuthority() {
+            return authorityRow;
+          },
+          async completeCreation({ completion }) {
+            stored = completion.terminal.terminalEnvelope;
+            if (mode === 'reject') return { kind: 'rejected' };
+            authorityRow = { kind: 'missing' };
+            return { kind: 'stale' };
+          },
+          async readCreationTerminal() {
+            return stored
+              ? { kind: 'found', terminalEnvelope: stored, storeNow: new Date() }
+              : { kind: 'missing' };
+          },
+          async abort() {
+            authorityRow = { kind: 'missing' };
+            return { kind: 'aborted' };
+          }
+        },
+        leaseTracker: {
+          async isOwnerTokenLive() {
+            return true;
+          }
+        },
+        target: async () => assert.fail('remote create does not select target')
+      });
+
+      class DiscardableSpot {
+        async onCreate() {
+          return { accepted: true };
+        }
+      }
+      const controller = new AbortController();
+      const failure = new Error('cleanup failed');
+      const gate = createDeferred();
+      const manager = new framework.DefaultZLinkSpotManager({
+        detachedTaskRunner: makeDetachedRunner(),
+        spotFactories: [DiscardableSpot],
+        createNativeSpot: () => ({
+          lifecycleGeneration: 1n,
+          async dispose() {
+            await gate.promise;
+          },
+          onMessage() {
+            return () => {};
+          }
+        })
+      });
+      const handle = manager.beginUserSpotCreation('play', spotId);
+      const run = (id, materialize, signal) =>
+        coordinator.handleRemoteCreate(
+          remoteRecord(spotId, id),
+          Buffer.from('{}'),
+          materialize,
+          async (sig) => handle.discard(sig),
+          signal
+        );
+      const rejected = { spotId, state: ZLinkSpotCreateState.Rejected };
+      if (mode !== 'cancel') {
+        const response = await run(
+          1n,
+          async () => ({
+            ...rejected,
+            publication: {
+              publish() {
+                assert.fail();
+              },
+              async abort() {
+                throw failure;
+              }
+            }
+          }),
+          controller.signal
+        );
+        assert.equal(response.result.state, ZLinkSpotCreateState.Rejected);
+        assert.deepEqual(errors, [failure]);
+        return;
+      }
+      try {
+        const pending = run(
+          1n,
+          async (_, auth, signal) => {
+            const result = await handle.materialize(
+              DiscardableSpot,
+              {},
+              {
+                stableType: 'room',
+                objectGeneration: auth.objectGeneration,
+                authorityOwnerGeneration: auth.authorityOwnerGeneration
+              },
+              signal
+            );
+            // Cancel at the coordinator's post-materialization checkpoint, before Ready.
+            signal.throwIfAborted = () => {
+              controller.abort(new Error('cancel before Ready'));
+              AbortSignal.prototype.throwIfAborted.call(signal);
+            };
+            return result;
+          },
+          controller.signal
+        );
+        await assert.rejects(pending, /cancel before Ready/);
+        assert.equal(authorityRow.kind, 'missing');
+        assert.equal(stored, undefined);
+        assert.equal(errors.length, 1);
+        const next = manager.beginUserSpotCreation('play', spotId);
+        const replacement = await next.materialize(
+          DiscardableSpot,
+          {},
+          { stableType: 'room', objectGeneration: 2n, authorityOwnerGeneration: 2n }
+        );
+        assert.equal(replacement.state, ZLinkSpotCreateState.Created);
+        gate.resolve();
+        await next.discard();
+      } finally {
+        gate.resolve();
+      }
+    }
+  );
+}

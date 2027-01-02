@@ -111,6 +111,7 @@ export interface ZLinkUserSpotCreationCoordinatorOptions {
   readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly pollIntervalMs?: number;
   readonly cleanupTimeoutMs?: number;
+  readonly reportCleanupError?: (error: unknown) => void;
   readonly remoteCreate?: (
     meshName: string,
     targetNodeRid: string,
@@ -670,32 +671,42 @@ export class ZLinkUserSpotCreationCoordinator {
     let invokingApplication = false;
     const encodeReply = this.options.encodeRemoteReply;
     let cleanupPromise: Promise<void> | undefined;
-    const runDiscard = async (): Promise<void> => {
-      if (discard === undefined) return;
-      const timeoutMs = this.options.cleanupTimeoutMs;
-      if (timeoutMs === undefined || timeoutMs <= 0) {
-        await discard();
-        return;
-      }
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(new Error('discard timed out')), timeoutMs);
-      try {
-        await awaitWithAbort(discard(controller.signal), controller.signal);
-      } finally {
-        clearTimeout(timer);
-      }
-    };
     const cleanupOnce = (candidate?: ZLinkLocalSpotCreateResult): Promise<void> => {
       const targetLocal = candidate ?? local;
       if (targetLocal === undefined && discard === undefined) return Promise.resolve();
       cleanupPromise ??= (async () => {
+        const controller = new AbortController();
+        const timeoutMs =
+          this.options.cleanupTimeoutMs ??
+          zlinkRuntimeDefaultLocationOptions.ownerLeaseRenewTimeoutMs;
+        const timer = setTimeout(
+          () => controller.abort(new Error('User Spot cleanup timed out')),
+          timeoutMs
+        );
         try {
-          await targetLocal?.publication?.abort();
+          try {
+            await awaitWithAbort(
+              Promise.resolve(targetLocal?.publication?.abort(controller.signal)),
+              controller.signal
+            );
+          } finally {
+            if (discard !== undefined) {
+              await awaitWithAbort(discard(controller.signal), controller.signal);
+            }
+          }
         } finally {
-          await runDiscard();
+          clearTimeout(timer);
         }
       })();
       return cleanupPromise;
+    };
+    // Once settlement has picked the outcome, disposal can only add a diagnostic.
+    const cleanupAfterSettlement = async () => {
+      try {
+        await cleanupOnce(local);
+      } catch (error) {
+        this.options.reportCleanupError?.(error);
+      }
     };
     const abortReservation = (recordFailure: boolean) =>
       settleTargetCreationWithKey({
@@ -745,7 +756,10 @@ export class ZLinkUserSpotCreationCoordinator {
           tracker?.finishReservation(reservationId);
         }
         // The caller must still receive its original cancellation reason.
-        if (signal?.aborted === true) throw signal.reason ?? error;
+        if (signal?.aborted === true) {
+          this.options.reportCleanupError?.(error);
+          throw signal.reason ?? error;
+        }
         throw error;
       }
       return abortReservation(recordFailure);
@@ -941,18 +955,18 @@ export class ZLinkUserSpotCreationCoordinator {
         isApplied: (res) => res.kind === (isRejected ? 'rejected' : 'created')
       });
     } catch (error) {
-      await cleanupOnce(local);
+      await cleanupAfterSettlement();
       throw error;
     } finally {
       leaseSignal.dispose();
     }
 
     if (settled.kind === 'leaseEnded') {
-      await cleanupOnce(local);
+      await cleanupAfterSettlement();
       throw new TargetOutcomeUnconfirmedError();
     }
     if (settled.kind === 'reservationEnded') {
-      await cleanupOnce(local);
+      await cleanupAfterSettlement();
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.SpotMoving,
         'User Spot creation reservation ended before settlement.'
@@ -974,13 +988,13 @@ export class ZLinkUserSpotCreationCoordinator {
           return { result: { spot, state: local.state, reply: local.reply }, spot, encodedReply };
         }
       }
-      await cleanupOnce(local);
+      await cleanupAfterSettlement();
       return this.replayCreation(record, settled.terminalEnvelope);
     }
 
     // settled.kind === 'applied'
     if (isRejected) {
-      await cleanupOnce(local);
+      await cleanupAfterSettlement();
       return { result: { spot, state: local.state, reply: local.reply }, spot, encodedReply };
     }
     const ready = settled.value.kind === 'created' ? settled.value.ready : creating;

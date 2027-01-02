@@ -1911,7 +1911,7 @@ export class DefaultZLinkSpotManager {
               }
             }
           );
-          return { ...result, publication: { publish, abort: () => discard() } };
+          return { ...result, publication: { publish, abort: discard } };
         } catch (error) {
           await discard(signal);
           throw error;
