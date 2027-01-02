@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Injectable, Module } = require('@nestjs/common');
@@ -13,9 +14,6 @@ const {
 } = require('../../packages/framework/dist/contracts');
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 
 function deferred() {
   let resolve;
@@ -125,7 +123,7 @@ test(
     const sourceRid = `source-${nonce}`;
     const targetRid = `target-${nonce}`;
     const observerRid = `observer-${nonce}`;
-    const locationStore = new ZLinkInMemoryProviderLocationStore();
+    const locationStore = createEmptyInMemoryLocationStoreForTesting();
     const apps = [];
     let sourceMove;
     const release = deferred();
@@ -297,7 +295,7 @@ test('RouteMesh draining peer keeps the target and a new host ready after reloca
   const nonce = `${process.pid}-${Date.now()}`;
   const mesh = `mesh-${nonce}`;
   const sourceRid = `source-${nonce}`;
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const apps = [];
   t.after(async () => {
     for (const app of apps.reverse()) await app.close();
@@ -364,7 +362,7 @@ function peerStates(status, rid) {
 test('RouteMesh required peer is not connected after a crash whichever side connects', { timeout: 60000 }, async (t) => {
   const nonce = `${process.pid}-${Date.now()}`;
   const mesh = `mesh-${nonce}`;
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const apps = [];
   let crashed = false;
   t.after(async () => {

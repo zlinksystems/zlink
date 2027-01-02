@@ -828,7 +828,7 @@ int zlink::asio_zmp_engine_t::decode_and_push (msg_t *msg_)
         return -1;
     }
 
-    if ((msg_flags & msg_t::routing_id) && !_options.recv_routing_id) {
+    if (msg_flags & msg_t::routing_id) {
         static_cast<zmp_decoder_t *> (_decoder)
           ->discard_frame_reservation ();
         int rc = msg_->close ();

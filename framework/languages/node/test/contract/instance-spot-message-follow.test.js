@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { serviceRecord } = require('./helpers/framework-record');
 'use strict';
 
@@ -17,9 +18,6 @@ const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fix
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const {
   ApplicationIngressRecordOwner
 } = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
@@ -519,7 +517,7 @@ function committedInstanceSendScenario(scenario) {
     const spotId = 'room';
     const callerRid = 'follow-caller';
     const key = encodeAuthorityKey('instance_spot', spotId);
-    const locationStore = new ZLinkInMemoryProviderLocationStore();
+    const locationStore = createEmptyInMemoryLocationStoreForTesting();
     const committed = deferred();
     const publish = deferred();
     const created = deferred();

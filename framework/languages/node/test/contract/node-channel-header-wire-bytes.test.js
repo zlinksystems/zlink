@@ -39,8 +39,11 @@ test('channel headers and internal application frames match origin/main', () => 
         `${expected.name}: fields other than the application error message`
       );
       for (let partIndex = 1; partIndex < expectedParts.length; partIndex += 1) {
-        assert.deepEqual(actualParts[partIndex], expectedParts[partIndex],
-          `${expected.name}: multipart part ${partIndex}`);
+        assert.deepEqual(
+          actualParts[partIndex],
+          expectedParts[partIndex],
+          `${expected.name}: multipart part ${partIndex}`
+        );
       }
     } else {
       assert.equal(got.header, expected.header, `${expected.name}: channel header bytes`);
@@ -58,7 +61,10 @@ test('RouteMesh request and terminal header bytes match the v2 wire format', () 
     payloadDescriptor: { packetName: 'multipart', contentType: 'x' }
   });
   assert.equal(request.toString('hex'), serviceGolden.opaqueCorrelationRequest);
-  assert.equal(encodeStatefulReply(correlation, 0, 0).toString('hex'), serviceGolden.opaqueCorrelationReply);
+  assert.equal(
+    encodeStatefulReply(correlation, 0, 0).toString('hex'),
+    serviceGolden.opaqueCorrelationReply
+  );
 });
 
 test('direct service multipart writes match every stored channel wire case', () => {
@@ -86,7 +92,10 @@ test('golden headers decode to the same fields in any visit order', () => {
 });
 
 test('a header that starts with a known prefix but continues differently still decodes fully', () => {
-  const base = Buffer.from(golden.cases.find((entry) => entry.name === 'request-deadline-flow').header, 'hex');
+  const base = Buffer.from(
+    golden.cases.find((entry) => entry.name === 'request-deadline-flow').header,
+    'hex'
+  );
   const decodeAgain = () => decodeHeader(envelope, base);
   decodeAgain();
   // A repeated channelName field after the prefix overrides it, as in a full decode.
@@ -103,8 +112,17 @@ test('service multipart keeps the generated header in scratch until the final fr
   const wire = require(`${dist}/runtime/foundation/service-wire-m6a-codec`);
   const encode = (forService) =>
     envelope.encodeChannelEnvelopePartsAtDeadline(
-      1, 'echo', 'Echo', { body: '한글' }, 1000, undefined, undefined, 'c', false,
-      undefined, forService
+      1,
+      'echo',
+      'Echo',
+      { body: '한글' },
+      1000,
+      undefined,
+      undefined,
+      'c',
+      false,
+      undefined,
+      forService
     );
   const expected = wire.encodeMultipartPayload(encode(false));
   const original = Writer.prototype.finish;
@@ -116,10 +134,180 @@ test('service multipart keeps the generated header in scratch until the final fr
   const parts = encode(true);
   // A second encode must be free to reuse framework-owned scratch.
   envelope.encodeChannelEnvelopePartsAtDeadline(
-    1, 'echo', 'Echo', { body: 'other' }, 2000, undefined, undefined, 'other', false
+    1,
+    'echo',
+    'Echo',
+    { body: 'other' },
+    2000,
+    undefined,
+    undefined,
+    'other',
+    false
   );
   assert.equal(ownedHeaderBuffers, 1);
   const actual = wire.borrowPackedMultipartApplicationFrame(parts);
   assert.equal(ownedHeaderBuffers, 1);
   assert.deepEqual(actual, expected);
+});
+
+test('encodeChannelRecordBufferAtDeadline matches protobuf record bytes across payloads, sizes, and re-entrant codecs', () => {
+  const { runWithFlow } = require(`${dist}/runtime/diagnostics/flow-context`);
+  const { encodedPayloadFromOwned } = require(`${dist}/runtime/messaging/payload-codec`);
+  const emptyMeta = new Map();
+  const payloadSamples = [
+    { label: '한글😀', lone: '\ud800\udfff', ctrl: '\x00\n\t"\\' },
+    { large: 'A'.repeat(80_000), note: 'exceeds 64KiB transient record scratch' }
+  ];
+
+  for (const sample of payloadSamples) {
+    for (const flowEnabled of [false, true]) {
+      const recordBuf = Buffer.from(
+        envelope.encodeChannelRecordBufferAtDeadline(
+          1,
+          'echo',
+          'Echo',
+          sample,
+          1_700_000_000_000,
+          undefined,
+          undefined,
+          'corr-1',
+          flowEnabled,
+          emptyMeta
+        )
+      );
+      const parts = envelope.encodeChannelEnvelopePartsAtDeadline(
+        1,
+        'echo',
+        'Echo',
+        sample,
+        1_700_000_000_000,
+        undefined,
+        undefined,
+        'corr-1',
+        flowEnabled,
+        emptyMeta,
+        false
+      );
+      const headerLen = recordBuf.readUInt32BE(1);
+      const recordHeader = recordBuf.subarray(5, 5 + headerLen);
+      const recordBody = recordBuf.subarray(5 + headerLen);
+      assert.equal(recordBuf[0], 2);
+      if (!flowEnabled) {
+        assert.deepEqual(recordHeader, parts[0]);
+      } else {
+        const decodedRecord = decodeHeader(envelope, recordHeader);
+        const decodedParts = decodeHeader(envelope, parts[0]);
+        assert.equal(decodedRecord.channelName, decodedParts.channelName);
+        assert.equal(decodedRecord.messageName, decodedParts.messageName);
+        assert.equal(decodedRecord.correlationId, decodedParts.correlationId);
+        assert.equal(decodedRecord.deadline, decodedParts.deadline);
+        assert.equal(decodedRecord.flowOrigin, decodedParts.flowOrigin);
+        assert.match(
+          decodedRecord.flowId,
+          /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+        );
+      }
+      assert.deepEqual(recordBody, parts[1]);
+    }
+  }
+
+  // Non-ASCII flowId falls back to protobuf encoder and stays byte-identical
+  runWithFlow({ flowId: '흐름-한글', flowOrigin: 'Application' }, () => {
+    const recordBuf = Buffer.from(
+      envelope.encodeChannelRecordBufferAtDeadline(
+        1,
+        'echo',
+        'Echo',
+        { ok: true },
+        1_700_000_000_000,
+        undefined,
+        undefined,
+        'corr-2',
+        true,
+        emptyMeta
+      )
+    );
+    const parts = envelope.encodeChannelEnvelopePartsAtDeadline(
+      1,
+      'echo',
+      'Echo',
+      { ok: true },
+      1_700_000_000_000,
+      undefined,
+      undefined,
+      'corr-2',
+      true,
+      emptyMeta,
+      false
+    );
+    const headerLen = recordBuf.readUInt32BE(1);
+    assert.deepEqual(recordBuf.subarray(5, 5 + headerLen), parts[0]);
+    assert.deepEqual(recordBuf.subarray(5 + headerLen), parts[1]);
+  });
+
+  // Re-entrant user codec invoking encodeChannelRecordBufferAtDeadline mid-encode
+  let innerRecordCopy;
+  const reentrantCodecs = {
+    serializers: new Map([
+      [
+        'application/x-custom',
+        {
+          serialize(value) {
+            if (value.outer) {
+              innerRecordCopy = Buffer.from(
+                envelope.encodeChannelRecordBufferAtDeadline(
+                  1,
+                  'inner',
+                  'Inner',
+                  { nested: '한글😀' },
+                  1_700_000_000_500,
+                  undefined,
+                  undefined,
+                  'corr-inner',
+                  false,
+                  emptyMeta
+                )
+              );
+            }
+            return encodedPayloadFromOwned(Buffer.from(JSON.stringify(value), 'utf8'));
+          },
+          deserialize() {
+            throw new Error('unused');
+          }
+        }
+      ]
+    ])
+  };
+  const outerRecord = Buffer.from(
+    envelope.encodeChannelRecordBufferAtDeadline(
+      1,
+      'outer',
+      'Outer',
+      { outer: true, text: '바깥' },
+      1_700_000_001_000,
+      undefined,
+      reentrantCodecs,
+      'corr-outer',
+      false,
+      emptyMeta
+    )
+  );
+  const innerHeaderLen = innerRecordCopy.readUInt32BE(1);
+  assert.equal(
+    decodeHeader(envelope, innerRecordCopy.subarray(5, 5 + innerHeaderLen)).channelName,
+    'inner'
+  );
+  assert.deepEqual(
+    innerRecordCopy.subarray(5 + innerHeaderLen),
+    Buffer.from(JSON.stringify({ nested: '한글😀' }), 'utf8')
+  );
+  const outerHeaderLen = outerRecord.readUInt32BE(1);
+  assert.equal(
+    decodeHeader(envelope, outerRecord.subarray(5, 5 + outerHeaderLen)).channelName,
+    'outer'
+  );
+  assert.deepEqual(
+    outerRecord.subarray(5 + outerHeaderLen),
+    Buffer.from(JSON.stringify({ outer: true, text: '바깥' }), 'utf8')
+  );
 });

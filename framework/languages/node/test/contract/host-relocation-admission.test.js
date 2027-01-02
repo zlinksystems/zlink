@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { randomUUID } = require('node:crypto');
@@ -19,13 +20,13 @@ const {
 } = require('../../packages/framework/dist/contracts');
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const { createFakeRelocationHost } = require('./helpers/fake-relocation-host');
 const {
   ZLinkRetiringRollbackError
 } = require('../../packages/framework/dist/runtime/host/route-mesh-runtime');
+const {
+  ZLinkRelocationStateIncompatibleError
+} = require('../../packages/framework/dist/runtime/host/service-relocation-host-runtime');
 
 class Join {
   constructor(spotId) {
@@ -88,7 +89,7 @@ for (const executionMode of [
     async (t) => {
       const nonce = randomUUID().slice(0, 8);
       const mesh = `reloc-admit-${modeName.toLowerCase()}-${nonce}`;
-      const provider = new ZLinkInMemoryProviderLocationStore();
+      const provider = createEmptyInMemoryLocationStoreForTesting();
       const apps = [];
       const leaveCalls = [];
       const joinCompletions = [];
@@ -422,7 +423,7 @@ test(
   async (t) => {
     const nonce = randomUUID().slice(0, 8);
     const mesh = `reloc-wait-${nonce}`;
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const apps = [];
     const joinEntered = deferred();
     const releaseJoin = deferred();
@@ -655,7 +656,7 @@ async function queryHostStoreState(host, mesh) {
 
 async function startHeldJoinPair(t, nonce) {
   const mesh = `reloc-wait-${nonce}`;
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const apps = [];
   const joinEntered = deferred();
   const releaseJoin = deferred();
@@ -1095,7 +1096,7 @@ test(
     const connector = require('../../packages/stream-connector/dist');
     const nonce = randomUUID().slice(0, 8);
     const mesh = `reloc-target-wait-${nonce}`;
-    const provider = new ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const apps = [];
     const clients = [];
     const leaveCalls = [];
@@ -1686,7 +1687,6 @@ test('automatic peer readiness checks every object-hosting mesh and skips non-ob
   assert.deepEqual([...new Set(queried)], ['object-a', 'object-b']);
 });
 
-
 for (const failurePath of ['relocateHost', 'rollbackRetiring']) {
   test(`Host relocation keeps admission closed and terminates ForceStopped/TeardownFailed when Serving rollback fails (${failurePath})`, async (t) => {
     const harness = await createPreflightLoopHost(t, {
@@ -1759,7 +1759,10 @@ test('Host relocation rollback failure during concurrent shutdown returns Shutdo
   const [relocateResult, shutdownResult] = await Promise.race([
     Promise.all([relocatePromise, shutdownPromise]),
     new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('deadlock between rollback failure and shutdown')), 30_000);
+      timer = setTimeout(
+        () => reject(new Error('deadlock between rollback failure and shutdown')),
+        30_000
+      );
     })
   ]).finally(() => clearTimeout(timer));
 
@@ -1790,7 +1793,10 @@ test('Host relocation rollback failure after shutdown already started returns Sh
   const [relocateResult, shutdownResult] = await Promise.race([
     relocatePromise.then(async (r) => [r, await shutdownPromise]),
     new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('deadlock between relocateHost rollback failure and shutdown')), 30_000);
+      timer = setTimeout(
+        () => reject(new Error('deadlock between relocateHost rollback failure and shutdown')),
+        30_000
+      );
     })
   ]).finally(() => clearTimeout(timer));
 
@@ -1798,4 +1804,55 @@ test('Host relocation rollback failure after shutdown already started returns Sh
   assert.equal(relocateResult.reason, ZLinkFrameworkRelocationReason.ShutdownRequested);
   assert.equal(shutdownResult.outcome, ZLinkFrameworkTerminationOutcome.Stopped);
   assert.equal(shutdownResult.reason, ZLinkFrameworkTerminationReason.None);
+});
+
+test('Host relocation blocked with StateIncompatible keeps initial reason when Serving rollback succeeds', async (t) => {
+  const harness = await createPreflightLoopHost(t, {
+    initialCommittedWork: true,
+    initialTargetReady: true
+  });
+  harness.host.routeMeshCoordinator.relocateHost = async () => {
+    throw new ZLinkRelocationStateIncompatibleError('incompatible state schema');
+  };
+
+  const result = await harness.host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 5_000
+  });
+
+  assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+  assert.equal(result.reason, ZLinkFrameworkRelocationReason.StateIncompatible);
+  assert.equal(harness.host.status.state, ZLinkFrameworkRuntimeState.Serving);
+  assert.equal(harness.host.status.terminationResult, undefined);
+});
+
+test('Host relocation blocked with StateIncompatible returns RelocationFailed when Serving rollback fails', async (t) => {
+  const harness = await createPreflightLoopHost(t, {
+    initialCommittedWork: true,
+    initialTargetReady: true
+  });
+  harness.host.routeMeshCoordinator.shutdownHost = async () => ({ kind: 'drained' });
+  harness.host.routeMeshCoordinator.relocateHost = async () => {
+    throw new ZLinkRelocationStateIncompatibleError('incompatible state schema');
+  };
+  harness.host.routeMeshCoordinator.rollbackHostRetire = async () => {
+    throw new ZLinkRetiringRollbackError();
+  };
+
+  const result = await harness.host.relocate({
+    mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+    deadlineMs: 5_000
+  });
+
+  assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+  assert.equal(result.reason, ZLinkFrameworkRelocationReason.RelocationFailed);
+  assert.equal(harness.host.status.state, ZLinkFrameworkRuntimeState.Stopped);
+  assert.equal(
+    harness.host.status.terminationResult?.outcome,
+    ZLinkFrameworkTerminationOutcome.ForceStopped
+  );
+  assert.equal(
+    harness.host.status.terminationResult?.reason,
+    ZLinkFrameworkTerminationReason.TeardownFailed
+  );
 });

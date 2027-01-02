@@ -145,7 +145,10 @@ export {
   type ZLinkSpotHandlerRegistration
 } from './spot-handler-registry';
 export { ZLinkRuntimeSpotPublisherTransport } from './spot-publisher-transport';
-import { ZLinkSpotActivationRegistry } from './spot-activation-registry';
+import {
+  ZLinkSpotActivationRegistry,
+  type ZLinkSpotCreationAttempt
+} from './spot-activation-registry';
 import type { ZLinkSpotActivation } from './spot-activation-state';
 import type { ZLinkSpotPreparationCompletion } from './spot-serial-executor';
 import { ZLinkSpotActivationLifecycle, type ZLinkNativeSpotAuthority } from './spot-activation';
@@ -180,6 +183,16 @@ export {
   type ZLinkSpotNodeRuntimeManagerOptions
 } from './spot-node-runtime-manager';
 export { ZLinkPublicSpotManager, type ZLinkPublicSpotManagerOptions } from './spot-manager-public';
+
+export interface ZLinkUserSpotCreationHandle {
+  materialize<TSpot extends ZLinkSpot, TRequest>(
+    spotType: Type<TSpot>,
+    request: TRequest,
+    authority: ZLinkNativeSpotAuthority,
+    signal?: AbortSignal
+  ): Promise<ZLinkLocalSpotCreateResult>;
+  discard(signal?: AbortSignal): Promise<void>;
+}
 
 export interface ZLinkSpotManagerOptions {
   readonly getHostShutdownDeadline?: () => SpotClosingDeadline | undefined;
@@ -528,14 +541,21 @@ export class DefaultZLinkSpotManager {
         this.actorMembership.leaveActor(spotId, actor, signal, meshName),
       requestContextClose: (activation, objectGeneration, signal) =>
         this.closeFromContext(activation, objectGeneration, signal),
-      stageActivation: (activation) => {
+      stageActivation: (activation, attempt) => {
+        if (attempt !== undefined) {
+          return attempt.attachActivation(activation);
+        }
         this.activations.registerPreparing(activation);
+        return true;
       },
       discardActivation: (activation) => {
         this.activations.finishClose(activation.meshName, activation.spotId, activation);
       },
-      registerActivation: async (activation) => {
-        if (this.options.admission?.checkExecutionTerm(activation.createdInTerm) === 'lost') {
+      registerActivation: async (activation, attempt) => {
+        if (
+          attempt?.isDiscarded === true ||
+          this.options.admission?.checkExecutionTerm(activation.createdInTerm) === 'lost'
+        ) {
           throw new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.Unavailable,
             `Spot '${String(activation.spotId)}' execution authority was discarded during creation.`
@@ -615,6 +635,8 @@ export class DefaultZLinkSpotManager {
         // The relocation target owns the authority of a relocated Spot.
         if (activation.isRelocated) return Promise.resolve();
         if (activation.domain.kind === 'user') {
+          // Cancelled preparation may finish after a replacement has claimed the same id.
+          if (!this.activations.canReleaseLocation(activation)) return Promise.resolve();
           return this.locationClaim.release(
             meshName,
             spotId,
@@ -1310,7 +1332,11 @@ export class DefaultZLinkSpotManager {
     spotId: RoutingId,
     requestOrSignal: ZLinkMessage | TRequest | AbortSignal | undefined,
     authority: ZLinkNativeSpotAuthority | undefined,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    creationOptions?: {
+      readonly staged?: boolean;
+      readonly onAttempt?: (attempt: ZLinkSpotCreationAttempt) => void;
+    }
   ): Promise<ZLinkLocalSpotCreateResult> {
     requireMeshName(meshName);
     const args = normalizeSpotCreateArgs(requestOrSignal, signal);
@@ -1326,34 +1352,43 @@ export class DefaultZLinkSpotManager {
       throw creationPreparationError(error);
     }
     const createdInTerm = this.options.admission?.captureExecutionTerm();
-    const operation = this.activations.getOrBegin(meshName, spotType, spotId, async () => {
-      let release: (() => void) | undefined;
-      const creation = { factoryStarted: false };
-      try {
-        await this.options.admission?.waitForExecutionTerm(createdInTerm, args.signal);
-        release = await this.options.activationAdmission?.acquire(meshName, args.signal);
-        return await this.createActivation(
-          meshName,
-          spotType,
-          spotId,
-          this.createRequestMessage(args.request),
-          authority === undefined ? undefined : args.signal,
-          authority,
-          authority === undefined
-            ? undefined
-            : () => {
-                creation.factoryStarted = true;
-              },
-          createdInTerm
-        );
-      } catch (error) {
-        if (authority === undefined || creation.factoryStarted) throw error;
-        throw creationPreparationError(error);
-      } finally {
-        release?.();
-      }
-    });
-    if (operation.owner) {
+    const operation = this.activations.getOrBegin(
+      meshName,
+      spotType,
+      spotId,
+      async (attempt) => {
+        let release: (() => void) | undefined;
+        const creation = { factoryStarted: false };
+        try {
+          await this.options.admission?.waitForExecutionTerm(createdInTerm, args.signal);
+          release = await this.options.activationAdmission?.acquire(meshName, args.signal);
+          return await this.createActivation(
+            meshName,
+            spotType,
+            spotId,
+            this.createRequestMessage(args.request),
+            authority === undefined ? undefined : args.signal,
+            authority,
+            authority === undefined
+              ? undefined
+              : () => {
+                  creation.factoryStarted = true;
+                },
+            createdInTerm,
+            attempt
+          );
+        } catch (error) {
+          if (authority === undefined || creation.factoryStarted) throw error;
+          throw creationPreparationError(error);
+        } finally {
+          release?.();
+        }
+      },
+      { staged: creationOptions?.staged }
+    );
+    if (operation.owner && operation.attempt !== undefined) {
+      const ownedAttempt = operation.attempt;
+      creationOptions?.onAttempt?.(ownedAttempt);
       let unsubscribeLeaseEnded: (() => void) | undefined;
       const releaseLeaseListener = () => {
         const unsubscribe = unsubscribeLeaseEnded;
@@ -1362,7 +1397,7 @@ export class DefaultZLinkSpotManager {
       };
       unsubscribeLeaseEnded = this.ownerLeaseLifecycle()?.onOwnerLeaseEnded?.(() => {
         releaseLeaseListener();
-        this.activations.detachDiscardedPending(meshName, spotId, operation.ready);
+        ownedAttempt.discard();
       });
       void operation.ready.then(
         () => releaseLeaseListener(),
@@ -1856,6 +1891,80 @@ export class DefaultZLinkSpotManager {
     return this.activations.resolveUnique(spotId) !== undefined;
   }
 
+  beginUserSpotCreation(meshName: string, spotId: RoutingId): ZLinkUserSpotCreationHandle {
+    let attempt: ZLinkSpotCreationAttempt | undefined;
+    let cleanupPromise: Promise<void> | undefined;
+    const cleanupActivation = (activation: ZLinkSpotActivation): Promise<void> => {
+      cleanupPromise ??= (async () => {
+        await this.activationLifecycle.cleanupFailedIncarnation(activation);
+        this.activations.finishClose(meshName, spotId, activation);
+        await activation.serialExecutor.close();
+      })();
+      return cleanupPromise;
+    };
+    const discard = async (signal?: AbortSignal) => {
+      if (attempt === undefined || (cleanupPromise !== undefined && signal?.aborted === true))
+        return;
+      const activation = attempt.discard();
+      if (activation === undefined) return;
+      const cleanup = cleanupActivation(activation);
+      if (signal?.aborted === true) {
+        // A running lifecycle callback can hold the execution gate past the operation deadline.
+        this.options.detachedTaskRunner.runDetached(
+          'Discard cancelled User Spot creation',
+          () => cleanup
+        );
+        return;
+      }
+      await cleanup;
+    };
+    const publish = async () => {
+      if (attempt === undefined) return;
+      if (this.options.admission?.isInMembershipOperation !== true) {
+        this.options.admission?.requireRequest('Spot Ready confirmation', meshName);
+      }
+      const published = attempt.publish();
+      if (published !== undefined) {
+        this.options.locationLifecycle?.bindSpotExecution(meshName, spotId, published.spot);
+        await published.serialExecutor.finishPreparation();
+      }
+    };
+    return {
+      materialize: async (spotType, request, authority, signal) => {
+        const onAbort = () => {
+          void discard(signal);
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+          const result = await this.getOrCreateWithAuthority(
+            meshName,
+            spotType,
+            spotId,
+            request,
+            authority,
+            signal,
+            {
+              staged: true,
+              onAttempt: (owned) => {
+                attempt = owned;
+                if (signal?.aborted === true) {
+                  void discard(signal);
+                }
+              }
+            }
+          );
+          return { ...result, publication: { publish, abort: discard } };
+        } catch (error) {
+          await discard(signal);
+          throw error;
+        } finally {
+          signal?.removeEventListener('abort', onAbort);
+        }
+      },
+      discard
+    };
+  }
+
   beginUserSpotPublication(meshName: string, spotId: RoutingId): void {
     this.activations.stage(meshName, spotId);
   }
@@ -1876,14 +1985,15 @@ export class DefaultZLinkSpotManager {
     signal?: AbortSignal
   ): Promise<void> {
     this.activations.abandonStage(meshName, spotId);
-    const activation = this.activations.activationForClose(meshName, spotId);
-    if (activation?.serialExecutor.isPreparing !== true) return;
+    const detached = this.activations.discardPending(meshName, spotId);
+    const activation = detached ?? this.activations.activationForClose(meshName, spotId);
+    if (activation === undefined) return;
+    if (detached === undefined && activation.serialExecutor.isPreparing !== true) return;
+    this.activations.finishClose(meshName, spotId, activation);
 
     const discard = async () => {
       await this.activationLifecycle.cleanupFailedIncarnation(activation);
-      if (this.activations.activationForClose(meshName, spotId) === activation) {
-        this.activations.finishClose(meshName, spotId, activation);
-      }
+      this.activations.finishClose(meshName, spotId, activation);
       await activation.serialExecutor.close();
     };
     if (signal?.aborted === true) {
@@ -3661,7 +3771,8 @@ export class DefaultZLinkSpotManager {
     signal?: AbortSignal,
     authority?: ZLinkNativeSpotAuthority,
     onFactoryStart?: () => void,
-    createdInTerm?: number
+    createdInTerm?: number,
+    attempt?: ZLinkSpotCreationAttempt
   ): Promise<ZLinkLocalSpotCreateResult> {
     this.requireRegisteredFactory(spotType);
     return await this.activationLifecycle.create(
@@ -3672,7 +3783,8 @@ export class DefaultZLinkSpotManager {
       signal,
       authority,
       onFactoryStart,
-      createdInTerm
+      createdInTerm,
+      attempt
     );
   }
 

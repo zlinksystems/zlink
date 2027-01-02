@@ -1,10 +1,10 @@
 'use strict';
 
+const { EmptyLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Injectable, Module, Scope } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
 const nestjs = require('../../packages/nestjs/dist');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 
@@ -30,7 +30,7 @@ test('200 public Actor creations share capacity without Store conflicts, concurr
     }
   }
   Injectable({ scope: Scope.TRANSIENT })(EntrySpot);
-  class CountingStore extends ZLinkInMemoryProviderLocationStore {
+  class CountingStore extends EmptyLocationStoreForTesting {
     async read(key, signal) {
       if (counts !== undefined) counts.reads += 1;
       return super.read(key, signal);

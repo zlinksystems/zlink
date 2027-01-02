@@ -47,49 +47,82 @@ internal sealed partial class ZLinkLocationRuntime
     private int _pendingLocalDiscardCount;
     private int _activeDiscardedDetaches;
     private int _pendingDiscardTurns;
-    private readonly HashSet<Action> _ownerLeaseLostListeners = [];
+    private readonly HashSet<OwnerLeaseLostSubscription> _ownerLeaseLostListeners = [];
 
-    internal IDisposable OnOwnerLeaseLost(Action callback)
+    internal IDisposable? TryRegisterLeaseLoss(
+        long term,
+        ZLinkAuthorityKey key,
+        Action<IDisposable> callback
+    )
     {
-        lock (_localDiscardLock)
-            _ownerLeaseLostListeners.Add(callback);
-        return new OwnerLeaseLostSubscription(this, callback);
-    }
-
-    private void NotifyOwnerLeaseLost()
-    {
-        Action[] listeners;
+        var subscription = new OwnerLeaseLostSubscription(this, term, key, callback);
         lock (_localDiscardLock)
         {
-            if (_ownerLeaseLostListeners.Count == 0)
-                return;
-            listeners = [.. _ownerLeaseLostListeners];
-            _ownerLeaseLostListeners.Clear();
+            // Snapshot does not run the term-change callback while we hold this lock.
+            if (_executionRight.Snapshot().Judgment.Term != term)
+                return null;
+            _ownerLeaseLostListeners.Add(subscription);
         }
-        foreach (var listener in listeners)
+        return subscription;
+    }
+
+    // Publish the old term's slots before another notification can reopen admission.
+    private List<(Action<IDisposable> Notify, IDisposable Slot)> TakeLeaseLossListeners(
+        long currentTerm
+    )
+    {
+        lock (_localDiscardLock)
+        {
+            var pending = new List<(Action<IDisposable>, IDisposable)>(
+                _ownerLeaseLostListeners.Count
+            );
+            foreach (var listener in _ownerLeaseLostListeners.ToArray())
+            {
+                if (listener.Term >= currentTerm)
+                    continue;
+                _ownerLeaseLostListeners.Remove(listener);
+                pending.Add((listener.Notify, BeginLocalDiscard(listener.Key)));
+            }
+            return pending;
+        }
+    }
+
+    private void NotifyOwnerLeaseLost(List<(Action<IDisposable> Notify, IDisposable Slot)> pending)
+    {
+        List<Exception>? failures = null;
+        foreach (var (notify, slot) in pending)
         {
             try
             {
-                listener();
+                notify(slot);
             }
             catch (Exception error)
             {
-                DiscardExecutionFailed?.Invoke(error);
+                slot.Dispose();
+                (failures ??= []).Add(error);
             }
         }
+        // A failing diagnostic callback must not strand another ID's slot.
+        if (failures is not null)
+            foreach (var failure in failures)
+                DiscardExecutionFailed?.Invoke(failure);
     }
 
-    private sealed class OwnerLeaseLostSubscription(ZLinkLocationRuntime runtime, Action callback)
-        : IDisposable
+    private sealed class OwnerLeaseLostSubscription(
+        ZLinkLocationRuntime runtime,
+        long term,
+        ZLinkAuthorityKey key,
+        Action<IDisposable> callback
+    ) : IDisposable
     {
-        private int _disposed;
+        internal long Term => term;
+        internal ZLinkAuthorityKey Key => key;
+        internal Action<IDisposable> Notify => callback;
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0)
-                return;
             lock (runtime._localDiscardLock)
-                runtime._ownerLeaseLostListeners.Remove(callback);
+                runtime._ownerLeaseLostListeners.Remove(this);
         }
     }
 

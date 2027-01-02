@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { fork } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
@@ -245,8 +246,7 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
     ZLinkFrameworkTerminationOutcome,
     ZLinkFrameworkTerminationReason
   } = require('../../packages/framework/dist/contracts');
-  const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
-  const connector = require('../../packages/stream-connector/dist');
+    const connector = require('../../packages/stream-connector/dist');
 
   async function startTwoHosts(
     t,
@@ -261,7 +261,7 @@ if (process.env.ZLINK_LIVE_PEER_ROLE === 'actor') {
     }
   ) {
     const mesh = `session-disconnect-${randomUUID()}`;
-    const locations = new ZLinkInMemoryProviderLocationStore();
+    const locations = createEmptyInMemoryLocationStoreForTesting();
     const closing = [];
     let actorReadyPeerCount = 0;
     let nextQueryId = 0;

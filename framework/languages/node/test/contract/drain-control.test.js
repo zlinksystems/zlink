@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -765,7 +766,7 @@ test('Retire rollback reconciles a committed descriptor when only the Store resp
       ),
       registration: framework.createFrameworkRegistration({
         applicationVersion: 2n,
-        locations: { storeInstance: new framework.ZLinkInMemoryProviderLocationStore() },
+        locations: { storeInstance: createEmptyInMemoryLocationStoreForTesting() },
         spotNodes: {
           game: {
             router: { bind: 'inproc://retire-rollback-local-placement' },

@@ -1,4 +1,5 @@
 'use strict';
+const { ZLinkInMemoryLocationStore } = require('../../packages/framework/dist');
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -6,7 +7,7 @@ const framework = require('../../packages/framework/dist/internal');
 const nestjs = require('../../packages/nestjs/dist');
 
 const register = (options) =>
-  framework.createFrameworkRegistration({ locations: { useInMemoryStores: true, options } });
+  framework.createFrameworkRegistration({ locations: { storeInstance: new ZLinkInMemoryLocationStore(), options } });
 
 const LEASE_ENDS_FIRST = /ownerLeaseTtlMs - ownerLeaseFencingMarginMs/;
 const CLOCK_DRIFT_FITS = /must not be greater than ownerLeaseFencingMarginMs/;

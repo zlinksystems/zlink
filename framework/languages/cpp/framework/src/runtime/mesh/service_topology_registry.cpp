@@ -384,6 +384,46 @@ service_topology_registry_t::forget_peer_on_lane (const std::vector<std::uint8_t
     return publish_topology (std::move (next), {});
 }
 
+bool service_topology_registry_t::retains_admission (std::span<const std::uint8_t> node_routing_id,
+                                                     std::uint64_t lifecycle_generation) const
+{
+    const auto current = std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
+    if (!current)
+        return false;
+    if (const auto it = current->peers.find (node_routing_id); it != current->peers.end ()) {
+        if (it->second.ready
+            && (lifecycle_generation == 0
+                || it->second.descriptor.lifecycle_generation == lifecycle_generation))
+            return true;
+    }
+    if (const auto ended = current->ended_admissions.find (node_routing_id);
+        ended != current->ended_admissions.end ()) {
+        return lifecycle_generation == 0
+               || ended->second.peer.descriptor.lifecycle_generation == lifecycle_generation;
+    }
+    return false;
+}
+
+bool service_topology_registry_t::retire_ended_admission_on_lane (
+  const std::vector<std::uint8_t> &node_routing_id, std::uint64_t lifecycle_generation)
+{
+    const auto current = std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
+    const auto found = current->ended_admissions.find (node_routing_id);
+    if (found == current->ended_admissions.end ())
+        return false;
+    if (lifecycle_generation != 0
+        && found->second.peer.descriptor.lifecycle_generation != lifecycle_generation)
+        return false;
+    const auto seq = _receive_start_seq.load (std::memory_order_acquire);
+    if (found->second.retired_after_receive_seq.has_value ()
+        && *found->second.retired_after_receive_seq <= seq)
+        return true;
+    auto next = std::make_shared<topology_state_t> (*current);
+    next->ended_admissions.at (node_routing_id).retired_after_receive_seq = seq;
+    (void) publish_topology (std::move (next), {});
+    return true;
+}
+
 std::function<void ()> service_topology_registry_t::retire_ended_admissions_at_endpoint_on_lane (
   const std::string &endpoint, const std::vector<std::uint8_t> &node_routing_id)
 {

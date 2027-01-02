@@ -484,8 +484,12 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
 
         @Override
         public boolean admitted(ZLinkAutoConnectPlanner.Target target) {
-            return node.isCanonicalRelocationTargetAdmitted(
-                    target.nodeRid(), target.lifecycleGeneration());
+            return node.retainsPeerAdmission(target.nodeRid(), target.lifecycleGeneration());
+        }
+
+        @Override
+        public void retireDeferredTarget(ZLinkAutoConnectPlanner.Target target) {
+            node.retireEndedAdmission(target.nodeRid(), target.lifecycleGeneration());
         }
 
         @Override

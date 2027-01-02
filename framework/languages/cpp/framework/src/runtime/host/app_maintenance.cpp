@@ -836,6 +836,8 @@ task_t<void> complete_shared_relocation (shared_relocation_completion_t &ctx,
                                            std::memory_order_release);
             } else {
                 rollback_failed = true;
+                result.outcome = relocation_outcome_t::blocked;
+                result.reason = relocation_reason_t::relocation_failed;
                 state.runtime_state.store (framework_runtime_state_t::draining,
                                            std::memory_order_release);
             }
