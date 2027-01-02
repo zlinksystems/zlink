@@ -1344,9 +1344,10 @@ bool zlink::pipe_t::write_single_message_and_flush_no_recursive_hwm_check (
     // multipart/registry state machine: it avoids provisional counter writes
     // and repeated policy branches for every subscriber while preserving the
     // same byte-HWM decision in the endpoint owner turn.
+    const unsigned char msg_flags = msg_->flags ();
     if (likely (!_registry_accounting && !_conflate
-                && (msg_->flags () & msg_t::more) == 0
-                && !msg_->is_delimiter ()
+                && (msg_flags & msg_t::more) == 0
+                && !is_internal_unaccounted_frame (*msg_, msg_flags)
                 && _out_incomplete_bytes == 0
                 && _out_incomplete_payload_bytes == 0
                 && !_out_owner_message_started
@@ -1385,8 +1386,7 @@ bool zlink::pipe_t::write_single_message_and_flush_no_recursive_hwm_check (
         if (hwm > 0 && in_flight == 0 && frame_bytes > hwm) {
             record_oversize_message_admission (frame_bytes);
         }
-        commit_outbound_message_unlocked (bytes_written, frame_bytes,
-                                          !msg_->is_routing_id () && !msg_->is_credential ());
+        commit_outbound_message_unlocked (bytes_written, frame_bytes, true);
         if (admission_out_)
             *admission_out_ = pipe_message_admission_ready;
         flush_unlocked ();
@@ -1487,7 +1487,8 @@ uint64_t zlink::pipe_t::frame_accounted_bytes (const msg_t *msg_)
 uint64_t zlink::pipe_t::committed_frame_accounted_bytes_ref (
   const msg_t &msg_)
 {
-    return msg_.is_delimiter () ? 0 : frame_accounted_bytes (&msg_);
+    return is_internal_unaccounted_frame (msg_) ? 0
+                                                : frame_accounted_bytes (&msg_);
 }
 
 bool zlink::pipe_t::counted_pending_message_ref (const msg_t &msg_)
@@ -1553,13 +1554,23 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
 {
     if (admission_out_)
         *admission_out_ = pipe_message_admission_invalid;
+    const unsigned char msg_flags = msg_->flags ();
+    const bool more = (msg_flags & msg_t::more) != 0;
+    const bool is_delimiter = msg_->is_delimiter ();
+    if (unlikely (is_delimiter || is_internal_unaccounted_flags (msg_flags))) {
+        publish_outbound_frame_unlocked (*msg_, more);
+        if (!more && !is_delimiter)
+            _out_complete_record_pending = true;
+        if (admission_out_)
+            *admission_out_ = pipe_message_admission_ready;
+        observe_write_commit (more);
+        return true;
+    }
     const uint64_t max_message_bytes = _max_message_bytes.load (std::memory_order_acquire);
     const uint64_t hwm = _out_planned_hwm->load (std::memory_order_acquire);
     const uint64_t incomplete_before = _out_incomplete_bytes;
     const uint64_t payload_before = _out_incomplete_payload_bytes;
-    const bool application_frame =
-      (msg_->flags () & msg_t::command) == 0 && !msg_->is_routing_id ()
-      && !msg_->is_credential () && !msg_->is_delimiter ();
+    const bool application_frame = (msg_flags & msg_t::command) == 0;
     if (!append_outbound_frame_bytes_unlocked (msg_)) {
         if (admission_out_)
             *admission_out_ = pipe_message_admission_too_large;
@@ -1586,11 +1597,9 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
         return false;
     }
 
-    const bool more = (msg_->flags () & msg_t::more) != 0;
-    const bool commits_bytes = !more && !msg_->is_delimiter ();
+    const bool commits_bytes = !more;
     const bool account_oversize =
-      commits_bytes && counted_pending_message_ref (*msg_)
-      && !_transport_pair_write_held;
+      commits_bytes && !_transport_pair_write_held;
     if (more && incomplete_before == 0)
         refresh_peer_credit_snapshot_unlocked ();
     bool commit_credit_ready =
@@ -1634,7 +1643,7 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
         if (more) {
             get_ctx ()->_physical_queue_registry.account_provisional_frame (
               _out_physical_queue, frame_bytes);
-        } else if (!msg_->is_delimiter ()) {
+        } else {
             const uint64_t in_flight =
               bytes_written > peers_bytes_read
                 ? bytes_written - peers_bytes_read
@@ -1645,8 +1654,7 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
                   || UINT64_MAX - in_flight < _out_incomplete_bytes
                   || in_flight + _out_incomplete_bytes > hwm);
             get_ctx ()->_physical_queue_registry.commit_message (
-              _out_physical_queue, incomplete_before, frame_bytes,
-              counted_pending_message_ref (*msg_),
+              _out_physical_queue, incomplete_before, frame_bytes, true,
               oversize_admission);
         }
     }
@@ -1668,9 +1676,8 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
         if (incomplete_before != 0)
             publish_outbound_provisional_unlocked ();
         // Publishing a conflated frame can lower the total read above.
-        commit_outbound_message_unlocked (_bytes_written.load (std::memory_order_acquire),
-                                          message_bytes,
-                                          !msg_->is_routing_id () && !msg_->is_credential ());
+        commit_outbound_message_unlocked (
+          _bytes_written.load (std::memory_order_acquire), message_bytes, true);
         //  The message the owner started is now committed, so the next one
         //  faces the remote flow state again.
         _out_owner_message_started = false;

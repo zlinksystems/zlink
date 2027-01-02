@@ -111,6 +111,8 @@ SIZE`와 message 크기 제한은 extension을 포함하지 않는다.
 
 ZMP `CONTROL` bit는 HELLO/READY 같은 protocol control frame에만 쓴다. Request-reply
 kind는 `CONTROL`, `IDENTITY`, `SUBSCRIBE` 또는 `CANCEL`과 함께 사용할 수 없다.
+Peer의 routing ID는 READY로만 전한다. READY 뒤에 받은 `IDENTITY` data frame은
+socket type과 관계없이 queue에 넣지 않고 버린다.
 
 수신 decoder는 FLAGS의 bit 5~7이 설정된 frame을 `EPROTO`로 거부한다. 다음 FLAGS
 조합도 `EPROTO`다.
