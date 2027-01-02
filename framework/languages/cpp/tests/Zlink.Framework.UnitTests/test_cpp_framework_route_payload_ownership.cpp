@@ -2227,7 +2227,7 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtShutdownCompletes
       gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("owner-node"), {},
                                           zlink::routing_id_t::from ("session"), 1, 1, 1, 1));
     auto session = gateway.actor_context (actor).bound_session ();
-    auto held = session.send (std::string ("held")).async ();
+    auto held = session.send (std::string ("held")).unreliable (3).async ();
     ASSERT_EQ (entered_future.wait_for (std::chrono::seconds (5)), std::future_status::ready);
     EXPECT_FALSE (held.await_ready ());
     auto queued = session.send (42).unreliable (3).async ();

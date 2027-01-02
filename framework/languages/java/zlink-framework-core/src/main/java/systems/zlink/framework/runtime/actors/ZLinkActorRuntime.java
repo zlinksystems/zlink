@@ -444,11 +444,15 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                 .anyMatch(entry -> !entry.settled()));
     }
 
-    /**
-     * Returns the {@code Closing} CAS decision stage for {@code actorId}, or {@code null} when no
-     * destroy is registered.
-     */
     public boolean wasDiscardedByExecutionRightLoss(String actorId, long expectedGeneration) {
+        // The execution fence closes before its cleanup callback records the generation.
+        var context = actorRegistry.currentContext(actorId);
+        if (context != null
+                && context.execution != null
+                && context.execution.discarded()
+                && (expectedGeneration == 0L || context.objectGeneration() == expectedGeneration)) {
+            return true;
+        }
         Long discardedGeneration;
         synchronized (relocationDiscardLock) {
             discardedGeneration = executionDiscardedGenerations.get(actorId);
@@ -509,6 +513,17 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         }
     }
 
+    public record RelocationActorSnapshot(
+            ZLinkActor actor, long generation, java.util.function.BooleanSupplier destroyed) {}
+
+    public RelocationActorSnapshot relocationActorSnapshot(String actorId) {
+        return actorRegistry.relocationSnapshot(actorId);
+    }
+
+    /**
+     * Returns the {@code Closing} CAS decision stage for {@code actorId}, or {@code null} when no
+     * destroy is registered.
+     */
     public CompletionStage<Boolean> destroyClosingDecision(String actorId) {
         return dispatches.closingDecision(actorId);
     }
@@ -3894,6 +3909,17 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return actorRegistry.actorAsync(actorId).thenApply(Optional::ofNullable);
     }
 
+    public record DispatchLocation(Object incarnation, String spotId) {}
+
+    /** A missing Actor has no location. Never look it up again after leaving the registry turn. */
+    public DispatchLocation dispatchLocation(String actorId) {
+        return actorRegistry.inStateLane(() -> actorRegistry.locationOnLane(actorId));
+    }
+
+    public CompletionStage<DispatchLocation> dispatchLocationAsync(String actorId) {
+        return actorRegistry.stateLane.runNowOrQueue(() -> actorRegistry.locationOnLane(actorId));
+    }
+
     public CompletionStage<ZLinkActor> getOrCreateManagedActor(String actorId, String actorType) {
         return getOrCreateManagedActor(actorId, actorType, true);
     }
@@ -5845,6 +5871,19 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             if (added) signalCountChanged();
         }
 
+        private RelocationActorSnapshot relocationSnapshot(String actorId) {
+            return inStateLane(
+                    () -> {
+                        var entry = byId.get(actorId);
+                        if (entry == null) return null;
+                        var state = entry.context().state;
+                        var ref = state.actorRef();
+                        if (ref == null) return null;
+                        return new RelocationActorSnapshot(
+                                entry.actor(), ref.generation(), state::destroyedLocally);
+                    });
+        }
+
         DefaultActorContext currentContext(String actorId) {
             ActorEntry entry = byId.get(actorId);
             return entry == null ? null : entry.context();
@@ -5987,6 +6026,13 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             recordActorCount(entry.context().meshName(), -1);
             acceptedHandoffOperations.remove(actorId);
             return true;
+        }
+
+        private DispatchLocation locationOnLane(String actorId) {
+            var entry = byId.get(actorId);
+            if (entry == null) return null;
+            var context = entry.context();
+            return new DispatchLocation(context, context.spotId().orElseGet(context::entrySpotId));
         }
 
         ActorEntry entry(String actorId) {

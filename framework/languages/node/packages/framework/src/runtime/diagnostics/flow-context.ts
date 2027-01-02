@@ -114,15 +114,38 @@ const FLOW_COUNTER_SPAN = 2 ** 42;
 let flowCounter = flowRandom.readUIntBE(0, 6) % FLOW_COUNTER_SPAN;
 const FLOW_ID_TAIL = flowRandom.toString('hex', FLOW_UUID_BYTES - 4);
 
+const FLOW_HEX_BYTE: readonly string[] = Array.from({ length: 256 }, (_, value) =>
+  value.toString(16).padStart(2, '0')
+);
+const FLOW_HEX_NIBBLE = '0123456789abcdef';
+let cachedFlowTimestampMs = -1;
+let cachedFlowTimestampPrefix = '';
+
 function createFlowId(): string {
   const counter = flowCounter;
   flowCounter = (flowCounter + 1) % FLOW_COUNTER_SPAN;
   // Date.now() is always within 48 bits, which is exactly the UUIDv7
   // timestamp field.
-  const timestamp = Date.now().toString(16).padStart(12, '0');
-  const randA = Math.floor(counter / 2 ** 30); // 12 bits
-  const randB = counter % 2 ** 30; // 30 bits after the 2 variant bits
-  const variantHigh = (0x8000 | Math.floor(randB / 2 ** 16)).toString(16);
-  const randBLow = (randB % 2 ** 16).toString(16).padStart(4, '0');
-  return `${timestamp.slice(0, 8)}-${timestamp.slice(8)}-7${randA.toString(16).padStart(3, '0')}-${variantHigh}-${randBLow}${FLOW_ID_TAIL}`;
+  const nowMs = Date.now();
+  if (nowMs !== cachedFlowTimestampMs) {
+    cachedFlowTimestampMs = nowMs;
+    const timestamp = nowMs.toString(16).padStart(12, '0');
+    cachedFlowTimestampPrefix = `${timestamp.slice(0, 8)}-${timestamp.slice(8)}-7`;
+  }
+  const high = Math.floor(counter / 65536); // top 26 bits of the 42-bit counter
+  const low16 = counter - high * 65536; // bottom 16 bits
+  const randA = high >>> 14; // 12 bits
+  const variantHigh = 0x8000 | (high & 0x3fff); // 2 variant bits + 14 bits
+  return (
+    cachedFlowTimestampPrefix +
+    FLOW_HEX_NIBBLE[(randA >>> 8) & 0xf]! +
+    FLOW_HEX_BYTE[randA & 0xff]! +
+    '-' +
+    FLOW_HEX_BYTE[variantHigh >>> 8]! +
+    FLOW_HEX_BYTE[variantHigh & 0xff]! +
+    '-' +
+    FLOW_HEX_BYTE[low16 >>> 8]! +
+    FLOW_HEX_BYTE[low16 & 0xff]! +
+    FLOW_ID_TAIL
+  );
 }

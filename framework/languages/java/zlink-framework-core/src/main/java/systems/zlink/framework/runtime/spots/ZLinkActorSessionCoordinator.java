@@ -76,6 +76,10 @@ final class ZLinkActorSessionCoordinator {
         return actors == null ? null : actors.destroyClosingDecision(actorId);
     }
 
+    ZLinkActorRuntime.RelocationActorSnapshot relocationActorSnapshot(String actorId) {
+        return actors == null ? null : actors.relocationActorSnapshot(actorId);
+    }
+
     boolean wasDiscardedByExecutionRightLoss(String actorId, long expectedGeneration) {
         return actors != null
                 && actors.wasDiscardedByExecutionRightLoss(actorId, expectedGeneration);
@@ -108,10 +112,14 @@ final class ZLinkActorSessionCoordinator {
         return actors == null ? Optional.empty() : actors.localActor(actorId);
     }
 
-    CompletionStage<Optional<ZLinkActor>> localActorAsync(String actorId) {
+    ZLinkActorRuntime.DispatchLocation dispatchLocation(String actorId) {
+        return actors == null ? null : actors.dispatchLocation(actorId);
+    }
+
+    CompletionStage<ZLinkActorRuntime.DispatchLocation> dispatchLocationAsync(String actorId) {
         return actors == null
-                ? CompletableFuture.completedFuture(Optional.empty())
-                : actors.localActorAsync(actorId);
+                ? CompletableFuture.completedFuture(null)
+                : actors.dispatchLocationAsync(actorId);
     }
 
     void stageRelocationMessageFollow(

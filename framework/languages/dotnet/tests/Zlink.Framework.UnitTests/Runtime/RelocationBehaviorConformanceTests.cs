@@ -1902,13 +1902,7 @@ public sealed partial class RelocationBehaviorConformanceTests
 
         var client = source.Services.GetRequiredService<IZLinkActorClient>();
         var join = client
-            .RequestToActor(
-                actorId,
-                new BeginBehaviorJoin(
-                    targetSpotId,
-                    replaceRouteAt == 1 ? TimeSpan.FromSeconds(2) : null
-                )
-            )
+            .RequestToActor(actorId, new BeginBehaviorJoin(targetSpotId))
             .Timeout(TimeSpan.FromSeconds(15))
             .Async<BehaviorAck>()
             .AsTask();
@@ -2363,9 +2357,12 @@ public sealed partial class RelocationBehaviorConformanceTests
                     replyWait.Cancel();
                     await cutover.PrepareFailure.Task.WaitAsync(budget);
                 }
-                // Observe Preserve against the same monotonic clock as the Join deadline.
-                Assert.False(locationStore.SourceAbortWriteStarted.Task.IsCompleted);
-                sourceTime.Advance(joinTimeout);
+                if (!replay)
+                {
+                    // A lost READY alone leaves the source request pending until its deadline.
+                    Assert.False(locationStore.SourceAbortWriteStarted.Task.IsCompleted);
+                    sourceTime.Advance(joinTimeout);
+                }
                 await locationStore.SourceAbortWriteStarted.Task.WaitAsync(budget);
                 Assert.Empty(trace.JoinCompletions);
                 Assert.False(saved.IsCompleted);

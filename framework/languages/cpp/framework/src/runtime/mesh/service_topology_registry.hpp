@@ -230,6 +230,8 @@ class service_topology_registry_t
     // pointer keeps that snapshot alive and is null when the peer is absent.
     std::shared_ptr<const admitted_peer_t>
     peer (std::span<const std::uint8_t> node_routing_id) const;
+    bool retains_admission (std::span<const std::uint8_t> node_routing_id,
+                            std::uint64_t lifecycle_generation = 0) const;
     // Application ingress also accepts the last ready admission of an ended route.
     std::shared_ptr<const admitted_peer_t>
     claim_ingress_peer (std::span<const std::uint8_t> node_routing_id,
@@ -252,6 +254,8 @@ class service_topology_registry_t
     std::function<void ()>
     retire_ended_admissions_at_endpoint_on_lane (const std::string &endpoint,
                                                  const std::vector<std::uint8_t> &node_routing_id);
+    bool retire_ended_admission_on_lane (const std::vector<std::uint8_t> &node_routing_id,
+                                         std::uint64_t lifecycle_generation = 0);
     std::uint64_t begin_receive () noexcept
     {
         return _receive_start_seq.fetch_add (1, std::memory_order_acq_rel) + 1;

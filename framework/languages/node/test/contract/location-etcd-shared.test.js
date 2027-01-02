@@ -121,41 +121,54 @@ test('lost reply rejects applied writes and dependent decisions', async (t) => {
 });
 
 test('expired caller is removed before commit', async (t) => {
+  let fakeNow = Date.now();
+  t.mock.method(Date, 'now', () => fakeNow);
   const firstApplyStarted = deferred();
   const releaseFirstApply = deferred();
+  const secondReadStarted = deferred();
+  const releaseSecondRead = deferred();
   let applyCount = 0;
   let readCount = 0;
-  const store = await startFixture(
-    t,
-    async (request) => {
-      if (request.compare && request.compare.length > 0) {
-        applyCount++;
-        if (applyCount === 1) {
-          firstApplyStarted.resolve();
-          await releaseFirstApply.promise;
-          return applied;
-        }
-        assert.equal(request.success[1].request_put.value.toString(), '3');
+  const store = await startFixture(t, async (request) => {
+    if (request.compare && request.compare.length > 0) {
+      applyCount++;
+      if (applyCount === 1) {
+        firstApplyStarted.resolve();
+        await releaseFirstApply.promise;
         return applied;
       }
-      readCount++;
-      if (readCount === 2) await new Promise((resolve) => setTimeout(resolve, 120));
-      return emptyRead(request);
-    },
-    { operationTimeoutMs: 220 }
-  );
-  const blocker = store.write(add(1n));
-  await firstApplyStarted.promise;
-  // Queue first caller early so it expires during the shared read, while the second caller stays live.
-  const expiring = store.write(add(2n));
-  await new Promise((resolve) => setTimeout(resolve, 130));
-  const survivor = store.write(add(3n));
-  releaseFirstApply.resolve();
-  await blocker;
-  await Promise.all([
-    assert.rejects(expiring, /failed/),
-    survivor.then((r) => assert.equal(r.kind, 'applied'))
-  ]);
+      assert.equal(request.success[1].request_put.value.toString(), '3');
+      return applied;
+    }
+    readCount++;
+    if (readCount === 2) {
+      secondReadStarted.resolve();
+      await releaseSecondRead.promise;
+    }
+    return emptyRead(request);
+  });
+  try {
+    const blocker = store.write(add(1n));
+    await firstApplyStarted.promise;
+    // Queue first caller early so it expires during the shared read, while the second caller stays live.
+    const expiring = store.write(add(2n));
+    fakeNow += 2500;
+    const survivor = store.write(add(3n));
+    releaseFirstApply.resolve();
+    await blocker;
+    await secondReadStarted.promise;
+    fakeNow += 2500;
+    releaseSecondRead.resolve();
+    await Promise.all([
+      assert.rejects(expiring, /failed/),
+      survivor.then((r) => assert.equal(r.kind, 'applied'))
+    ]);
+    assert.equal(readCount, 3);
+    assert.equal(applyCount, 2);
+  } finally {
+    releaseFirstApply.resolve();
+    releaseSecondRead.resolve();
+  }
 });
 
 test('failed compare retries every decision based on an earlier add', async (t) => {

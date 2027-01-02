@@ -2,15 +2,13 @@
 
 // Spot and Actor membership §4: OnJoinedActor runs after the Join commit, so its exception is
 // reported and does not change the committed Accepted. The Actor keeps working at its target.
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const nest = require('../../packages/nestjs/dist');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
@@ -36,7 +34,7 @@ for (const { from, to, remote } of [
       `${remote ? 'remote' : 'same-node'} Join ${from} to ${to}, OnJoinedActor ${throws ? 'throws' : 'returns'}`,
       { timeout: 40_000 },
       async () => {
-        const locations = new ZLinkInMemoryProviderLocationStore();
+        const locations = createEmptyInMemoryLocationStoreForTesting();
         const apps = [];
         const events = [];
         let armed = false;
@@ -172,7 +170,13 @@ for (const { from, to, remote } of [
           if (from === 'room') {
             await client.sendToActor('player', new Join('first-room')).submit();
             assert.ok(
-              await waitFor(() => events.some((event) => event.startsWith('completed:')), 5_000),
+              await waitFor(
+                () =>
+                  events.some((event) => event.startsWith('completed:')) &&
+                  events.includes('joined:room') &&
+                  events.includes('left:entry'),
+                5_000
+              ),
               `setup: ${events}`
             );
           }
@@ -194,8 +198,16 @@ for (const { from, to, remote } of [
           await client
             .sendToActor('player', new Join(to === 'room' ? 'second-room' : undefined))
             .submit();
-          await waitFor(() => events.some((event) => event.startsWith('completed:')), 10_000);
-          await delay(300);
+          assert.ok(
+            await waitFor(
+              () =>
+                events.some((event) => event.startsWith('completed:')) &&
+                events.includes(`joined:${to}`) &&
+                events.includes(`left:${from}`),
+              10_000
+            ),
+            `callbacks: ${JSON.stringify(events)}`
+          );
           const authority = await new ZLinkLocationStoreRepository(locations).readAuthority(
             encodeAuthorityKey('actor', 'player')
           );

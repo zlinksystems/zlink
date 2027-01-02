@@ -1,8 +1,8 @@
 'use strict';
 
 require('reflect-metadata');
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
-const net = require('node:net');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Injectable, Module, Scope } = require('@nestjs/common');
@@ -38,9 +38,6 @@ const {
   internalFrameworkErrorKind
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
 const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
@@ -118,7 +115,7 @@ function makeSpotRecord(spotId, stableType, operation, overrides = {}) {
 }
 
 async function createRepoFixture(opts = {}) {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   let terminalPuts = 0;
   const origWrite = provider.write.bind(provider);
   const countingProvider = Object.create(provider);
@@ -231,14 +228,6 @@ function makeTargetHost(ownerRef, stateRef, shutdownController) {
       for (const cb of [...listeners]) cb();
     }
   };
-}
-
-async function freePort() {
-  const listener = net.createServer();
-  await new Promise((resolve) => listener.listen(0, '127.0.0.1', resolve));
-  const { port } = listener.address();
-  await new Promise((resolve) => listener.close(resolve));
-  return port;
 }
 
 async function waitForMeshReady(runtime, meshName, timeoutMs = 10_000) {
@@ -886,7 +875,7 @@ test('User Spot reply encoding failure returns SpotMoving when the reservation e
   assert.equal(discarded, 1);
 });
 
-// ---- Real host tests (NestJS + ZLinkInMemoryProviderLocationStore) ----
+// ---- Real host tests (NestJS + createEmptyInMemoryLocationStoreForTesting) ----
 
 class TestActor {
   constructor(context) {
@@ -900,7 +889,7 @@ class TestActorFactory {
 }
 
 function createProviderWithWriteHook(onWrite) {
-  const inner = new ZLinkInMemoryProviderLocationStore();
+  const inner = createEmptyInMemoryLocationStoreForTesting();
   let terminalPuts = 0;
   const wrapped = {
     read: (key, signal) => inner.read(key, signal),
@@ -941,10 +930,9 @@ async function createRealHost({ store, configure }) {
   const builder = nestjs.zlinkFramework();
   builder.addLocationStore(store);
   builder.configureLocations().pollingIntervalMs(20);
-  const port = await freePort();
   const mesh = builder
     .addRouteMesh(MESH)
-    .listen(`tcp://127.0.0.1:${port}`)
+    .listen('tcp://127.0.0.1:0')
     .setRoutingIdPrefix('node-host');
   const providers = [];
   configure(builder, mesh, providers);

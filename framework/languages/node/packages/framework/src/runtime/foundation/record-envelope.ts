@@ -121,6 +121,15 @@ function ensureTransientScratch(requiredBytes: number): Buffer {
   return transientRecordScratch;
 }
 
+/** Reserves a transient scratch view (when within cap) or an owned Buffer for a record. */
+export function allocateRecordBuffer(totalLength: number, transient: boolean): Buffer {
+  if (transient && totalLength <= TRANSIENT_RECORD_SCRATCH_MAX_BYTES) {
+    ensureTransientScratch(totalLength);
+    return transientViewOf(totalLength);
+  }
+  return Buffer.allocUnsafe(totalLength);
+}
+
 function transientViewOf(length: number): Buffer {
   if (
     transientRecordView !== undefined &&

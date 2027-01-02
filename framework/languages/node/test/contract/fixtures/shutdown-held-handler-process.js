@@ -4,7 +4,7 @@
 // argv[3]: what the handler does after the deadline, 'reply' or 'throw'.
 // Prints one line of JSON.
 require('reflect-metadata');
-const net = require('node:net');
+const { createEmptyInMemoryLocationStoreForTesting } = require('./in-memory-location-store');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Injectable, Module, Scope } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
@@ -12,9 +12,6 @@ const { logs } = require('@opentelemetry/api-logs');
 const { LoggerProvider } = require('@opentelemetry/sdk-logs');
 const nestjs = require('../../../packages/nestjs/dist');
 const internal = require('../../../packages/framework/dist/internal');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 
 const [kind, late] = process.argv.slice(2);
 const MESH = 'held-handler-mesh';
@@ -308,12 +305,14 @@ function send(from, message = new Hold('hold')) {
   }
 }
 
-async function freePort() {
-  const listener = net.createServer();
-  await new Promise((resolve) => listener.listen(0, '127.0.0.1', resolve));
-  const { port } = listener.address();
-  await new Promise((resolve) => listener.close(resolve));
-  return port;
+async function leasePort(leases) {
+  const { applicationPortRange, leaseLoopbackPort } = await import(
+    '../../../samples/port-lease.mjs'
+  );
+  const lease = await leaseLoopbackPort(applicationPortRange);
+  if (lease === undefined) throw new Error('expected a leased loopback port');
+  leases.push(lease.leasePath);
+  return lease.port;
 }
 
 async function within(promise, milliseconds) {
@@ -385,24 +384,26 @@ async function waitForHeldReply(requests, timeoutMs) {
 }
 
 async function main() {
-  const port = await freePort();
-  const store = new ZLinkInMemoryProviderLocationStore();
-  const publisherPort = publisherLeaves ? await freePort() : undefined;
-  const serverApp = await server(store, port, publisherPort);
-  const from = remote ? await caller(store, port, publisherPort) : serverApp;
-  if (kind.startsWith('spot'))
-    await serverApp
-      .get(nestjs.ZLINK_SPOT_MANAGER)
-      .getOrCreate('held-spot', TYPE)
-      .inMesh(MESH)
-      .submit();
-  if (kind.startsWith('actor'))
-    await serverApp
-      .get(nestjs.ZLINK_ACTOR_MANAGER)
-      .getOrCreate('held-actor', TYPE)
-      .inMesh(MESH)
-      .submit();
+  const { releasePortLease } = await import('../../../samples/port-lease.mjs');
+  const leases = [];
   try {
+    const port = await leasePort(leases);
+    const store = createEmptyInMemoryLocationStoreForTesting();
+    const publisherPort = publisherLeaves ? await leasePort(leases) : undefined;
+    const serverApp = await server(store, port, publisherPort);
+    const from = remote ? await caller(store, port, publisherPort) : serverApp;
+    if (kind.startsWith('spot'))
+      await serverApp
+        .get(nestjs.ZLINK_SPOT_MANAGER)
+        .getOrCreate('held-spot', TYPE)
+        .inMesh(MESH)
+        .submit();
+    if (kind.startsWith('actor'))
+      await serverApp
+        .get(nestjs.ZLINK_ACTOR_MANAGER)
+        .getOrCreate('held-actor', TYPE)
+        .inMesh(MESH)
+        .submit();
     if (useKeepOpenHandler) {
       await sendUntilEntered(
         () => send(from, new KeepOpen()),
@@ -447,7 +448,7 @@ async function main() {
     facts.result = shutdown.value ?? shutdown.error;
     if (!shutdown.done) return;
     const next = await within(
-      server(new ZLinkInMemoryProviderLocationStore(), port, publisherPort),
+      server(createEmptyInMemoryLocationStoreForTesting(), port, publisherPort),
       5_000
     );
     facts.sameAddress = next.done ? (next.error ?? 'started') : 'pending';
@@ -463,6 +464,7 @@ async function main() {
   } finally {
     heldGate.open();
     keepOpenHeldGate.open();
+    for (const leasePath of leases) releasePortLease(leasePath);
   }
 }
 

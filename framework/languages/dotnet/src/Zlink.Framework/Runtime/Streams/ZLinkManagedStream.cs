@@ -3,6 +3,7 @@ namespace Zlink.Framework.Runtime.Streams;
 internal sealed class ZLinkManagedStream : IZLinkStream
 {
     private readonly ZLinkCodecRegistryBuilder _codecs;
+    private readonly IZLinkRuntimeFailureReporter _errorSink;
     private readonly RoutingId _routingId;
     private readonly IZLinkBackendStreamSocket _socket;
     private int _route;
@@ -10,12 +11,14 @@ internal sealed class ZLinkManagedStream : IZLinkStream
     public ZLinkManagedStream(
         IZLinkBackendStreamSocket socket,
         RoutingId routingId,
-        ZLinkCodecRegistryBuilder codecs
+        ZLinkCodecRegistryBuilder codecs,
+        IZLinkRuntimeFailureReporter? errorSink = null
     )
     {
         _socket = socket;
         _routingId = routingId;
         _codecs = codecs;
+        _errorSink = errorSink ?? new ZLinkRuntimeErrorSink();
         SessionId = _routingId.ToHex();
     }
 
@@ -33,7 +36,15 @@ internal sealed class ZLinkManagedStream : IZLinkStream
         if (flags is not (SendFlags.None or SendFlags.DontWait))
             throw new ArgumentOutOfRangeException(nameof(flags));
         var raw = payload.ToRawMessage(_codecs);
-        return WriteRaw(raw);
+        var task = _socket.SendAsync(_routingId, raw);
+        if (task.IsCompleted)
+        {
+            task.GetAwaiter().GetResult();
+            return true;
+        }
+
+        _ = ObserveSendAsync(task, "stream-direct-write");
+        return true;
     }
 
     public ValueTask CloseAsync()
@@ -42,10 +53,62 @@ internal sealed class ZLinkManagedStream : IZLinkStream
         return ValueTask.CompletedTask;
     }
 
-    internal bool WriteRaw(Message payload)
+    internal void WriteObservedRaw(Message payload, string operationName)
     {
-        _ = _socket.SendAsync(_routingId, payload);
-        return true;
+        try
+        {
+            var task = _socket.SendAsync(_routingId, payload);
+            if (task.IsCompletedSuccessfully || task.IsCanceled)
+                return;
+            if (task.IsFaulted)
+            {
+                ReportSendFailure(task.Exception?.InnerException ?? task.Exception, operationName);
+                return;
+            }
+
+            _ = ObserveSendAsync(task, operationName);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception)
+        {
+            ReportSendFailure(exception, operationName);
+        }
+    }
+
+    private async Task ObserveSendAsync(Task task, string operationName)
+    {
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception)
+        {
+            ReportSendFailure(exception, operationName);
+        }
+    }
+
+    private void ReportSendFailure(Exception? exception, string operationName)
+    {
+        if (
+            exception is null
+            || exception is OperationCanceledException
+            || IsClosedFailure(exception)
+        )
+            return;
+        _errorSink.ReportRuntimeTaskException(operationName, exception);
+    }
+
+    internal static bool IsClosedFailure(Exception exception)
+    {
+        return exception is ObjectDisposedException or ZlinkCloseException
+            || exception
+                is ZlinkSubmitException
+                {
+                    Result: ZlinkSubmitException.ErrorCode.NotConnected
+                        or ZlinkSubmitException.ErrorCode.Terminated
+                        or ZlinkSubmitException.ErrorCode.InvalidHandle
+                };
     }
 
     /// <summary>
