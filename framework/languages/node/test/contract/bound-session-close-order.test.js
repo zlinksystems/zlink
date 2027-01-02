@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 if (process.env.ZLINK_BOUND_CLOSE_FLOW_FILE) {
   const fs = require('node:fs');
   const { logs } = require('@opentelemetry/api-logs');
@@ -190,7 +191,7 @@ for (const scenario of ['reply', 'push']) {
       }
       const builder = nestjs
         .zlinkFramework()
-        .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+        .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
       builder.configureDispatch().messageFlow('normal');
       builder
         .addRouteMesh('order')

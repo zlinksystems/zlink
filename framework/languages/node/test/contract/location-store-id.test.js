@@ -1,12 +1,9 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {
-  ZLinkFrameworkErrorKind,
-  ZLinkInMemoryProviderLocationStore,
-  ZLinkLocationStoreRepository
-} = require('../../packages/framework/dist/internal');
+const { ZLinkFrameworkErrorKind, ZLinkLocationStoreRepository } = require('../../packages/framework/dist/internal');
 
 const STORE_ID = { value: 'store-id' };
 const FORMAT = { value: 'zlink:v12:format' };
@@ -32,7 +29,7 @@ async function buildAgain(store, storeId) {
 }
 
 test('hosts that start together share one Store ID', async (t) => {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const read = store.read.bind(store);
   let readers = 0;
   let release;
@@ -72,7 +69,7 @@ test('hosts that start together share one Store ID', async (t) => {
 });
 
 test('a lost reply to the creation leaves the created Store ID in use', async (t) => {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const write = store.write.bind(store);
   t.mock.method(
     store,
@@ -90,7 +87,7 @@ test('a lost reply to the creation leaves the created Store ID in use', async (t
 
 for (const length of [0, 15, 17])
   test(`a Store ID of ${length} bytes is DataLost and stays as it is`, async () => {
-    const store = new ZLinkInMemoryProviderLocationStore();
+    const store = createEmptyInMemoryLocationStoreForTesting();
     const damaged = Buffer.alloc(length, 7);
     await put(store, STORE_ID, damaged);
     await assert.rejects(
@@ -107,7 +104,7 @@ for (const [name, storeId] of [
   ['built again', Buffer.alloc(16, 9)]
 ])
   test(`a host that remembers its Store ID does not claim in a Store that was ${name}`, async () => {
-    const store = new ZLinkInMemoryProviderLocationStore();
+    const store = createEmptyInMemoryLocationStoreForTesting();
     const repository = new ZLinkLocationStoreRepository(store);
     const claimed = await repository.claimOwnerLease('owner', LEASE_TTL_MS);
     assert.equal(claimed.kind, 'claimed');
@@ -131,7 +128,7 @@ for (const [name, storeId] of [
   });
 
 test('a format conversion does not write to a Store that changed under it', async (t) => {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const replacement = Buffer.alloc(16, 9);
   const write = store.write.bind(store);
   let conversions = 0;
@@ -154,7 +151,7 @@ test('a format conversion does not write to a Store that changed under it', asyn
 });
 
 test('only claims and format batches name the Store ID', async (t) => {
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const repository = new ZLinkLocationStoreRepository(store);
   assert.equal(await repository.ensureStoreFormat(), 'ready');
   const writes = t.mock.method(store, 'write');

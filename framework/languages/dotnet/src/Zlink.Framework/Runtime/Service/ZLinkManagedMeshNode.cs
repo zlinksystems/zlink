@@ -783,11 +783,40 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
     internal bool HasWithdrawnAdmittedLifecycle(RoutingId peerRid) =>
         RunState(() => _withdrawnAdmittedLifecycles.ContainsKey(peerRid));
 
+    private bool RetainsAdmissionUnderLock(RoutingId peerRid, ulong lifecycleGeneration = 0) =>
+        !peerRid.IsEmpty
+        && (
+            (
+                _peersByRid.TryGetValue(peerRid, out var peer)
+                && peer.Admitted
+                && (lifecycleGeneration == 0 || peer.LifecycleGeneration == lifecycleGeneration)
+            )
+            || (
+                _endedAdmissions.TryGetValue(peerRid, out var ended)
+                && (lifecycleGeneration == 0 || ended.LifecycleGeneration == lifecycleGeneration)
+            )
+        );
+
     private void ClearAllEndedAdmissionsUnderLock()
     {
+        List<(RoutingId PeerRid, ulong LifecycleGeneration)>? cleared = null;
+        if (PeerOwnerValues is not null && _endedAdmissions.Count != 0)
+        {
+            cleared = new List<(RoutingId, ulong)>(_endedAdmissions.Count);
+            foreach (var pair in _endedAdmissions)
+                cleared.Add((pair.Key, pair.Value.LifecycleGeneration));
+        }
         _endedAdmissions.Clear();
         _withdrawnAdmittedLifecycles.Clear();
         Volatile.Write(ref _retiredEndedAdmissionCount, 0);
+        if (cleared is not null)
+        {
+            foreach (var (peerRid, lifecycle) in cleared)
+            {
+                if (!RetainsAdmissionUnderLock(peerRid, lifecycle))
+                    PeerOwnerValues?.PruneMissingDescriptorEntry(_meshName, peerRid, lifecycle);
+            }
+        }
     }
 
     private bool MarkEndedAdmissionRetiredUnderLock(RoutingId peerRid)
@@ -839,7 +868,15 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             foreach (var peerRid in toRemove)
             {
                 if (RemoveEndedAdmissionUnderLock(peerRid, out var ended))
+                {
                     RetireSourceMembershipNotices(peerRid, ended.LifecycleGeneration);
+                    if (!RetainsAdmissionUnderLock(peerRid, ended.LifecycleGeneration))
+                        PeerOwnerValues?.PruneMissingDescriptorEntry(
+                            _meshName,
+                            peerRid,
+                            ended.LifecycleGeneration
+                        );
+                }
             }
         });
     }
@@ -860,6 +897,12 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         {
             RemoveEndedAdmissionUnderLock(peerRid, out _);
             RetireSourceMembershipNotices(peerRid, ended.LifecycleGeneration);
+            if (!RetainsAdmissionUnderLock(peerRid, ended.LifecycleGeneration))
+                PeerOwnerValues?.PruneMissingDescriptorEntry(
+                    _meshName,
+                    peerRid,
+                    ended.LifecycleGeneration
+                );
         }
     }
 
@@ -1023,6 +1066,47 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         {
             notify?.Invoke();
         }
+    }
+
+    internal bool DisconnectPeerBeforeAdmission(
+        RoutingId peerRid,
+        string endpoint,
+        ulong lifecycleGeneration
+    )
+    {
+        var deferred = RunState(() =>
+        {
+            if (
+                peerRid.IsEmpty
+                || !_endedAdmissions.TryGetValue(peerRid, out var ended)
+                || (lifecycleGeneration != 0 && ended.LifecycleGeneration != lifecycleGeneration)
+                || !string.Equals(ended.Endpoint, endpoint, StringComparison.Ordinal)
+            )
+                return false;
+            if (MarkEndedAdmissionRetiredUnderLock(peerRid))
+                SignalReceiveOwner();
+            return true;
+        });
+        if (deferred)
+            return false;
+
+        var disconnected = true;
+        foreach (var peer in Peers())
+        {
+            if (
+                !string.Equals(peer.Endpoint, endpoint, StringComparison.Ordinal)
+                || (!peer.RoutingId.IsEmpty && !peerRid.IsEmpty && peer.RoutingId != peerRid)
+                || (
+                    lifecycleGeneration != 0
+                    && peer.LifecycleGeneration != 0
+                    && peer.LifecycleGeneration != lifecycleGeneration
+                )
+            )
+                continue;
+            if (!RemovePeerConnectionIfNotAdmitted(peer.ConnectionIntentId))
+                disconnected = false;
+        }
+        return disconnected;
     }
 
     public void DisconnectPeer(
@@ -2557,21 +2641,38 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                                     var replyAdmission = _channelSelection
                                         .DirectPeer(physicalRoutingId)
                                         ?.Liveness;
-                                    var physical = SubmitServiceSegmentsAsync(
-                                            physicalRoutingId,
-                                            [
-                                                ZLinkRecordCodec.Encode(
-                                                    ZLinkRecordKind.Service,
-                                                    prepareWire
-                                                ),
-                                            ],
-                                            operation.Deadline - _deadlineClock.Elapsed,
-                                            out var nativeAdmission,
-                                            CancellationToken.None,
-                                            admission: replyAdmission,
-                                            requestAdmission: requestAdmission
-                                        )
-                                        .AsTask();
+                                    var preAdmission =
+                                        ZLinkPreAdmissionCancellation.Rent(CancellationToken.None);
+                                    Task<IReadOnlyList<Message>> physical;
+                                    Task nativeAdmission;
+                                    try
+                                    {
+                                        physical = SubmitServiceSegmentsAsync(
+                                                physicalRoutingId,
+                                                [
+                                                    ZLinkRecordCodec.Encode(
+                                                        ZLinkRecordKind.Service,
+                                                        prepareWire
+                                                    ),
+                                                ],
+                                                operation.Deadline - _deadlineClock.Elapsed,
+                                                out nativeAdmission,
+                                                preAdmission.Token,
+                                                admission: replyAdmission,
+                                                requestAdmission: requestAdmission
+                                            )
+                                            .AsTask();
+                                    }
+                                    catch
+                                    {
+                                        preAdmission.Dispose();
+                                        throw;
+                                    }
+                                    if (!nativeAdmission.IsCompleted)
+                                    {
+                                        preAdmission.ObserveAdmission(nativeAdmission);
+                                        operation.AttachPreAdmission(preAdmission);
+                                    }
                                     var chunks = SubmitChunksAsync();
                                     _ = ObserveNativeDeadlineReplyAsync(
                                         operation,
@@ -2579,7 +2680,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                                         decode,
                                         chunks,
                                         publishReady,
-                                        receiveAdmission: replyAdmission
+                                        receiveAdmission: replyAdmission,
+                                        preAdmission: preAdmission
                                     );
 
                                     async Task SubmitChunksAsync()
@@ -6926,6 +7028,9 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     releaseBoundReplyReservation
                 )
                 : null;
+            var preAdmission = boundLifetime is { CanBeCanceled: true }
+                ? ZLinkPreAdmissionCancellation.Rent(cancellationToken)
+                : null;
             ValueTask<IReadOnlyList<Message>> terminal;
             Task admitted;
             try
@@ -6935,25 +7040,44 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     CreateStatefulMessages(head, parts),
                     timeout,
                     out admitted,
-                    cancellationToken,
+                    preAdmission?.Token ?? cancellationToken,
                     admission: peer.Liveness
                 );
             }
             catch
             {
+                preAdmission?.Dispose();
                 if (pending is not null)
                     RemoveBoundRequest(pending, releaseReplyReservations: true);
                 throw;
             }
+            preAdmission?.ObserveAdmission(admitted);
             _ = ObserveActorReplyAsync(
                 correlation,
                 wire.ActorRequest?.BoundSessionTail is not null,
                 terminal,
                 admitted,
                 complete,
-                pending
+                pending,
+                preAdmission
             );
-            await admitted.ConfigureAwait(false);
+            if (
+                boundLifetime is { CanBeCanceled: true } boundToken
+                && preAdmission is not null
+                && !admitted.IsCompleted
+            )
+            {
+                using var boundRegistration = boundToken.UnsafeRegister(
+                    static state =>
+                        ((ZLinkPreAdmissionCancellation)state!).CancelBeforeAdmission(),
+                    preAdmission
+                );
+                await admitted.ConfigureAwait(false);
+            }
+            else
+            {
+                await admitted.ConfigureAwait(false);
+            }
         }
         Publish(MeshMonitorEventKind.MessageSubmitted, peerRid: targetNodeRid);
     }
@@ -6964,14 +7088,23 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         ValueTask<IReadOnlyList<Message>> terminal,
         Task admitted,
         Func<byte[]?, Exception?, ValueTask> deliver,
-        PendingBoundRequest? pending
+        PendingBoundRequest? pending,
+        ZLinkPreAdmissionCancellation? preAdmission = null
     )
     {
         byte[]? frame = null;
         Exception? failure = null;
         try
         {
-            var replies = await terminal.ConfigureAwait(false);
+            IReadOnlyList<Message> replies;
+            try
+            {
+                replies = await terminal.ConfigureAwait(false);
+            }
+            finally
+            {
+                preAdmission?.Complete();
+            }
             if (
                 bound
                 && ZLinkServiceWireCodec.TryDecodeInstanceSpotReply(
@@ -13420,7 +13553,8 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         Func<ManagedRequestCompletion, TReply> decode,
         Task? progress = null,
         Action<TReply>? publish = null,
-        ZLinkServiceLiveness? receiveAdmission = null
+        ZLinkServiceLiveness? receiveAdmission = null,
+        ZLinkPreAdmissionCancellation? preAdmission = null
     )
     {
         TReply reply = default!;
@@ -13438,9 +13572,23 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             // Keep the native errno and stack unless normalization changes the result.
             physicalFailure = result == error.Result ? error : new ZlinkRequestException(result);
         }
+        catch (OperationCanceledException error)
+            when (preAdmission is not null
+                && preAdmission.CallerToken.IsCancellationRequested
+                && error.CancellationToken == preAdmission.Token
+            )
+        {
+            // The binding can win the race with the caller callback. Restore the caller token
+            // before Complete releases the bridge.
+            physicalFailure = new OperationCanceledException(preAdmission.CallerToken);
+        }
         catch (Exception error)
         {
             physicalFailure = error;
+        }
+        finally
+        {
+            preAdmission?.Complete();
         }
         if (physicalFailure is null)
         {
@@ -13946,24 +14094,43 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                                             pending.DeadlineTimeout,
                                             (parts, remaining, token) =>
                                             {
-                                                var physical = SubmitServiceSegmentsAsync(
-                                                        peer!.PhysicalRoutingId,
-                                                        parts,
-                                                        pending.DeadlineTimeout
-                                                            - _deadlineTimeProvider.GetElapsedTime(
-                                                                pending.DeadlineStartTimestamp
-                                                            ),
-                                                        token,
-                                                        peer.Liveness,
-                                                        requestAdmission
-                                                    )
-                                                    .AsTask();
-                                                _ = ObserveNativeDeadlineReplyAsync(
-                                                    (PendingOperation<TReply>)pending,
-                                                    physical,
-                                                    Decode,
-                                                    receiveAdmission: peer.Liveness
-                                                );
+                                                var preAdmission =
+                                                    ZLinkPreAdmissionCancellation.Rent(token);
+                                                try
+                                                {
+                                                    var physical = SubmitServiceSegmentsAsync(
+                                                            peer!.PhysicalRoutingId,
+                                                            parts,
+                                                            pending.DeadlineTimeout
+                                                                - _deadlineTimeProvider.GetElapsedTime(
+                                                                    pending.DeadlineStartTimestamp
+                                                                ),
+                                                            out var nativeAdmission,
+                                                            preAdmission.Token,
+                                                            peer.Liveness,
+                                                            requestAdmission
+                                                        )
+                                                        .AsTask();
+                                                    if (!nativeAdmission.IsCompleted)
+                                                    {
+                                                        preAdmission.ObserveAdmission(
+                                                            nativeAdmission
+                                                        );
+                                                        pending.AttachPreAdmission(preAdmission);
+                                                    }
+                                                    _ = ObserveNativeDeadlineReplyAsync(
+                                                        (PendingOperation<TReply>)pending,
+                                                        physical,
+                                                        Decode,
+                                                        receiveAdmission: peer.Liveness,
+                                                        preAdmission: preAdmission
+                                                    );
+                                                }
+                                                catch
+                                                {
+                                                    preAdmission.Dispose();
+                                                    throw;
+                                                }
                                                 return true;
                                             },
                                             cancellationToken,
@@ -14061,45 +14228,75 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     var frames =
                         Interlocked.Exchange(ref ownedWire, null)
                         ?? throw new OperationCanceledException(token);
-                    return await ZLinkDurableRequest
-                        .RequestAsync(
-                            frames,
-                            pending.DeadlineStartTimestamp,
-                            pending.DeadlineTimeout,
-                            (frames, remaining, attemptToken) =>
-                            {
-                                ZLinkMeshDirectPeer peer;
-                                try
+                    ZLinkPreAdmissionCancellation? currentPreAdmission = null;
+                    try
+                    {
+                        return await ZLinkDurableRequest
+                            .RequestAsync(
+                                frames,
+                                pending.DeadlineStartTimestamp,
+                                pending.DeadlineTimeout,
+                                (frames, remaining, attemptToken) =>
                                 {
-                                    peer = RequireDirectPeer(target, targetNodeGeneration);
-                                }
-                                catch
-                                {
-                                    DisposeParts(frames);
-                                    throw;
-                                }
-                                replyAdmission = peer.Liveness;
-                                return SubmitServiceSegmentsAsync(
-                                    peer.PhysicalRoutingId,
-                                    frames,
-                                    pending.DeadlineTimeout
-                                        - _deadlineTimeProvider.GetElapsedTime(
-                                            pending.DeadlineStartTimestamp
-                                        ),
-                                    attemptToken,
-                                    peer.Liveness,
-                                    requestAdmission
-                                );
-                            },
-                            token,
-                            () => ObservePeerRoute(target, targetNodeGeneration),
-                            _deadlineTimeProvider,
-                            terminal,
-                            getOutboundDrainingToken: IsApplicationRequest(pending.Kind)
-                                ? _getOutboundDrainingToken
-                                : null
-                        )
-                        .ConfigureAwait(false);
+                                    Interlocked.Exchange(ref currentPreAdmission, null)?.Complete();
+                                    ZLinkMeshDirectPeer peer;
+                                    try
+                                    {
+                                        peer = RequireDirectPeer(target, targetNodeGeneration);
+                                    }
+                                    catch
+                                    {
+                                        DisposeParts(frames);
+                                        throw;
+                                    }
+                                    replyAdmission = peer.Liveness;
+                                    var preAdmission = ZLinkPreAdmissionCancellation.Rent(
+                                        attemptToken
+                                    );
+                                    ValueTask<IReadOnlyList<Message>> attemptReply;
+                                    Task nativeAdmission;
+                                    try
+                                    {
+                                        attemptReply = SubmitServiceSegmentsAsync(
+                                            peer.PhysicalRoutingId,
+                                            frames,
+                                            pending.DeadlineTimeout
+                                                - _deadlineTimeProvider.GetElapsedTime(
+                                                    pending.DeadlineStartTimestamp
+                                                ),
+                                            out nativeAdmission,
+                                            preAdmission.Token,
+                                            peer.Liveness,
+                                            requestAdmission
+                                        );
+                                    }
+                                    catch
+                                    {
+                                        preAdmission.Dispose();
+                                        throw;
+                                    }
+                                    Volatile.Write(ref currentPreAdmission, preAdmission);
+                                    if (!nativeAdmission.IsCompleted)
+                                    {
+                                        preAdmission.ObserveAdmission(nativeAdmission);
+                                        pending.AttachPreAdmission(preAdmission);
+                                    }
+                                    return attemptReply;
+                                },
+                                token,
+                                () => ObservePeerRoute(target, targetNodeGeneration),
+                                _deadlineTimeProvider,
+                                terminal,
+                                getOutboundDrainingToken: IsApplicationRequest(pending.Kind)
+                                    ? _getOutboundDrainingToken
+                                    : null
+                            )
+                            .ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        Interlocked.Exchange(ref currentPreAdmission, null)?.Complete();
+                    }
                 }
             }
         }
@@ -15605,10 +15802,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         {
             PeerOwnerValues?.PruneMissingDescriptors(
                 _meshName,
-                (rid, generation) =>
-                    _peersByRid.TryGetValue(rid, out var peer)
-                    && peer.Admitted
-                    && peer.LifecycleGeneration == generation
+                (rid, generation) => RetainsAdmissionUnderLock(rid, generation)
             );
         });
 
@@ -16255,11 +16449,12 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         _withdrawnAdmittedLifecycles.Remove(peer.RoutingId);
         peer.Admitted = false;
         peer.State = MeshPeerState.Closed;
-        PeerOwnerValues?.PruneMissingDescriptorEntry(
-            _meshName,
-            peer.RoutingId,
-            peer.LifecycleGeneration
-        );
+        if (!RetainsAdmissionUnderLock(peer.RoutingId, peer.LifecycleGeneration))
+            PeerOwnerValues?.PruneMissingDescriptorEntry(
+                _meshName,
+                peer.RoutingId,
+                peer.LifecycleGeneration
+            );
         RebuildChannelSelectionPlansUnderLock();
         Publish(MeshMonitorEventKind.PeerClosed, peerRid: peer.RoutingId);
     }
@@ -16659,6 +16854,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             IZLinkDeadlineEntry<PendingOperation>
     {
         private CancellationTokenSource? _lifetime;
+        private ZLinkPreAdmissionCancellation? _preAdmission;
 
         internal PendingOperation(
             MeshOperationId operationId,
@@ -16730,9 +16926,17 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
 
         internal CancellationToken Token => LazyInitializer.EnsureInitialized(ref _lifetime)!.Token;
 
+        internal void AttachPreAdmission(ZLinkPreAdmissionCancellation preAdmission)
+        {
+            Volatile.Write(ref _preAdmission, preAdmission);
+            if (ReferenceEquals(Volatile.Read(ref _lifetime), EndedLifetime))
+                Interlocked.Exchange(ref _preAdmission, null)?.CancelBeforeAdmission();
+        }
+
         internal void Complete()
         {
             var lifetime = Interlocked.Exchange(ref _lifetime, EndedLifetime);
+            Interlocked.Exchange(ref _preAdmission, null)?.CancelBeforeAdmission();
             if (lifetime is not null && !ReferenceEquals(lifetime, EndedLifetime))
             {
                 try
