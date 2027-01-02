@@ -42,6 +42,15 @@ struct stream_session_registry_test_access_t
         std::uint64_t binding_generation = 0;
     };
 
+    // Called inside the publish callback on the registry lane, before pending operations run.
+    static std::shared_ptr<void> hold_published_push (stream_session_registry_t &registry,
+                                                      const stream_binding_t &binding)
+    {
+        auto *aggregate = registry.current_aggregate_unlocked (binding.actor.key);
+        return registry.reserve_outbound_state (aggregate->ingress_drain->outbound_order, {}, true)
+          .ticket;
+    }
+
     static bool wait_for_held_drain (stream_session_registry_t &registry,
                                      const std::string &actor_id,
                                      std::chrono::steady_clock::time_point deadline)
@@ -1494,10 +1503,15 @@ TEST (SessionActorBinding, PendingCloseAdmissionDoesNotBlockAnotherSession)
     ASSERT_EQ (second_error, st::stateful_error_t::none);
     const runtime::protocol::retired_bound_session_route_fence_t first_fence{
       owner_rid.to_bytes (), 11, "session-owner", 23, first_rid.to_bytes (), 65};
+    // An early remote Close receives a completed task without an outbound ticket.
+    auto [ready, ticket] =
+      sessions.reserve_outbound_slot (first_actor.key, first_actor.object_generation, 65);
+    ASSERT_TRUE (ready.await_ready ());
+    ASSERT_FALSE (ticket);
     auto first_admission = sessions.admit_close_current (
       runtime::protocol::bound_session_close_t{0, first_actor.key, first_actor.object_generation,
                                                first_fence},
-      first_fence);
+      first_fence, [] { return true; }, std::move (ready), std::move (ticket), false);
     auto first_handle = std::move (first_admission).result ();
     ASSERT_TRUE (first_handle);
     auto first_close = std::move (*first_handle.value ());
@@ -1514,9 +1528,20 @@ TEST (SessionActorBinding, PendingCloseAdmissionDoesNotBlockAnotherSession)
     ASSERT_TRUE (second_close.result ());
     EXPECT_EQ (second_close_count.load (std::memory_order_relaxed), 1);
 
-    const auto [first_error, first_binding] =
-      sessions.bind_remote (first_connection, first_actor, 17, 19, {}, 65);
+    std::shared_ptr<void> push;
+    const auto [first_error, first_binding] = sessions.bind_remote (
+      first_connection, first_actor, 17, 19,
+      [&] (const st::stream_binding_t &published) {
+          push =
+            st::stream_session_registry_test_access_t::hold_published_push (sessions, published);
+          return st::stateful_error_t::none;
+      },
+      65);
     ASSERT_EQ (first_error, st::stateful_error_t::none);
+    ASSERT_TRUE (push);
+    EXPECT_EQ (first_close_count.load (), 0);
+    EXPECT_FALSE (first_close.await_ready ());
+    push.reset ();
     EXPECT_TRUE (first_close.result ());
     EXPECT_EQ (first_close_count.load (std::memory_order_relaxed), 1);
 }
