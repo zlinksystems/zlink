@@ -84,3 +84,33 @@ for (const hex of ['610062', 'ff80']) {
     assert.equal(runtime.sessionBindings('session')[0].actor.actorId, actor.actorId);
   });
 }
+
+for (const length of [122, 123, 255]) {
+  for (const byte of [0xff, 0x61]) {
+    test(`automatic Spot IDs fit the wire for ${length} bytes of ${byte}`, () => {
+      const rid = decodeRoutingId('', Buffer.alloc(length, byte).toString('hex'));
+      const runtime = new ServiceStatefulRuntime(
+        { ...sessionBindingControlPorts(), setServiceIngress() {} },
+        rid,
+        7n,
+        undefined,
+        undefined,
+        'entry'
+      );
+      const ids = new Set();
+      const prefix =
+        byte === 0xff
+          ? 'spot-rid:' + 'ff'.repeat(length) + ':'
+          : 'spot-' + 'a'.repeat(length) + '-';
+      for (const sequence of [1n, 10n, 18446744073709551615n]) {
+        runtime.nextSpotId = sequence;
+        const id = runtime.createSpot().ref.spotId;
+        assert.ok(Buffer.byteLength(id) <= 255);
+        ids.add(id);
+        const original = prefix + sequence;
+        if (Buffer.byteLength(original) <= 255) assert.equal(id, original);
+      }
+      assert.equal(ids.size, 3);
+    });
+  }
+}

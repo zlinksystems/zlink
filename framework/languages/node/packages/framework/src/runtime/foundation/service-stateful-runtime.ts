@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { toBackendRoutingId } from '../routing-id';
 import { parseStrictRfc3339Ms } from '../channels/channel-deadline-parser';
 import { materializeRecordPayload, type RecordPayloadWriter } from './record-envelope';
@@ -22,7 +23,12 @@ import {
   dispatchErrorDetails,
   dispatchReasonFromError
 } from '../diagnostics/dispatch-error-details';
-import { decodeRoutingId, encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
+import {
+  decodeRoutingId,
+  encodeRoutingIdStorageHex,
+  routingIdKey,
+  routingIdsEqual
+} from '../routing-id';
 import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
@@ -910,14 +916,16 @@ export class ServiceStatefulRuntime {
     stableType = kind
   ): ServiceSpotState {
     this.requireOpen();
-    return this.registry.createSpot(
-      routingId ??
-        (typeof this.nodeRid === 'string'
-          ? `spot-${this.nodeRid}-${this.nextSpotId++}`
-          : `spot-rid:${encodeRoutingIdStorageHex(this.nodeRid)}:${this.nextSpotId++}`),
-      kind,
-      stableType
-    );
+    return this.registry.createSpot(routingId ?? this.automaticSpotId(), kind, stableType);
+  }
+
+  private automaticSpotId(): string {
+    const sequence = this.nextSpotId++;
+    const id =
+      typeof this.nodeRid === 'string'
+        ? `spot-${this.nodeRid}-${sequence}`
+        : `spot-rid:${encodeRoutingIdStorageHex(this.nodeRid)}:${sequence}`;
+    return Buffer.byteLength(id) <= 255 ? id : randomUUID();
   }
 
   restoreUserSpotAuthority(
@@ -8630,7 +8638,7 @@ function instanceOperationKey(
   record: Extract<ServiceStatefulWireRecord, { readonly kind: 'instanceSpot' }>
 ): string {
   return (
-    `${encodeRoutingIdStorageHex(record.sourceNodeRid)}\0${record.sourceNodeGeneration}\0` +
+    `${routingIdKey(record.sourceNodeRid)}\0${record.sourceNodeGeneration}\0` +
     `${record.operation.high}\0${record.operation.low}`
   );
 }
