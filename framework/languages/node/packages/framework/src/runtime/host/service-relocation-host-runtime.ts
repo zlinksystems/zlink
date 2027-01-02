@@ -6001,6 +6001,26 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         }
         // The route may have changed during the retained row or lease read.
         if (generation !== routeGeneration) return;
+        // Reserve the first send before the transport can report route loss.
+        if (binding !== undefined && unregister === undefined) {
+          unregister = order?.retain(
+            binding,
+            key,
+            () => {
+              if (this.pendingReplyRelays.get(key) !== pending) return Promise.resolve();
+              return new Promise<void>((release) => {
+                releaseReplay = release;
+                void send();
+              });
+            },
+            () => {
+              routeGeneration++;
+              if (pending.timer !== undefined) clearTimeout(pending.timer);
+              releaseReplay?.();
+              releaseReplay = undefined;
+            }
+          );
+        }
         try {
           const submitted = await this.sendInfrastructureControl(
             meshName,
@@ -6008,32 +6028,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             encodeMaintenanceReplyRelay(request)
           );
           if (submitted === SubmitResult.Ok && this.pendingReplyRelays.get(key) === pending) {
+            if (generation !== routeGeneration) return;
             admitted?.();
-            if (generation === routeGeneration) {
-              releaseReplay?.();
-              releaseReplay = undefined;
-            }
-            if (binding !== undefined && unregister === undefined) {
-              unregister = order?.retain(
-                binding,
-                key,
-                () => {
-                  if (this.pendingReplyRelays.get(key) !== pending) return Promise.resolve();
-                  return new Promise<void>((release) => {
-                    releaseReplay = release;
-                    void send();
-                  });
-                },
-                () => {
-                  routeGeneration++;
-                  if (pending.timer !== undefined) clearTimeout(pending.timer);
-                  releaseReplay?.();
-                  releaseReplay = undefined;
-                }
-              );
-            }
+            releaseReplay?.();
+            releaseReplay = undefined;
           }
         } catch (error) {
+          if (generation !== routeGeneration) return;
           handleFailure(error, isTransientReplyRelayDeliveryFailure(error));
           return;
         }

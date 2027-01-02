@@ -436,7 +436,12 @@ test('a second disconnect restarts both outstanding replies in order', (t) =>
 test('a retry reading the second row cannot bypass the first replay', (t) =>
   checkReplay(t, true, true));
 
-async function checkReplay(t, retryInFlight, disconnectAgain = false) {
+for (const firstPending of [1n, 2n]) {
+  test(`route loss during the first submission of reply ${firstPending} preserves its place`, (t) =>
+    checkReplay(t, false, false, firstPending));
+}
+
+async function checkReplay(t, retryInFlight, disconnectAgain = false, firstPending = undefined) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const retryStarted = barrier();
   const readingSecond = barrier();
@@ -461,8 +466,11 @@ async function checkReplay(t, retryInFlight, disconnectAgain = false) {
     expectedAuthorityStoreVersion: 'committed'
   };
   const sent = [];
+  let holdFirst = firstPending;
+  const firstStarted = barrier();
+  const finishFirst = barrier();
   const beforeReplay = disconnectAgain ? [1n, 2n] : retryInFlight ? [1n, 1n] : [1n];
-  const successor = disconnectAgain ? 3n : 2n;
+  const successor = firstPending === 2n || disconnectAgain ? 3n : 2n;
   const reconnect = barrier();
   const replaying = barrier();
   const storing = barrier();
@@ -478,6 +486,12 @@ async function checkReplay(t, retryInFlight, disconnectAgain = false) {
       },
       async sendInfrastructureControlFrames(_rid, parts) {
         const row = decodeMaintenanceReplyRelay(parts);
+        if (row.sequence === holdFirst) {
+          holdFirst = undefined;
+          firstStarted.open();
+          await finishFirst.promise;
+          return SubmitResult.Ok;
+        }
         if (row.sequence === 1n && sent.length === 1 && retryInFlight && !disconnectAgain) {
           retryStarted.open();
           await finishRetry.promise;
@@ -534,35 +548,23 @@ async function checkReplay(t, retryInFlight, disconnectAgain = false) {
     });
   const a = publish(1n);
   const b = publish(2n);
-  const c = disconnectAgain ? publish(3n) : undefined;
-  await storing.promise;
-  assert.deepEqual(
-    sent.map((row) => row.sequence),
-    disconnectAgain ? [1n, 2n] : [1n]
-  );
-  if (retryInFlight) {
-    t.mock.timers.tick(250);
-    await (disconnectAgain ? readingSecond : retryStarted).promise;
+  const c = successor === 3n ? publish(3n) : undefined;
+  if (firstPending !== undefined) {
+    await firstStarted.promise;
+    node.sessionOrder.disconnected('session');
+    if (firstPending === 2n) await replaying.promise;
+    reconnect.open();
+    finishFirst.open();
+    stored.open();
+    await node.sessionOrder.submit(binding, async () => sent.length);
+    const expected = firstPending === 1n ? [1n, 2n] : [1n, 1n, 2n, 3n];
+    assert.deepEqual(
+      sent.map((row) => row.sequence),
+      expected
+    );
+  } else {
+    await checkStoredSuccessor();
   }
-  node.sessionOrder.disconnected('session');
-  await new Promise((resolve) => setImmediate(resolve));
-  finishRetry.open();
-  stored.open();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(
-    sent.map((row) => row.sequence),
-    beforeReplay
-  );
-  await replaying.promise;
-  if (disconnectAgain) node.sessionOrder.disconnected('session');
-  reconnect.open();
-  const pushed = await node.sessionOrder.submit(binding, async () => sent.length);
-  const expected = disconnectAgain ? [1n, 2n, 1n, 1n, 2n, 3n] : [...beforeReplay, 1n, 2n];
-  assert.equal(pushed, expected.length);
-  assert.deepEqual(
-    sent.map((row) => row.sequence),
-    expected
-  );
   for (const row of sent.slice(-Number(successor))) {
     relay.acceptReplyRelayAck(
       { ...row, requestSource: origin, status: 'terminalReceived' },
@@ -571,6 +573,37 @@ async function checkReplay(t, retryInFlight, disconnectAgain = false) {
   }
   await Promise.all([a, b, c]);
   assert.equal(node.sessionOrder.retained.size, 0);
+
+  async function checkStoredSuccessor() {
+    await storing.promise;
+    assert.deepEqual(
+      sent.map((row) => row.sequence),
+      disconnectAgain ? [1n, 2n] : [1n]
+    );
+    if (retryInFlight) {
+      t.mock.timers.tick(250);
+      await (disconnectAgain ? readingSecond : retryStarted).promise;
+    }
+    node.sessionOrder.disconnected('session');
+    await new Promise((resolve) => setImmediate(resolve));
+    finishRetry.open();
+    stored.open();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(
+      sent.map((row) => row.sequence),
+      beforeReplay
+    );
+    await replaying.promise;
+    if (disconnectAgain) node.sessionOrder.disconnected('session');
+    reconnect.open();
+    const pushed = await node.sessionOrder.submit(binding, async () => sent.length);
+    const expected = disconnectAgain ? [1n, 2n, 1n, 1n, 2n, 3n] : [...beforeReplay, 1n, 2n];
+    assert.equal(pushed, expected.length);
+    assert.deepEqual(
+      sent.map((row) => row.sequence),
+      expected
+    );
+  }
 }
 
 test('a reconnect replays unacknowledged 33 before an admitted successor turn', async (t) => {
