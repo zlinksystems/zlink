@@ -48,6 +48,11 @@ public final class ZLinkLocationRuntimeTestAccess {
                 });
     }
 
+    public static java.util.concurrent.CompletionStage<Void> discardExecution(
+            ZLinkLocationRuntime runtime, String authorityKey) {
+        return runtime.discardAfterFenceForTest(authorityKey, null);
+    }
+
     public static void replaceStore(ZLinkLocationRuntime runtime) {
         runOnStateLane(runtime, runtime.executionRight()::storeReplaced);
     }

@@ -265,6 +265,10 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
             absoluteDeadline = _timeProvider.GetUtcNow() + deadline;
         }
         ulong committedUnitCount = 0;
+        using var spotDiscards =
+            intent == ZLinkFrameworkLifecycleIntent.Relocate
+                ? _operations.BeginSpotDiscardTracking?.Invoke()
+                : null;
         var relocationFence =
             intent == ZLinkFrameworkLifecycleIntent.Relocate
                 ? _operations.CaptureRelocationFence?.Invoke()
@@ -346,6 +350,18 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                     committedUnitCount = checked(committedUnitCount + workloads.CommittedUnitCount);
                     if (ShutdownRequested())
                         return ShutdownBlocked();
+                    // The batch has settled all started authorities. A discarded Spot may
+                    // have already left the catalog before the workload snapshot.
+                    if (spotDiscards?.HasDiscard == true)
+                    {
+                        if (committedUnitCount != 0 || spotDiscards.LeaseLost)
+                            return RelocationErrorResult(ZLinkDrainForceReason.RelocationFailed);
+                        workloads = workloads with
+                        {
+                            Completed = false,
+                            TerminalReason = ZLinkFrameworkRelocationReason.RelocationFailed,
+                        };
+                    }
                     if (workloads.AuthorityError)
                         return RelocationErrorResult(ZLinkDrainForceReason.RelocationFailed);
                     var reason = workloads.TerminalReason;
@@ -807,7 +823,8 @@ internal sealed record ZLinkDrainExecutionOperations(
         ZLinkRelocationAdmissionFence,
         ZLinkRelocationRollbackLease,
         bool
-    >? ReopenRelocationAdmissions = null
+    >? ReopenRelocationAdmissions = null,
+    Func<ZLinkFrameworkRuntime.SpotDiscardScope>? BeginSpotDiscardTracking = null
 )
 {
     internal static ZLinkDrainExecutionOperations Create(
@@ -860,6 +877,7 @@ internal sealed record ZLinkDrainExecutionOperations(
                 : locationRuntime.StopAsync,
             runtime.CaptureRelocationAdmissionFence,
             runtime.TryAcquireRelocationRollbackLease,
-            runtime.TryReopenRetireAdmissionsAfterRollback
+            runtime.TryReopenRetireAdmissionsAfterRollback,
+            runtime.BeginSpotDiscardTracking
         );
 }

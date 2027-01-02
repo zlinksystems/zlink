@@ -247,8 +247,7 @@ function createRuntimeHarness({
   onRunCoordinator = async () => {},
   actorTransferOverride,
   descriptors = [targetDescriptor()],
-  liveDescriptors = async () =>
-    typeof descriptors === 'function' ? descriptors() : descriptors
+  liveDescriptors = async () => (typeof descriptors === 'function' ? descriptors() : descriptors)
 }) {
   const actorMap = new Map(actorStates.map((state) => [state.actorId, state]));
   const events = [];
@@ -1501,9 +1500,9 @@ async function userSpotMembers(options) {
   );
   const harness = createRuntimeHarness({
     actorStates: [a, b],
-    descriptors:
-      options.descriptors ??
-      [targetDescriptor(options.targetActorTypes, options.targetActorLimit, 1)],
+    descriptors: options.descriptors ?? [
+      targetDescriptor(options.targetActorTypes, options.targetActorLimit, 1)
+    ],
     liveDescriptors: options.liveDescriptors,
     actorTransferOverride: options.actorTransfer,
     spotActivations: [activation],
@@ -1739,9 +1738,8 @@ test('Host relocation §12 User Spot source seal', async (t) => {
     onCapture: async () => {
       calls += 1;
       assert.equal(a.isMoving, true);
-      await assert.rejects(
-        manager.destroyActor({}, SOURCE_RID, a.actor),
-        (error) => error.message.includes('pending membership transition')
+      await assert.rejects(manager.destroyActor({}, SOURCE_RID, a.actor), (error) =>
+        error.message.includes('pending membership transition')
       );
     }
   });
@@ -1782,3 +1780,136 @@ test('Host relocation §12 User Spot membership at source seal', async () => {
   assert.equal(result.targetCommittedCount, 1);
   assert.deepEqual(events, ['actor:seal:b', 'spot:follow-seal', 'coordinate:user_spot']);
 });
+
+for (const [kind, mode] of [
+  ['instance_spot', undefined],
+  ['user_spot', ZLinkUserSpotExecutionMode.SpotWide]
+]) {
+  for (const phase of ['before inventory', 'during relocation', 'before settlement']) {
+    test(`${kind} discarded ${phase} fails relocation with a valid lease`, async () => {
+      const spotId = 'discarded-instance';
+      let discardExecution;
+      const manager = createRealSpotManager([], {
+        userSpotExecutionMode: () => mode,
+        locationLifecycle: {
+          trackExecution(_owner, _ready, discard) {
+            discardExecution = discard;
+          },
+          bindSpotExecution() {},
+          forgetExecution() {}
+        }
+      });
+      const activation = await manager.prepareRelocationSpot(
+        MESH,
+        kind,
+        'Room',
+        TestSpot,
+        spotId,
+        1n,
+        1n,
+        []
+      );
+      await manager.publishRelocationSpot(activation);
+      const { runtime } = createRuntimeHarness({
+        spotActivations: [],
+        storeRead: async () => spotSnapshot(kind, spotId)
+      });
+      const endTracking = manager.beginRelocationDiscardTracking();
+      runtime.options.spotManager = () => manager;
+      const discard = () => discardExecution(new Error('execution right lost'));
+      try {
+        if (phase === 'before inventory') await discard();
+        const relocate = runtime.relocateSpotAggregate.bind(runtime);
+        runtime.relocateSpotAggregate = async (...args) => {
+          if (phase === 'during relocation') {
+            discard();
+            await relocate(...args);
+          } else {
+            queueMicrotask(discard);
+          }
+        };
+        await assert.rejects(runtime.relocateMesh(MESH), /discarded after execution right loss/);
+      } finally {
+        endTracking();
+      }
+      assert.equal(manager.hasRelocationDiscard(MESH), false);
+    });
+  }
+}
+
+for (const kind of ['Spot', 'Actor']) {
+  for (const [committed, phase] of [
+    [0, 'during sibling drain'],
+    [1, 'during sibling drain'],
+    [0, 'during publication']
+  ]) {
+    test(`${kind} discarded on the finished mesh ${phase} (${committed} commits)`, async (t) => {
+      const meshB = 'mesh-later';
+      const node = (routingId) => ({
+        objectRole: 'server',
+        router: { bind: 'tcp://127.0.0.1:0', routingId }
+      });
+      const { host } = await createFakeRelocationHost({
+        spotNodes: { [MESH]: node(SOURCE_RID), [meshB]: node('source-b') },
+        nodeRid: SOURCE_RID,
+        pollingIntervalMs: 50
+      });
+      t.after(() => host.stop());
+      const finished = deferred();
+      const publishing = deferred();
+      const finishPublication = deferred();
+      const pending = deferred();
+      const resume = deferred();
+      const discarded = new Set();
+      host.setSpotManager({
+        formalRemoteActorAdmissions: { discardUnclaimedAccepted() {} },
+        relocationActivations: () => [],
+        hasRelocationDiscard: (mesh) => kind === 'Spot' && discarded.has(mesh ?? MESH)
+      });
+      host.setActorManager({
+        snapshotStates: () => [],
+        snapshotDiscardedDuringRelocation: (mesh) =>
+          kind === 'Actor' && discarded.has(mesh ?? MESH)
+            ? [{ meshName: MESH, actorId: 'lost' }]
+            : []
+      });
+      host.serviceRelocation.hasDisabledRelocationObject = () => false;
+      host.serviceRelocation.hasUnfinishedRelocation = async () => false;
+      host.routeMeshCoordinator.prepareHostRetire = async () => 'prepared';
+      host.routeMeshCoordinator.rollbackHostRetire = async () => {};
+      host.serviceRelocation.relocateMesh = async (mesh) => {
+        if (mesh === MESH) {
+          finished.resolve();
+          return { targetCommittedCount: committed };
+        }
+        assert.equal(mesh, meshB);
+        pending.resolve();
+        await resume.promise;
+        return { targetCommittedCount: 0 };
+      };
+      host.publishHostRelocated = async () => {
+        publishing.resolve();
+        if (phase === 'during publication') await finishPublication.promise;
+      };
+      const relocation = host.relocate({
+        mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+        deadlineMs: 5000
+      });
+      await Promise.all([finished.promise, pending.promise]);
+      if (phase === 'during publication') {
+        resume.resolve();
+        await publishing.promise;
+      }
+      discarded.add(MESH);
+      resume.resolve();
+      finishPublication.resolve();
+      const result = await relocation;
+      assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+      assert.equal(result.reason, ZLinkFrameworkRelocationReason.RelocationFailed);
+      assert.equal(
+        host.runtimeState,
+        committed ? ZLinkFrameworkRuntimeState.Error : ZLinkFrameworkRuntimeState.Serving
+      );
+    });
+  }
+}

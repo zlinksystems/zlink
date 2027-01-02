@@ -56,6 +56,7 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobCont
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -180,6 +181,26 @@ import java.util.stream.Stream;
 
 public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         implements ZLinkSpotManager, AutoCloseable {
+    // Execution loss detaches the activation before relocation can collect it.
+    private volatile Set<SpotActivationBase<?>> relocationDiscardedSpots;
+
+    Set<SpotActivationBase<?>> beginSpotDiscardTracking() {
+        var tracking = ConcurrentHashMap.<SpotActivationBase<?>>newKeySet();
+        relocationDiscardedSpots = tracking;
+        return tracking;
+    }
+
+    void endSpotDiscardTracking(Set<SpotActivationBase<?>> tracking) {
+        if (relocationDiscardedSpots == tracking) relocationDiscardedSpots = null;
+    }
+
+    private void recordSpotDiscard(SpotActivationBase<?> activation) {
+        var tracking = relocationDiscardedSpots;
+        if (tracking != null && !activation.hasCommittedClose()) {
+            tracking.add(activation);
+        }
+    }
+
     private static final java.util.logging.Logger LOGGER =
             java.util.logging.Logger.getLogger(ZLinkSpotRuntime.class.getName());
     private final ZLinkSpotManagerCalls callFactories =
@@ -7048,46 +7069,50 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 // for member handlers, lane quiescence, or serials.closeAsync() (§5.1). Discard
                 // local members both before and after awaitAllLanes so a late-committing Join is
                 // not left behind on the discarded Spot.
-                markDetached ->
-                        ZLinkHandlerStages.completeAll(
-                                List.of(
-                                        () ->
-                                                ZLinkHandlerStages.completeAll(
-                                                                List.of(
-                                                                        () ->
-                                                                                actorAdmissions
-                                                                                        .discardTargetJoins(
-                                                                                                context
-                                                                                                        .spot()),
-                                                                        () ->
-                                                                                spotLifecycle
-                                                                                        .detachExecution(
-                                                                                                context)))
-                                                        .whenComplete(
-                                                                (ignored, failure) ->
-                                                                        markDetached.accept(
-                                                                                failure)),
-                                        () ->
-                                                ZLinkHandlerStages.completeAll(
-                                                        List.of(
-                                                                context.serials
-                                                                        ::discardApplications,
-                                                                () ->
-                                                                        actorAdmissions
-                                                                                .discardLocalMembers(
-                                                                                        context
-                                                                                                .spot()),
-                                                                () ->
-                                                                        context.awaitAllLanes(
-                                                                                ZLinkSerialExecutionQueue
-                                                                                        .Quiescence
-                                                                                        .ALL),
-                                                                () ->
-                                                                        actorAdmissions
-                                                                                .discardLocalMembers(
-                                                                                        context
-                                                                                                .spot()),
-                                                                context::closeSerialsAsync)))));
+                markDetached -> {
+                    var current = spotLifecycle.spotActivationFor(context.spotId());
+                    if (relocationDiscardedSpots != null
+                            && current != null
+                            && current.context == context
+                            && !ZLinkSpotCloseCallAccess.relocated(context.serials.spotQueue)) {
+                        recordSpotDiscard(current);
+                    }
+                    return ZLinkHandlerStages.completeAll(
+                            List.of(
+                                    () ->
+                                            ZLinkHandlerStages.completeAll(
+                                                            List.of(
+                                                                    () ->
+                                                                            actorAdmissions
+                                                                                    .discardTargetJoins(
+                                                                                            context
+                                                                                                    .spot()),
+                                                                    () ->
+                                                                            spotLifecycle
+                                                                                    .detachExecution(
+                                                                                            context)))
+                                                    .whenComplete(
+                                                            (ignored, failure) ->
+                                                                    markDetached.accept(failure)),
+                                    () ->
+                                            ZLinkHandlerStages.completeAll(
+                                                    List.of(
+                                                            context.serials::discardApplications,
+                                                            () ->
+                                                                    actorAdmissions
+                                                                            .discardLocalMembers(
+                                                                                    context.spot()),
+                                                            () ->
+                                                                    context.awaitAllLanes(
+                                                                            ZLinkSerialExecutionQueue
+                                                                                    .Quiescence
+                                                                                    .ALL),
+                                                            () ->
+                                                                    actorAdmissions
+                                                                            .discardLocalMembers(
+                                                                                    context.spot()),
+                                                            context::closeSerialsAsync))));
+                });
     }
 
     @Override
@@ -7102,6 +7127,13 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 () -> false,
                 () -> null,
                 markDetached -> {
+                    var current = instanceSpotActivations.get(context.spotId());
+                    if (relocationDiscardedSpots != null
+                            && current != null
+                            && current.context == context
+                            && !ZLinkSpotCloseCallAccess.relocated(context.ownerQueue())) {
+                        recordSpotDiscard(current);
+                    }
                     context.sealTimerAdmission();
                     return context.ownerQueue()
                             .discardApplications()

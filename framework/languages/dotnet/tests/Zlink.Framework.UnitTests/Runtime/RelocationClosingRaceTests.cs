@@ -240,6 +240,54 @@ public sealed class RelocationClosingRaceTests
         InstanceSpot,
     }
 
+    [Theory]
+    [InlineData(ObjectKind.UserSpot, true)]
+    [InlineData(ObjectKind.InstanceSpot, true)]
+    [InlineData(ObjectKind.UserSpot, false)]
+    [InlineData(ObjectKind.InstanceSpot, false)]
+    public async Task Spot_execution_loss_during_relocation_fails_the_unit(
+        ObjectKind kind,
+        bool duringActorCapture
+    )
+    {
+        var rawStore = new ZLinkInMemoryLocationStore();
+        await using var source = await RaceHost.StartAsync("source", rawStore);
+        var blocker = duringActorCapture ? await source.CreateObjectAsync(ObjectKind.Actor) : null;
+        var subject = await source.CreateObjectAsync(kind);
+        var activation = Assert.Single(source.Catalog.Spots, spot => spot.SpotId == subject.Id);
+        await using var target = await RaceHost.StartAsync("target", rawStore);
+        await WaitForPeersAsync(source, target);
+
+        var entered = Signal();
+        var release = Signal();
+        source.Probe.HoldCapture(blocker?.Id ?? subject.Id, entered, release);
+        var relocation = source.RelocateAsync();
+        try
+        {
+            await entered.Task.WaitAsync(Wait);
+            var discard = source.Runtime.DiscardLocationExecutionAsync(activation).AsTask();
+            using var deadline = new CancellationTokenSource(Wait);
+            while (!activation.IsDisposed)
+                await Task.Delay(1, deadline.Token);
+            release.TrySetResult();
+            await discard.WaitAsync(Wait);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+        var result = await relocation.WaitAsync(Wait);
+        Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
+        Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, result.Reason);
+        Assert.Equal(
+            duringActorCapture
+                ? ZLinkFrameworkRuntimeState.Error
+                : ZLinkFrameworkRuntimeState.Serving,
+            source.State
+        );
+        Assert.DoesNotContain(activation, source.Catalog.Spots);
+    }
+
     [Fact]
     public async Task Actor_destroyed_during_earlier_batch_is_not_relocated()
     {

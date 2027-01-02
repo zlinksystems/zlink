@@ -684,7 +684,7 @@ test('host relocation moves stateful resources without sealing or tearing down i
   runtime.markServing();
   assert.equal(await runtime.prepareHostRetire(1000), 'prepared');
 
-  assert.deepEqual(await runtime.relocateHost(1000), { kind: 'drained' });
+  assert.deepEqual(await runtime.relocateHost(1000), { kind: 'drained', targetCommittedCount: 0 });
   assert.equal(gate.accepts('game-a'), true);
   assert.equal(gate.accepts('game-b'), true);
   assert.equal(runtime.snapshot('game-a').state, framework.ZLinkTopologyState.Ready);

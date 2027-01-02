@@ -1463,6 +1463,8 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     internal void MarkRelocationTerminalWithUnrestoredWork(ZLinkSpotExecutionRelocationSeal seal) =>
         _queue.MarkRelocationTerminalWithUnrestoredWork(seal.QueueSeal);
 
+    internal bool IsRelocated => _queue.IsRelocated;
+
     internal bool IsRelocationReady =>
         RunBarrierState(() => _relocationBarrier is null && _activeApplicationClaims == 0);
 

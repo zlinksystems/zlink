@@ -170,6 +170,61 @@ final class ZLinkClosingObjectsHostRelocationTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(
+            value = Kind.class,
+            names = {"SPOT_WIDE_SPOT", "INSTANCE_SPOT"})
+    void spotDiscardedWhileReadingAuthorityCannotBeSkipped(Kind kind) throws Exception {
+        try (var hosts = new Hosts(true)) {
+            String id = hosts.createOnSource(kind, "discard-authority");
+            var gate = new Gate();
+            hosts.sourceStore.holdNextReadBefore(storeKey(kind, id), gate);
+            var relocation = hosts.relocate(WAIT);
+            try {
+                await(gate.entered);
+                await(
+                        ZLinkLocationRuntimeTestAccess.discardExecution(
+                                ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source),
+                                authorityKey(kind, id)));
+            } finally {
+                gate.release.complete(null);
+            }
+            var result = await(relocation);
+            assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome());
+            assertEquals(ZLinkFrameworkRelocationReason.RELOCATION_FAILED, result.reason());
+            assertEquals(ZLinkFrameworkRuntimeState.SERVING, hosts.source.state());
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = Kind.class,
+            names = {"SPOT_WIDE_SPOT", "INSTANCE_SPOT"})
+    void discardedSpotInLaterBatchFailsAfterShellCommit(Kind kind) throws Exception {
+        try (var hosts = new Hosts(true)) {
+            String shell = hosts.createPerActorOnSource("shell");
+            String id = hosts.createOnSource(kind, "discard-before-batch");
+            var gate = new Gate();
+            hosts.sharedStore.holdNextPut(storeKey(Kind.SPOT_WIDE_SPOT, shell), gate);
+            var relocation = hosts.relocate(WAIT);
+            try {
+                await(gate.entered);
+                await(
+                        ZLinkLocationRuntimeTestAccess.discardExecution(
+                                ZLinkFrameworkRuntimeTestAccess.locationRuntime(hosts.source),
+                                authorityKey(kind, id)));
+            } finally {
+                gate.release.complete(null);
+            }
+
+            var result = await(relocation);
+            assertEquals(TARGET, hosts.owner(Kind.SPOT_WIDE_SPOT, shell));
+            assertEquals(ZLinkFrameworkRelocationOutcome.BLOCKED, result.outcome());
+            assertEquals(ZLinkFrameworkRelocationReason.RELOCATION_FAILED, result.reason());
+            assertEquals(ZLinkFrameworkRuntimeState.ERROR, hosts.source.state());
+        }
+    }
+
     /**
      * Objects in later batches whose destroy or {@code Close} returns {@code true} while an earlier
      * batch runs are not created on the target, and moving the remaining units gives {@code

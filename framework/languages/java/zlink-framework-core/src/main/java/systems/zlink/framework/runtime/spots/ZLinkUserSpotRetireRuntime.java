@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeoutException;
@@ -541,6 +542,7 @@ public final class ZLinkUserSpotRetireRuntime {
                         });
         ZLinkStoreCancellation cancellation = () -> !Instant.now().isBefore(deadline);
         var sourceOwner = actors == null ? null : actors.currentOwnerToken();
+        var discardedSpots = spots.beginSpotDiscardTracking();
         var discardTracking = actors == null ? null : actors.beginRelocationDiscardTracking();
         var checks = new HashMap<RelocationUnit, Consumer<List<ZLinkMeshNodeDescriptor>>>();
         CompletionStage<Void> stage =
@@ -564,6 +566,10 @@ public final class ZLinkUserSpotRetireRuntime {
                         .run()
                         .thenCompose(
                                 units -> {
+                                    if (!discardedSpots.isEmpty()) {
+                                        return CompletableFuture.failedFuture(
+                                                discardedSpotFailure(sourceOwner));
+                                    }
                                     if (actors != null) {
                                         var discarded = actors.snapshotDiscardedDuringRelocation();
                                         if (!discarded.isEmpty()) {
@@ -589,12 +595,19 @@ public final class ZLinkUserSpotRetireRuntime {
                                                                     plan,
                                                                     stopBeforeNextUnit,
                                                                     spot ->
-                                                                            relocateOne(
-                                                                                    spot,
-                                                                                    deadline,
-                                                                                    cancellation,
-                                                                                    targetPolicy,
-                                                                                    cancellationSignal),
+                                                                            discardedSpots.contains(
+                                                                                            spot
+                                                                                                    .activation())
+                                                                                    ? CompletableFuture
+                                                                                            .failedFuture(
+                                                                                                    discardedSpotFailure(
+                                                                                                            sourceOwner))
+                                                                                    : relocateOne(
+                                                                                            spot,
+                                                                                            deadline,
+                                                                                            cancellation,
+                                                                                            targetPolicy,
+                                                                                            cancellationSignal),
                                                                     actorId ->
                                                                             relocateActor(
                                                                                     actorId,
@@ -607,10 +620,14 @@ public final class ZLinkUserSpotRetireRuntime {
                                                                             closeSourceShells(
                                                                                     plan
                                                                                             .shellSpotIds(),
-                                                                                    deadline)));
+                                                                                    deadline),
+                                                                    discardedSpots));
                                 })
                         .handle(
                                 (ignored, failure) -> {
+                                    if (failure == null && !discardedSpots.isEmpty()) {
+                                        throw discardedSpotFailure(sourceOwner);
+                                    }
                                     if (failure == null && actors != null) {
                                         var discarded = actors.snapshotDiscardedDuringRelocation();
                                         if (!discarded.isEmpty()) {
@@ -639,6 +656,7 @@ public final class ZLinkUserSpotRetireRuntime {
                                 });
         return stage.whenComplete(
                 (ignored, failure) -> {
+                    spots.endSpotDiscardTracking(discardedSpots);
                     if (discardTracking != null) {
                         try {
                             discardTracking.close();
@@ -946,6 +964,22 @@ public final class ZLinkUserSpotRetireRuntime {
             RelocationOperation<S> spotRelocation,
             RelocationOperation<String> actorRelocation,
             Supplier<CompletionStage<Void>> onActorBatchComplete) {
+        return executePlan(
+                plan,
+                stopBeforeNextUnit,
+                spotRelocation,
+                actorRelocation,
+                onActorBatchComplete,
+                null);
+    }
+
+    private static <S> CompletionStage<Void> executePlan(
+            RelocationPlan<S> plan,
+            BooleanSupplier stopBeforeNextUnit,
+            RelocationOperation<S> spotRelocation,
+            RelocationOperation<String> actorRelocation,
+            Supplier<CompletionStage<Void>> onActorBatchComplete,
+            Set<SpotActivationBase<?>> discardedSpots) {
         Objects.requireNonNull(plan, "plan");
         Objects.requireNonNull(stopBeforeNextUnit, "stopBeforeNextUnit");
         CompletionStage<Void> completion = CompletableFuture.completedFuture(null);
@@ -960,7 +994,14 @@ public final class ZLinkUserSpotRetireRuntime {
             completion =
                     completion.thenCompose(ignored -> batch.execute(stopBeforeNextUnit, committed));
         }
-        return completion;
+        if (discardedSpots == null) return completion;
+        return completion.thenRun(
+                () -> {
+                    if (!discardedSpots.isEmpty() && committed.get() > 0) {
+                        throw new RelocationAuthorityErrorException(
+                                "Spot discarded after another unit committed");
+                    }
+                });
     }
 
     //  Shutdown is re-checked as the unit starts, not when the plan was built.
@@ -1036,6 +1077,15 @@ public final class ZLinkUserSpotRetireRuntime {
         return new RelocationBlockedException(
                 ZLinkFrameworkRelocationReason.SHUTDOWN_REQUESTED,
                 "Shutdown was requested during relocation");
+    }
+
+    private RuntimeException discardedSpotFailure(
+            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken
+                    sourceOwner) {
+        String message = "Spot lost its execution right during relocation";
+        return actors != null && actors.isSourceOwnerLeaseLost(sourceOwner)
+                ? new RelocationAuthorityErrorException(message)
+                : new RelocationDiscardedObjectException(message);
     }
 
     private RuntimeException discardedActorFailure(

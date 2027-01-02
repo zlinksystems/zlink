@@ -1153,6 +1153,10 @@ export class ZLinkFrameworkRuntimeHost
     this.relocationOperation = operation;
     operation.promise = (async () => {
       await Promise.resolve();
+      const endSpotTracking =
+        typeof this.spotManager?.beginRelocationDiscardTracking === 'function'
+          ? this.spotManager.beginRelocationDiscardTracking()
+          : undefined;
       const endDiscardTracking =
         typeof this.actorManager?.beginRelocationDiscardTracking === 'function'
           ? this.actorManager.beginRelocationDiscardTracking()
@@ -1165,6 +1169,7 @@ export class ZLinkFrameworkRuntimeHost
           this.shutdownRequested.signal
         );
       } finally {
+        endSpotTracking?.();
         endDiscardTracking?.();
         if (this.relocationOperation === operation) {
           this.relocationOperation = undefined;
@@ -1438,6 +1443,7 @@ export class ZLinkFrameworkRuntimeHost
         break;
       }
       this.setRuntimeState(ZLinkFrameworkRuntimeState.Relocating);
+      const sourceOwner = this.locationOwner.currentRuntime?.currentOwnerToken;
       const drained = await this.routeMeshCoordinator.relocateHost(
         remainingDeadlineMs(),
         stopStartingSignal
@@ -1481,7 +1487,31 @@ export class ZLinkFrameworkRuntimeHost
           )
         );
       }
-      await this.publishHostRelocated();
+      // A finished mesh can still lose execution while another mesh drains or
+      // while the host publishes its final descriptors. Settle in the same turn.
+      if (!this.hasHostRelocationDiscard()) await this.publishHostRelocated();
+      if (this.hasHostRelocationDiscard()) {
+        const blocked = blockedRelocation(
+          mode,
+          effectiveTargetApplicationVersion,
+          ZLinkFrameworkRelocationReason.RelocationFailed
+        );
+        const runtime = this.locationOwner.currentRuntime;
+        const current = runtime?.currentOwnerToken;
+        if (
+          (drained.targetCommittedCount ?? 0) > 0 ||
+          runtime?.ownerLeaseUsable === false ||
+          (sourceOwner !== undefined &&
+            (current?.ownerId !== sourceOwner.ownerId ||
+              current.leaseGeneration !== sourceOwner.leaseGeneration))
+        ) {
+          this.clearRetiringPrepared();
+          return this.completeRelocation(blocked);
+        }
+        await this.rollbackRetiring(remainingDeadlineMs());
+        return this.resetBlockedRelocation(blocked);
+      }
+      this.clearRetiringPrepared();
       return this.completeRelocation({
         mode,
         effectiveTargetApplicationVersion,
@@ -1555,6 +1585,15 @@ export class ZLinkFrameworkRuntimeHost
       }
       return this.resetBlockedRelocation(result);
     }
+  }
+
+  private hasHostRelocationDiscard(): boolean {
+    const spots: Partial<DefaultZLinkSpotManager> | undefined = this.spotManager;
+    const actors: Partial<DefaultZLinkActorManager> | undefined = this.actorManager;
+    return (
+      spots?.hasRelocationDiscard?.() === true ||
+      (actors?.snapshotDiscardedDuringRelocation?.().length ?? 0) > 0
+    );
   }
 
   private isRelocationShutdownRequested(stopStartingSignal: AbortSignal): boolean {
