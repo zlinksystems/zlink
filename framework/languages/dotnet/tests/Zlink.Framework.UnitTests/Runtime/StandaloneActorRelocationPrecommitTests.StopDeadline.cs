@@ -59,6 +59,71 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         }
     }
 
+    // Relocation flow §9 (ZL-245): after cutover (preserveImmediately: false) Preserve must
+    // wait for restoreDeadline, whereas before cutover (preserveImmediately: true) it starts
+    // immediately without waiting for restoreDeadline.
+    [Fact]
+    public async Task Source_settlement_honors_preserveImmediately_before_restore_deadline()
+    {
+        var inner = new ZLinkInMemoryLocationRepository();
+        var source = await PrepareCapturedSourceAsync(inner);
+        var store = new UndecidedPreserveStore(inner);
+        using var restoreDeadline = new CancellationTokenSource();
+        using var stopDeadline = new CancellationTokenSource();
+
+        var cutoverSettlement = ZLinkStandaloneActorRelocationRuntime
+            .SettleSourceAsync(
+                store,
+                source.Key,
+                source.Steady,
+                source.RelocationId,
+                source.Target,
+                TimeSpan.MaxValue,
+                static () => true,
+                static _ => ValueTask.CompletedTask,
+                TimeSpan.FromMilliseconds(5),
+                restoreDeadline.Token,
+                ReadyRoute,
+                stopDeadline.Token,
+                preserveImmediately: false
+            )
+            .AsTask();
+
+        await Task.Delay(TimeSpan.FromMilliseconds(100));
+        Assert.Equal(0, store.PreserveCalls);
+        Assert.False(cutoverSettlement.IsCompleted);
+        stopDeadline.Cancel();
+        await Assert.ThrowsAsync<ZLinkAuthorityUnsettledAtStopException>(async () =>
+            await cutoverSettlement.WaitAsync(ReadBarrierTimeout)
+        );
+
+        using var immediateStop = new CancellationTokenSource();
+        var immediateSettlement = ZLinkStandaloneActorRelocationRuntime
+            .SettleSourceAsync(
+                store,
+                source.Key,
+                source.Steady,
+                source.RelocationId,
+                source.Target,
+                TimeSpan.MaxValue,
+                static () => true,
+                null,
+                TimeSpan.FromMilliseconds(5),
+                restoreDeadline.Token,
+                ReadyRoute,
+                immediateStop.Token,
+                preserveImmediately: true
+            )
+            .AsTask();
+
+        await store.PreserveAttempted.Task.WaitAsync(ReadBarrierTimeout);
+        Assert.True(store.PreserveCalls >= 1);
+        immediateStop.Cancel();
+        await Assert.ThrowsAsync<ZLinkAuthorityUnsettledAtStopException>(async () =>
+            await immediateSettlement.WaitAsync(ReadBarrierTimeout)
+        );
+    }
+
     // Host relocation §14 (#5797): a stop deadline that passes while the Preserve
     // fence cannot be decided ends the settlement. The source changes nothing in
     // the Store and never calls it again for that unit.
@@ -358,10 +423,15 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         : ZLinkLocationStoreTestDouble
     {
         private int _calls;
+        private int _preserveCalls;
 
         internal int Calls => Volatile.Read(ref _calls);
+        internal int PreserveCalls => Volatile.Read(ref _preserveCalls);
 
         internal TaskCompletionSource Retried { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal TaskCompletionSource PreserveAttempted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public override ValueTask<ZLinkAuthorityReadResult> ReadAuthorityAsync(
@@ -382,6 +452,8 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
         )
         {
             Interlocked.Increment(ref _calls);
+            Interlocked.Increment(ref _preserveCalls);
+            PreserveAttempted.TrySetResult();
             throw new IOException("The Preserve response was lost.");
         }
     }

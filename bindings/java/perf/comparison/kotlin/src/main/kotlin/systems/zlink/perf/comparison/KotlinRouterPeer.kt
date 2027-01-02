@@ -18,14 +18,15 @@ import systems.zlink.perf.comparison.Comparison.EchoRequest
 import systems.zlink.perf.comparison.Comparison.Handling
 import systems.zlink.perf.comparison.Comparison.PeerWindow
 
-private val RECEIVE_FOREVER = Duration.ofMillis(-1)
+private val WAIT_FOREVER = Duration.ofMillis(-1)
 
 internal fun runRouterPeer(mode: String, size: Int, runId: String, cell: String, handling: String) {
     val window = PeerWindow(size, runId, Handling.of(handling))
     val payload = Comparison.payload(size)
     Comparison.createContext().use { context ->
         context.createRouterSocket().use { socket ->
-            socket.options().recvTimeout(RECEIVE_FOREVER)
+            socket.options().recvTimeout(WAIT_FOREVER)
+            socket.options().sendTimeout(WAIT_FOREVER)
             socket.bind("tcp://127.0.0.1:*")
             val ready = Comparison.runtime()
             ready["endpoint"] = socket.options().lastEndpoint()

@@ -197,7 +197,7 @@ public sealed class SpotClosingWorkersTests
         bool io
     )
     {
-        var probe = new SpotProbe();
+        var probe = new SpotProbe { IdleWorkerIo = io };
         using var host = BuildHost(probe, instanceIdleTimeout: TimeSpan.FromMilliseconds(80));
         await host.StartAsync();
         var client = host.Services.GetRequiredService<IZLinkSpotClient>();
@@ -210,12 +210,21 @@ public sealed class SpotClosingWorkersTests
                 .Timeout(Wait)
                 .Async<PingReply>();
 
-            var ctx = probe.Contexts["idle-inst"];
-            using var worker = StartHeldWorker(ctx, io);
+            using var worker = Assert.IsType<HeldWorker>(probe.IdleWorker);
             await worker.WaitStartedAsync();
 
-            // Wait well beyond idle timeout while worker is running.
-            await Task.Delay(220);
+            // A later idle instance must be evicted while the first worker is still held.
+            await client
+                .RequestToSpot("idle-control", new PingRequest("hi"))
+                .InstanceSpot(InstanceType)
+                .InMesh(Mesh)
+                .Timeout(Wait)
+                .Async<PingReply>();
+            await probe.WaitClosedAsync("idle-control");
+            Assert.Equal(
+                ZLinkSpotCloseReason.IdleEvicted,
+                probe.ClosingRecords["idle-control"].Reason
+            );
             Assert.Equal(0, probe.ClosingCount("idle-inst"));
 
             worker.Release();
@@ -656,6 +665,8 @@ public sealed class SpotClosingWorkersTests
         public ConcurrentDictionary<string, TaskCompletionSource> ClosedSignals { get; } = new();
         public bool RunWorkerInClosing { get; init; }
         public bool HoldOnClosing { get; init; }
+        public bool? IdleWorkerIo { get; init; }
+        public HeldWorker? IdleWorker { get; set; }
         public bool SubmitWorkerOnActorJoin { get; init; }
         public HeldWorker? ActorHeldWorker { get; set; }
         public TaskCompletionSource ActorLeftSignal { get; } =
@@ -720,7 +731,11 @@ public sealed class SpotClosingWorkersTests
             IZLinkMessageContext context,
             PingRequest request,
             CancellationToken cancellationToken
-        ) => ValueTask.FromResult(new PingReply(request.Text));
+        )
+        {
+            spot.StartIdleWorker();
+            return ValueTask.FromResult(new PingReply(request.Text));
+        }
     }
 
     private sealed record JoinSpotCommand(string SpotId);
@@ -825,6 +840,12 @@ public sealed class SpotClosingWorkersTests
         : IZLinkInstanceSpot
     {
         public IZLinkInstanceSpotContext Context { get; } = context;
+
+        public void StartIdleWorker()
+        {
+            if (probe.IdleWorkerIo is { } io && Context.SpotId == "idle-inst")
+                probe.IdleWorker = StartHeldWorker(Context, io);
+        }
 
         public void Configure()
         {

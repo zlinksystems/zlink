@@ -10,10 +10,31 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
     TimeProvider? timeProvider = null
 )
 {
-    public async Task DispatchAsync(
+    public Task DispatchAsync(
         string channelName,
         ZLinkMultipartPayloadView parts,
         ZLinkEnvelopeHeader header,
+        CancellationToken cancellationToken,
+        ZLinkMessageMetadata? metadata = null,
+        RoutingId? sourceNodeRid = null,
+        DateTimeOffset? receivedAt = null,
+        string? serverRid = null
+    ) =>
+        DispatchAsync(
+            channelName,
+            parts,
+            ZLinkDispatchHeader.From(header),
+            cancellationToken,
+            metadata,
+            sourceNodeRid,
+            receivedAt,
+            serverRid
+        );
+
+    internal async Task DispatchAsync(
+        string channelName,
+        ZLinkMultipartPayloadView parts,
+        ZLinkDispatchHeader header,
         CancellationToken cancellationToken,
         ZLinkMessageMetadata? metadata = null,
         RoutingId? sourceNodeRid = null,
