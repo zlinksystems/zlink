@@ -8,7 +8,7 @@ const {
   ZLinkRequestSourceResolver
 } = require('../../packages/framework/dist/runtime/locations/request-source-resolver');
 const {
-  ZLinkInMemoryLocationStore
+  ZLinkInMemoryLocationRepository
 } = require('../../packages/framework/dist/runtime/locations/in-memory-location-store');
 const {
   ServiceTopologyRegistry
@@ -196,7 +196,7 @@ test('graceful lease release discards on expiry, different token, store replacem
 });
 
 test('in-memory store preserves storeNow on missing owner lease and topology registry notifies ended admission removal', async () => {
-  const store = new ZLinkInMemoryLocationStore(() => T0);
+  const store = new ZLinkInMemoryLocationRepository(() => T0);
   const missing = await store.readOwnerLease('absent-owner');
   assert.equal(missing.kind, 'missing');
   assert.equal(missing.storeNow?.getTime(), T0.getTime());
