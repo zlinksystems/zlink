@@ -165,9 +165,9 @@ const USER_SPOT_OPERATION_REPLAY_RETENTION_MS = 5 * 60_000;
 
 // The queue shares a failed materialization among its participants. Each
 // request still needs an error envelope with its own original correlation.
-class InstanceMaterializationFailure extends Error {
+export class InstanceMaterializationFailure extends Error {
   constructor(readonly failure: unknown) {
-    super('Instance Spot materialization failed.', { cause: failure });
+    super('Instance Spot activation failed.', { cause: failure });
   }
 }
 

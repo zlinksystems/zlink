@@ -24,6 +24,7 @@ import {
   encodeServiceInstanceAuthorityPayload
 } from '../foundation/service-authority-payload-codec';
 import {
+  InstanceMaterializationFailure,
   instanceRouteFromAuthority,
   type ServiceAsyncInstanceActivationAuthority,
   type ServiceInstanceActivationReservation,
@@ -149,7 +150,19 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
   ): Promise<ServiceInstanceAuthorityRead> {
     this.requireOwnerAdmission();
     const key = authorityKey(target.targetSpotId);
-    const current = await this.options.store.readAuthority(key);
+    let current;
+    try {
+      current = await this.options.store.readAuthority(key);
+    } catch (error) {
+      if (
+        firstRequest &&
+        error instanceof ZLinkFrameworkException &&
+        error.kind === ZLinkFrameworkErrorKind.Unavailable
+      ) {
+        throw new InstanceMaterializationFailure(error);
+      }
+      throw error;
+    }
     if (instanceIntent)
       this.requireActivationOpen(
         target,

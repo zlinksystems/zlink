@@ -577,7 +577,14 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                     out var readyOwnerLeaseGeneration
                 )
             )
+            {
+                if (
+                    operation.IsRequest
+                    && error is ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.Unavailable }
+                )
+                    throw new MaterializationFailure(error);
                 throw;
+            }
             ValidateTarget(operation);
             var sourceWait = arrival.SourceAsync();
             if (!sourceWait.IsCompleted)

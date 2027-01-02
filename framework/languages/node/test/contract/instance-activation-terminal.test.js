@@ -446,6 +446,55 @@ test('Location runtime §7.1 (3)', async () => {
   }
 });
 
+test('Location runtime §7.1 completes the initial request with a channel error', async (t) => {
+  const { fixture, SPOT } = require('./fixtures/instance-activation-host');
+  const {
+    decodeMultipartParts
+  } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+  const {
+    decodeChannelReply
+  } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+  const f = await fixture(t, true);
+  const host = await f.start('target', 'owner');
+  const read = f.store.readAuthority.bind(f.store);
+  let reads = 0;
+  f.store.readAuthority = async (...args) => {
+    if (++reads === 1) {
+      throw new framework.ZLinkFrameworkException(
+        framework.ZLinkFrameworkErrorKind.Unavailable,
+        'Store unavailable'
+      );
+    }
+    return read(...args);
+  };
+  const record = host.record(SPOT, 'room', 'request');
+  const payload = encodeMultipartPayload(
+    encodeChannelEnvelopeParts(1, 'instance', 'Query', {}, 5000).map((part) =>
+      ZLinkBufferMessage.retainPayload(ZLinkBufferMessage.from(part))
+    )
+  );
+  const replies = [];
+  await host.runtime.continueMissingInstanceActivation(
+    { sourceRoutingId: 'source', sourceNodeGeneration: 1n },
+    record,
+    payload,
+    (...args) => replies.push(args)
+  );
+  assert.equal(replies.length, 1);
+  const { RequestResult } = require('@zlink-systems/zlink');
+  const [terminal, code, body] = replies[0];
+  assert.equal(terminal, RequestResult.Ok);
+  assert.equal(code, 0);
+  assert.ok(body);
+  const parts = decodeMultipartParts(body.payload, ZLinkBufferMessage.fromOwned);
+  assert.throws(() => decodeChannelReply(parts), {
+    kind: framework.ZLinkFrameworkErrorKind.Unavailable
+  });
+  assert.equal(reads, 1);
+  assert.equal(host.factories, 0);
+  assert.equal((await f.read()).kind, 'missing');
+});
+
 test('a first request rechecks capacity at the target before the factory runs', async (t) => {
   const { fixture, SPOT } = require('./fixtures/instance-activation-host');
   const f = await fixture(t, true, { spotLimit: 1 });

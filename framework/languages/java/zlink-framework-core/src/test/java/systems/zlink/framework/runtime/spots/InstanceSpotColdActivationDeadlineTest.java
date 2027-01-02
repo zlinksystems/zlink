@@ -31,6 +31,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
+import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
@@ -756,6 +757,99 @@ final class InstanceSpotColdActivationDeadlineTest {
                         });
     }
 
+    @Test
+    void initialRequestsShareTheChannelErrorAndEndBeforeRecovery() throws Exception {
+        pingCount = new AtomicInteger();
+        echoCount = new AtomicInteger();
+        pingArrived = new CompletableFuture<>();
+        var clock = new MutableClock(INITIAL_MS);
+        var provider = new ZLinkInMemoryLocationRepository();
+        var options = options(provider);
+        String spotId = "section-71-" + UUID.randomUUID();
+        var key = ZLinkAuthorityKeyCodec.spot(spotId);
+        var entered = new CompletableFuture<Void>();
+        var release = new CompletableFuture<ZLinkAuthorityMissing>();
+        var reads = new AtomicInteger();
+        var delegate = new ZLinkProviderLocationRepository(provider);
+        var repository =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (proxy, method, args) -> {
+                                    if (method.getName().equals("read") && key.equals(args[0])
+                                            && reads.incrementAndGet() == 1) {
+                                        entered.complete(null);
+                                        return release;
+                                    }
+                                    return method.invoke(delegate, args);
+                                });
+        var construction =
+                new ZLinkFrameworkRuntimeTestAccess.Construction()
+                        .spotActivationClock(clock)
+                        .hostLocationStore(repository);
+        try (var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
+                        options,
+                        new ZLinkJavaBackendAdapterFactory(),
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        construction)) {
+            ZLinkFrameworkRuntimeTestAccess.awaitServing(runtime, java.time.Duration.ofSeconds(5));
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
+            var meshNode = ZLinkSpotRuntimeTestAccess.routeMeshNodesByName(spots).get(MESH);
+            var descriptor =
+                    repository
+                            .listMeshNodes(MESH, new ZLinkPageRequest(10, null))
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS)
+                            .items()
+                            .get(0);
+
+            var first = new CompletableFuture<ZLinkFrameworkErrorKind>();
+            var second = new CompletableFuture<ZLinkFrameworkErrorKind>();
+            enqueueCold(
+                    meshNode,
+                    descriptor.rid(),
+                    descriptor.lifecycleGeneration(),
+                    spotId,
+                    true,
+                    EXPIRED_DEADLINE_MS,
+                    new Echo("a"),
+                    first::completeExceptionally,
+                    first);
+            entered.get(5, TimeUnit.SECONDS);
+            enqueueCold(
+                    meshNode,
+                    descriptor.rid(),
+                    descriptor.lifecycleGeneration(),
+                    spotId,
+                    true,
+                    EXPIRED_DEADLINE_MS,
+                    new Echo("b"),
+                    second::completeExceptionally,
+                    second);
+            release.completeExceptionally(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE, "store unavailable"));
+            for (var reply : List.of(first, second)) {
+                assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, reply.get(5, TimeUnit.SECONDS));
+            }
+            assertEquals(1, reads.get());
+            assertInstanceOf(
+                    ZLinkAuthorityMissing.class,
+                    repository.read(key, () -> false).toCompletableFuture().get(5, TimeUnit.SECONDS));
+            meshNode.spotNode()
+                    .instanceActivationTerminals()
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            assertEquals(0, echoCount.get());
+            assertFalse(ZLinkSpotRuntimeTestAccess.hasLocalSpot(spots, spotId));
+        } finally {
+            release.cancel(false);
+        }
+    }
+
     private static void enqueueCold(
             systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode meshNode,
             RoutingId targetRid,
@@ -765,6 +859,21 @@ final class InstanceSpotColdActivationDeadlineTest {
             long deadlineUnixMs,
             Object payload,
             CompletableFuture<Throwable> failure)
+            throws ExecutionException, InterruptedException {
+        enqueueCold(meshNode, targetRid, targetGeneration, spotId, request, deadlineUnixMs,
+                payload, failure::complete, null);
+    }
+
+    private static void enqueueCold(
+            systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode meshNode,
+            RoutingId targetRid,
+            long targetGeneration,
+            String spotId,
+            boolean request,
+            long deadlineUnixMs,
+            Object payload,
+            java.util.function.Consumer<Throwable> failure,
+            CompletableFuture<ZLinkFrameworkErrorKind> result)
             throws ExecutionException, InterruptedException {
         var serializer = new ZLinkJsonMessageSerializer();
         var header =
@@ -811,8 +920,14 @@ final class InstanceSpotColdActivationDeadlineTest {
                         MetadataFrame.getDefaultInstance(),
                         List.of(Message.from(envelopeHeader), serializer.serializeOwned(payload)),
                         CONTENT_TYPE,
-                        reply -> reply.forEach(Message::close),
-                        failure::complete);
+                        reply -> {
+                            try {
+                                if (result != null) result.complete(ZLinkFrameworkErrorReply.kind(reply));
+                            } finally {
+                                reply.forEach(Message::close);
+                            }
+                        },
+                        failure);
         assertTrue(enqueued);
     }
 

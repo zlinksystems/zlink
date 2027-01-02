@@ -3807,6 +3807,16 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         store.read(
                                                 key,
                                                 envelope.request() ? cancellation : () -> false))
+                        .exceptionally(
+                                failure -> {
+                                    var cause = unwrapCompletion(failure);
+                                    if (envelope.request()
+                                            && cause instanceof ZLinkFrameworkException framework
+                                            && framework.kind() == ZLinkFrameworkErrorKind.UNAVAILABLE) {
+                                        throw new ZLinkObjectCreationDeadline.ApplicationFailure(cause);
+                                    }
+                                    throw new CompletionException(cause);
+                                })
                         .thenApply(
                                 authority -> {
                                     if (authority instanceof ZLinkAuthorityMissing)
