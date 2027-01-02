@@ -1,3 +1,4 @@
+const { ZLinkInMemoryLocationStore } = require('../../packages/framework/dist');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const internal = require('../../packages/framework/dist/internal');
@@ -234,7 +235,7 @@ function createLifecycle({
         publishHandlers: [{ packetName: 'event', handler: { handle() {} } }]
       }
     },
-    ...(initialEndpoints.length === 0 ? { locations: { useInMemoryStores: true } } : {})
+    ...(initialEndpoints.length === 0 ? { locations: { storeInstance: new ZLinkInMemoryLocationStore() } } : {})
   });
   const taskRunner = {
     errorSink: {

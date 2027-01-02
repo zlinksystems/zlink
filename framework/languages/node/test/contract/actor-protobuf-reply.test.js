@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const test = require('node:test');
@@ -11,7 +12,6 @@ const {
   ZLinkFrameworkErrorKind,
   ZLinkFrameworkException
 } = require('../../packages/framework/dist');
-const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
 const {
   createCodecRegistry
 } = require('../../packages/framework/dist/contracts/Configuration/RegistrationCodecRegistry');
@@ -82,7 +82,7 @@ async function until(read, description) {
 /** `gateway` owns the Session, the calling Spot and one Actor; `play` owns the other Actor. */
 async function startHosts(t) {
   const mesh = `actor-reply-${randomUUID()}`;
-  const store = new ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const closing = [];
   t.after(async () => {
     for (const close of closing.reverse()) await close();

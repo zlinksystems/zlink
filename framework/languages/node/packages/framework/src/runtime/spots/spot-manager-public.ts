@@ -260,6 +260,7 @@ export class ZLinkPublicSpotManager implements ZLinkSpotManager {
       String(spotId),
       selectedMesh
     );
+    let activeCreation: ReturnType<DefaultZLinkSpotManager['beginUserSpotCreation']> | undefined;
     const coordinated = await this.options.coordinator.getOrCreate(
       {
         meshName: selectedMesh,
@@ -272,44 +273,19 @@ export class ZLinkPublicSpotManager implements ZLinkSpotManager {
       },
       async (target, authority, deadlineSignal) => {
         const selected = selectFactory(this.options.factories, stableType, target.meshName);
-        this.options.local.beginUserSpotPublication(target.meshName, spotId);
-        try {
-          const result = await this.options.local.getOrCreateWithAuthority(
-            target.meshName,
-            selected.registration.implementation as Type<ZLinkSpot>,
-            spotId,
-            state.request,
-            {
-              stableType,
-              objectGeneration: authority.objectGeneration,
-              authorityOwnerGeneration: authority.authorityOwnerGeneration
-            },
-            deadlineSignal
-          );
-          return {
-            ...result,
-            publication: {
-              publish: () => this.options.local.publishUserSpot(target.meshName, spotId),
-              abort: () => this.options.local.abortUserSpotPublication(target.meshName, spotId)
-            }
-          };
-        } catch (error) {
-          await this.options.local.abortUserSpotPublication(
-            target.meshName,
-            spotId,
-            deadlineSignal
-          );
-          throw error;
-        }
+        activeCreation = this.options.local.beginUserSpotCreation(target.meshName, spotId);
+        return activeCreation.materialize(
+          selected.registration.implementation as Type<ZLinkSpot>,
+          state.request,
+          {
+            stableType,
+            objectGeneration: authority.objectGeneration,
+            authorityOwnerGeneration: authority.authorityOwnerGeneration
+          },
+          deadlineSignal
+        );
       },
-      async (cleanupSignal) => {
-        const meshName =
-          selectedMesh ??
-          [...this.options.factories].find(([, byType]) => byType.has(stableType))?.[0];
-        if (meshName !== undefined) {
-          await this.options.local.close(meshName, spotId, cleanupSignal);
-        }
-      }
+      async (cleanupSignal) => activeCreation?.discard(cleanupSignal)
     );
     this.options.resolver()?.invalidate?.(spotId);
     return coordinated.result;

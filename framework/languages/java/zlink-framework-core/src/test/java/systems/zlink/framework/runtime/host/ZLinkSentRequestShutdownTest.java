@@ -46,6 +46,7 @@ import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotCreateResponse;
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
 import systems.zlink.framework.testsupport.ZLinkStatusAwait;
+import systems.zlink.framework.testsupport.ZLinkTestPorts;
 
 import java.io.OutputStream;
 import java.io.PrintStream;
@@ -449,7 +450,7 @@ class ZLinkSentRequestShutdownTest {
 
     @Test
     void clientServerRequestWaitingForAConnectionDoesNotHoldShutdown() throws Exception {
-        try (var source = client("tcp://127.0.0.1:" + unusedPort())) {
+        try (var source = client("tcp://127.0.0.1:" + ZLinkTestPorts.unused())) {
             var request = Kind.CLIENT_SERVER.submit(source, TARGET, new Ask("waiting"));
             assertFalse(request.admitted().toCompletableFuture().isDone());
 
@@ -507,7 +508,7 @@ class ZLinkSentRequestShutdownTest {
 
     @Test
     void clientServerRequestAdmittedLateIsWaitedFor() throws Exception {
-        int port = unusedPort();
+        int port = ZLinkTestPorts.unused();
         try (var source = client("tcp://127.0.0.1:" + port)) {
             var gate = gate("late");
             var request = Kind.CLIENT_SERVER.submit(source, TARGET, new Ask("late"));
@@ -758,12 +759,6 @@ class ZLinkSentRequestShutdownTest {
     private static String endpoint(
             ZLinkFrameworkRuntime host, ZLinkListenerKind kind, String name) {
         return host.listenerStatus(kind, name).endpoint();
-    }
-
-    private static int unusedPort() throws Exception {
-        try (var socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return socket.getLocalPort();
-        }
     }
 
     private static <T> T await(CompletionStage<T> stage) throws Exception {

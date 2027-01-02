@@ -16,6 +16,7 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
     private readonly Func<TWork, CancellationToken, ValueTask> _dispatch;
     private readonly Action<TWork> _reject;
     private readonly ZLinkChannelReplyGate? _replyGate;
+    private readonly ZLinkApplicationJobOrigin? _sharedInvocationOrigin;
     private int _stopped;
 
     internal bool IsStopped => Volatile.Read(ref _stopped) != 0;
@@ -28,12 +29,14 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
         Func<TWork, CancellationToken, ValueTask> dispatch,
         Action<TWork> reject,
         int maximumConcurrentTurns = 1,
-        ZLinkChannelReplyGate? replyGate = null
+        ZLinkChannelReplyGate? replyGate = null,
+        ZLinkApplicationJobOrigin? sharedInvocationOrigin = null
     )
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumConcurrentTurns);
         _name = name;
         _replyGate = replyGate;
+        _sharedInvocationOrigin = sharedInvocationOrigin;
         _errorSink = errorSink;
         _dispatch = dispatch ?? throw new ArgumentNullException(nameof(dispatch));
         _reject = reject ?? throw new ArgumentNullException(nameof(reject));
@@ -109,36 +112,61 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
         }
         var reader = _queue.Reader;
         var dispatch = _dispatch;
-        for (
-            var count = 0;
-            count < ZLinkReceiveBatchBudget.MaximumRecords && reader.TryRead(out var work);
-            count++
-        )
+        var sharedOrigin = _sharedInvocationOrigin;
+        var activeTurn = sharedOrigin is { } origin
+            ? ZLinkApplicationJobQueueInvocation.EnterActiveTurn(origin)
+            : default;
+        try
         {
-            if (cancellationToken.IsCancellationRequested)
+            for (
+                var count = 0;
+                count < ZLinkReceiveBatchBudget.MaximumRecords && reader.TryRead(out var work);
+                count++
+            )
             {
-                Reject(work);
-                while (_queue.Reader.TryRead(out var pending))
-                    Reject(pending);
-                break;
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    activeTurn.Dispose();
+                    Reject(work);
+                    while (_queue.Reader.TryRead(out var pending))
+                        Reject(pending);
+                    break;
+                }
+                try
+                {
+                    worker.Handler = null;
+                    worker.Started = Environment.TickCount64;
+                    var result = dispatch(work, cancellationToken);
+                    if (result == default)
+                        continue;
+                    if (!result.IsCompleted)
+                    {
+                        // Exit the turn-level invocation scope before Retain so
+                        // ObserveRetainedAsync's Report(error) runs outside the scope.
+                        activeTurn.Dispose();
+                        _applicationSource.Retain(result, worker);
+                        if (sharedOrigin is { } nextOrigin)
+                            activeTurn = ZLinkApplicationJobQueueInvocation.EnterActiveTurn(
+                                nextOrigin
+                            );
+                    }
+                    else
+                        result.GetAwaiter().GetResult();
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                { }
+                catch (Exception exception)
+                {
+                    activeTurn.Dispose();
+                    Report(exception);
+                    if (sharedOrigin is { } nextOrigin)
+                        activeTurn = ZLinkApplicationJobQueueInvocation.EnterActiveTurn(nextOrigin);
+                }
             }
-            try
-            {
-                worker.Handler = null;
-                worker.Started = Environment.TickCount64;
-                var result = dispatch(work, cancellationToken);
-                if (result == default)
-                    continue;
-                if (!result.IsCompleted)
-                    _applicationSource.Retain(result, worker);
-                else
-                    result.GetAwaiter().GetResult();
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-            catch (Exception exception)
-            {
-                Report(exception);
-            }
+        }
+        finally
+        {
+            activeTurn.Dispose();
         }
         return ValueTask.CompletedTask;
     }

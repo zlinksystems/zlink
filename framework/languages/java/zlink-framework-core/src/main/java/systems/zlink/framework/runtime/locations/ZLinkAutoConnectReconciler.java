@@ -133,6 +133,7 @@ final class ZLinkAutoConnectReconciler {
                     if (!nextExpectations.containsKey(rid)
                             && !endpoints.contains(previous.endpoint())
                             && (recovering || executor.admitted(previous))) {
+                        if (!recovering) executor.retireDeferredTarget(previous);
                         nextExpectations.put(rid, previous);
                         retained.add(previous.key());
                     }
