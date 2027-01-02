@@ -454,7 +454,7 @@ final class ZLinkSpotActivationFactory {
                     context.closeRegistration(spotType);
                     CompletionStage<Void> initialized;
                     if (timerEnvelope == null) {
-                        initialized = spot.onInitialize();
+                        initialized = host.awaitActivationInitialization(spot::onInitialize);
                     } else {
                         context.stageTimerRelocationEnvelope(timerEnvelope);
                         initialized = CompletableFuture.completedFuture(null);

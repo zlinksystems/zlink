@@ -40,6 +40,8 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationResult;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationReason;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
@@ -572,6 +574,66 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             assertEquals(0, f.state.instanceCalls.get());
             assertFalse(f.isLocal(id));
             assertEquals(0, f.locations.localGenerationCount());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void admittedInstanceFirstRequestDuringShutdown(boolean finishInitialization) throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var gate = f.holdNext(f.state.initializing);
+            var handler = f.holdNext(f.state.handling);
+            var first = f.start(RetainedHost.INSTANCE);
+            try {
+                get(gate.started());
+                var stopped = f.host.shutdown(Duration.ofSeconds(finishInitialization ? 10 : 1));
+                RetainedHost.awaitCondition(
+                        "host did not start draining",
+                        () -> f.host.status().state() == ZLinkFrameworkRuntimeState.DRAINING);
+                if (finishInitialization) {
+                    gate.release().complete(null);
+                    get(CompletableFuture.anyOf(handler.started(), first));
+                    assertTrue(handler.started().isDone());
+                    assertFalse(stopped.toCompletableFuture().isDone());
+                    handler.release().complete(null);
+                    assertEquals(1, get(first).handled());
+                    assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, get(stopped).outcome());
+                } else {
+                    get(ZLinkFrameworkRuntimeTestAccess.forcedStopStarted(f.host));
+                    var result = stopped.toCompletableFuture().get(5, TimeUnit.SECONDS);
+                    assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
+                    assertEquals(
+                            ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED, result.reason());
+                    assertFalse(gate.release().isDone());
+                    assertThrows(ExecutionException.class, () -> first.get(5, TimeUnit.SECONDS));
+                    assertEquals(0, f.state.instanceCalls.get());
+                }
+            } finally {
+                handler.release().complete(null);
+                gate.release().complete(null);
+            }
+        }
+    }
+
+    @Test
+    void failedInstanceInitializationDuringDrainOnlyFailsTheFirstRequest() throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var gate = f.holdNext(f.state.initializing);
+            var first = f.start(RetainedHost.INSTANCE);
+            try {
+                get(gate.started());
+                var stopped = f.host.shutdown(Duration.ofSeconds(10));
+                RetainedHost.awaitCondition(
+                        "host did not start draining",
+                        () -> f.host.status().state() == ZLinkFrameworkRuntimeState.DRAINING);
+                gate.release()
+                        .completeExceptionally(new IllegalStateException("initialization failed"));
+                assertFails(ZLinkFrameworkErrorKind.INTERNAL_FAILURE, first);
+                assertEquals(0, f.state.instanceCalls.get());
+                assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, get(stopped).outcome());
+            } finally {
+                gate.release().complete(null);
+            }
         }
     }
 
