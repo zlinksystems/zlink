@@ -581,3 +581,84 @@ test('reentrant registration into active sweep slot expires on time', async () =
   registry.close();
   await Promise.all([first, keeper].map((op) => op.promise.catch(() => {})));
 });
+
+test('expire(Infinity, Infinity) expires all finite deadlines without stalling and preserves sender-owned entries', async () => {
+  let now = 1000;
+  const registry = new OperationRegistry({ now: () => now });
+
+  const near = registry.register(5, 'registry', 'near', 1005);
+  const far = registry.register(10000, 'registry', 'far', 11000);
+  const senderOwned = registry.register(0, 'sender', 'sender');
+  near.promise.catch(() => {});
+  far.promise.catch(() => {});
+  senderOwned.promise.catch(() => {});
+
+  assert.equal(registry.expire(Infinity, Infinity), 2);
+  assert.equal(registry.isPending(near.id), false);
+  assert.equal(registry.isPending(far.id), false);
+  assert.equal(registry.isPending(senderOwned.id), true);
+  assert.equal(registry.size, 1);
+
+  // Subsequent registrations and finite sweeps remain healthy after an Infinity sweep.
+  now = 1010;
+  const followUp = registry.register(50, 'registry', 'followUp', 1060);
+  followUp.promise.catch(() => {});
+  assert.equal(registry.nextDeadlineMs(), 1060);
+
+  now = 1060;
+  assert.equal(registry.expire(now, now + 10), 1);
+  assert.equal(registry.isPending(followUp.id), false);
+  assert.equal(registry.isPending(senderOwned.id), true);
+
+  registry.close();
+  await Promise.all([near, far, senderOwned, followUp].map((op) => op.promise.catch(() => {})));
+});
+
+test('expire(Infinity, turnDeadlineMs) respects turn budget and resumes across calls', async () => {
+  let now = 500;
+  let budgetLeft = 100;
+  const registry = new OperationRegistry({
+    now: () => (budgetLeft-- > 0 ? now : now + 10)
+  });
+
+  const ops = [
+    registry.register(10, 'registry', 'a', 510),
+    registry.register(20, 'registry', 'b', 520),
+    registry.register(500, 'registry', 'c', 1000)
+  ];
+  for (const op of ops) op.promise.catch(() => {});
+
+  budgetLeft = 1;
+  assert.equal(registry.expire(Infinity, now + 1), 1);
+  assert.equal(registry.size, 2);
+  assert.ok(Number.isFinite(registry.nextDeadlineMs()));
+  assert.ok(registry.nextDeadlineMs() <= now + 500);
+
+  budgetLeft = 10;
+  assert.equal(registry.expire(Infinity, now + 1), 2);
+  assert.equal(registry.size, 0);
+  assert.equal(registry.nextDeadlineMs(), Infinity);
+
+  registry.close();
+  await Promise.all(ops.map((op) => op.promise.catch(() => {})));
+});
+
+test('expire handles huge finite, NaN, and -Infinity timestamps without stalling or corrupting nextDeadlineMs', async () => {
+  let now = 200;
+  const registry = new OperationRegistry({ now: () => now });
+
+  const op = registry.register(50, 'registry', 'op', 250);
+  op.promise.catch(() => {});
+
+  assert.equal(registry.expire(Number.NaN, Infinity), 0);
+  assert.equal(registry.expire(Number.NEGATIVE_INFINITY, Infinity), 0);
+  assert.equal(registry.isPending(op.id), true);
+  assert.equal(registry.nextDeadlineMs(), 250);
+
+  assert.equal(registry.expire(Number.MAX_VALUE, Infinity), 1);
+  assert.equal(registry.isPending(op.id), false);
+  assert.equal(registry.size, 0);
+
+  registry.close();
+  await op.promise.catch(() => {});
+});

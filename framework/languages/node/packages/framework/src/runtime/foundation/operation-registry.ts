@@ -250,6 +250,7 @@ type Entry<T, Context> = RegistryOperation<T, Context>;
 const DEADLINE_ROTATION_MS = 256;
 const DEADLINE_SLOT_MASK = DEADLINE_ROTATION_MS - 1;
 const DEADLINE_BUDGET_CHECK_MASK = 1023;
+const MAX_SAFE_SWEEP_TICK = Number.MAX_SAFE_INTEGER - DEADLINE_ROTATION_MS;
 
 const systemClock: OperationClock = {
   now: () => performance.now()
@@ -396,10 +397,10 @@ export class OperationRegistry<T, Context = unknown> {
     if (this.entries.size === 0) return Number.POSITIVE_INFINITY;
     if (this.sweepActive) {
       const cursorDeadline = this.sweepCursor?.deadlineMs;
+      const fallbackNow =
+        this.sweepNowMs > MAX_SAFE_SWEEP_TICK ? this.clock.now() : this.sweepNowMs;
       const resumeAt =
-        cursorDeadline !== undefined && cursorDeadline < this.sweepNowMs
-          ? cursorDeadline
-          : this.sweepNowMs;
+        cursorDeadline !== undefined && cursorDeadline < fallbackNow ? cursorDeadline : fallbackNow;
       return this.reservedVisitMs < resumeAt ? this.reservedVisitMs : resumeAt;
     }
     return this.reservedVisitMs < this.nextRotationMs ? this.reservedVisitMs : this.nextRotationMs;
@@ -518,6 +519,9 @@ export class OperationRegistry<T, Context = unknown> {
       this.sweepActive = false;
       this.sweepCursor = undefined;
       this.reservedVisitMs = Infinity;
+    } else if (Number.isNaN(nowMs) || nowMs < -MAX_SAFE_SWEEP_TICK) {
+      this.lastExpireInspectedEntries = 0;
+      return 0;
     } else {
       const nowTick = Math.floor(nowMs);
       if (!this.sweepActive) {
@@ -525,8 +529,13 @@ export class OperationRegistry<T, Context = unknown> {
       } else if (this.sweepPhase === 'expire') {
         if (nowMs > this.sweepNowMs) {
           this.sweepNowMs = nowMs;
-          this.sweepNextRotationMs = nowMs + DEADLINE_ROTATION_MS;
-          if (nowTick > this.sweepEndTick) {
+          this.sweepNextRotationMs =
+            nowMs > MAX_SAFE_SWEEP_TICK ? Infinity : nowMs + DEADLINE_ROTATION_MS;
+          if (nowTick > MAX_SAFE_SWEEP_TICK) {
+            this.sweepTick = 0;
+            this.sweepEndTick = DEADLINE_ROTATION_MS - 1;
+            this.sweepCursor = undefined;
+          } else if (nowTick > this.sweepEndTick) {
             this.sweepEndTick = nowTick;
             if (this.sweepEndTick - this.sweepTick >= DEADLINE_ROTATION_MS) {
               this.sweepTick = this.sweepEndTick - DEADLINE_ROTATION_MS + 1;
@@ -534,7 +543,10 @@ export class OperationRegistry<T, Context = unknown> {
             }
           }
         }
-      } else if (nowMs > this.sweepNowMs && nowTick >= this.nextSweepTick) {
+      } else if (
+        nowMs > this.sweepNowMs &&
+        (nowTick > MAX_SAFE_SWEEP_TICK || nowTick >= this.nextSweepTick)
+      ) {
         this.beginSweep(nowMs, nowTick);
       }
 
@@ -584,7 +596,16 @@ export class OperationRegistry<T, Context = unknown> {
       this.sweepTick++;
     }
 
-    this.nextSweepTick = Math.min(this.sweepEndTick + 1, Math.floor(this.sweepEarliestUpcoming));
+    let nextBaseTick = this.sweepEndTick;
+    if (this.sweepNowMs > MAX_SAFE_SWEEP_TICK) {
+      const clockNowMs = this.clock.now();
+      nextBaseTick = Math.floor(clockNowMs);
+      this.sweepNextRotationMs = clockNowMs + DEADLINE_ROTATION_MS;
+      if (this.sweepEarliestUpcoming >= this.sweepNextRotationMs) {
+        this.sweepEarliestUpcoming = Infinity;
+      }
+    }
+    this.nextSweepTick = Math.min(nextBaseTick + 1, Math.floor(this.sweepEarliestUpcoming));
     this.nextRotationMs = this.sweepNextRotationMs;
 
     if (this.entries.size === 0) {
@@ -593,15 +614,15 @@ export class OperationRegistry<T, Context = unknown> {
       return expired;
     }
 
-    if (this.sweepEarliestUpcoming < this.sweepEndTick + 1) {
+    if (this.sweepEarliestUpcoming < nextBaseTick + 1) {
       this.reservedVisitMs = this.sweepEarliestUpcoming;
       this.sweepActive = false;
       return expired;
     }
 
     this.sweepPhase = 'nextVisit';
-    this.sweepTick = this.sweepEndTick + 1;
-    this.sweepEndTick = this.sweepEndTick + DEADLINE_ROTATION_MS - 1;
+    this.sweepTick = nextBaseTick + 1;
+    this.sweepEndTick = nextBaseTick + DEADLINE_ROTATION_MS - 1;
     this.sweepCursor = undefined;
     return expired;
   }
@@ -637,17 +658,26 @@ export class OperationRegistry<T, Context = unknown> {
   }
 
   private beginSweep(nowMs: number, nowTick: number): void {
-    let startTick = this.nextSweepTick;
-    if (nowTick - startTick >= DEADLINE_ROTATION_MS) {
-      startTick = nowTick - DEADLINE_ROTATION_MS + 1;
+    let startTick: number;
+    let endTick: number;
+    if (nowTick > MAX_SAFE_SWEEP_TICK) {
+      startTick = 0;
+      endTick = DEADLINE_ROTATION_MS - 1;
+    } else {
+      startTick = this.nextSweepTick;
+      if (nowTick - startTick >= DEADLINE_ROTATION_MS) {
+        startTick = nowTick - DEADLINE_ROTATION_MS + 1;
+      }
+      endTick = nowTick;
     }
     this.reservedVisitMs = Infinity;
     this.sweepActive = true;
     this.sweepPhase = 'expire';
     this.sweepTick = startTick;
-    this.sweepEndTick = nowTick;
+    this.sweepEndTick = endTick;
     this.sweepNowMs = nowMs;
-    this.sweepNextRotationMs = nowMs + DEADLINE_ROTATION_MS;
+    this.sweepNextRotationMs =
+      nowMs > MAX_SAFE_SWEEP_TICK ? Infinity : nowMs + DEADLINE_ROTATION_MS;
     this.sweepEarliestUpcoming = Infinity;
     this.sweepCursor = undefined;
   }
