@@ -735,7 +735,7 @@ final class ZLinkSpotTimerRegistryTest {
 
     @Test
     void replacingTimerNameSuppressesPreviousGeneration() throws Exception {
-        ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
+        var executor = new ZLinkRelocatedTimerRebindTest.ManualScheduler();
         CountDownLatch replacementHandled = new CountDownLatch(1);
         AtomicBoolean previousHandled = new AtomicBoolean();
         ZLinkSpotTimerRegistry registry =
@@ -752,11 +752,25 @@ final class ZLinkSpotTimerRegistryTest {
         registry.setSpot(new TestSpot());
 
         try {
-            registry.add("timer", Duration.ofMillis(250), PreviousTimerHandler.class, null);
-            registry.add("timer", Duration.ofMillis(1), ReplacementTimerHandler.class, null);
+            ZLinkTimer previous =
+                    registry.add("timer", Duration.ofMillis(250), PreviousTimerHandler.class, null)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS);
+            Runnable previousTick = executor.due.poll(5, TimeUnit.SECONDS);
+            assertNotNull(previousTick);
+            ZLinkTimer replacement =
+                    registry.add("timer", Duration.ofMillis(1), ReplacementTimerHandler.class, null)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS);
+            Runnable replacementTick = executor.due.poll(5, TimeUnit.SECONDS);
+            assertNotNull(replacementTick);
+            assertTrue(previous.isDisposed());
+            assertFalse(replacement.isDisposed());
+
+            previousTick.run();
+            replacementTick.run();
 
             assertTrue(replacementHandled.await(2, TimeUnit.SECONDS));
-            Thread.sleep(300);
             assertFalse(previousHandled.get());
         } finally {
             registry.close();
@@ -878,7 +892,7 @@ final class ZLinkSpotTimerRegistryTest {
 
     @Test
     void relocationAbortResumesTheExistingTimerHandle() throws Exception {
-        ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
+        var executor = new ZLinkRelocatedTimerRebindTest.ManualScheduler();
         CountDownLatch handled = new CountDownLatch(1);
         ZLinkSpotTimerRegistry registry =
                 new ZLinkSpotTimerRegistry(
@@ -897,13 +911,18 @@ final class ZLinkSpotTimerRegistryTest {
                                     ReplacementTimerHandler.class,
                                     null)
                             .toCompletableFuture()
-                            .get(1, TimeUnit.SECONDS);
+                            .get(5, TimeUnit.SECONDS);
+            Runnable initialTick = executor.due.poll(5, TimeUnit.SECONDS);
+            assertNotNull(initialTick);
             registry.freeze();
-            Thread.sleep(150);
+            initialTick.run();
             assertEquals(1, handled.getCount());
             assertFalse(timer.isDisposed());
 
             registry.resume();
+            Runnable resumedTick = executor.due.poll(5, TimeUnit.SECONDS);
+            assertNotNull(resumedTick);
+            resumedTick.run();
             assertTrue(handled.await(2, TimeUnit.SECONDS));
             assertFalse(timer.isDisposed());
         } finally {

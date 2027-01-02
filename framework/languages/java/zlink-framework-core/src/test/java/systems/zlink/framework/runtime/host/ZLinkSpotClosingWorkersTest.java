@@ -118,6 +118,9 @@ final class ZLinkSpotClosingWorkersTest {
             new AtomicReference<>();
     private static final AtomicReference<Boolean> SUBMIT_WORKER_ON_JOIN =
             new AtomicReference<>(false);
+    private static final AtomicReference<Boolean> START_HELD_WORKER_ON_PING_IO =
+            new AtomicReference<>();
+    private static final AtomicReference<HeldWorker> PING_HELD_WORKER = new AtomicReference<>();
     private static final AtomicInteger CALLBACK_WORKER_RESULT = new AtomicInteger();
 
     record ClosingRecord(ZLinkSpotCloseReason reason, Instant deadline, Instant calledAt) {}
@@ -135,6 +138,9 @@ final class ZLinkSpotClosingWorkersTest {
         ACTOR_HELD_WORKER.set(null);
         ACTOR_LEFT_SIGNAL.set(null);
         SUBMIT_WORKER_ON_JOIN.set(false);
+        START_HELD_WORKER_ON_PING_IO.set(null);
+        var pingWorker = PING_HELD_WORKER.getAndSet(null);
+        if (pingWorker != null) pingWorker.release();
         RUN_WORKER_IN_CLOSING.set(false);
         CALLBACK_WORKER_RESULT.set(0);
         CONTEXTS.clear();
@@ -258,6 +264,7 @@ final class ZLinkSpotClosingWorkersTest {
                         singleHostOptions(
                                 RoutingId.from("idle-" + io), store, Duration.ofMillis(100)))) {
             awaitReady(runtime);
+            START_HELD_WORKER_ON_PING_IO.set(io);
             await(
                     runtime.route()
                             .requestToSpot("idle-inst", new PingRequest("hi"))
@@ -266,9 +273,18 @@ final class ZLinkSpotClosingWorkersTest {
                             .timeout(WAIT)
                             .submit(PingReply.class));
 
-            try (var worker = startHeldWorker(CONTEXTS.get("idle-inst"), io)) {
+            HeldWorker worker = PING_HELD_WORKER.get();
+            assertNotNull(worker);
+            try (worker) {
                 worker.awaitStarted();
-                Thread.sleep(250);
+                await(
+                        runtime.route()
+                                .requestToSpot("idle-probe", new PingRequest("probe"))
+                                .instanceSpot("instance")
+                                .inMesh(MESH)
+                                .timeout(WAIT)
+                                .submit(PingReply.class));
+                awaitClosed("idle-probe");
                 assertEquals(0, closingCount("idle-inst"));
 
                 worker.release();
@@ -696,6 +712,12 @@ final class ZLinkSpotClosingWorkersTest {
             implements ZLinkSpotRequestHandler<ProbeInstanceSpot, PingRequest, PingReply> {
         @Override
         public CompletionStage<PingReply> handle(ProbeInstanceSpot spot, PingRequest request) {
+            Boolean io = START_HELD_WORKER_ON_PING_IO.get();
+            if (io != null && "idle-inst".equals(spot.context().spotId())) {
+                HeldWorker worker = startHeldWorker(WorkerTarget.of(spot.context()), io);
+                PING_HELD_WORKER.set(worker);
+                return worker.started.thenApply(ignored -> new PingReply(request.text()));
+            }
             return CompletableFuture.completedFuture(new PingReply(request.text()));
         }
     }
