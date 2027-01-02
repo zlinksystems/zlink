@@ -323,6 +323,7 @@ export class ZLinkAutoConnectReconciler {
     for (const [key, target] of activeTargets) {
       if (!desired.has(key)) {
         if (isAdmitted(target) && !hasReplacement(target, candidateTargets)) {
+          this.executor.retireDeferredTarget?.(target);
           continue;
         }
         this.disconnectIfNeeded(target);

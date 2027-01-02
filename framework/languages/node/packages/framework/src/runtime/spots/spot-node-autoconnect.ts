@@ -271,12 +271,21 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
       ids.add(encodeRoutingIdStorageHex(peer.routingId));
     }
     return (target) => {
+      if (target.nodeRid !== undefined && this.node.retainsPeerAdmission !== undefined) {
+        return this.node.retainsPeerAdmission(target.nodeRid, target.lifecycleGeneration);
+      }
       const ids = admitted.get(target.lifecycleGeneration);
       return (
         ids !== undefined &&
         (target.nodeRid === undefined || ids.has(encodeRoutingIdStorageHex(target.nodeRid)))
       );
     };
+  }
+
+  retireDeferredTarget(target: ZLinkAutoConnectTarget): void {
+    if (target.nodeRid !== undefined) {
+      this.node.retireEndedAdmission?.(target.nodeRid, target.lifecycleGeneration);
+    }
   }
 
   isDisconnected(target: ZLinkAutoConnectTarget): boolean {

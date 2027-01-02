@@ -90,9 +90,7 @@ function toActorFactoryCount(value: ZLinkSpotNodeOptions['actorFactories']): num
 }
 
 function hasLocationStores(registration: ZLinkFrameworkRegistration): boolean {
-  return (
-    registration.locations.useInMemoryStores || registration.locations.storeInstance !== undefined
-  );
+  return registration.locations.storeInstance !== undefined;
 }
 
 function validateWorkerOptions(worker: ZLinkWorkerOptions | undefined): void {
@@ -111,11 +109,6 @@ function validateWorkerOptions(worker: ZLinkWorkerOptions | undefined): void {
 
 function validateLocationRegistration(registration: ZLinkFrameworkRegistration): void {
   const locations = registration.locations;
-  if (locations.useInMemoryStores && locations.storeInstance !== undefined) {
-    throw new ZLinkConfigurationException(
-      'In-memory location stores cannot be combined with explicit location store registrations.'
-    );
-  }
   const store = locations.storeInstance;
   if (
     store !== undefined &&

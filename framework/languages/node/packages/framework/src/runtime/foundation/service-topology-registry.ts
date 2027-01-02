@@ -304,12 +304,39 @@ export class ServiceTopologyRegistry {
     }
   }
 
+  retainsAdmission(nodeRoutingId: string, lifecycleGeneration?: bigint): boolean {
+    const current = this.admittedPeer(nodeRoutingId);
+    if (
+      current !== undefined &&
+      (lifecycleGeneration === undefined ||
+        lifecycleGeneration === 0n ||
+        current.descriptor.lifecycleGeneration === lifecycleGeneration)
+    ) {
+      return true;
+    }
+    const ended = this.endedByRid.get(nodeRoutingId);
+    return (
+      ended !== undefined &&
+      (lifecycleGeneration === undefined ||
+        lifecycleGeneration === 0n ||
+        ended.descriptor.lifecycleGeneration === lifecycleGeneration)
+    );
+  }
+
+  hasRetiredEndedAdmissions(): boolean {
+    for (const ended of this.endedByRid.values()) {
+      if (ended.retiredAfterReceiveSeq !== undefined) return true;
+    }
+    return false;
+  }
+
   retireEndedAdmission(
     nodeRoutingId: string,
     receiveSeq: number,
     endpoint?: string,
     lifecycle?: bigint
-  ): void {
+  ): boolean {
+    let retired = false;
     const ended = this.endedByRid.get(nodeRoutingId);
     if (
       ended !== undefined &&
@@ -318,6 +345,7 @@ export class ServiceTopologyRegistry {
     ) {
       if (ended.retiredAfterReceiveSeq === undefined || receiveSeq < ended.retiredAfterReceiveSeq) {
         ended.retiredAfterReceiveSeq = receiveSeq;
+        retired = true;
       }
     }
     const current = this.peersByRid.get(nodeRoutingId);
@@ -328,6 +356,7 @@ export class ServiceTopologyRegistry {
     ) {
       this.withdrawnAdmittedLifecycles.set(nodeRoutingId, current.descriptor.lifecycleGeneration);
     }
+    return retired;
   }
 
   retireEndedAdmissionsAtEndpoint(
@@ -335,17 +364,18 @@ export class ServiceTopologyRegistry {
     receiveSeq: number,
     nodeRoutingId?: string,
     lifecycle?: bigint
-  ): void {
+  ): boolean {
     if (nodeRoutingId !== undefined) {
-      this.retireEndedAdmission(nodeRoutingId, receiveSeq, endpoint, lifecycle);
-      return;
+      return this.retireEndedAdmission(nodeRoutingId, receiveSeq, endpoint, lifecycle);
     }
+    let retired = false;
     for (const rid of this.endedByRid.keys()) {
-      this.retireEndedAdmission(rid, receiveSeq, endpoint, lifecycle);
+      if (this.retireEndedAdmission(rid, receiveSeq, endpoint, lifecycle)) retired = true;
     }
     for (const rid of this.peersByRid.keys()) {
-      this.retireEndedAdmission(rid, receiveSeq, endpoint, lifecycle);
+      if (this.retireEndedAdmission(rid, receiveSeq, endpoint, lifecycle)) retired = true;
     }
+    return retired;
   }
 
   clearRetiredEndedAdmissionsOnEmptyReceive(startedReceiveSeq: number): void {

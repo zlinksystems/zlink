@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
@@ -147,7 +148,7 @@ test('repository writes the golden canonical authority allocation envelope', asy
     (item) => item.name === 'authority-actor-normal'
   );
   assert.ok(vector);
-  const store = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const repository = testLocationRepository(store);
   const owner = await repository.claimOwnerLease('owner-a', 60_000);
   assert.equal(owner.kind, 'claimed');
@@ -267,7 +268,7 @@ test('repository writes the golden canonical authority allocation envelope', asy
 
 test('production repository writes the golden canonical descriptor bodies', async () => {
   const golden = JSON.parse(fs.readFileSync(goldenPath('store-record-v1.json'), 'utf8'));
-  const store = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const repository = testLocationRepository(store);
   const owner = await repository.claimOwnerLease('owner-a', 60_000);
   assert.equal(owner.kind, 'claimed');
@@ -354,14 +355,14 @@ function version(value) {
 
 test('in-memory provider checks Value against live bytes at commit', async () => {
   let now = 0;
-  const store = new frameworkInternal.ZLinkInMemoryProviderLocationStore(() => new Date(now));
+  const store = createEmptyInMemoryLocationStoreForTesting(() => new Date(now));
   await verifyValueCondition(store, (milliseconds) => {
     now += milliseconds;
   });
 });
 
 test('descriptor publication accepts a lease renewal between read and commit', async () => {
-  const inner = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+  const inner = createEmptyInMemoryLocationStoreForTesting();
   let repository;
   let owner;
   let armed = false;
@@ -403,7 +404,7 @@ test('descriptor publication accepts a lease renewal between read and commit', a
 });
 
 test('aggregate committer accepts an unchanged target owner lease after renewal', async () => {
-  const inner = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+  const inner = createEmptyInMemoryLocationStoreForTesting();
   let targetRepository;
   let targetOwner;
   let heartbeatArmed = false;
@@ -536,7 +537,7 @@ test('aggregate committer does not retry a conflict after authority StoreVersion
 });
 
 test('aggregate commit accepts an unchanged target owner lease after renewal', async () => {
-  const inner = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+  const inner = createEmptyInMemoryLocationStoreForTesting();
   let targetRepository;
   let targetOwner;
   let heartbeatArmed = false;
@@ -616,7 +617,7 @@ test('aggregate commit accepts an unchanged target owner lease after renewal', a
 });
 
 test('in-memory aggregate prepare, commit, and abort converge across repository instances', async () => {
-  const provider = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const source = testLocationRepository(provider);
   const recovery = testLocationRepository(provider);
   const sourceOwner = await source.claimOwnerLease('memory-source-owner', 60_000);
@@ -737,7 +738,7 @@ test('in-memory aggregate prepare, commit, and abort converge across repository 
 
 test('aggregate capacity contention rebuilds final commit beyond 64 conflicts', async () => {
   const conflictsBeforeSuccess = 65;
-  const inner = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+  const inner = createEmptyInMemoryLocationStoreForTesting();
   let commitAttempts = 0;
   const provider = {
     read: (key, signal) => inner.read(key, signal),
@@ -802,7 +803,7 @@ test('aggregate capacity contention rebuilds final commit beyond 64 conflicts', 
 });
 
 test('immediately resolved capacity Conflict terminates at the original operation deadline', async () => {
-  const inner = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+  const inner = createEmptyInMemoryLocationStoreForTesting();
   let armed = false;
   let attempts = 0;
   const provider = {
@@ -866,7 +867,7 @@ test('immediately resolved capacity Conflict terminates at the original operatio
 });
 
 test('immediately resolved reservation Abort Conflict terminates at the original operation deadline', async () => {
-  const inner = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+  const inner = createEmptyInMemoryLocationStoreForTesting();
   let armed = false;
   let attempts = 0;
   const provider = {
@@ -930,7 +931,7 @@ test('immediately resolved reservation Abort Conflict terminates at the original
 for (const transition of ['preserve', 'newOwner']) {
   for (const outcome of ['abort', 'commit']) {
     test(`shared aggregate authority ${transition} ${outcome} preserves preparation visibility and clears progress`, async () => {
-      const provider = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+      const provider = createEmptyInMemoryLocationStoreForTesting();
       const repository = testLocationRepository(provider);
       const sourceOwner = await repository.claimOwnerLease('shared-source', 60_000);
       const targetOwner = await repository.claimOwnerLease('shared-target', 60_000);
@@ -1095,7 +1096,7 @@ for (const transition of ['preserve', 'newOwner']) {
 }
 
 test('committed aggregate projects target and physical version with prepared relocation', async () => {
-  const provider = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const repository = testLocationRepository(provider);
   const sourceOwner = await repository.claimOwnerLease('projection-source', 60_000);
   const targetOwner = await repository.claimOwnerLease('projection-target', 60_000);
@@ -1192,7 +1193,7 @@ test('committed aggregate projects target and physical version with prepared rel
 
 for (const state of ['preparing', 'prepared', 'committed', 'aborted']) {
   test(`aggregate ${state} exposes the correct authority store version`, async () => {
-    const provider = new frameworkInternal.ZLinkInMemoryProviderLocationStore();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const repository = testLocationRepository(provider);
     const owner = await repository.claimOwnerLease('version-owner', 60_000);
     const target = {

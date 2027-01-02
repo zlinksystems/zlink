@@ -1356,7 +1356,7 @@ public sealed class RealHostCreationStoredResultTests
                     encodedReq.ContentType,
                     encodedReq.Payload.Bytes,
                     deadlineMs,
-                    TimeSpan.FromSeconds(10),
+                    deadline,
                     CancellationToken.None
                 )
                 .AsTask();
@@ -1422,6 +1422,9 @@ public sealed class RealHostCreationStoredResultTests
 
             var relocated = await relocateTask.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, relocated.Outcome);
+            Assert.IsType<ZLinkCreationTerminalReadResult.Found>(
+                await repository.ReadCreationTerminalAsync(op)
+            );
             var found = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                 await repository.ReadAuthorityAsync(
                     ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
@@ -1586,7 +1589,7 @@ public sealed class RealHostCreationStoredResultTests
                     encodedReq.ContentType,
                     encodedReq.Payload.Bytes,
                     deadlineMs,
-                    TimeSpan.FromSeconds(10),
+                    deadline,
                     CancellationToken.None
                 )
                 .AsTask();
@@ -1632,6 +1635,9 @@ public sealed class RealHostCreationStoredResultTests
 
             var relocated = await relocateTask.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, relocated.Outcome);
+            Assert.IsType<ZLinkCreationTerminalReadResult.Found>(
+                await repository.ReadCreationTerminalAsync(op)
+            );
             var found = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                 await repository.ReadAuthorityAsync(
                     ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId)

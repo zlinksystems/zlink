@@ -1,11 +1,11 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate: boundary } = require('node:timers/promises');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
-const framework = require('../../packages/framework/dist/internal');
 const nestjs = require('../../packages/nestjs/dist');
 
 // Discovery controls the projection; the real Store reservation and owner factories still run.
@@ -37,7 +37,7 @@ test(
     }
     const builder = nestjs
       .zlinkFramework()
-      .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+      .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder
       .addRouteMesh('play')
       .listen('tcp://127.0.0.1:0')

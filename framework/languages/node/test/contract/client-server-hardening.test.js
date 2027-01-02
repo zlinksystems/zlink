@@ -166,7 +166,7 @@ test('3.1 Server receive loop and Client monitor dispatch survive throwing monit
 test('ClientServer automatic descriptor removal follows Core weight and waits only for a live zero-weight peer', async () => {
   const registration = internal.createFrameworkRegistration({
     channels: { orders: { client: { manualConnections: [] } } },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() }
   });
   const disconnects = [];
   let emitMonitor;
@@ -834,7 +834,7 @@ test('3.5 Continuous unsolicited server messages are capped per drain turn so co
 test('ClientServer automatic Draining descriptor before any Core weight event reports default weight 100', async () => {
   const registration = internal.createFrameworkRegistration({
     channels: { orders: { client: { manualConnections: [] } } },
-    locations: { useInMemoryStores: true }
+    locations: { storeInstance: new internal.ZLinkInMemoryLocationStore() }
   });
   let emitMonitor;
   const endpoint = 'tcp://127.0.0.1:9402';

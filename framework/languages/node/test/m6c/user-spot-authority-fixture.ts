@@ -9,11 +9,11 @@ import {
 } from '../../packages/framework/src/contracts/Locations/Writes';
 import { encodeServiceUserSpotAuthorityPayload } from '../../packages/framework/src/runtime/foundation/service-authority-payload-codec';
 import type { ZLinkInMemoryAuthorityStore } from '../../packages/framework/src/runtime/locations/in-memory-authority-store';
-import type { ZLinkInMemoryLocationStore } from '../../packages/framework/src/runtime/locations/in-memory-location-store';
+import type { ZLinkInMemoryLocationRepository } from '../../packages/framework/src/runtime/locations/in-memory-location-store';
 import type { ZLinkObjectCreationTarget } from '../../packages/framework/src/runtime/locations/internal-location-contracts';
 
 export async function writeTargetDescriptor(
-  store: ZLinkInMemoryLocationStore,
+  store: ZLinkInMemoryLocationRepository,
   ownerId: string,
   nodeRid: string,
   leaseTtlMs: number,

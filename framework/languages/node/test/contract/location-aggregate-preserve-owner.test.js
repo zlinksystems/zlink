@@ -1,13 +1,7 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {
-  ZLinkFrameworkErrorKind,
-  ZLinkInMemoryLocationStore,
-  ZLinkInMemoryProviderLocationStore,
-  ZLinkLocationStoreRepository,
-  ZLinkLocationWriteIntent,
-  ZLinkLocationWriteStatus
-} = require('../../packages/framework/dist/internal');
+const { ZLinkFrameworkErrorKind, ZLinkInMemoryLocationRepository, ZLinkLocationStoreRepository, ZLinkLocationWriteIntent, ZLinkLocationWriteStatus } = require('../../packages/framework/dist/internal');
 const {
   encodeServiceUserSpotAuthorityPayload
 } = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
@@ -75,7 +69,7 @@ async function preparePreservedSpots(store, nodeGenerationOffset) {
 }
 
 test('aggregate abort leaves the prepared participants in place during isolation', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore(now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(now);
   const store = new ZLinkLocationStoreRepository(provider);
   const participants = await preparePreservedSpots(store, 0n);
   const key = { value: 'authority\0spot\0room-b' };
@@ -93,10 +87,10 @@ test('aggregate abort leaves the prepared participants in place during isolation
 });
 
 test('aggregate commit rejects a mismatched preserve owner with DataLost and leaves the Store unchanged', async (t) => {
-  const provider = new ZLinkInMemoryProviderLocationStore(now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(now);
   for (const { store, writeTarget } of [
     { store: new ZLinkLocationStoreRepository(provider), writeTarget: provider },
-    { store: new ZLinkInMemoryLocationStore(now) }
+    { store: new ZLinkInMemoryLocationRepository(now) }
   ]) {
     const participants = await preparePreservedSpots(store, 1n);
     const readParticipants = () =>
@@ -118,8 +112,8 @@ test('aggregate commit rejects a mismatched preserve owner with DataLost and lea
 
 test('aggregate commit keeps the exact payload bytes when the preserve owner matches', async () => {
   for (const store of [
-    new ZLinkLocationStoreRepository(new ZLinkInMemoryProviderLocationStore(now)),
-    new ZLinkInMemoryLocationStore(now)
+    new ZLinkLocationStoreRepository(createEmptyInMemoryLocationStoreForTesting(now)),
+    new ZLinkInMemoryLocationRepository(now)
   ]) {
     const participants = await preparePreservedSpots(store, 0n);
 

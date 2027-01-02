@@ -14,7 +14,7 @@ import {
 } from '../../contracts';
 import { ZLINK_PROVIDER_MAX_PAGE_SIZE } from '../../contracts/Locations/Stores';
 import { encodeAuthorityKey } from './authority-key-codec';
-import { storeKey } from './in-memory-provider-location-store';
+import { storeKey } from './provider-store-helpers';
 import type {
   ZLinkAuthorityKey,
   ZLinkLocationOwnerToken,

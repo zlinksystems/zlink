@@ -2,6 +2,7 @@
 
 // Spot and Actor membership §4.1: leaveActor called from OnJoinedActor commits
 // inside that lifecycle turn, and OnLeaveActor runs only after OnJoinedActor returns.
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -9,9 +10,6 @@ const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const nest = require('../../packages/nestjs/dist');
 const framework = require('../../packages/framework/dist/internal');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 
 const MESH = 'joined-leave-order';
 
@@ -48,7 +46,7 @@ async function withRemoteJoinHosts(
   { mode = 'SpotWide', Room, events, providers = [], createTargetStore },
   run
 ) {
-  const locations = new ZLinkInMemoryProviderLocationStore();
+  const locations = createEmptyInMemoryLocationStoreForTesting();
   const targetLocations = createTargetStore ? createTargetStore(locations) : locations;
   const apps = [];
 
