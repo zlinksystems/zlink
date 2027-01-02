@@ -750,9 +750,36 @@ internal static class ZLinkTargetReservation
         var outcome = new TaskCompletionSource<SettleOutcome>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        // The caller can leave before the detached worker runs. Only the first submission
+        // competes with cancellation. Reconciliation keeps the host's own stop deadline.
+        const int pending = 0;
+        const int submitted = 1;
+        const int cancelled = 2;
+        var state = pending;
         if (!runtime.TryRunDetached("creation-settlement", RunAsync))
             _ = RunStoppedAsync();
-        return callerAlreadyEnded ? outcome.Task : outcome.Task.WaitAsync(callerCancellationToken);
+        return callerAlreadyEnded ? outcome.Task : WaitForCallerAsync();
+
+        async Task<SettleOutcome> WaitForCallerAsync()
+        {
+            try
+            {
+                return await outcome.Task.WaitAsync(callerCancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (callerCancellationToken.IsCancellationRequested)
+            {
+                if (Interlocked.CompareExchange(ref state, cancelled, pending) == submitted)
+                    throw new OutcomeUnconfirmedException();
+                throw;
+            }
+        }
+
+        ValueTask<TResult> SubmitAsync(ZLinkObjectReservation current, CancellationToken token)
+        {
+            if (Interlocked.CompareExchange(ref state, submitted, pending) == cancelled)
+                throw new OperationCanceledException(callerCancellationToken);
+            return submitWrite(current, token);
+        }
 
         async Task RunStoppedAsync()
         {
@@ -780,8 +807,8 @@ internal static class ZLinkTargetReservation
                             store,
                             reservation,
                             operationId,
-                            isTargetLive,
-                            submitWrite,
+                            () => Volatile.Read(ref state) != cancelled && isTargetLive(),
+                            SubmitAsync,
                             isApplied,
                             terminalOf,
                             committedOf,

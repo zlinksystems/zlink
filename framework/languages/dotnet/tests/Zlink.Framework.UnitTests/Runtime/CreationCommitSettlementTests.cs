@@ -23,6 +23,74 @@ public sealed class CreationCommitSettlementTests
     private const string Instance = "instance";
 
     [Theory]
+    [InlineData(Actor, true, true)]
+    [InlineData(Actor, true, false)]
+    [InlineData(Actor, false, true)]
+    [InlineData(Actor, false, false)]
+    [InlineData(Spot, true, true)]
+    [InlineData(Spot, true, false)]
+    [InlineData(Spot, false, true)]
+    [InlineData(Spot, false, false)]
+    public async Task Pending_ready_write_has_no_failure_reply(
+        string kind,
+        bool applied,
+        bool shutdown
+    )
+    {
+        await using var host = await SettlementHost.StartAsync(kind);
+        using var deadline = new CancellationTokenSource();
+        using var call = CancellationTokenSource.CreateLinkedTokenSource(
+            deadline.Token,
+            host.ShutdownStarted
+        );
+        var operation = host.NewCreationOperation();
+        Task<ZLinkFrameworkTerminationResult>? stopping = null;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Store.OnReadyCommit = async (apply, token) =>
+        {
+            var result = applied ? await apply() : null;
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+            return result ?? await apply();
+        };
+
+        var creation = host.CreateAtTargetAsync(operation, call.Token);
+        try
+        {
+            await entered.Task.WaitAsync(TestTimeouts.Hang);
+            if (shutdown)
+                stopping = host.ShutdownAsync(TimeSpan.FromSeconds(10));
+            else
+                deadline.CancelAfter(TimeSpan.Zero);
+            await Assert.ThrowsAsync<ZLinkTargetReservation.OutcomeUnconfirmedException>(() =>
+                creation.WaitAsync(TestTimeouts.Hang)
+            );
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        if (stopping is not null)
+        {
+            Assert.Equal(
+                ZLinkFrameworkTerminationOutcome.Stopped,
+                (await stopping.WaitAsync(TestTimeouts.Hang)).Outcome
+            );
+        }
+        else
+        {
+            await host.WaitUntilServesAsync();
+            Assert.Equal(CreatedAs.Existing, await host.GetOrCreateAsync());
+            host.AssertFirstMessageHandledOnce();
+        }
+        Assert.IsType<ZLinkStoreReadResult.Found>(
+            await host.Store.ReadAsync(ZLinkProviderLocationRepository.TerminalKey(operation))
+        );
+    }
+
+    [Theory]
     [InlineData(Actor)]
     [InlineData(Spot)]
     [InlineData(Instance)]
@@ -844,6 +912,40 @@ internal sealed class SettlementHost : IAsyncDisposable
 
     private int FirstMessageHandled =>
         _host.State.InstanceHandlerMarkers.Count(static marker => marker == "message-1");
+
+    internal ZLinkCreationOperationId NewCreationOperation()
+    {
+        var node = _host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Node;
+        return new ZLinkCreationOperationId(
+            node.RoutingId,
+            node.MeshStatus().LifecycleGeneration,
+            1,
+            42
+        );
+    }
+
+    internal async Task CreateAtTargetAsync(
+        ZLinkCreationOperationId operation,
+        CancellationToken token
+    )
+    {
+        var runtime = _host.Runtime;
+        var source = runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
+        var generation = source.Node.MeshStatus().LifecycleGeneration;
+        var term = runtime.LocationLifecycle!.CaptureOwnerExecutionTerm();
+        var expires = (ulong)DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds();
+        var contentType = ZLinkEnvelopeCodec.DefaultContentType;
+        if (_kind == "actor")
+            await source.CreateActorLocalAsync(
+                Id, SpotCloseHost.ActorType, generation, operation, contentType, default,
+                expires, term, token
+            );
+        else
+            await source.CreateUserSpotLocalAsync(
+                Id, SpotCloseHost.SpotType, generation, operation, contentType, default,
+                expires, term, token
+            );
+    }
 
     internal async Task<CreatedAs> GetOrCreateAsync(CancellationToken cancellationToken = default)
     {
