@@ -1,3 +1,4 @@
+import { routingIdsEqual } from '../routing-id';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import { isRelocationDebugEnabled, relocationDebug, relocationDebugTerminal } from '../diagnostics';
 import type {
@@ -698,11 +699,11 @@ function sameRetiredSession(
   right: ServiceRetiredBoundSessionRouteFence
 ): boolean {
   return (
-    left.sessionOwnerNodeRid === right.sessionOwnerNodeRid &&
+    routingIdsEqual(left.sessionOwnerNodeRid, right.sessionOwnerNodeRid) &&
     left.sessionOwnerNodeGeneration === right.sessionOwnerNodeGeneration &&
     left.sessionOwnerId === right.sessionOwnerId &&
     left.sessionOwnerLeaseGeneration === right.sessionOwnerLeaseGeneration &&
-    left.sessionRid === right.sessionRid &&
+    routingIdsEqual(left.sessionRid, right.sessionRid) &&
     left.retiredBindingGeneration === right.retiredBindingGeneration
   );
 }

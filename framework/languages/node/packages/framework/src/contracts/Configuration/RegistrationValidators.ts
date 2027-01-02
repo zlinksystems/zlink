@@ -1,6 +1,7 @@
 import type { Type, ZLinkSpot } from '../../contracts';
 import { validateOwnerLeaseTimes } from '../../runtime/locations/location-time-rules';
 import { zlinkDefaultLocationOptions } from '../Locations';
+import { routingIdKey, routingIdsEqual, toBackendRoutingId } from '../../runtime/routing-id';
 import { ZLinkConfigurationException } from './ConfigurationException';
 import { requirePublicFanoutTopic } from './FanoutTopic';
 import { RELOCATION_STATE_CHUNK_DATA_MAX_BYTES } from './InternalDefaults';
@@ -365,7 +366,7 @@ function validateSpotNodes(registration: ZLinkFrameworkRegistration): void {
     if (
       spotNode.router?.routingId !== undefined &&
       spotNode.pubSub?.routingId !== undefined &&
-      spotNode.router.routingId !== spotNode.pubSub.routingId
+      !routingIdsEqual(spotNode.router.routingId, spotNode.pubSub.routingId)
     ) {
       throw new ZLinkConfigurationException(
         `SpotNode '${spotNodeName}' router and pubSub routingId must match.`
@@ -480,14 +481,24 @@ function validateSpotNodeCapability(
     'manualPeerConnections' in capability ? capability.manualPeerConnections : undefined
   );
   requireEndpoint(capabilityName, capability.bind);
-  if (
-    capability.routingId !== undefined &&
-    (capability.routingId.trim().length === 0 ||
-      capability.routingId.trim() !== capability.routingId)
-  ) {
-    throw new ZLinkConfigurationException(
-      `${capabilityName} routingId must not be empty or padded.`
-    );
+  if (capability.routingId !== undefined) {
+    if (typeof capability.routingId === 'string') {
+      if (
+        capability.routingId.trim().length === 0 ||
+        capability.routingId.trim() !== capability.routingId
+      ) {
+        throw new ZLinkConfigurationException(
+          `${capabilityName} routingId must not be empty or padded.`
+        );
+      }
+    } else {
+      const normalized = toBackendRoutingId(capability.routingId);
+      if (typeof normalized === 'string' && normalized.length === 0) {
+        throw new ZLinkConfigurationException(
+          `${capabilityName} routingId must not be empty or padded.`
+        );
+      }
+    }
   }
 }
 
@@ -531,18 +542,24 @@ function validateRouterPeerConnections(
 ): void {
   const seenPeerRids = new Set<string>();
   for (const connection of manualPeerConnections ?? []) {
-    const peerRid = String(connection.peerRid);
-    if (peerRid.trim().length === 0) {
+    if (typeof connection.peerRid === 'string' && connection.peerRid.trim().length === 0) {
       throw new ZLinkConfigurationException(
         `${capabilityName} manual peer routing id must not be empty.`
       );
     }
-    if (seenPeerRids.has(peerRid)) {
+    const normalizedPeerRid = toBackendRoutingId(connection.peerRid);
+    if (typeof normalizedPeerRid === 'string' && normalizedPeerRid.length === 0) {
+      throw new ZLinkConfigurationException(
+        `${capabilityName} manual peer routing id must not be empty.`
+      );
+    }
+    const peerRidKey = routingIdKey(normalizedPeerRid);
+    if (seenPeerRids.has(peerRidKey)) {
       throw new ZLinkConfigurationException(
         `${capabilityName} manual peer routing id must be unique.`
       );
     }
-    seenPeerRids.add(peerRid);
+    seenPeerRids.add(peerRidKey);
     if (connection.endpoint.trim().length === 0) {
       throw new ZLinkConfigurationException(
         `${capabilityName} manual peer connection endpoint must not be empty.`

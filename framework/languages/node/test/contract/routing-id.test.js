@@ -45,3 +45,14 @@ test('routing id normalization retains the internal opaque byte owner', () => {
   assert.equal(normalized, opaque);
   assert.equal(encodeRoutingIdStorageHex(normalized), '00000001');
 });
+
+test('toBackendRoutingId canonicalizes printable RoutingId objects to strings and keeps non-printable bytes opaque', () => {
+  const { toBackendRoutingId } = require('../../packages/framework/dist/runtime/routing-id');
+  const printable = toBackendRoutingId(zlink.RoutingId.from('dotnet-route'));
+  assert.equal(printable, 'dotnet-route');
+  assert.equal(typeof printable, 'string');
+
+  const opaque = toBackendRoutingId(zlink.RoutingId.from(Buffer.from([0x00, 0x01, 0xff])));
+  assert.equal(typeof opaque, 'object');
+  assert.equal(opaque.toHex(), '0001ff');
+});

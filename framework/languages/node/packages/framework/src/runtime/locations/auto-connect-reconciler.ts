@@ -1,3 +1,4 @@
+import { toBackendRoutingId } from '../routing-id';
 import {
   zlinkRuntimeDefaultLocationOptions,
   type ZLinkLocationOptionOverrides,
@@ -148,7 +149,7 @@ export class ZLinkAutoConnectReconciler {
     if (
       (await this.lane.run(() => this.localPublished)) &&
       this.localRow !== undefined &&
-      !rows.some((row) => row.nodeRid === this.localRow!.nodeRid)
+      !rows.some((row) => routingIdsEqual(row.nodeRid, this.localRow!.nodeRid))
     ) {
       await this.lane.run(() => {
         this.localPublished = false;
@@ -181,7 +182,7 @@ export class ZLinkAutoConnectReconciler {
             nodeRid !== undefined &&
             (this.local.nodeRid === undefined || !routingIdsEqual(nodeRid, this.local.nodeRid))
         )
-        .map((nodeRid) => String(nodeRid))
+        .map((nodeRid) => toBackendRoutingId(nodeRid))
     );
     this.executor.updateLiveDiscoveryPeers?.(liveDiscoveryRids);
     const previous = ZLinkAutoConnectPlanner.computeCandidates(this.local, this.lastPeers);

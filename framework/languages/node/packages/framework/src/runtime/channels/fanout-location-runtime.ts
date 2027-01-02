@@ -1,3 +1,5 @@
+import { routingIdKey } from '../routing-id';
+import { routingIdsEqual } from '../routing-id';
 import { awaitWithAbort, throwIfAborted } from '../abort';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { randomUUID } from 'node:crypto';
@@ -141,7 +143,7 @@ export class ZLinkFanoutLocationRuntime {
       .filter((target) => target.descriptor.channelName === channelName)
       .map((target) => ({
         channelName,
-        publisherRoutingId: String(target.descriptor.publisherRid),
+        publisherRoutingId: target.descriptor.publisherRid,
         lifecycleGeneration: target.descriptor.lifecycleGeneration,
         descriptorRevision: target.descriptor.descriptorRevision,
         advertisedEndpoint: target.descriptor.endpoint,
@@ -421,7 +423,7 @@ export class ZLinkFanoutLocationRuntime {
         previous.length !== next.length ||
         previous.some(
           (publisher, index) =>
-            publisher.publisherRoutingId !== next[index]!.publisherRoutingId ||
+            !routingIdsEqual(publisher.publisherRoutingId, next[index]!.publisherRoutingId) ||
             publisher.state !== next[index]!.state
         )
       ) {
@@ -663,7 +665,7 @@ export class ZLinkFanoutLocationRuntime {
 
 function fanoutConnectionId(descriptor: ZLinkFanoutPublisherDescriptor): string {
   return (
-    `${descriptor.channelName}\0${String(descriptor.publisherRid)}\0` +
+    `${descriptor.channelName}\0${routingIdKey(descriptor.publisherRid)}\0` +
     descriptor.lifecycleGeneration.toString()
   );
 }
@@ -674,7 +676,7 @@ function sameFanoutImmutableIdentity(
 ): boolean {
   return (
     left.channelName === right.channelName &&
-    left.publisherRid === right.publisherRid &&
+    routingIdsEqual(left.publisherRid, right.publisherRid) &&
     left.lifecycleGeneration === right.lifecycleGeneration &&
     left.endpoint === right.endpoint &&
     left.securityIdentity === right.securityIdentity &&

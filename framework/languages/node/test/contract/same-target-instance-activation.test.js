@@ -98,6 +98,7 @@ test('same Spot ID shares activation before subsequent operations enter the appl
       descriptorVersion: '1'
     },
     operation: { high: 1571n, low: operation },
+    sourceNodeRid: 'source',
     sourceNodeGeneration: 1n,
     operationKind: operation === 1n ? 'send' : 'request',
     deadlineUnixMs: BigInt(Date.now() + 5000)

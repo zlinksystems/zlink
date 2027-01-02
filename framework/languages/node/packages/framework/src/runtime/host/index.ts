@@ -4686,7 +4686,7 @@ function samePhysicalSession(
     right.sessionRid !== undefined &&
     right.sessionOwnerNodeGeneration !== undefined &&
     routingIdsEqual(left.sessionNodeRid, right.sessionNodeRid) &&
-    left.sessionRid === right.sessionRid &&
+    routingIdsEqual(left.sessionRid, right.sessionRid) &&
     left.sessionOwnerNodeGeneration === right.sessionOwnerNodeGeneration
   );
 }

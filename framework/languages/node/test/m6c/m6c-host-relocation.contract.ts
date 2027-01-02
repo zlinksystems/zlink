@@ -1569,6 +1569,23 @@ function createHostRelocationBatchHarness() {
   const capacity = { limit: 0, active: 0, reserved: 0 };
   const roomType = { objectKind: 'user_spot', stableType: 'Room' };
   const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
+  const targetDescriptor = {
+    rid: target.nodeRid,
+    lifecycleGeneration: target.nodeGeneration,
+    ownerId: target.ownerId,
+    leaseGeneration: target.ownerLeaseGeneration,
+    applicationVersion: 4n,
+    state: ZLinkFrameworkRuntimeState.Serving,
+    objectRole: ZLinkObjectRole.Server,
+    placementWeight: 1,
+    activationConcurrency: capacity,
+    populationCapacity: {
+      actors: capacity,
+      spots: capacity,
+      spotTypes: [{ ...roomType, ...capacity }]
+    },
+    objectCapabilities: [{ ...roomType, policy: 'recreate' }]
+  };
   const runtime = new ZLinkHostServiceRelocationRuntime({
     requests: fixtureRequestRuntime(),
     currentOwner: () => coordinator,
@@ -1595,25 +1612,7 @@ function createHostRelocationBatchHarness() {
       getState: (actorId: string) => actorStates.find((state) => state.actorId === actorId)
     }),
     locationStore: () => location,
-    liveDescriptors: async () => [
-      {
-        rid: target.nodeRid,
-        lifecycleGeneration: target.nodeGeneration,
-        ownerId: target.ownerId,
-        leaseGeneration: target.ownerLeaseGeneration,
-        applicationVersion: 4n,
-        state: ZLinkFrameworkRuntimeState.Serving,
-        objectRole: ZLinkObjectRole.Server,
-        placementWeight: 1,
-        activationConcurrency: capacity,
-        populationCapacity: {
-          actors: capacity,
-          spots: capacity,
-          spotTypes: [{ ...roomType, ...capacity }]
-        },
-        objectCapabilities: [{ ...roomType, policy: 'recreate' }]
-      }
-    ],
+    liveDescriptors: async () => [targetDescriptor],
     meshNode: () => ({
       status: () => ({
         routingId: coordinator.nodeRid,
@@ -1653,11 +1652,11 @@ function createHostRelocationBatchHarness() {
       events.push(`${actorId}:terminal`);
     }
   };
-  return { runtime, actorBarriers, events, prepares, activation };
+  return { runtime, actorBarriers, events, prepares, activation, targetDescriptor };
 }
 
 test('PerActor Spot shell excludes Spot timers from relocation payload', async (t) => {
-  const { runtime, activation: fixture } = createHostRelocationBatchHarness();
+  const { runtime, activation: fixture, targetDescriptor } = createHostRelocationBatchHarness();
   const serial = new ZLinkSpotSerialTurnExecutor(true, fixture.spotId as never);
   const timers = new ZLinkSpotTimerRegistry();
   const activation = new ZLinkSpotActivation({
@@ -1704,7 +1703,7 @@ test('PerActor Spot shell excludes Spot timers from relocation payload', async (
   );
   try {
     await assert.rejects(
-      runtime.relocatePerActorSpotShell('mesh-a', activation, target as never, undefined),
+      runtime.relocatePerActorSpotShell('mesh-a', activation, targetDescriptor as never, undefined),
       stopped
     );
     assert.notEqual(captured, undefined);

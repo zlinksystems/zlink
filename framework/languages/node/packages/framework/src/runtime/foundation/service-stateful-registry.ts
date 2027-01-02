@@ -7,7 +7,7 @@ import {
   ZLINK_MAX_ROUTING_ID_BYTES
 } from '../../contracts/Common/CoreTypes';
 import type { ZLinkMeshNodeDescriptor } from '../../contracts/Locations/Rows';
-import { routingIdsEqual } from '../routing-id';
+import { encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
 import { encodeServiceWireRoutingId } from './service-wire-binary-primitives';
 import { OperationRegistry, type PendingOperation } from './operation-registry';
 
@@ -134,9 +134,11 @@ export class ServiceStatefulRegistry {
   constructor(
     readonly nodeRid: string,
     readonly nodeGeneration: bigint,
-    private readonly entrySpotId: string = nodeRid
+    private readonly entrySpotId: string = typeof nodeRid === 'string'
+      ? nodeRid
+      : String(nodeRid).slice(0, ZLINK_MAX_IDENTITY_TEXT_BYTES)
   ) {
-    requireText(nodeRid, 'nodeRid');
+    requireNodeRid(nodeRid);
     requirePositive(nodeGeneration, 'nodeGeneration');
   }
 
@@ -359,7 +361,7 @@ export class ServiceStatefulRegistry {
     if (
       current === undefined ||
       current.ref.generation !== ref.generation ||
-      current.ref.nodeRid !== ref.nodeRid
+      !routingIdsEqual(current.ref.nodeRid, ref.nodeRid)
     ) {
       throw new ServiceStaleGenerationError('actor', ref.actorId);
     }
@@ -427,18 +429,18 @@ export class ServiceStatefulRegistry {
         throw new RangeError(message);
       }
     );
-    requireText(binding.sessionOwnerNodeRid, 'sessionOwnerNodeRid');
+    requireNodeRid(binding.sessionOwnerNodeRid);
     requirePositive(binding.bindingGeneration, 'bindingGeneration');
     const current = this.bindings.get(actorKey(binding.actor))?.binding;
     if (
       current !== undefined &&
-      current.sessionOwnerNodeRid === binding.sessionOwnerNodeRid &&
+      routingIdsEqual(current.sessionOwnerNodeRid, binding.sessionOwnerNodeRid) &&
       current.sessionOwnerNodeGeneration === binding.sessionOwnerNodeGeneration &&
       current.bindingGeneration >= binding.bindingGeneration
     ) {
       if (
         current.bindingGeneration === binding.bindingGeneration &&
-        current.sessionRid === binding.sessionRid
+        routingIdsEqual(current.sessionRid, binding.sessionRid)
       )
         return current;
       throw new ServiceStaleGenerationError('binding', binding.actor.actorId);
@@ -543,7 +545,7 @@ export class ServiceStatefulRegistry {
       (expectedSessionRid !== undefined &&
         !routingIdsEqual(binding.sessionRid, expectedSessionRid)) ||
       (expectedSessionOwnerNodeRid !== undefined &&
-        binding.sessionOwnerNodeRid !== expectedSessionOwnerNodeRid)
+        !routingIdsEqual(binding.sessionOwnerNodeRid, expectedSessionOwnerNodeRid))
     ) {
       throw new ServiceStaleGenerationError('binding', actor.actorId);
     }
@@ -777,6 +779,14 @@ export class ServiceTerminalOperationRegistry<T, Context = unknown> {
 
 function actorKey(actor: Pick<ServiceActorRef, 'actorId' | 'generation'>): string {
   return `${actor.actorId}\0${actor.generation}`;
+}
+
+function requireNodeRid(rid: string): void {
+  if (typeof rid === 'string') return requireText(rid, 'nodeRid');
+  const bytes = encodeRoutingIdStorageHex(rid).length / 2;
+  if (bytes < 1 || bytes > ZLINK_MAX_IDENTITY_TEXT_BYTES) {
+    throw new RangeError(`nodeRid must be 1..${ZLINK_MAX_IDENTITY_TEXT_BYTES} bytes.`);
+  }
 }
 
 function requireText(value: string, name: string): void {

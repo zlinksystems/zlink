@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { toBackendRoutingId } from '../routing-id';
 import { parseStrictRfc3339Ms } from '../channels/channel-deadline-parser';
 import { materializeRecordPayload, type RecordPayloadWriter } from './record-envelope';
 import { COMMANDS } from '../protocol/generated/service_wire_validator.generated';
@@ -21,7 +23,12 @@ import {
   dispatchErrorDetails,
   dispatchReasonFromError
 } from '../diagnostics/dispatch-error-details';
-import { decodeRoutingId, encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
+import {
+  decodeRoutingId,
+  encodeRoutingIdStorageHex,
+  routingIdKey,
+  routingIdsEqual
+} from '../routing-id';
 import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
@@ -363,7 +370,7 @@ export function namesRelocationSource(
   return (
     authorityOwnerGeneration === source.authorityOwnerGeneration &&
     sender.sourceNodeGeneration === source.nodeGeneration &&
-    sender.sourceRoutingId === source.nodeRid
+    routingIdsEqual(sender.sourceRoutingId, source.nodeRid)
   );
 }
 
@@ -909,11 +916,16 @@ export class ServiceStatefulRuntime {
     stableType = kind
   ): ServiceSpotState {
     this.requireOpen();
-    return this.registry.createSpot(
-      routingId ?? `spot-${this.nodeRid}-${this.nextSpotId++}`,
-      kind,
-      stableType
-    );
+    return this.registry.createSpot(routingId ?? this.automaticSpotId(), kind, stableType);
+  }
+
+  private automaticSpotId(): string {
+    const sequence = this.nextSpotId++;
+    const id =
+      typeof this.nodeRid === 'string'
+        ? `spot-${this.nodeRid}-${sequence}`
+        : `spot-rid:${encodeRoutingIdStorageHex(this.nodeRid)}:${sequence}`;
+    return Buffer.byteLength(id) <= 255 ? id : randomUUID();
   }
 
   restoreUserSpotAuthority(
@@ -1013,14 +1025,14 @@ export class ServiceStatefulRuntime {
     if (
       actor === undefined ||
       actor.ref.generation !== actorRef.generation ||
-      actor.ref.nodeRid !== actorRef.nodeRid
+      !routingIdsEqual(actor.ref.nodeRid, actorRef.nodeRid)
     ) {
       throw new ServiceStaleGenerationError('actor', actorRef.actorId);
     }
     const current = this.registry.binding(actor.ref);
     if (
       current?.bindingGeneration === bindingGeneration &&
-      current.sessionOwnerNodeRid === sessionNodeRid &&
+      routingIdsEqual(current.sessionOwnerNodeRid, sessionNodeRid) &&
       routingIdsEqual(current.sessionRid, sessionRid)
     ) {
       return;
@@ -1083,7 +1095,7 @@ export class ServiceStatefulRuntime {
 
   registerInstanceIntent(instanceType: string, route: ServiceInstanceRouteFence): void {
     if (
-      route.targetNodeRid !== this.nodeRid ||
+      !routingIdsEqual(route.targetNodeRid, this.nodeRid) ||
       route.targetNodeGeneration !== this.nodeGeneration
     ) {
       throw new ServiceStaleGenerationError('spot', route.targetSpotId);
@@ -1348,7 +1360,7 @@ export class ServiceStatefulRuntime {
         // mutable CAS fence, and a token replacement (location runtime §5.1) raises
         // only the lease: the route follows both, and never returns to an older lease.
         if (
-          current.targetNodeRid !== route.targetNodeRid ||
+          !routingIdsEqual(current.targetNodeRid, route.targetNodeRid) ||
           current.targetNodeGeneration !== route.targetNodeGeneration
         )
           throw new ServiceStaleGenerationError('spot', route.spot.spotId);
@@ -1483,7 +1495,7 @@ export class ServiceStatefulRuntime {
   ): ServiceSpotMessageFollowSeal | undefined {
     this.requireOpen();
     if (
-      source.targetNodeRid !== this.nodeRid ||
+      !routingIdsEqual(source.targetNodeRid, this.nodeRid) ||
       source.targetNodeGeneration !== this.nodeGeneration
     ) {
       return undefined;
@@ -1604,7 +1616,7 @@ export class ServiceStatefulRuntime {
       (target.spot.spotId !== state.source.spot.spotId ||
         target.spot.generation !== state.source.spot.generation ||
         target.authorityOwnerGeneration <= state.source.authorityOwnerGeneration ||
-        target.targetNodeRid === this.nodeRid)
+        routingIdsEqual(target.targetNodeRid, this.nodeRid))
     ) {
       throw new ServiceStaleGenerationError('spot', state.source.spot.spotId);
     }
@@ -1780,7 +1792,7 @@ export class ServiceStatefulRuntime {
     payload: ServiceApplicationPayloadInput
   ): Promise<number> {
     const target =
-      requested?.targetNodeRid === this.nodeRid
+      requested !== undefined && routingIdsEqual(requested.targetNodeRid, this.nodeRid)
         ? requested
         : requested === undefined
           ? undefined
@@ -1820,7 +1832,7 @@ export class ServiceStatefulRuntime {
       (requestOperation as PendingOperation<ServiceStatefulResult> | undefined) ??
       this.operations.register(timeoutMs);
     const target =
-      requested?.targetNodeRid === this.nodeRid
+      requested !== undefined && routingIdsEqual(requested.targetNodeRid, this.nodeRid)
         ? requested
         : requested === undefined
           ? undefined
@@ -1932,7 +1944,7 @@ export class ServiceStatefulRuntime {
     if (
       source !== undefined &&
       relay === undefined &&
-      target.nodeRid !== this.nodeRid &&
+      !routingIdsEqual(target.nodeRid, this.nodeRid) &&
       pending.isPending()
     ) {
       const key = operationKey(operation);
@@ -2481,8 +2493,8 @@ export class ServiceStatefulRuntime {
     const generation =
       previousBinding !== undefined &&
       sameActorRef(previousBinding.actor, actor) &&
-      previousBinding.sessionRid === sessionRid &&
-      previousBinding.sessionOwnerNodeRid === sessionOwner.nodeRid &&
+      routingIdsEqual(previousBinding.sessionRid, sessionRid) &&
+      routingIdsEqual(previousBinding.sessionOwnerNodeRid, sessionOwner.nodeRid) &&
       previousBinding.sessionOwnerNodeGeneration === sessionOwner.nodeGeneration
         ? previousBinding.bindingGeneration
         : this.nextSessionSequence++;
@@ -2534,7 +2546,7 @@ export class ServiceStatefulRuntime {
       ...(activation?.onUnbound === undefined ? {} : { unbind: activation.onUnbound }),
       ...(onBindingReplaced === undefined ? {} : { onBindingReplaced })
     };
-    if (actor.nodeRid === this.nodeRid) {
+    if (routingIdsEqual(actor.nodeRid, this.nodeRid)) {
       void (async () => {
         const applicationJobOwner = await this.raw.reserveLocalIngress(0);
         try {
@@ -2895,7 +2907,7 @@ export class ServiceStatefulRuntime {
       return pending;
     }
     this.sessionDeliveries.delete(actorKey(actor));
-    if (actor.nodeRid === this.nodeRid) {
+    if (routingIdsEqual(actor.nodeRid, this.nodeRid)) {
       try {
         this.registry.unbindSession(actor, expectedBindingGeneration);
         pending.reply({
@@ -3190,7 +3202,7 @@ export class ServiceStatefulRuntime {
             'Message Follow target owner generation must increase at every hop.'
           );
         }
-        if (record.source.targetNodeRid !== ingress.sourceRoutingId) {
+        if (!routingIdsEqual(record.source.targetNodeRid, ingress.sourceRoutingId)) {
           throw new ServiceWireProtocolError(
             'Message Follow sender does not match the source route target.'
           );
@@ -3201,10 +3213,9 @@ export class ServiceStatefulRuntime {
             'Message Follow source route is not the current admitted peer.'
           );
         }
-        const targetGeneration =
-          record.target.targetNodeRid === this.nodeRid
-            ? this.nodeGeneration
-            : this.raw.topology.peer(record.target.targetNodeRid)?.descriptor.lifecycleGeneration;
+        const targetGeneration = routingIdsEqual(record.target.targetNodeRid, this.nodeRid)
+          ? this.nodeGeneration
+          : this.raw.topology.peer(record.target.targetNodeRid)?.descriptor.lifecycleGeneration;
         if (targetGeneration !== record.target.targetNodeGeneration) {
           throw new ServiceWireProtocolError(
             'Message Follow target route is not the current topology target.'
@@ -3248,7 +3259,9 @@ export class ServiceStatefulRuntime {
               record.messageFollowHopCount === 0 ? ingress.sourceRoutingId : undefined,
               record.messageFollowHopCount === 0
                 ? (ingress.sourceNodeGeneration ??
-                    (ingress.sourceRoutingId === this.nodeRid ? this.nodeGeneration : undefined))
+                    (routingIdsEqual(ingress.sourceRoutingId, this.nodeRid)
+                      ? this.nodeGeneration
+                      : undefined))
                 : undefined
             )
           ) {
@@ -3350,7 +3363,7 @@ export class ServiceStatefulRuntime {
         return 'application';
       case 'actorDestroy':
         if (
-          record.actor.actor.nodeRid === this.nodeRid &&
+          routingIdsEqual(record.actor.actor.nodeRid, this.nodeRid) &&
           record.actor.targetNodeGeneration === this.nodeGeneration
         ) {
           this.userSpotOperationHandler?.destroyActor?.(record.actor);
@@ -4170,7 +4183,7 @@ export class ServiceStatefulRuntime {
     if (record.activation === 'ready' && this.relayedByRelocationSource(ingress, record)) return;
     const expectedSourceGeneration = this.ingressSourceGeneration(ingress);
     if (
-      record.sourceNodeRid !== ingress.sourceRoutingId ||
+      !routingIdsEqual(record.sourceNodeRid, ingress.sourceRoutingId) ||
       record.sourceNodeGeneration !== expectedSourceGeneration
     ) {
       if (record.activation === 'ready') {
@@ -4191,7 +4204,7 @@ export class ServiceStatefulRuntime {
   ): ServiceSpotState {
     const target = record.target;
     if (
-      target.targetNodeRid !== this.nodeRid ||
+      !routingIdsEqual(target.targetNodeRid, this.nodeRid) ||
       target.targetNodeGeneration !== this.nodeGeneration ||
       (record.operationKind === 'request' && record.deadlineUnixMs < BigInt(Date.now()))
     ) {
@@ -4527,7 +4540,7 @@ export class ServiceStatefulRuntime {
       admit(activation);
     };
     if (
-      target.targetNodeRid !== this.nodeRid ||
+      !routingIdsEqual(target.targetNodeRid, this.nodeRid) ||
       target.targetNodeGeneration !== this.nodeGeneration
     ) {
       throw new ServiceStaleGenerationError('spot', target.targetSpotId);
@@ -4567,7 +4580,7 @@ export class ServiceStatefulRuntime {
       });
       return;
     }
-    if (current.kind === 'ready' && current.route.targetNodeRid !== this.nodeRid) {
+    if (current.kind === 'ready' && !routingIdsEqual(current.route.targetNodeRid, this.nodeRid)) {
       throw activationRefused();
     }
     if (
@@ -4764,7 +4777,10 @@ export class ServiceStatefulRuntime {
     );
     if (isActive?.() === false) return;
     if (confirmed.kind !== 'ready' || !sameInstanceRoute(confirmed.route, route)) {
-      if (confirmed.kind === 'ready' && confirmed.route.targetNodeRid !== this.nodeRid) {
+      if (
+        confirmed.kind === 'ready' &&
+        !routingIdsEqual(confirmed.route.targetNodeRid, this.nodeRid)
+      ) {
         throw activationRefused();
       }
       throw new ServiceStaleGenerationError('spot', target.targetSpotId);
@@ -5032,7 +5048,7 @@ export class ServiceStatefulRuntime {
             const close = delivery.close;
             if (close === undefined || !valid(delivery)) throw unavailable();
             if (
-              ingress.sourceRoutingId === this.nodeRid &&
+              routingIdsEqual(ingress.sourceRoutingId, this.nodeRid) &&
               !this.operations.isPending(record.correlation)
             ) {
               throw new OperationCancelledError(
@@ -5144,7 +5160,7 @@ export class ServiceStatefulRuntime {
     record: Extract<ServiceStatefulWireRecord, { readonly kind: ExactRetiredBindingCommand }>
   ): RawServicePumpResult {
     const authority = record.actorAuthority;
-    if (authority.actor.nodeRid !== ingress.sourceRoutingId) {
+    if (!routingIdsEqual(authority.actor.nodeRid, ingress.sourceRoutingId)) {
       return 'protocolError';
     }
     const sourceGeneration = this.ingressSourceGeneration(ingress);
@@ -5239,10 +5255,9 @@ export class ServiceStatefulRuntime {
     });
     // The replacement notice is infrastructure. Submit it independently of
     // the completed bind and use local ingress for a local Session owner.
-    const notice =
-      previous.sessionOwnerNodeRid === this.nodeRid
-        ? this.submitOneWay(this.nodeRid, [header])
-        : this.raw.sendService(previous.sessionOwnerNodeRid, [header]);
+    const notice = routingIdsEqual(previous.sessionOwnerNodeRid, this.nodeRid)
+      ? this.submitOneWay(this.nodeRid, [header])
+      : this.raw.sendService(previous.sessionOwnerNodeRid, [header]);
     void notice.catch(() => {});
   }
 
@@ -5258,7 +5273,7 @@ export class ServiceStatefulRuntime {
       current === undefined ||
       current.bindingGeneration !== record.binding.retiredGeneration ||
       !routingIdsEqual(current.sessionRid, record.sessionRid) ||
-      current.sessionOwnerNodeRid !== ingress.sourceRoutingId ||
+      !routingIdsEqual(current.sessionOwnerNodeRid, ingress.sourceRoutingId) ||
       current.sessionOwnerNodeGeneration !== sourceGeneration
     ) {
       this.replyWire(
@@ -5403,7 +5418,7 @@ export class ServiceStatefulRuntime {
       // already completed, so a later client delivery terminal is local to
       // this session owner. Local fast paths still preserve the typed result.
       if (
-        ingress.sourceRoutingId !== this.nodeRid &&
+        !routingIdsEqual(ingress.sourceRoutingId, this.nodeRid) &&
         isZLinkBackendResultError(error) &&
         error.operation === 'submit'
       ) {
@@ -5934,7 +5949,7 @@ export class ServiceStatefulRuntime {
     if (
       record.boundSession === undefined ||
       record.correlation === undefined ||
-      ingress.sourceRoutingId === this.nodeRid
+      routingIdsEqual(ingress.sourceRoutingId, this.nodeRid)
     ) {
       return undefined;
     }
@@ -6073,14 +6088,14 @@ export class ServiceStatefulRuntime {
   ): RawServicePumpResult {
     if (
       ingress.requestSequence === undefined ||
-      record.sourceNodeRid !== ingress.sourceRoutingId ||
+      !routingIdsEqual(record.sourceNodeRid, ingress.sourceRoutingId) ||
       record.sourceNodeGeneration !== this.ingressSourceGeneration(ingress)
     ) {
       return 'protocolError';
     }
     const target = record.kind === 'userSpotClose' ? record.target : record;
     if (
-      target.targetNodeRid !== this.nodeRid ||
+      !routingIdsEqual(target.targetNodeRid, this.nodeRid) ||
       target.targetNodeGeneration !== this.nodeGeneration
     ) {
       const mismatch = internalFrameworkWireReply(
@@ -6281,7 +6296,7 @@ export class ServiceStatefulRuntime {
     targetNodeGeneration: bigint | undefined | (() => bigint | undefined)
   ): Promise<readonly Buffer[]> {
     this.requireOpen();
-    if (targetNodeRid === this.nodeRid) {
+    if (routingIdsEqual(targetNodeRid, this.nodeRid)) {
       return this.requestLocalInfrastructure(
         typeof parts === 'function' ? parts() : parts,
         correlation,
@@ -6361,7 +6376,7 @@ export class ServiceStatefulRuntime {
     targetNodeGeneration?: bigint
   ): Promise<number> {
     this.requireOpen();
-    if (targetNodeRid === this.nodeRid) {
+    if (routingIdsEqual(targetNodeRid, this.nodeRid)) {
       const localParts = copyRetainedServiceFrames(parts);
       const applicationJobOwner = await this.raw.reserveLocalIngress(partsByteLength(localParts));
       if (captureZLinkExecutionTurn() !== undefined) {
@@ -6432,7 +6447,7 @@ export class ServiceStatefulRuntime {
     receiver?: import('./operation-registry').OperationObserver<unknown, unknown>,
     preSubmitAbortSignal?: AbortSignal
   ): void {
-    if (targetNodeRid === this.nodeRid) {
+    if (routingIdsEqual(targetNodeRid, this.nodeRid)) {
       parts = copyRetainedServiceFrames(parts);
       const deadlineUnixMs = BigInt(Date.now() + Math.max(0, timeoutMs));
       void (async () => {
@@ -6580,7 +6595,7 @@ export class ServiceStatefulRuntime {
       pending.replyFailure(error);
       return;
     }
-    if (targetNodeRid === this.nodeRid) {
+    if (routingIdsEqual(targetNodeRid, this.nodeRid)) {
       try {
         this.submitRequest(
           pending,
@@ -6938,7 +6953,7 @@ export class ServiceStatefulRuntime {
 
   validateActorFence(fence: ServiceActorRouteFence): ServiceActorState {
     if (
-      fence.actor.nodeRid !== this.nodeRid ||
+      !routingIdsEqual(fence.actor.nodeRid, this.nodeRid) ||
       fence.targetNodeGeneration !== this.nodeGeneration
     ) {
       throw new ServiceStaleGenerationError('actor', fence.actor.actorId);
@@ -7090,7 +7105,7 @@ export class ServiceStatefulRuntime {
     signal?: AbortSignal
   ): Pick<ServiceActorState, 'ref'> | undefined {
     if (
-      fence.actor.nodeRid !== this.nodeRid ||
+      !routingIdsEqual(fence.actor.nodeRid, this.nodeRid) ||
       fence.targetNodeGeneration !== this.nodeGeneration
     ) {
       throw new ServiceStaleGenerationError('actor', fence.actor.actorId);
@@ -7257,7 +7272,7 @@ export class ServiceStatefulRuntime {
       }
     };
     return route(
-      ingress.sourceRoutingId === this.nodeRid ? 'local' : 'remote',
+      routingIdsEqual(ingress.sourceRoutingId, this.nodeRid) ? 'local' : 'remote',
       {
         get requestSource() {
           return retainedSource.requestSource;
@@ -7436,7 +7451,7 @@ export class ServiceStatefulRuntime {
 
   private validateSpotFence(fence: ServiceSpotRouteFence): ServiceSpotState {
     if (
-      fence.targetNodeRid !== this.nodeRid ||
+      !routingIdsEqual(fence.targetNodeRid, this.nodeRid) ||
       fence.targetNodeGeneration !== this.nodeGeneration
     ) {
       throw new ServiceStaleGenerationError('spot', fence.spot.spotId);
@@ -7450,7 +7465,7 @@ export class ServiceStatefulRuntime {
 
   validateDirectSpotFence(fence: ServiceSpotRouteFence): ServiceSpotState {
     if (
-      fence.targetNodeRid !== this.nodeRid ||
+      !routingIdsEqual(fence.targetNodeRid, this.nodeRid) ||
       fence.targetNodeGeneration !== this.nodeGeneration
     ) {
       throw createInternalFrameworkException(
@@ -7488,7 +7503,7 @@ export class ServiceStatefulRuntime {
       );
     }
     if (
-      current.targetNodeRid !== this.nodeRid ||
+      !routingIdsEqual(current.targetNodeRid, this.nodeRid) ||
       current.targetNodeGeneration !== this.nodeGeneration ||
       current.ownerLeaseGeneration !== fence.ownerLeaseGeneration ||
       (current.spot.generation === fence.spot.generation &&
@@ -7842,7 +7857,9 @@ export class ServiceStatefulRuntime {
   }
 
   private tryActorFence(actor: ServiceActorRef): ServiceActorRouteFence | undefined {
-    const local = actor.nodeRid === this.nodeRid ? this.registry.actor(actor.actorId) : undefined;
+    const local = routingIdsEqual(actor.nodeRid, this.nodeRid)
+      ? this.registry.actor(actor.actorId)
+      : undefined;
     if (local !== undefined && sameActorRef(local.ref, actor)) {
       return {
         actor,
@@ -7886,7 +7903,9 @@ export class ServiceStatefulRuntime {
     targetNodeRid: string,
     spot: ServiceSpotRef
   ): ServiceSpotRouteFence | undefined {
-    const local = targetNodeRid === this.nodeRid ? this.registry.spot(spot.spotId) : undefined;
+    const local = routingIdsEqual(targetNodeRid, this.nodeRid)
+      ? this.registry.spot(spot.spotId)
+      : undefined;
     if (local !== undefined && sameSpotRef(local.ref, spot)) {
       return {
         spot,
@@ -7898,7 +7917,7 @@ export class ServiceStatefulRuntime {
     }
     const route = this.spotRoutes.get(spotKey(spot));
     return route !== undefined &&
-      route.targetNodeRid === targetNodeRid &&
+      routingIdsEqual(route.targetNodeRid, targetNodeRid) &&
       sameSpotRef(route.spot, spot)
       ? route
       : undefined;
@@ -7912,7 +7931,7 @@ export class ServiceStatefulRuntime {
     targetNodeRid: string,
     targetSpotId?: string
   ): ServiceDirectSpotRouteFence | undefined {
-    const local = targetNodeRid === this.nodeRid;
+    const local = routingIdsEqual(targetNodeRid, this.nodeRid);
     const targetNodeGeneration = local
       ? this.nodeGeneration
       : this.raw.peerLifecycleGeneration(targetNodeRid);
@@ -7933,7 +7952,8 @@ export class ServiceStatefulRuntime {
   private acceptSpotAuthority(
     requested: ServiceDirectSpotRouteFence
   ): ServiceDirectSpotRouteFence | undefined {
-    if (requested.targetNodeRid === this.nodeRid) return this.acceptLocalSpotAuthority(requested);
+    if (routingIdsEqual(requested.targetNodeRid, this.nodeRid))
+      return this.acceptLocalSpotAuthority(requested);
     this.rememberSpotRoute(requested);
     return this.directSpotRoutes.get(directSpotKey(requested.spot.spotId));
   }
@@ -7957,7 +7977,7 @@ export class ServiceStatefulRuntime {
       local.state === 'ready' &&
       targetNodeGeneration === this.nodeGeneration &&
       current !== undefined &&
-      current.targetNodeRid === this.nodeRid &&
+      routingIdsEqual(current.targetNodeRid, this.nodeRid) &&
       current.targetNodeGeneration === this.nodeGeneration &&
       current.ownerLeaseGeneration === requested.ownerLeaseGeneration &&
       (current.spot.generation !== requested.spot.generation ||
@@ -7968,7 +7988,7 @@ export class ServiceStatefulRuntime {
 
   private ingressSourceGeneration(ingress: RawServiceIngressRecord): bigint {
     if (ingress.sourceNodeGeneration !== undefined) return ingress.sourceNodeGeneration;
-    if (ingress.sourceRoutingId === this.nodeRid) return this.nodeGeneration;
+    if (routingIdsEqual(ingress.sourceRoutingId, this.nodeRid)) return this.nodeGeneration;
     throw requestSourceUnavailable(ingress.sourceRoutingId);
   }
 
@@ -8019,7 +8039,7 @@ export class ServiceStatefulRuntime {
       );
     }
     if (
-      actor.nodeRid === this.nodeRid &&
+      routingIdsEqual(actor.nodeRid, this.nodeRid) &&
       previousSpot !== undefined &&
       previousSpot.spotId !== spot.spotId &&
       previousSpotState?.ref.generation === previousSpot.generation &&
@@ -8254,7 +8274,7 @@ function sameSessionOwnerIdentity(
   >
 ): boolean {
   return (
-    left.sessionOwnerNodeRid === right.sessionOwnerNodeRid &&
+    routingIdsEqual(left.sessionOwnerNodeRid, right.sessionOwnerNodeRid) &&
     left.sessionOwnerNodeGeneration === right.sessionOwnerNodeGeneration
   );
 }
@@ -8292,7 +8312,7 @@ function sessionDeliveryKey(
   >
 ): string {
   return (
-    `${actorKey(binding.actor)}\0${binding.sessionOwnerNodeRid}\0${encodeRoutingIdStorageHex(binding.sessionRid)}` +
+    `${actorKey(binding.actor)}\0${encodeRoutingIdStorageHex(binding.sessionOwnerNodeRid)}\0${encodeRoutingIdStorageHex(binding.sessionRid)}` +
     `\0${binding.sessionOwnerNodeGeneration ?? ''}` +
     `\0${binding.sessionOwnerId ?? ''}` +
     `\0${binding.bindingGeneration}`
@@ -8317,7 +8337,7 @@ function replacementNoticeKey(
   record: Extract<ServiceStatefulWireRecord, { readonly kind: ExactRetiredBindingCommand }>
 ): string {
   return (
-    `${actorKey(record.actorAuthority.actor)}\0${record.retiredSession.sessionOwnerNodeRid}` +
+    `${actorKey(record.actorAuthority.actor)}\0${encodeRoutingIdStorageHex(record.retiredSession.sessionOwnerNodeRid)}` +
     `\0${record.actorAuthority.targetNodeGeneration}` +
     `\0${record.actorAuthority.authorityOwnerGeneration}` +
     `\0${record.actorAuthority.ownerLeaseGeneration}` +
@@ -8352,7 +8372,7 @@ function relocatedOwnerKey(kind: ServiceRelocatedOwner['kind'], id: string): str
 
 function sameActorRef(left: ServiceActorRef, right: ServiceActorRef): boolean {
   return (
-    left.nodeRid === right.nodeRid &&
+    routingIdsEqual(left.nodeRid, right.nodeRid) &&
     left.actorId === right.actorId &&
     left.generation === right.generation
   );
@@ -8450,7 +8470,7 @@ function sameInstanceOwnerLifecycle(
   right: ServiceInstanceRouteFence
 ): boolean {
   return (
-    left.targetNodeRid === right.targetNodeRid &&
+    routingIdsEqual(left.targetNodeRid, right.targetNodeRid) &&
     left.targetNodeGeneration === right.targetNodeGeneration &&
     left.targetSpotId === right.targetSpotId &&
     left.ownerId === right.ownerId
@@ -8483,7 +8503,7 @@ export function instanceRouteFromAuthority(
   return {
     targetSpotId: spotId,
     objectGeneration: authority.objectGeneration,
-    targetNodeRid: String(authority.allocation.descriptor.rid),
+    targetNodeRid: toBackendRoutingId(authority.allocation.descriptor.rid),
     targetNodeGeneration: authority.allocation.descriptorLifecycleGeneration,
     ownerId: authority.ownerId,
     authorityOwnerGeneration: authority.authorityOwnerGeneration,
@@ -8553,7 +8573,7 @@ function sameMessageFollowSpotSource(
   return (
     current.spot.spotId === source.spot.spotId &&
     current.spot.generation === source.spot.generation &&
-    current.targetNodeRid === source.targetNodeRid &&
+    routingIdsEqual(current.targetNodeRid, source.targetNodeRid) &&
     current.targetNodeGeneration === source.targetNodeGeneration &&
     current.authorityOwnerGeneration === source.authorityOwnerGeneration &&
     current.ownerLeaseGeneration === source.ownerLeaseGeneration
@@ -8566,7 +8586,7 @@ function sameDirectSpotRouteIdentity(
 ): boolean {
   return (
     sameSpotRef(left.spot, right.spot) &&
-    left.targetNodeRid === right.targetNodeRid &&
+    routingIdsEqual(left.targetNodeRid, right.targetNodeRid) &&
     left.targetNodeGeneration === right.targetNodeGeneration &&
     left.authorityOwnerGeneration === right.authorityOwnerGeneration &&
     left.ownerLeaseGeneration === right.ownerLeaseGeneration
@@ -8580,7 +8600,7 @@ function routeMatchesLocal(
   nodeGeneration: bigint
 ): boolean {
   return (
-    route.targetNodeRid === nodeRid &&
+    routingIdsEqual(route.targetNodeRid, nodeRid) &&
     route.targetNodeGeneration === nodeGeneration &&
     route.targetSpotId === spot.ref.spotId &&
     route.objectGeneration === spot.ref.generation &&
@@ -8611,7 +8631,7 @@ function instanceOperationKey(
   record: Extract<ServiceStatefulWireRecord, { readonly kind: 'instanceSpot' }>
 ): string {
   return (
-    `${record.sourceNodeRid}\0${record.sourceNodeGeneration}\0` +
+    `${routingIdKey(record.sourceNodeRid)}\0${record.sourceNodeGeneration}\0` +
     `${record.operation.high}\0${record.operation.low}`
   );
 }

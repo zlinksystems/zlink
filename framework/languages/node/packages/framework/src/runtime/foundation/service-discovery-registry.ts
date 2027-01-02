@@ -1,3 +1,4 @@
+import { routingIdKey } from '../routing-id';
 import { inspectRuntime } from '../internal-observation';
 
 export interface FanoutPublisherDescriptor {
@@ -28,7 +29,7 @@ export class ServiceDiscoveryRegistry {
     validateFanout(descriptor);
     return this.admit(
       this.fanoutPublishers,
-      `${descriptor.channelName}\0${descriptor.publisherRoutingId}`,
+      `${descriptor.channelName}\0${routingIdKey(descriptor.publisherRoutingId)}`,
       descriptor,
       connectionId
     );
@@ -41,7 +42,7 @@ export class ServiceDiscoveryRegistry {
   ): boolean {
     return removeCurrent(
       this.fanoutPublishers,
-      `${channelName}\0${publisherRoutingId}`,
+      `${channelName}\0${routingIdKey(publisherRoutingId)}`,
       connectionId
     );
   }
@@ -50,13 +51,18 @@ export class ServiceDiscoveryRegistry {
     return [...this.fanoutPublishers.values()]
       .map((value) => value.descriptor)
       .filter((value) => value.channelName === channelName && value.state === 'serving')
-      .sort((left, right) => left.publisherRoutingId.localeCompare(right.publisherRoutingId))
+      .sort((left, right) =>
+        routingIdKey(left.publisherRoutingId).localeCompare(routingIdKey(right.publisherRoutingId))
+      )
       .map((value) => ({ ...value }));
   }
 
-  private admit<
-    T extends { readonly lifecycleGeneration: bigint; readonly descriptorRevision: bigint }
-  >(rows: Map<string, Current<T>>, key: string, descriptor: T, connectionId: string): boolean {
+  private admit<T extends FanoutPublisherDescriptor>(
+    rows: Map<string, Current<T>>,
+    key: string,
+    descriptor: T,
+    connectionId: string
+  ): boolean {
     requireText(connectionId, 'connectionId');
     const current = rows.get(key);
     if (
@@ -73,17 +79,17 @@ export class ServiceDiscoveryRegistry {
   }
 }
 
-function sameDescriptor<
-  T extends { readonly lifecycleGeneration: bigint; readonly descriptorRevision: bigint }
->(left: T, right: T): boolean {
+function sameDescriptor<T extends FanoutPublisherDescriptor>(left: T, right: T): boolean {
   return (
     JSON.stringify({
       ...left,
+      publisherRoutingId: routingIdKey(left.publisherRoutingId),
       lifecycleGeneration: left.lifecycleGeneration.toString(),
       descriptorRevision: left.descriptorRevision.toString()
     }) ===
     JSON.stringify({
       ...right,
+      publisherRoutingId: routingIdKey(right.publisherRoutingId),
       lifecycleGeneration: right.lifecycleGeneration.toString(),
       descriptorRevision: right.descriptorRevision.toString()
     })
@@ -103,7 +109,8 @@ function removeCurrent<T>(
 
 function validateFanout(descriptor: FanoutPublisherDescriptor): void {
   requireText(descriptor.channelName, 'channelName');
-  requireText(descriptor.publisherRoutingId, 'publisherRoutingId');
+  if (typeof descriptor.publisherRoutingId === 'string')
+    requireText(descriptor.publisherRoutingId, 'publisherRoutingId');
   requireText(descriptor.advertisedEndpoint, 'advertisedEndpoint');
   validateRevision(descriptor.lifecycleGeneration, descriptor.descriptorRevision);
 }

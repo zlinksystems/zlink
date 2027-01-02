@@ -1,3 +1,4 @@
+import { RoutingIdMap, routingIdKey, routingIdsEqual } from '../routing-id';
 import { isDeepStrictEqual } from 'node:util';
 import { ZLINK_MAX_IDENTITY_TEXT_BYTES } from '../../contracts/Common/CoreTypes';
 import type { ServiceLivenessConnection } from './service-liveness-registry';
@@ -88,11 +89,11 @@ interface ServiceSelectionCacheEntry {
 /** Owns immutable peer snapshots and fences late physical-connection events. */
 export class ServiceTopologyRegistry {
   private local: ServiceNodeDescriptor;
-  private readonly peersByRid = new Map<string, AdmittedServicePeer>();
-  private readonly endedByRid = new Map<string, EndedServiceAdmission>();
-  private readonly withdrawnAdmittedLifecycles = new Map<string, bigint>();
-  private readonly notRequiredByRid = new Map<string, ServiceRouteAdmission>();
-  private readonly knownByRid = new Map<string, ServiceNodeDescriptor>();
+  private readonly peersByRid = new RoutingIdMap<AdmittedServicePeer>();
+  private readonly endedByRid = new RoutingIdMap<EndedServiceAdmission>();
+  private readonly withdrawnAdmittedLifecycles = new RoutingIdMap<bigint>();
+  private readonly notRequiredByRid = new RoutingIdMap<ServiceRouteAdmission>();
+  private readonly knownByRid = new RoutingIdMap<ServiceNodeDescriptor>();
   private excludedTargets = new Set<string>();
   private readonly selections = new Map<string, ServiceSelectionCacheEntry>();
   private targetCandidateEligible: (nodeRoutingId: string, generation: bigint) => boolean = () =>
@@ -130,7 +131,7 @@ export class ServiceTopologyRegistry {
     const excluded = new Set<string>();
     const check = (descriptor: ServiceNodeDescriptor): void => {
       if (!this.targetCandidateEligible(descriptor.nodeRoutingId, descriptor.lifecycleGeneration))
-        excluded.add(descriptor.nodeRoutingId);
+        excluded.add(routingIdKey(descriptor.nodeRoutingId));
     };
     check(this.local);
     for (const peer of this.peersByRid.values()) check(peer.descriptor);
@@ -141,7 +142,7 @@ export class ServiceTopologyRegistry {
     validateDescriptor(descriptor);
     if (
       descriptor.meshName !== this.local.meshName ||
-      descriptor.nodeRoutingId !== this.local.nodeRoutingId ||
+      !routingIdsEqual(descriptor.nodeRoutingId, this.local.nodeRoutingId) ||
       descriptor.lifecycleGeneration !== this.local.lifecycleGeneration
     ) {
       throw new TypeError('Published descriptor changes the local node identity.');
@@ -173,7 +174,8 @@ export class ServiceTopologyRegistry {
       return 'invalidDescriptor';
     }
     if (descriptor.meshName !== this.local.meshName) return 'meshMismatch';
-    if (descriptor.nodeRoutingId === this.local.nodeRoutingId) return 'invalidDescriptor';
+    if (routingIdsEqual(descriptor.nodeRoutingId, this.local.nodeRoutingId))
+      return 'invalidDescriptor';
     if (
       (expected?.endpoint !== undefined && descriptor.advertisedEndpoint !== expected.endpoint) ||
       (expected?.securityIdentity !== undefined &&
@@ -488,12 +490,12 @@ export class ServiceTopologyRegistry {
   }
 
   replaceDiscoveredNotRequired(descriptors: readonly ServiceNodeDescriptor[]): void {
-    const next = new Map<string, ServiceRouteAdmission>();
+    const next = new RoutingIdMap<ServiceRouteAdmission>();
     for (const descriptor of descriptors) {
       validateDescriptor(descriptor);
       if (
         descriptor.meshName === this.local.meshName &&
-        descriptor.nodeRoutingId !== this.local.nodeRoutingId &&
+        !routingIdsEqual(descriptor.nodeRoutingId, this.local.nodeRoutingId) &&
         descriptorConnectionNotRequired(this.local, descriptor)
       ) {
         next.set(descriptor.nodeRoutingId, {
@@ -520,10 +522,9 @@ export class ServiceTopologyRegistry {
   }
 
   isObjectClientNodeDirectTarget(nodeRoutingId: string): boolean {
-    const descriptor =
-      nodeRoutingId === this.local.nodeRoutingId
-        ? this.local
-        : this.knownPeerDescriptor(nodeRoutingId);
+    const descriptor = routingIdsEqual(nodeRoutingId, this.local.nodeRoutingId)
+      ? this.local
+      : this.knownPeerDescriptor(nodeRoutingId);
     return descriptor?.objectRole === 'client';
   }
 
@@ -588,7 +589,7 @@ export class ServiceTopologyRegistry {
               )
           ),
       (value) => value.channel.weight,
-      (value) => value.peer.descriptor.nodeRoutingId,
+      (value) => routingIdKey(value.peer.descriptor.nodeRoutingId),
       (left, right) =>
         compareOrdinal(left.peer.descriptor.nodeRoutingId, right.peer.descriptor.nodeRoutingId),
       (value) =>
@@ -624,7 +625,7 @@ export class ServiceTopologyRegistry {
           })
           .map(clonePeer),
       (peer) => peer.descriptor.placementWeight,
-      (peer) => peer.descriptor.nodeRoutingId,
+      (peer) => routingIdKey(peer.descriptor.nodeRoutingId),
       (left, right) =>
         compareOrdinal(left.descriptor.nodeRoutingId, right.descriptor.nodeRoutingId),
       (peer) => this.readyPeer(peer.descriptor.nodeRoutingId) !== undefined && isReady(peer)
@@ -652,7 +653,7 @@ export class ServiceTopologyRegistry {
       `object:${stableType}`,
       () => this.objectPlacementCandidates(stableType).eligible.map(cloneDescriptor),
       (descriptor) => descriptor.placementWeight,
-      (descriptor) => descriptor.nodeRoutingId,
+      (descriptor) => routingIdKey(descriptor.nodeRoutingId),
       (left, right) => compareOrdinal(left.nodeRoutingId, right.nodeRoutingId),
       (descriptor) =>
         this.targetCandidateEligible(descriptor.nodeRoutingId, descriptor.lifecycleGeneration) &&
@@ -700,7 +701,7 @@ export class ServiceTopologyRegistry {
     const weighted = withCapacity.filter(
       (descriptor) =>
         descriptor.placementWeight > 0 &&
-        (descriptor.nodeRoutingId === this.local.nodeRoutingId ||
+        (routingIdsEqual(descriptor.nodeRoutingId, this.local.nodeRoutingId) ||
           this.readyPeer(descriptor.nodeRoutingId) !== undefined)
     );
     return { status: weighted.some(isReady) ? 'available' : 'unavailable', eligible: weighted };
@@ -756,7 +757,8 @@ export class ServiceTopologyRegistry {
 
 export function validateDescriptor(descriptor: ServiceNodeDescriptor): void {
   requireText(descriptor.meshName, 'meshName');
-  requireText(descriptor.nodeRoutingId, 'nodeRoutingId');
+  if (typeof descriptor.nodeRoutingId === 'string')
+    requireText(descriptor.nodeRoutingId, 'nodeRoutingId');
   requireText(descriptor.advertisedEndpoint, 'advertisedEndpoint');
   requireText(descriptor.securityIdentity, 'securityIdentity');
   if (descriptor.lifecycleGeneration === 0n || descriptor.descriptorRevision <= 0n) {
@@ -919,5 +921,7 @@ function arraysEqual(left: readonly string[], right: readonly string[]): boolean
 }
 
 function compareOrdinal(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
+  const a = routingIdKey(left);
+  const b = routingIdKey(right);
+  return a < b ? -1 : a > b ? 1 : 0;
 }

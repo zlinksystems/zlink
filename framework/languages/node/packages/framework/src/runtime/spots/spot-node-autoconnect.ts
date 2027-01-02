@@ -151,7 +151,7 @@ export function spotNodeAutoConnectCapability(
     autoConnectType: ZLinkLocationAutoConnectType.RouteMesh,
     meshName: spotNodeName,
     role: ZLinkLocationRole.Router,
-    nodeRid: String(status.routingId),
+    nodeRid: toBackendRoutingId(status.routingId),
     endpoint,
     objectRole: spotNode.objectRole ?? 'none',
     hasRouteMeshServerChannel: Object.values(spotNode.meshChannels ?? {}).some(
@@ -316,7 +316,7 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
           } => target.nodeRid !== undefined
         )
         .map((target) => ({
-          nodeRoutingId: String(target.nodeRid),
+          nodeRoutingId: target.nodeRid,
           lifecycleGeneration: target.lifecycleGeneration,
           descriptorRevision: target.descriptorRevision ?? 1n,
           endpoint: target.endpoint
@@ -331,12 +331,12 @@ class ZLinkSpotNodeAutoConnectExecutor implements IZLinkAutoConnectExecutor {
     const currentKeys = new Set(targets.map((target) => target.targetKey));
     for (const target of previous) {
       if (target.nodeRid === undefined || currentKeys.has(target.targetKey)) continue;
-      this.node.forgetPeer?.(String(target.nodeRid), target.lifecycleGeneration);
+      this.node.forgetPeer?.(target.nodeRid, target.lifecycleGeneration);
     }
     for (const target of targets) {
       if (target.nodeRid === undefined) continue;
       this.node.expectPeer?.({
-        nodeRoutingId: String(target.nodeRid),
+        nodeRoutingId: target.nodeRid,
         endpoint: target.endpoint,
         securityIdentity: toAdmissionSecurityIdentity(target.metadata?.securityIdentity),
         lifecycleGeneration: target.lifecycleGeneration,
@@ -388,7 +388,7 @@ function isAdmittedPeerState(state: MeshPeerRuntimeState): boolean {
 }
 
 function connectionKey(target: ZLinkAutoConnectTarget): string {
-  return `${target.nodeRid ?? ''}\0${target.lifecycleGeneration}\0${target.endpoint}`;
+  return `${target.nodeRid === undefined ? '' : encodeRoutingIdStorageHex(target.nodeRid)}\0${target.lifecycleGeneration}\0${target.endpoint}`;
 }
 
 // Location descriptors identify an unauthenticated transport as "plaintext";

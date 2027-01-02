@@ -11,21 +11,34 @@ const failUnexpectedRuntimeTask = {
   }
 };
 
-test('backend routing-id conversion preserves opaque ids from another package instance', () => {
-  const expected = zlink.RoutingId.from('node-remote');
-  const foreignRoutingId = {
+test('backend routing-id conversion normalizes printable ids and preserves opaque binary ids from another package instance', () => {
+  const expectedText = zlink.RoutingId.from('node-remote');
+  const foreignText = {
     toBytes() {
-      return expected.toBytes();
+      return expectedText.toBytes();
     },
     toHex() {
-      return expected.toHex();
+      return expectedText.toHex();
     },
     toString() {
       return 'node-remote';
     }
   };
+  assert.equal(routingIdRuntime.toBackendRoutingId(foreignText), 'node-remote');
 
-  assert.equal(routingIdRuntime.toBackendRoutingId(foreignRoutingId).toHex(), expected.toHex());
+  const expectedBinary = zlink.RoutingId.from(Buffer.from([0x00, 0x01, 0xfe]));
+  const foreignBinary = {
+    toBytes() {
+      return expectedBinary.toBytes();
+    },
+    toHex() {
+      return expectedBinary.toHex();
+    },
+    toString() {
+      return expectedBinary.toString();
+    }
+  };
+  assert.equal(routingIdRuntime.toBackendRoutingId(foreignBinary).toHex(), expectedBinary.toHex());
 });
 
 test('spot auto-connect carries the expected lifecycle and removes an unresolved pending intent', async () => {

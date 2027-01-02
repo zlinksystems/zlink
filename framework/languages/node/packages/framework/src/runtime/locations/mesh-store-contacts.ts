@@ -1,3 +1,4 @@
+import { routingIdKey, routingIdFromKey } from '../routing-id';
 import type { RoutingId } from '../../contracts/Common';
 import type { ZLinkStallConfirmation, ZLinkStoreNews } from './execution-right';
 
@@ -26,7 +27,7 @@ export function formatMeshStoreConnection(
   nodeRoutingId: string,
   connectionId: string | bigint
 ): string {
-  return `${meshName}/${nodeRoutingId}/${String(connectionId)}`;
+  return `${meshName}/${routingIdKey(nodeRoutingId)}/${String(connectionId)}`;
 }
 
 export function parseMeshStoreConnection(
@@ -39,7 +40,7 @@ export function parseMeshStoreConnection(
   const sep = rest.lastIndexOf('/');
   if (sep <= 0 || sep === rest.length - 1) return undefined;
   return {
-    nodeRoutingId: rest.slice(0, sep),
+    nodeRoutingId: routingIdFromKey(rest.slice(0, sep)),
     connectionId: rest.slice(sep + 1)
   };
 }

@@ -29,6 +29,7 @@ import {
   submitBindingSend,
   withdrawWithOperation
 } from './node-backend-adapter-support';
+import { decodeRoutingIdBytes, routingIdKey } from '../../routing-id';
 import { disconnectSocketPeer, isEndpointCloseIgnorableError } from './node-socket-backend-adapter';
 import { SubmitResult } from '../runtime-values';
 import { ZLinkNodeEventLoopPoller } from './node-event-loop-poller';
@@ -272,10 +273,16 @@ class NodeRawRouterPort extends NodeRawSocketPort<RouterSocket> implements ZLink
   };
 
   private preparedRoutingId(routingId: string | Uint8Array): BindingRoutingId {
-    if (typeof routingId !== 'string') return bindingRoutingId(routingId);
-    let prepared = this.routingIds.get(routingId);
-    if (prepared === undefined)
-      this.routingIds.set(routingId, (prepared = bindingRoutingId(routingId)));
+    if (typeof routingId === 'string') {
+      let prepared = this.routingIds.get(routingId);
+      if (prepared === undefined)
+        this.routingIds.set(routingId, (prepared = bindingRoutingId(routingId)));
+      return prepared;
+    }
+    if (routingId instanceof Uint8Array) return bindingRoutingId(routingId);
+    const key = routingIdKey(routingId as unknown as string);
+    let prepared = this.routingIds.get(key);
+    if (prepared === undefined) this.routingIds.set(key, (prepared = bindingRoutingId(routingId)));
     return prepared;
   }
 
@@ -421,7 +428,7 @@ class NodeRawRouterPort extends NodeRawSocketPort<RouterSocket> implements ZLink
   routesSnapshot(): readonly ZLinkRawRouterRoute[] {
     this.requireOpen();
     return this.socket.routesSnapshot().map((route) => ({
-      routingId: route.routingId.toString(),
+      routingId: decodeRoutingIdBytes(route.routingId.toBytes(), () => route.routingId.toString()),
       routeGeneration: route.routeGeneration
     }));
   }
@@ -581,8 +588,10 @@ class NodeRawReceivedRecord implements ZLinkRawReceivedRecord {
     reply: RawReceivedReply | undefined
   ) {
     const routingId = received.routingId;
-    this.sourceRid = routingId?.toString() ?? '';
-    this.sourceRoute = routingId?.toBytes() ?? EMPTY_SOURCE_ROUTE;
+    const sourceRoute = routingId?.toBytes() ?? EMPTY_SOURCE_ROUTE;
+    this.sourceRoute = sourceRoute;
+    this.sourceRid =
+      routingId === null ? '' : decodeRoutingIdBytes(sourceRoute, () => routingId.toString());
     this.routeGeneration = received.routeGeneration;
     const replyToken = received.replyToken;
     if (replyToken !== null) {
@@ -707,6 +716,18 @@ function retainAndClose(
 }
 
 function bindingRoutingId(routingId: string | Uint8Array): BindingRoutingId {
+  if (typeof routingId === 'string' || routingId instanceof Uint8Array) {
+    return BindingRoutingId.from(routingId);
+  }
+  const value: unknown = routingId;
+  if (value instanceof BindingRoutingId) return value;
+  const candidate = value as { toBytes?: () => Uint8Array; toHex?: () => string } | null;
+  if (typeof candidate?.toBytes === 'function') {
+    return BindingRoutingId.from(candidate.toBytes());
+  }
+  if (typeof candidate?.toHex === 'function') {
+    return BindingRoutingId.fromHex(candidate.toHex());
+  }
   return BindingRoutingId.from(routingId);
 }
 

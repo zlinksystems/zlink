@@ -420,7 +420,9 @@ export class ZLinkSpotNodeRuntimeManager {
     for (const [spotNodeName, spotNode] of this.options.registration.spotNodes.entries()) {
       const configuredRoutingId = configuredRoutingIdFor(spotNode);
       const routingId =
-        configuredRoutingId ?? `${spotNode.routingIdPrefix ?? spotNodeName}-${randomUUID()}`;
+        configuredRoutingId !== undefined
+          ? toBackendRoutingId(configuredRoutingId)
+          : `${spotNode.routingIdPrefix ?? spotNodeName}-${randomUUID()}`;
       const bind = spotNode.router?.bind;
       if (bind === undefined) {
         throw new ZLinkConfigurationException(
@@ -568,7 +570,7 @@ export class ZLinkSpotNodeRuntimeManager {
         }
         for (const peer of spotNode.router?.manualPeerConnections ?? []) {
           const expectedRid = toBackendRoutingId(peer.peerRid);
-          node.markManualPeerRoutingId?.(String(expectedRid));
+          node.markManualPeerRoutingId?.(expectedRid);
           await node.connectPeer({
             endpoint: peer.endpoint,
             expectedRid
