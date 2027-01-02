@@ -1440,6 +1440,7 @@ message는 이미 있는 Spot에 온 message로 다룬다.
   앞의 제출이 늦게 반영됐을 수 있기 때문이다.
 - 다른 예약이나 다른 owner의 record이면 아래의 `Reserve` 패배 결과를 따른다.
 - 읽기 실패와 deadline은 기존 오류와 완료 규칙을 따른다.
+  Target이 authority를 읽지 못해 최초 request를 시작하지 못했으면 앞의 표의 셋째 행처럼 `Unavailable`과 메시지를 담은 channel envelope의 오류 reply로 답한다. 예약이 없다고 확인한 것이 아니므로 `routeNotConnected`를 쓰지 않는다.
 
 **Deadline이 지났거나 위 표로 답한 뒤에 반영된 예약은 그 예약을 제출한 target이 지운다.** 이미 제출한 쓰기는 그 뒤에도 반영될 수 있으므로
 `Missing`을 한 번 읽은 것으로 끝났다고 보지 않는다. Target은 결과를 모르는 `reservationId`를 memory에 두고, owner lease를

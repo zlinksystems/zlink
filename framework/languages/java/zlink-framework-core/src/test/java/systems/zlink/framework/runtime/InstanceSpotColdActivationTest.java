@@ -218,11 +218,17 @@ final class InstanceSpotColdActivationTest {
         }
 
         private static ZLinkAuthoritySnapshot creatingWithoutLiveHost(String spotId) {
+            return withoutLiveHost(spotId, false);
+        }
+
+        private static ZLinkAuthoritySnapshot withoutLiveHost(String spotId, boolean active) {
             var rid = RoutingId.from("unavailable-host");
             byte[] payload =
                     new ZLinkServiceAuthorityPayloadCodec()
                             .encodeInstance(
-                                    ZLinkServiceAuthorityPayloadCodec.State.CREATING,
+                                    active
+                                            ? ZLinkServiceAuthorityPayloadCodec.State.READY
+                                            : ZLinkServiceAuthorityPayloadCodec.State.CREATING,
                                     "cold",
                                     spotId,
                                     "owner",
@@ -232,7 +238,9 @@ final class InstanceSpotColdActivationTest {
                                     1);
             var allocation =
                     new ZLinkPlacementAllocation(
-                            ZLinkPlacementAllocationState.PENDING,
+                            active
+                                    ? ZLinkPlacementAllocationState.ACTIVE
+                                    : ZLinkPlacementAllocationState.PENDING,
                             ZLinkPlacementObjectKind.INSTANCE_SPOT,
                             "cold",
                             new ZLinkMeshNodeDescriptorKey("cold-test", rid),
@@ -589,6 +597,16 @@ final class InstanceSpotColdActivationTest {
     }
 
     @Test
+    void readyAuthoritySettlementCompletesWithTheStoreError() throws Exception {
+        checkRemoteRequest(RemoteCase.RELEASE_ERROR);
+    }
+
+    @Test
+    void aChannelErrorEndsTheFirstRequestWithoutNewPlacement() throws Exception {
+        checkRemoteRequest(RemoteCase.CHANNEL_ERROR);
+    }
+
+    @Test
     void authorityReadFailureAfterRefusalEndsTheRequest() throws Exception {
         checkRemoteRequest(RemoteCase.FAILED_REFRESH);
     }
@@ -614,6 +632,8 @@ final class InstanceSpotColdActivationTest {
         COLD,
         PENDING,
         FULL,
+        RELEASE_ERROR,
+        CHANNEL_ERROR,
         FAILED_REFRESH
     }
 
@@ -651,6 +671,10 @@ final class InstanceSpotColdActivationTest {
         var sourceRepository = new ZLinkProviderLocationRepository(store);
         var id = "remote-" + UUID.randomUUID();
         var key = ZLinkAuthorityKeyCodec.spot(id);
+        boolean channelError =
+                scenario == RemoteCase.CHANNEL_ERROR || scenario == RemoteCase.RELEASE_ERROR;
+        var releases = new AtomicInteger();
+        var refreshed = new AtomicInteger();
         var refused = new AtomicInteger();
         var reads = new AtomicInteger();
         var duringRead = new java.util.concurrent.atomic.AtomicReference<Runnable>();
@@ -663,8 +687,24 @@ final class InstanceSpotColdActivationTest {
                                 (proxy, method, args) -> {
                                     if (method.getName().equals("read") && key.equals(args[0])) {
                                         reads.incrementAndGet();
+                                        if (scenario == RemoteCase.RELEASE_ERROR)
+                                            return CompletableFuture.completedFuture(
+                                                    AuthorityReadGate.withoutLiveHost(id, true));
+                                        if (scenario == RemoteCase.CHANNEL_ERROR)
+                                            return CompletableFuture.failedFuture(
+                                                    new ZLinkFrameworkException(
+                                                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                            "store unavailable"));
                                         var pause = duringRead.getAndSet(null);
                                         if (pause != null) pause.run();
+                                    }
+                                    if (method.getName().equals("releaseEndedReservation")
+                                            && key.equals(args[0])) {
+                                        releases.incrementAndGet();
+                                        return CompletableFuture.failedFuture(
+                                                new ZLinkFrameworkException(
+                                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                        "store unavailable"));
                                     }
                                     if (method.getName().equals("reserve")) {
                                         refused.incrementAndGet();
@@ -685,6 +725,9 @@ final class InstanceSpotColdActivationTest {
                                 (proxy, method, arguments) -> {
                                     if (method.getName().equals("read")
                                             && key.equals(arguments[0])
+                                            && reads.get() > 0) refreshed.incrementAndGet();
+                                    if (method.getName().equals("read")
+                                            && key.equals(arguments[0])
                                             && scenario == RemoteCase.FAILED_REFRESH
                                             && refused.get() > 0)
                                         return CompletableFuture.failedFuture(
@@ -701,7 +744,7 @@ final class InstanceSpotColdActivationTest {
                                     }
                                 });
         try (var target =
-                        refuse || paused
+                        refuse || paused || channelError
                                 ? ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
                                         targetOptions,
                                         new ZLinkJavaBackendAdapterFactory(),
@@ -758,6 +801,19 @@ final class InstanceSpotColdActivationTest {
                                 .timeout(Duration.ofSeconds(5))
                                 .submit(Echo.class)
                                 .toCompletableFuture();
+                if (channelError) {
+                    var failure =
+                            assertThrows(
+                                    ExecutionException.class, () -> reply.get(5, TimeUnit.SECONDS));
+                    var error = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+                    assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, error.kind());
+                    assertEquals(1, reads.get());
+                    assertEquals(scenario == RemoteCase.RELEASE_ERROR ? 1 : 0, releases.get());
+                    assertEquals(0, refreshed.get());
+                    assertEquals(0, refused.get());
+                    assertEquals(0, initialized.get());
+                    return;
+                }
                 if (paused) {
                     var failure =
                             assertThrows(

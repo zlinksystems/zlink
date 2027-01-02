@@ -158,6 +158,44 @@ public sealed class InstanceSpotArrivalOrderTests
     }
 
     [Fact]
+    public async Task The_source_completes_a_channel_error_without_selecting_another_server()
+    {
+        var shared = new ZLinkInMemoryLocationStore();
+        await using var left = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
+        await using var right = await SpotCloseHost.StartAsync(new SpotCloseFaultStore(shared));
+        await using var caller = await StartCallerAsync(shared);
+        using var limit = new CancellationTokenSource(Limit);
+        await caller.WaitForPeerAsync(left, limit.Token);
+        await caller.WaitForPeerAsync(right, limit.Token);
+
+        var reads = 0;
+        foreach (var server in new[] { left, right })
+        {
+            server.Store.BeforeRead = key =>
+            {
+                if (
+                    key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+                    && key.Value.EndsWith("\0" + SpotId, StringComparison.Ordinal)
+                    && Interlocked.Increment(ref reads) == 1
+                )
+                    return Task.FromException(
+                        new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, "Store unavailable")
+                    );
+                return Task.CompletedTask;
+            };
+        }
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+        {
+            await caller.RequestInstanceAsync(SpotId, "initial", Limit);
+        });
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+        Assert.Equal(1, Volatile.Read(ref reads));
+        Assert.Empty(left.State.InstanceHandlerMarkers);
+        Assert.Empty(right.State.InstanceHandlerMarkers);
+    }
+
+    [Fact]
     public async Task The_first_request_uses_a_serving_candidate_when_admission_closes()
     {
         var shared = new ZLinkInMemoryLocationStore();
