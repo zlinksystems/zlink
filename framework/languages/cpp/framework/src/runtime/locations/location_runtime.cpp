@@ -142,6 +142,18 @@ task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_att
             || post.unconfirmed_reservation_renewal) {
             post.followup = std::make_shared<repository_operation_t> ();
             register_repository_operation (runtime->_repository_operations, post.followup);
+            if (post.descriptor_renewal) {
+                std::erase_if (runtime->_descriptor_renewal_inflight, [] (const auto &pending) {
+                    return pending->drained.task ().await_ready ();
+                });
+                runtime->_descriptor_renewal_inflight.push_back (post.followup);
+            }
+            if (post.unconfirmed_reservation_renewal) {
+                std::erase_if (
+                  runtime->_unconfirmed_reservation_renewal_inflight,
+                  [] (const auto &pending) { return pending->drained.task ().await_ready (); });
+                runtime->_unconfirmed_reservation_renewal_inflight.push_back (post.followup);
+            }
         }
         auto *replies = runtime->_store->relocation_replies ();
         if (!replies || runtime->_draining || runtime->_reply_renewal
@@ -183,18 +195,50 @@ task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_att
     if (work.followup) {
         auto followup = std::move (work.followup);
         if (!infrastructure_executor ()->try_submit_internal (
-              [followup, token, operations = std::move (work.operations),
+              [runtime, lane = runtime->_lane, followup, token,
+               operations = std::move (work.operations),
                descriptor_renewal = std::move (work.descriptor_renewal),
                unconfirmed_reservation_renewal = std::move (work.unconfirmed_reservation_renewal)] {
-                  try {
-                      for (const auto &operation : operations)
+                  auto record = [runtime, &lane] (std::string message) {
+                      static_cast<void> (
+                        lane
+                          ->run_task ([runtime, message = std::move (message)] () mutable {
+                              runtime->record_failure_on_lane (std::move (message));
+                          })
+                          .result ());
+                  };
+                  for (const auto &operation : operations) {
+                      try {
                           operation->progress (token);
-                      if (descriptor_renewal)
-                          descriptor_renewal ();
-                      if (unconfirmed_reservation_renewal)
-                          unconfirmed_reservation_renewal ();
+                      }
+                      catch (const std::exception &error) {
+                          record (error.what ());
+                      }
+                      catch (...) {
+                          record ("Location repository follow-up failed");
+                      }
                   }
-                  catch (...) {
+                  if (descriptor_renewal) {
+                      try {
+                          descriptor_renewal ();
+                      }
+                      catch (const std::exception &error) {
+                          record (error.what ());
+                      }
+                      catch (...) {
+                          record ("Location descriptor renewal callback failed");
+                      }
+                  }
+                  if (unconfirmed_reservation_renewal) {
+                      try {
+                          unconfirmed_reservation_renewal ();
+                      }
+                      catch (const std::exception &error) {
+                          record (error.what ());
+                      }
+                      catch (...) {
+                          record ("Location unconfirmed reservation renewal callback failed");
+                      }
                   }
                   followup->drained.complete (result_t<void>::success ());
               }))
@@ -207,7 +251,7 @@ task_t<void> location_runtime_t::heartbeat_accept (std::shared_ptr<heartbeat_att
 void location_runtime_t::schedule_heartbeat_publish_on_lane (
   std::chrono::steady_clock::time_point deadline_at)
 {
-    if (!_published_descriptors || _draining)
+    if (!_published_descriptors)
         return;
     if (_heartbeat_publish) {
         _heartbeat_publish_pending = true;
@@ -230,11 +274,12 @@ void location_runtime_t::schedule_heartbeat_publish_on_lane (
                 _heartbeat_publish_pending_deadline = {};
                 const auto heartbeat =
                   std::atomic_load_explicit (&_heartbeat_state, std::memory_order_acquire);
-                if (_draining || (heartbeat && heartbeat->stop.load (std::memory_order_acquire))
+                if ((heartbeat && heartbeat->stop.load (std::memory_order_acquire))
                     || operation->cancellation.stop_requested ())
                     return;
                 const auto current = owner_lease ();
-                if (current->token && (!current->published || current->activation_pending))
+                if (current->token
+                    && (!current->published || (current->activation_pending && !_draining)))
                     schedule_heartbeat_publish_on_lane (pending_deadline);
             }))
             operation->drained.complete (result_t<void>::success ());

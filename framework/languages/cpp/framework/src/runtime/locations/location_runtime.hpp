@@ -499,9 +499,12 @@ class location_runtime_t
 
     task_t<void> set_unconfirmed_reservation_renewal (std::function<void ()> renew)
     {
-        return _lane->run_task ([this, renew = std::move (renew)] () mutable {
+        auto inflight = co_await _lane->run_task ([this, renew = std::move (renew)] () mutable {
             _unconfirmed_reservation_renewal = std::move (renew);
+            return std::exchange (_unconfirmed_reservation_renewal_inflight, {});
         });
+        for (const auto &operation : inflight)
+            co_await operation->drained.task ();
     }
 
     using descriptor_publisher_t = std::function<task_t<bool> (
@@ -519,9 +522,12 @@ class location_runtime_t
 
     task_t<void> set_descriptor_renewal (std::function<void ()> renew)
     {
-        return _lane->run_task ([this, renew = std::move (renew)] () mutable {
+        auto inflight = co_await _lane->run_task ([this, renew = std::move (renew)] () mutable {
             _descriptor_renewal = std::move (renew);
+            return std::exchange (_descriptor_renewal_inflight, {});
         });
+        for (const auto &operation : inflight)
+            co_await operation->drained.task ();
     }
 
     task_t<std::optional<location_owner_token_t>>
@@ -1030,6 +1036,8 @@ class location_runtime_t
     std::shared_ptr<heartbeat_publish_op_t> _heartbeat_publish;
     bool _heartbeat_publish_pending = false;
     std::chrono::steady_clock::time_point _heartbeat_publish_pending_deadline{};
+    std::vector<std::shared_ptr<repository_operation_t>> _descriptor_renewal_inflight;
+    std::vector<std::shared_ptr<repository_operation_t>> _unconfirmed_reservation_renewal_inflight;
 
     // Owner subscriptions contain no retained object inventory or Ready evidence.
     descriptor_publisher_t _descriptor_publisher;

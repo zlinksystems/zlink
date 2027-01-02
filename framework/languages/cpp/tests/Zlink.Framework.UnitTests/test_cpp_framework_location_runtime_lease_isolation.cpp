@@ -457,4 +457,184 @@ TEST (ZLinkFrameworkLocationRuntimeLeaseIsolation,
         stopped.get ();
 }
 
+
+TEST (ZLinkFrameworkLocationRuntimeLeaseIsolation,
+      ClearingRenewalCallbacksWaitsForInFlightCallbackAndPreventsFurtherCalls)
+{
+    in_memory_location_repository_t store;
+    location_runtime_t runtime (store, fast_lease_options (), "owner-lease-iso-clear-cb");
+    runtime.configure_host (true);
+    runtime
+      .set_descriptor_publisher ([] (location_write_intent_t, std::stop_token,
+                                     std::chrono::steady_clock::time_point) -> task_t<bool> {
+          return task_t<bool> (result_t<bool>::success (true));
+      })
+      .result ()
+      .value ();
+
+    runtime.renew_owner_lease_once ();
+    ASSERT_TRUE (runtime
+                   .republish_descriptors (location_write_intent_t::new_claim, {},
+                                           std::chrono::steady_clock::now () + kAntiHangTimeout)
+                   .result ()
+                   .value ()
+                   .has_value ());
+    const auto token = runtime.current_owner_token ();
+    ASSERT_TRUE (token.has_value ());
+
+    std::atomic_int desc_calls{0};
+    std::promise<void> desc_entered;
+    auto desc_entered_future = desc_entered.get_future ();
+    std::promise<void> desc_release;
+    auto desc_release_future = desc_release.get_future ().share ();
+
+    std::atomic_int res_calls{0};
+    std::promise<void> res_entered;
+    auto res_entered_future = res_entered.get_future ();
+    std::promise<void> res_release;
+    auto res_release_future = res_release.get_future ().share ();
+
+    runtime
+      .set_descriptor_renewal ([&] {
+          if (++desc_calls == 1) {
+              desc_entered.set_value ();
+              desc_release_future.wait ();
+          }
+      })
+      .result ()
+      .value ();
+    runtime
+      .set_unconfirmed_reservation_renewal ([&] {
+          if (++res_calls == 1) {
+              res_entered.set_value ();
+              res_release_future.wait ();
+          }
+      })
+      .result ()
+      .value ();
+
+    const auto now_sys = std::chrono::system_clock::now ();
+    location_runtime_test_access_t::accept (runtime, *token, now_sys + std::chrono::seconds (5),
+                                            now_sys, std::chrono::steady_clock::now (), true);
+    ASSERT_EQ (desc_entered_future.wait_for (kAntiHangTimeout), std::future_status::ready);
+
+    auto clear_desc = runtime.set_descriptor_renewal ({});
+    auto clear_res = runtime.set_unconfirmed_reservation_renewal ({});
+
+    // Neither clear may return while the in-flight callback is still blocked.
+    EXPECT_FALSE (clear_desc.result_for (std::chrono::milliseconds (50)).has_value ());
+    EXPECT_FALSE (clear_res.result_for (std::chrono::milliseconds (50)).has_value ());
+
+    desc_release.set_value ();
+    ASSERT_EQ (res_entered_future.wait_for (kAntiHangTimeout), std::future_status::ready);
+    EXPECT_FALSE (clear_res.result_for (std::chrono::milliseconds (50)).has_value ());
+
+    res_release.set_value ();
+    ASSERT_TRUE (clear_desc.result_for (kAntiHangTimeout).has_value ());
+    clear_desc.result ().value ();
+    ASSERT_TRUE (clear_res.result_for (kAntiHangTimeout).has_value ());
+    clear_res.result ().value ();
+
+    // A subsequent renewal must not invoke either cleared callback.
+    location_runtime_test_access_t::accept (runtime, *token, now_sys + std::chrono::seconds (5),
+                                            now_sys, std::chrono::steady_clock::now (), true);
+    const auto deadline = std::chrono::steady_clock::now () + kAntiHangTimeout;
+    while (location_runtime_test_access_t::pending_store_operations (runtime) > 0
+           && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::sleep_for (std::chrono::milliseconds (5));
+    EXPECT_EQ (desc_calls.load (), 1);
+    EXPECT_EQ (res_calls.load (), 1);
+    runtime.stop ();
+}
+
+TEST (ZLinkFrameworkLocationRuntimeLeaseIsolation, NewTokenWhileDrainingStillPublishesDescriptors)
+{
+    in_memory_location_repository_t store;
+    location_runtime_t runtime (store, fast_lease_options (), "owner-lease-iso-drain-pub");
+    runtime.configure_host (true);
+
+    std::atomic_int publish_calls{0};
+    runtime
+      .set_descriptor_publisher ([&] (location_write_intent_t, std::stop_token,
+                                      std::chrono::steady_clock::time_point) -> task_t<bool> {
+          ++publish_calls;
+          return task_t<bool> (result_t<bool>::success (true));
+      })
+      .result ()
+      .value ();
+
+    runtime.renew_owner_lease_once ();
+    ASSERT_TRUE (runtime
+                   .republish_descriptors (location_write_intent_t::new_claim, {},
+                                           std::chrono::steady_clock::now () + kAntiHangTimeout)
+                   .result ()
+                   .value ()
+                   .has_value ());
+    const auto gen1 = runtime.current_owner_token ();
+    ASSERT_TRUE (gen1.has_value ());
+    ASSERT_EQ (publish_calls.load (), 1);
+
+    runtime.set_draining (true);
+
+    const auto now_sys = std::chrono::system_clock::now ();
+    const location_owner_token_t gen2{gen1->owner_id, gen1->lease_generation + 1};
+    location_runtime_test_access_t::accept (runtime, gen2, now_sys + std::chrono::seconds (5),
+                                            now_sys, std::chrono::steady_clock::now (), false);
+
+    const auto deadline = std::chrono::steady_clock::now () + kAntiHangTimeout;
+    while (!location_runtime_test_access_t::snapshot (runtime)->published
+           && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::sleep_for (std::chrono::milliseconds (5));
+    EXPECT_TRUE (location_runtime_test_access_t::snapshot (runtime)->published);
+    EXPECT_GE (publish_calls.load (), 2);
+    runtime.stop ();
+}
+
+TEST (ZLinkFrameworkLocationRuntimeLeaseIsolation,
+      PostRenewalCallbackExceptionIsRecordedAndDoesNotSkipSubsequentCallbacks)
+{
+    in_memory_location_repository_t store;
+    location_runtime_t runtime (store, fast_lease_options (), "owner-lease-iso-cb-throw");
+    runtime.configure_host (true);
+    runtime
+      .set_descriptor_publisher ([] (location_write_intent_t, std::stop_token,
+                                     std::chrono::steady_clock::time_point) -> task_t<bool> {
+          return task_t<bool> (result_t<bool>::success (true));
+      })
+      .result ()
+      .value ();
+
+    runtime.renew_owner_lease_once ();
+    ASSERT_TRUE (runtime
+                   .republish_descriptors (location_write_intent_t::new_claim, {},
+                                           std::chrono::steady_clock::now () + kAntiHangTimeout)
+                   .result ()
+                   .value ()
+                   .has_value ());
+    const auto token = runtime.current_owner_token ();
+    ASSERT_TRUE (token.has_value ());
+
+    std::atomic_int res_calls{0};
+    runtime.set_descriptor_renewal ([] { throw std::runtime_error ("descriptor-renewal-boom"); })
+      .result ()
+      .value ();
+    runtime.set_unconfirmed_reservation_renewal ([&] { ++res_calls; }).result ().value ();
+
+    const auto now_sys = std::chrono::system_clock::now ();
+    location_runtime_test_access_t::accept (runtime, *token, now_sys + std::chrono::seconds (5),
+                                            now_sys, std::chrono::steady_clock::now (), true);
+
+    const auto deadline = std::chrono::steady_clock::now () + kAntiHangTimeout;
+    while (location_runtime_test_access_t::pending_store_operations (runtime) > 0
+           && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::sleep_for (std::chrono::milliseconds (5));
+
+    EXPECT_EQ (res_calls.load (), 1);
+    EXPECT_FALSE (runtime.owner_lease_healthy ());
+    const auto err = runtime.last_error ();
+    ASSERT_TRUE (err.has_value ());
+    EXPECT_NE (err->find ("descriptor-renewal-boom"), std::string::npos);
+    runtime.stop ();
+}
+
 } // namespace
