@@ -529,12 +529,13 @@ internal static class ZLinkFrameworkServiceRegistrar
         services.AddSingleton(static provider => new ZLinkLocationAddressResolvers(
             provider.GetRequiredService<ZLinkStoreLocationResolvers>()
         ));
-        services.AddSingleton(static provider => new ZLinkSpotHandleWatchHost(
+        services.AddSingleton(provider => new ZLinkSpotHandleWatchHost(
             provider.GetService<IZLinkLocationWatchStore>(),
             provider.GetRequiredService<ZLinkStoreLocationResolvers>(),
             handles: null,
             options: provider.GetRequiredService<ZLinkLocationOptions>(),
-            errorSink: provider.GetRequiredService<ZLinkFrameworkRuntime>().ErrorSink
+            errorSink: provider.GetRequiredService<ZLinkFrameworkRuntime>().ErrorSink,
+            timeProvider: registration.TimeProvider
         ));
         services.AddHostedServiceAlias<ZLinkSpotHandleWatchHost>();
         services.AddSingleton(provider => new ZLinkLocationRuntime(
