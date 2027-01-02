@@ -1011,7 +1011,7 @@ export class ZLinkUserSpotCreationCoordinator {
             await discard?.();
             this.forgetReadyRoute(spot.spotId, ready);
             const cleanup = () => this.releaseReady(record.spotId, ready, ownsLive);
-            if (tracker) await tracker.releaseReady(owner, cleanup);
+            if (tracker !== undefined) await tracker.releaseReady(owner, cleanup);
             else await cleanup();
           };
           void release().catch(() => undefined);
@@ -1181,7 +1181,7 @@ export class ZLinkUserSpotCreationCoordinator {
     const authorityKey = encodeAuthorityKey('user_spot', spotId);
     if (!ownsLive()) return true;
     const signal = AbortSignal.timeout(
-      this.options.ownerLeaseRenewTimeoutMs ||
+      this.options.ownerLeaseRenewTimeoutMs ??
         zlinkRuntimeDefaultLocationOptions.ownerLeaseRenewTimeoutMs
     );
     const current = await awaitWithAbort(
