@@ -503,6 +503,12 @@ TEST_F (RelocationDiscardedObjectTest,
       fw::detail::spot_node_runtime_t::from (source.app.advanced ().zlink (), mesh_name);
     ASSERT_TRUE (spot);
     EXPECT_EQ (spot->local_actor_count (), 0u);
+    // Local discard precedes repository cleanup after Store recovery (Location runtime §5.1).
+    ASSERT_TRUE (rt::eventually ([&] {
+        const auto record =
+          raw_store->read (fw::store_key_t{actor_provider_authority_key (actor_id)}).result ();
+        return record && std::holds_alternative<fw::store_missing_t> (record.value ());
+    }));
     const auto old_resolved =
       source_services.get_required<fw::actor_manager_t> ().find (fw::actor_id_t (actor_id)).result ();
     ASSERT_TRUE (old_resolved);
