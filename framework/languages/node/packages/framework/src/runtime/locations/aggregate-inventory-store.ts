@@ -15,7 +15,7 @@ import {
   ZLINK_PROVIDER_MAX_WRITE_KEYS
 } from '../../contracts/Locations/Stores';
 import { decodeAuthorityKey } from './authority-key-codec';
-import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
+import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './provider-store-helpers';
 import { aggregateKey } from './aggregate-record';
 import { storeWriteRequestSize } from './provider-store-input';
 import { deleteVersionedStoreItems } from './provider-write-request';

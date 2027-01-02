@@ -845,7 +845,10 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
             endpoint.MessageType,
             endpoint.ReplyType,
             endpoint.Invoker
-        );
+        )
+        {
+            TypedInvoker = endpoint.TypedInvoker,
+        };
     }
 
     private static IEnumerable<ZLinkHandlerEndpointDescriptor> BuildChannelEndpoints(

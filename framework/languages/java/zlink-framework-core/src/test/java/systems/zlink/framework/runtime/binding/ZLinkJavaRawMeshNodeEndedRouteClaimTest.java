@@ -217,6 +217,226 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
         }
     }
 
+    @Test
+    void missingDescriptorDefersIntentRemovalAndRetainsAuthorityUntilEndedAdmissionClears()
+            throws Exception {
+        try (var fixture = new EndedRouteFixture()) {
+            long ended = fixture.queueAndEndRoute();
+            // While ended admission remains, node still retains peer admission for both
+            // auto-connect deferral and authority cache pruning.
+            assertTrue(fixture.node.retainsPeerAdmission(fixture.sourceRid, 1L));
+
+            // Retiring on deferral marks ended admission retired; empty receive clears it.
+            fixture.node.retireEndedAdmission(fixture.sourceRid, 1L);
+            fixture.dispatch(ended);
+            fixture.dispatch(ended);
+            fixture.dispatch(ended);
+            fixture.node.drainIngressBatchForTest(fixture.target);
+            assertFalse(fixture.node.retainsPeerAdmission(fixture.sourceRid, 1L));
+        }
+    }
+
+    @Test
+    void authorityResolverRetainsEntryDuringEndedAdmissionAndPrunesWithoutReconnect()
+            throws Exception {
+        try (var fixture = new EndedRouteFixture()) {
+            long ended = fixture.queueAndEndRoute();
+            var store =
+                    new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository();
+            store.claimOwnerLease("peer-owner", Duration.ofSeconds(60))
+                    .toCompletableFuture()
+                    .join();
+            var resolver =
+                    new systems.zlink.framework.runtime.locations.ZLinkMeshPeerAuthorityResolver(
+                            store);
+            var desc =
+                    new systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor(
+                            fixture.mesh,
+                            fixture.sourceRid,
+                            1L,
+                            1L,
+                            fixture.endpoint + "-peer",
+                            Map.of("orders", 100),
+                            1L,
+                            List.of(),
+                            ZLinkMeshNodeObjectRole.SERVER,
+                            java.util.Optional.empty(),
+                            100,
+                            new systems.zlink.framework.locations.ZLinkPlacementCapacity(
+                                    new systems.zlink.framework.locations.ZLinkCapacityUsage(
+                                            0, 0, 0),
+                                    new systems.zlink.framework.locations.ZLinkCapacityUsage(
+                                            0, 0, 0),
+                                    List.of()),
+                            new systems.zlink.framework.locations.ZLinkActivationConcurrency(0, 1),
+                            java.util.Optional.empty(),
+                            systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState.SERVING,
+                            ZLinkServiceNodeDescriptor.PLAINTEXT_SECURITY_IDENTITY,
+                            "peer-owner",
+                            1L,
+                            java.time.Instant.now());
+            resolver.observeDescriptors(
+                    fixture.mesh,
+                    systems.zlink.framework.runtime.locations.ZLinkOwnerLeaseReadOrder.begin(
+                            resolver.storeEpoch()),
+                    List.of(desc),
+                    fixture.node::retainsPeerAdmission);
+            assertTrue(
+                    resolver.resolve(fixture.mesh, fixture.sourceRid, 1L)
+                            .toCompletableFuture()
+                            .join()
+                            .isPresent());
+
+            // Descriptor disappears while ended admission still exists: entry is retained.
+            var missingScan1 =
+                    systems.zlink.framework.runtime.locations.ZLinkOwnerLeaseReadOrder.begin(
+                            resolver.storeEpoch());
+            resolver.observeDescriptors(
+                    fixture.mesh, missingScan1, List.of(), fixture.node::retainsPeerAdmission);
+            resolver.completeScan(fixture.mesh, missingScan1);
+            assertTrue(
+                    resolver.resolve(fixture.mesh, fixture.sourceRid, 1L)
+                            .toCompletableFuture()
+                            .join()
+                            .isPresent());
+
+            // Retire and drain ended admission without reconnect: next scan prunes entry.
+            fixture.node.retireEndedAdmission(fixture.sourceRid, 1L);
+            fixture.dispatch(ended);
+            fixture.dispatch(ended);
+            fixture.dispatch(ended);
+            fixture.node.drainIngressBatchForTest(fixture.target);
+            assertFalse(fixture.node.retainsPeerAdmission(fixture.sourceRid, 1L));
+
+            var missingScan2 =
+                    systems.zlink.framework.runtime.locations.ZLinkOwnerLeaseReadOrder.begin(
+                            resolver.storeEpoch());
+            resolver.observeDescriptors(
+                    fixture.mesh, missingScan2, List.of(), fixture.node::retainsPeerAdmission);
+            resolver.completeScan(fixture.mesh, missingScan2);
+            assertTrue(
+                    resolver.resolve(fixture.mesh, fixture.sourceRid, 1L)
+                            .toCompletableFuture()
+                            .join()
+                            .isEmpty());
+        }
+    }
+
+    @Test
+    void retiredEndedAdmissionWakesIdlePumpOnceAndDoesNotSpinWhenPaused() throws Exception {
+        String endpoint = "inproc://retired-pause-" + UUID.randomUUID();
+        var peerRid = RoutingId.from("retired-pause-peer-" + UUID.randomUUID());
+        try (var context = Zlink.createContext();
+                var queue =
+                        systems.zlink.framework.runtime.internal.dispatch
+                                .ZLinkApplicationJobQueueTesting.withMemoryLimit(
+                                systems.zlink.framework.configuration
+                                        .ZLinkApplicationJobQueueProfile.BALANCED,
+                                java.util.OptionalLong.of(1),
+                                new systems.zlink.framework.runtime.internal.dispatch
+                                        .ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                100,
+                                0,
+                                1L);
+                var node =
+                        new ZLinkJavaRawMeshNode(
+                                context,
+                                "retired-pause-mesh",
+                                System::currentTimeMillis,
+                                System::nanoTime,
+                                Duration.ofSeconds(5),
+                                Duration.ofSeconds(15))) {
+            node.setRoutingId(RoutingId.from("retired-pause-local-" + UUID.randomUUID()));
+            node.setBind(endpoint);
+            node.addChannel("orders");
+            node.setApplicationJobQueue(queue);
+            var claimCalls = new java.util.concurrent.atomic.AtomicInteger();
+            node.start();
+            node.startDispatch(
+                    record -> {
+                        try (record) {}
+                    });
+
+            // 1. Admit peer and close it to create an ended admission while pump is running.
+            try (var source = context.createDealerSocket()) {
+                source.setRoutingId(peerRid);
+                source.connect(endpoint);
+                var wire = new ZLinkServiceM6AWireCodec();
+                var desc =
+                        new ZLinkServiceNodeDescriptor(
+                                "retired-pause-mesh",
+                                peerRid,
+                                1,
+                                1,
+                                "inproc://" + peerRid,
+                                List.of(),
+                                ZLinkServiceNodeDescriptor.State.SERVING,
+                                ZLinkServiceNodeDescriptor.PLAINTEXT_SECURITY_IDENTITY,
+                                1,
+                                List.of(ZLinkServiceNodeDescriptor.REQUIRED_CAPABILITY),
+                                ZLinkServiceNodeDescriptor.ObjectRole.NONE,
+                                1,
+                                1,
+                                0,
+                                0,
+                                0);
+                try (var msg =
+                        Message.from(
+                                wire.encodeAdmission(ServiceRecord.HELLO_FIELD_NUMBER, desc))) {
+                    source.send().message(msg).submit();
+                }
+                long deadline = System.nanoTime() + WAIT.toNanos();
+                while (!node.isCanonicalRelocationTargetAdmitted(peerRid, 1L)) {
+                    try (var msg =
+                            Message.from(
+                                    wire.encodeAdmission(ServiceRecord.ADMIT_FIELD_NUMBER, desc))) {
+                        source.send().message(msg).submit();
+                    }
+                    assertTrue(System.nanoTime() < deadline, "peer did not reach admitted");
+                    Thread.sleep(5);
+                }
+            }
+            long closeDeadline = System.nanoTime() + WAIT.toNanos();
+            while (node.isCanonicalRelocationTargetAdmitted(peerRid, 1L)) {
+                assertTrue(System.nanoTime() < closeDeadline, "peer did not leave admitted");
+                Thread.sleep(5);
+            }
+            assertTrue(node.retainsPeerAdmission(peerRid, 1L));
+
+            // 2. Hold a queued permit at the memory limit so receive is paused.
+            try (var held =
+                    queue.acquire(
+                                    systems.zlink.framework.runtime.internal.dispatch
+                                            .ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join()) {
+                held.setPayloadBytes(2048L);
+                held.queued();
+                node.retireEndedAdmission(peerRid, 1L);
+                long pauseDeadline = System.nanoTime() + WAIT.toNanos();
+                while (!node.livenessForTest().isReceivePaused()) {
+                    assertTrue(
+                            System.nanoTime() < pauseDeadline,
+                            "receive pump did not enter permit-paused state");
+                    Thread.sleep(5);
+                }
+                // While receive is paused, ended admission must NOT be cleared.
+                assertTrue(node.retainsPeerAdmission(peerRid, 1L));
+            }
+
+            // 3. Permit released: pump resumes, drains empty receive, and clears ended admission.
+            long clearDeadline = System.nanoTime() + WAIT.toNanos();
+            while (node.retainsPeerAdmission(peerRid, 1L)) {
+                assertTrue(
+                        System.nanoTime() < clearDeadline,
+                        "retired ended admission did not clear after resume");
+                Thread.sleep(5);
+            }
+            assertEquals(0, claimCalls.get());
+        }
+    }
+
     private static final class EndedRouteFixture implements AutoCloseable {
         private final String id = UUID.randomUUID().toString();
         private final String mesh = "ended-route-" + id;

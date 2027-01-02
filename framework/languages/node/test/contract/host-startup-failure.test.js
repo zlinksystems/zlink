@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Module } = require('@nestjs/common');
@@ -18,7 +19,7 @@ function hostOptions(store) {
 
 test('Nest context rejects runtime startup RoutingId conflict', async (t) => {
   const hostClock = fixedRidHostClock(t);
-  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   function moduleForHost() {
     class HostModule {}
     Module({ imports: [nestjs.ZLinkModule.forRoot(hostOptions(store))] })(HostModule);
@@ -45,7 +46,7 @@ test('Nest context rejects runtime startup RoutingId conflict', async (t) => {
 
 test('plain runtime start rejects RoutingId conflict', async (t) => {
   const hostClock = fixedRidHostClock(t);
-  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   function runtime() {
     return new framework.ZLinkFrameworkRuntimeHost({
       registration: framework.createFrameworkRegistration(hostOptions(store))

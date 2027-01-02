@@ -3,10 +3,10 @@ const {
   encodeAuthorityAggregate
 } = require('../../../packages/framework/dist/runtime/locations/authority-relocation-record');
 
-const { ZLinkInMemoryLocationStore } = require('../../../packages/framework/dist/internal');
+const { ZLinkInMemoryLocationRepository } = require('../../../packages/framework/dist/internal');
 
 function relocationInventoryStore() {
-  const store = new ZLinkInMemoryLocationStore();
+  const store = new ZLinkInMemoryLocationRepository();
   return {
     storeAggregateInventory: store.storeAggregateInventory.bind(store),
     readAggregateInventory: store.readAggregateInventory.bind(store)

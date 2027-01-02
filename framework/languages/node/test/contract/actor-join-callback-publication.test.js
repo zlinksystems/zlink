@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -7,9 +8,6 @@ const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
-const {
-  ZLinkInMemoryProviderLocationStore
-} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
@@ -43,7 +41,7 @@ for (const { remote, failureTarget } of [
       { timeout: 15_000 },
       async (t) => {
         const clock = fixedRidHostClock(t);
-        const locations = new ZLinkInMemoryProviderLocationStore();
+        const locations = createEmptyInMemoryLocationStoreForTesting();
         const repository = new ZLinkLocationStoreRepository(locations);
         const key = encodeAuthorityKey('actor', actorId);
         const targetRid = remote ? 'target' : 'source';

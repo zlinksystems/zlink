@@ -13,6 +13,7 @@ internal sealed record ZLinkRouteHandlerDescriptor(
 )
 {
     internal ZLinkEnvelopeHeader? ReplyHeader { get; set; }
+    internal ZLinkChannelHandlerInvoker? TypedInvoker { get; init; }
 }
 
 internal sealed class ZLinkRouteHandlerRegistry(

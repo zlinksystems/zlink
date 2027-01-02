@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const test = require('node:test');
 const {
-  ZLinkInMemoryLocationStore,
+  ZLinkInMemoryLocationRepository,
   ZLinkLocationStoreRepository,
   encodeServiceInstanceAuthorityPayload,
   ZLinkLocationWriteIntent,
@@ -17,7 +17,7 @@ for (const kind of ['user_spot', 'instance_spot']) {
     if (fixture === undefined) return;
 
     const etcd = await writeSequence(new ZLinkLocationStoreRepository(fixture.location), kind);
-    const memory = await writeSequence(new ZLinkInMemoryLocationStore(), kind);
+    const memory = await writeSequence(new ZLinkInMemoryLocationRepository(), kind);
     assert.deepEqual(etcd, {
       first: ZLinkLocationWriteStatus.Stored,
       second: ZLinkLocationWriteStatus.Stored,

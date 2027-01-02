@@ -1371,22 +1371,25 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
         }
     }
 
+    internal Action<long>? BeforeTermNotification { get; set; }
+
     private void OnExecutionRightChanged()
     {
-        _ = _executionRight.Current;
+        var current = _executionRight.Current;
+        BeforeTermNotification?.Invoke(current.Term);
         ZLinkExecutionRight.Judgment judgment;
         ZLinkExecutionRight.Confirmation? confirmation;
         long openEpoch;
         var opened = false;
         var notifyAdmission = false;
-        var discard = false;
+        List<(Action<IDisposable> Notify, IDisposable Slot)>? pending = null;
         lock (_notificationGate)
         {
             (judgment, confirmation, openEpoch) = _executionRight.Snapshot();
             if (judgment.Term != _lastObservedTerm)
             {
                 _lastObservedTerm = judgment.Term;
-                discard = true;
+                pending = TakeLeaseLossListeners(judgment.Term);
             }
             if (judgment.IsOpen && openEpoch != _lastResumedOpenEpoch)
             {
@@ -1399,10 +1402,17 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
                 notifyAdmission = true;
             }
         }
-        if (discard)
+        if (pending is not null)
         {
-            OwnerTermChanged?.Invoke();
-            ScheduleDiscardOnTermChange(judgment.Term);
+            try
+            {
+                OwnerTermChanged?.Invoke();
+            }
+            finally
+            {
+                NotifyOwnerLeaseLost(pending);
+                ScheduleDiscardOnTermChange(judgment.Term);
+            }
         }
         if (confirmation is { RenewalNeeded: true })
             WakeHeartbeat();
@@ -1458,7 +1468,6 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable, IDisposab
 
     private void ScheduleDiscardOnTermChange(long term)
     {
-        NotifyOwnerLeaseLost();
         Interlocked.Increment(ref _pendingDiscardTurns);
         _ = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
             _lane
