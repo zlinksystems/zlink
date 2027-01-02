@@ -34,3 +34,9 @@ function Test-RunningServer {
     & $java -cp "$e2eClasspath" MyGame.e2e.ServerHost --is-running | Out-Null
     return ($LASTEXITCODE -eq 0)
 }
+
+function Assert-NoRunningServer {
+    if (Test-RunningServer) {
+        throw "A server is already running. Stop it with Ctrl+C in its terminal before building."
+    }
+}

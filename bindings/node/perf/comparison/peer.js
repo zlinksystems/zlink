@@ -13,12 +13,13 @@ const {
   seconds,
 } = require("./common");
 
-const RECEIVE_FOREVER = -1;
+const WAIT_FOREVER = -1;
 
 function run(mode, size, runId, cellId) {
   const context = createContext();
   const socket = zlink.createRouterSocket(context);
-  socket.options.recvTimeout = RECEIVE_FOREVER;
+  socket.options.recvTimeout = WAIT_FOREVER;
+  socket.options.sendTimeout = WAIT_FOREVER;
   const message = new zlink.Received();
   try {
     socket.bind("tcp://127.0.0.1:*");

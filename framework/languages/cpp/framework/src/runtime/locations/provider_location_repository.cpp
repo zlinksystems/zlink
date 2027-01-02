@@ -2014,13 +2014,138 @@ provider_location_repository_t::abort (object_abort_request_t request,
     }
 }
 
-task_t<std ::int64_t>
+task_t<std::int64_t>
 provider_location_repository_t::remove_all_by_owner (location_owner_token_t owner)
 {
     return remove_all_by_owner (std::move (owner), std::chrono::steady_clock::time_point::max ());
 }
 
-task_t<std ::int64_t>
+namespace
+{
+constexpr std::size_t owner_cleanup_max_batch_size = 512;
+}
+
+store_write_request_t provider_location_repository_t::build_owner_cleanup_batch_request (
+  const location_owner_token_t &owner, std::span<const owner_cleanup_active_item_t> items)
+{
+    store_write_request_t request;
+    request.conditions.reserve (items.size () + 1);
+    request.conditions.push_back (owner_condition (owner));
+    request.mutations.reserve (items.size () + 4);
+    capacity_changes_t capacity;
+    for (const auto &item : items) {
+        request.conditions.push_back (version_condition (item.row_key, item.version));
+        request.mutations.push_back (store_delete_t{item.row_key});
+        capacity.change (item.allocation.target, item.allocation.capacity_bundle, 0, -1);
+    }
+    capacity.append_to (request);
+    return request;
+}
+
+bool provider_location_repository_t::fits_owner_cleanup_batch_limit (
+  const location_owner_token_t &owner, std::span<const owner_cleanup_active_item_t> items)
+{
+    auto request = build_owner_cleanup_batch_request (owner, items);
+    static const store_condition_t worst_case_fence =
+      version_condition (store_key_t{"z" + std::string (location_store_limits::key_bytes - 1, '0')},
+                         store_version_t{std::string (128, '0')});
+    request.conditions.push_back (worst_case_fence);
+    return batch_fits (request);
+}
+
+task_t<provider_location_repository_t::owner_cleanup_batch_result_t>
+provider_location_repository_t::delete_active_owner_cleanup_chunk (
+  const location_owner_token_t &owner,
+  std::span<const owner_cleanup_active_item_t> chunk,
+  std::chrono::steady_clock::time_point deadline)
+{
+    if (std::chrono::steady_clock::now () >= deadline)
+        throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                     "owner cleanup deadline expired");
+    auto request = build_owner_cleanup_batch_request (owner, chunk);
+    store_write_result_t result;
+    bool data_lost = false;
+    try {
+        result = co_await write_async (std::move (request), nullptr, {}, "remove_all_by_owner",
+                                       deadline, {});
+    }
+    catch (const framework_exception_t &error) {
+        if (error.kind () != framework_error_kind_t::data_lost)
+            throw;
+        data_lost = true;
+    }
+    if (data_lost) {
+        if (chunk.size () == 1)
+            co_return owner_cleanup_batch_result_t{0, false};
+        const auto mid = chunk.size () / 2;
+        const auto left =
+          co_await delete_active_owner_cleanup_chunk (owner, chunk.subspan (0, mid), deadline);
+        if (left.owner_invalid)
+            co_return left;
+        const auto right =
+          co_await delete_active_owner_cleanup_chunk (owner, chunk.subspan (mid), deadline);
+        co_return owner_cleanup_batch_result_t{left.removed + right.removed, right.owner_invalid};
+    }
+    if (std::holds_alternative<store_write_applied_t> (result))
+        co_return owner_cleanup_batch_result_t{static_cast<std::int64_t> (chunk.size ()), false};
+    if (std::chrono::steady_clock::now () >= deadline)
+        throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                     "owner cleanup deadline expired");
+    if (!(co_await owner_is_live_async (owner)))
+        co_return owner_cleanup_batch_result_t{0, true};
+    if (chunk.size () == 1)
+        co_return owner_cleanup_batch_result_t{0, false};
+    const auto mid = chunk.size () / 2;
+    const auto left =
+      co_await delete_active_owner_cleanup_chunk (owner, chunk.subspan (0, mid), deadline);
+    if (left.owner_invalid)
+        co_return left;
+    const auto right =
+      co_await delete_active_owner_cleanup_chunk (owner, chunk.subspan (mid), deadline);
+    co_return owner_cleanup_batch_result_t{left.removed + right.removed, right.owner_invalid};
+}
+
+task_t<provider_location_repository_t::owner_cleanup_batch_result_t>
+provider_location_repository_t::flush_active_owner_cleanup (
+  const location_owner_token_t &owner,
+  std::vector<owner_cleanup_active_item_t> &pending,
+  std::chrono::steady_clock::time_point deadline)
+{
+    if (pending.empty ())
+        co_return owner_cleanup_batch_result_t{0, false};
+    auto items = std::move (pending);
+    pending.clear ();
+    std::int64_t removed = 0;
+    std::size_t offset = 0;
+    while (offset < items.size ()) {
+        if (std::chrono::steady_clock::now () >= deadline)
+            throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                         "owner cleanup deadline expired");
+        const auto all = std::span<const owner_cleanup_active_item_t> (items).subspan (offset);
+        std::size_t count = all.size ();
+        if (count > 1 && !fits_owner_cleanup_batch_limit (owner, all)) {
+            std::size_t lo = 1;
+            std::size_t hi = count - 1;
+            while (lo < hi) {
+                const auto mid = lo + (hi - lo + 1) / 2;
+                if (fits_owner_cleanup_batch_limit (owner, all.subspan (0, mid)))
+                    lo = mid;
+                else
+                    hi = mid - 1;
+            }
+            count = lo;
+        }
+        const auto chunk_result =
+          co_await delete_active_owner_cleanup_chunk (owner, all.subspan (0, count), deadline);
+        removed += chunk_result.removed;
+        if (chunk_result.owner_invalid)
+            co_return owner_cleanup_batch_result_t{removed, true};
+        offset += count;
+    }
+    co_return owner_cleanup_batch_result_t{removed, false};
+}
+
+task_t<std::int64_t>
 provider_location_repository_t::remove_all_by_owner (location_owner_token_t owner,
                                                      std::chrono::steady_clock::time_point deadline)
 {
@@ -2042,23 +2167,55 @@ provider_location_repository_t::remove_all_by_owner (location_owner_token_t owne
         cursor = page->next_cursor;
     } while (cursor);
     std::int64_t removed = 0;
+    std::vector<owner_cleanup_active_item_t> pending_active;
+    pending_active.reserve (std::min<std::size_t> (rows.size (), owner_cleanup_max_batch_size));
     for (const auto &row : rows) {
         try {
             const auto logical = authority_from_store_key (row.key);
-            auto read = store_read_result_t{store_found_t{row.value}};
-            const auto observed = co_await resolve_authority_async (row.key, read);
-            if (!observed)
-                continue;
-            const auto &snapshot = observed->snapshot;
-            if (!same_owner (snapshot.owner, owner))
+            std::optional<authority_snapshot_t> snapshot_holder;
+            store_version_t row_version = row.value.version;
+            bool decode_corrupt = false;
+            try {
+                // Active batch writes guard against isolation markers inside write_async, so
+                // avoid an O(N) per-row isolation read during scan. Corrupt rows still fall back
+                // to resolve_authority_async to recheck and isolate.
+                auto decoded = decode_authority_row (row.key, store_found_t{row.value}, nullptr);
+                snapshot_holder.emplace (std::move (decoded.second));
+            }
+            catch (const framework_exception_t &error) {
+                if (error.kind () != framework_error_kind_t::data_lost)
+                    throw;
+                decode_corrupt = true;
+            }
+            if (decode_corrupt) {
+                auto read = store_read_result_t{store_found_t{row.value}};
+                const auto observed = co_await resolve_authority_async (row.key, read);
+                if (!observed)
+                    continue;
+                snapshot_holder.emplace (observed->snapshot);
+                row_version = std::get<store_found_t> (read).value.version;
+            }
+            const auto &snapshot = *snapshot_holder;
+            if (!same_owner (snapshot.owner, owner) || snapshot.aggregate)
                 continue;
             check_deadline ();
             if (snapshot.allocation.state == placement_allocation_state_t::active) {
-                auto result = co_await compare_exchange_authority_core (
-                  logical, snapshot.store_version, authority_delete_t{}, {}, deadline);
-                if (std::holds_alternative<authority_deleted_t> (result))
-                    ++removed;
+                pending_active.push_back (owner_cleanup_active_item_t{
+                  row.key, std::move (row_version), snapshot.allocation});
+                if (pending_active.size () >= owner_cleanup_max_batch_size) {
+                    const auto flushed =
+                      co_await flush_active_owner_cleanup (owner, pending_active, deadline);
+                    removed += flushed.removed;
+                    if (flushed.owner_invalid)
+                        co_return removed;
+                }
             } else if (snapshot.pending_creation) {
+                co_await require_visible (row.key, {});
+                const auto flushed =
+                  co_await flush_active_owner_cleanup (owner, pending_active, deadline);
+                removed += flushed.removed;
+                if (flushed.owner_invalid)
+                    co_return removed;
                 const auto decoded =
                   authority_key_codec_detail::decode_authority_key (logical.value).value ();
                 object_abort_request_t request{
@@ -2082,6 +2239,8 @@ provider_location_repository_t::remove_all_by_owner (location_owner_token_t owne
                 throw;
         }
     }
+    const auto flushed = co_await flush_active_owner_cleanup (owner, pending_active, deadline);
+    removed += flushed.removed;
     co_return removed;
 }
 

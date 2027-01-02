@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate: boundary } = require('node:timers/promises');
@@ -279,7 +280,7 @@ function emptyMeshCreate(t, kind) {
   const sources = resolver();
   const { host, meshRuntime } = createStartedMeshHost({
     registration: framework.createFrameworkRegistration({
-      locations: { storeInstance: new framework.ZLinkInMemoryProviderLocationStore() },
+      locations: { storeInstance: createEmptyInMemoryLocationStoreForTesting() },
       spotNodes: {
         play: {
           router: { bind: 'tcp://local-play', routingId: 'local-client' },

@@ -1,3 +1,4 @@
+import { createEmptyInMemoryLocationStoreForTesting } from '../contract/fixtures/m6c-location-store';
 import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import { creationPreparationError } from '../../packages/framework/src/runtime/creation-preparation-error';
 import {
@@ -35,12 +36,11 @@ import {
 } from '../../packages/framework/src/contracts/Locations/Writes';
 import { ZLinkInternalMeshNodeWriteIntent } from '../../packages/framework/src/runtime/locations/domain-store-contract';
 import { ZLinkInMemoryAuthorityStore } from '../../packages/framework/src/runtime/locations/in-memory-authority-store';
-import { ZLinkInMemoryLocationStore } from '../../packages/framework/src/runtime/locations/in-memory-location-store';
+import { ZLinkInMemoryLocationRepository } from '../../packages/framework/src/runtime/locations/in-memory-location-store';
 import {
   PROVIDER_STORAGE_NAMESPACE_PREFIX,
-  ZLinkInMemoryProviderLocationStore,
   storeKey
-} from '../../packages/framework/src/runtime/locations/in-memory-provider-location-store';
+} from '../../packages/framework/src/runtime/locations/provider-store-helpers';
 import { ZLinkLocationStoreRepository } from '../../packages/framework/src/runtime/locations/location-store-repository';
 import { opaqueRecordPreimage } from '../../packages/framework/src/runtime/locations/opaque-record-key';
 import { encodeAuthorityKey } from '../../packages/framework/src/runtime/locations/authority-key-codec';
@@ -111,11 +111,11 @@ for (const backend of ['provider', 'memory'] as const) {
         let now = new Date(100);
         let monotonicMs = 0;
         t.mock.method(performance, 'now', () => monotonicMs);
-        const provider = new ZLinkInMemoryProviderLocationStore(() => now);
+        const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
         const store =
           backend === 'provider'
             ? new ZLinkLocationStoreRepository(provider, () => now)
-            : new ZLinkInMemoryLocationStore(() => now);
+            : new ZLinkInMemoryLocationRepository(() => now);
         const old = await writeTargetDescriptor(store, 'owner-a', 'node-a', 60_000);
         const configure = async (descriptor: typeof old) => {
           await store.removeMeshNode({ meshName: 'mesh', rid: descriptor.rid }, descriptor);
@@ -598,11 +598,11 @@ for (const backend of ['provider', 'memory'] as const) {
       let now = new Date(100);
       let monotonicMs = 0;
       t.mock.method(performance, 'now', () => monotonicMs);
-      const provider = new ZLinkInMemoryProviderLocationStore(() => now);
+      const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
       const store =
         backend === 'provider'
           ? new ZLinkLocationStoreRepository(provider, () => now)
-          : new ZLinkInMemoryLocationStore(() => now);
+          : new ZLinkInMemoryLocationRepository(() => now);
       // The Spot and member-a share one owner lease and the source descriptor.
       // Provider uses three active counters plus one isolation revision for all members.
       // The fixed keys include member-a. At 2,041 members the provider batch has 2,048 keys.
@@ -1104,11 +1104,11 @@ for (const backend of ['provider', 'memory'] as const) {
         'reclaim-target'
       ].actorFactoryRegistrations!['player'].relocation.kind;
       let now = new Date(100);
-      const provider = new ZLinkInMemoryProviderLocationStore(() => now);
+      const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
       const store =
         backend === 'provider'
           ? new ZLinkLocationStoreRepository(provider, () => now)
-          : new ZLinkInMemoryLocationStore(() => now);
+          : new ZLinkInMemoryLocationRepository(() => now);
       const old = await writeTargetDescriptor(store, 'owner-a', 'node-a', 60_000);
       await store.removeMeshNode(
         { meshName: 'mesh', rid: 'node-a' },
@@ -1322,7 +1322,7 @@ for (const backend of ['provider', 'memory'] as const) {
     let now = new Date(100);
     let monotonicMs = 0;
     const marginMs = 10_000;
-    const provider = new ZLinkInMemoryProviderLocationStore(() => now);
+    const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
     const store =
       backend === 'provider'
         ? new ZLinkLocationStoreRepository(
@@ -1332,7 +1332,7 @@ for (const backend of ['provider', 'memory'] as const) {
             () => monotonicMs,
             marginMs
           )
-        : new ZLinkInMemoryLocationStore(
+        : new ZLinkInMemoryLocationRepository(
             () => now,
             () => monotonicMs,
             marginMs
@@ -1406,7 +1406,7 @@ test('a Missing authority row retains the previous owner token release delay', a
   let now = new Date(100);
   let monotonicMs = 0;
   t.mock.method(performance, 'now', () => monotonicMs);
-  const provider = new ZLinkInMemoryProviderLocationStore(() => now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
   const store = new ZLinkLocationStoreRepository(provider, () => now);
   const oldDescriptor = await writeTargetDescriptor(
     store,
@@ -1480,11 +1480,11 @@ for (const backend of ['provider', 'memory'] as const) {
     let now = new Date(100);
     let monotonicMs = 0;
     t.mock.method(performance, 'now', () => monotonicMs);
-    const provider = new ZLinkInMemoryProviderLocationStore(() => now);
+    const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
     const store =
       backend === 'provider'
         ? new ZLinkLocationStoreRepository(provider, () => now)
-        : new ZLinkInMemoryLocationStore(() => now);
+        : new ZLinkInMemoryLocationRepository(() => now);
     const oldDescriptor = await writeTargetDescriptor(store, 'fixed-old', 'fixed-rid', 100);
     now = new Date(201);
     const nextOwner = await store.claimOwnerLease('fixed-next', 60_000);
@@ -1549,11 +1549,11 @@ for (const backend of ['provider', 'memory'] as const) {
     let now = new Date(100);
     let monotonicMs = 0;
     t.mock.method(performance, 'now', () => monotonicMs);
-    const provider = new ZLinkInMemoryProviderLocationStore(() => now);
+    const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
     const store =
       backend === 'provider'
         ? new ZLinkLocationStoreRepository(provider, () => now)
-        : new ZLinkInMemoryLocationStore(() => now);
+        : new ZLinkInMemoryLocationRepository(() => now);
     const oldDescriptor = await writeTargetDescriptor(
       store,
       'fixed-recovering',
@@ -1586,11 +1586,11 @@ for (const backend of ['provider', 'memory'] as const) {
     let now = new Date(100);
     let monotonicMs = 0;
     t.mock.method(performance, 'now', () => monotonicMs);
-    const provider = new ZLinkInMemoryProviderLocationStore(() => now);
+    const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
     const store =
       backend === 'provider'
         ? new ZLinkLocationStoreRepository(provider, () => now)
-        : new ZLinkInMemoryLocationStore(() => now);
+        : new ZLinkInMemoryLocationRepository(() => now);
     const oldDescriptor = await writeTargetDescriptor(store, 'automatic-old', 'automatic-rid', 100);
     now = new Date(201);
     const nextOwner = await store.claimOwnerLease('automatic-next', 60_000);
@@ -1617,7 +1617,7 @@ test('an earlier live lease callback cannot clear a later invalid observation', 
   let now = new Date(100);
   let monotonicMs = 0;
   const marginMs = 10_000;
-  const provider = new ZLinkInMemoryProviderLocationStore(() => now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
   const store = new ZLinkLocationStoreRepository(
     provider,
     () => now,
@@ -1700,7 +1700,7 @@ test('deferred Spot scan and release write preserve a different owner token t0',
   let now = new Date(100);
   let monotonicMs = 0;
   const marginMs = 10_000;
-  const provider = new ZLinkInMemoryProviderLocationStore(() => now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
   const store = new ZLinkLocationStoreRepository(
     provider,
     () => now,
@@ -1797,7 +1797,7 @@ test('a completed member release preserves a newer token observation made after 
   let now = new Date(100);
   let monotonicMs = 0;
   const marginMs = 10_000;
-  const provider = new ZLinkInMemoryProviderLocationStore(() => now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
   const store = new ZLinkLocationStoreRepository(
     provider,
     () => now,
@@ -1895,7 +1895,7 @@ test('a delayed Missing authority read preserves a newer token observation', asy
   let now = new Date(100);
   let monotonicMs = 0;
   const marginMs = 10_000;
-  const provider = new ZLinkInMemoryProviderLocationStore(() => now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
   const store = new ZLinkLocationStoreRepository(
     provider,
     () => now,
@@ -1952,7 +1952,7 @@ test('a delayed Missing authority read preserves a newer token observation', asy
 for (const scenario of ['live', 'expired', 'missingCapacity', 'underflow'] as const) {
   test(`ended reservation release preserves Store invariants: ${scenario}`, async () => {
     let now = new Date(100);
-    const provider = new ZLinkInMemoryProviderLocationStore(() => now);
+    const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
     const store = new ZLinkLocationStoreRepository(provider, () => now);
     await writeTargetDescriptor(store, 'owner-a', 'node-a', 60_000);
     const request = reserveRequest(`release-${scenario}`, target('node-a', 'owner-a'));
@@ -2030,7 +2030,7 @@ for (const scenario of ['live', 'expired', 'missingCapacity', 'underflow'] as co
 }
 
 test('a late Commit wins against reservation release only by winning the Store batch', async (t) => {
-  const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(100));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(100));
   const store = new ZLinkLocationStoreRepository(provider, () => new Date(100));
   const descriptor = await writeTargetDescriptor(store, 'owner-a', 'node-a', 60_000);
   const request = reserveRequest('release-race', target('node-a', 'owner-a'));
@@ -2072,7 +2072,7 @@ test('a late Commit wins against reservation release only by winning the Store b
 });
 
 async function seedStaleInstanceActivation() {
-  const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(100));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(100));
   const store = new ZLinkLocationStoreRepository(provider, () => new Date(100));
   const initial = await writeTargetDescriptor(store, 'owner-a', 'node-a', 60_000);
   await store.removeMeshNode(
@@ -2150,7 +2150,7 @@ test('startup releases previous lifecycle Creating and its capacity without a Re
 });
 
 test('provider reclaims Reserved after descriptor lifecycle replacement with a live lease', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(100));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(100));
   const store = new ZLinkLocationStoreRepository(provider, () => new Date(100));
   const descriptor = await writeTargetDescriptor(store, 'owner-a', 'node-a', 60_000);
   const placement = target('node-a', 'owner-a');
@@ -2174,10 +2174,10 @@ for (const backend of ['provider', 'memory'] as const) {
     const store =
       backend === 'provider'
         ? new ZLinkLocationStoreRepository(
-            new ZLinkInMemoryProviderLocationStore(() => new Date(now)),
+            createEmptyInMemoryLocationStoreForTesting(() => new Date(now)),
             () => new Date(now)
           )
-        : new ZLinkInMemoryLocationStore(() => new Date(now));
+        : new ZLinkInMemoryLocationRepository(() => new Date(now));
     assert.equal((await store.readOwnerLease('missing-owner')).kind, 'missing');
     assert.deepEqual(await store.renewOwnerLease(owner('missing-owner', 1n), 50), {
       kind: 'stale'
@@ -2222,7 +2222,7 @@ for (const operation of [
   'abortDescriptorMissing'
 ] as const) {
   test(`provider owner lease rejects missing expiry before ${operation}`, async () => {
-    const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(100));
+    const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(100));
     const store = new ZLinkLocationStoreRepository(provider, () => new Date(100));
     const descriptor = await writeTargetDescriptor(store, 'owner-a', 'node-a', 60_000);
     const token = owner(descriptor.ownerId, descriptor.leaseGeneration);
@@ -2297,7 +2297,7 @@ for (const operation of [
 
 test('User Spot target selection excludes an expired descriptor owner and continues with the live owner', async () => {
   let now = 100;
-  const store = new ZLinkInMemoryLocationStore(() => new Date(now));
+  const store = new ZLinkInMemoryLocationRepository(() => new Date(now));
   await writeTargetDescriptor(store, 'owner-expired', 'node-expired', 50);
   now += 50;
   await writeTargetDescriptor(store, 'owner-live', 'node-live', 50);
@@ -2308,7 +2308,7 @@ test('User Spot target selection excludes an expired descriptor owner and contin
 });
 
 test('User Spot target selection maps a Found owner lease without expiry to InternalFailure', async () => {
-  const store = new ZLinkInMemoryLocationStore(() => new Date(100));
+  const store = new ZLinkInMemoryLocationRepository(() => new Date(100));
   await writeTargetDescriptor(store, 'owner-corrupt', 'node-corrupt', 50);
   const corruptLeaseStore = {
     async readOwnerLease(ownerId: string, signal?: AbortSignal) {
@@ -2531,7 +2531,7 @@ test('Actor rejection removes Creating authority and does not leak its reply to 
 });
 
 test('creation terminal uses the cross-language key and retains only terminal envelope bytes', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(1_000));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(1_000));
   const store = new ZLinkLocationStoreRepository(provider, () => new Date(1_000));
   const operation: ZLinkCreationOperationIdentity = {
     sourceNodeRid: {
@@ -3978,10 +3978,12 @@ test('Instance Spot host shutdown keeps a fenced Delete conflict and completes c
   await assert.rejects(makeClaims().release('mesh', 'spot-a'));
 });
 
-test('Spot closing deadline aborts cleanup and stops waiting for a stuck callback', async () => {
-  const started = Date.now();
+test('Spot closing deadline aborts cleanup and stops waiting for a stuck callback', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
   let aborted = false;
-  await withLocalSpotClosingDeadline(
+  let settled = false;
+  let callbackCompleted = false;
+  const closing = withLocalSpotClosingDeadline(
     (deadline) =>
       invokeSpotClosing(
         async (_context, cleanupSignal) => {
@@ -3993,14 +3995,24 @@ test('Spot closing deadline aborts cleanup and stops waiting for a stuck callbac
             { once: true }
           );
           await new Promise<void>(() => undefined);
+          callbackCompleted = true;
         },
         ZLinkSpotCloseReason.ExplicitClose,
         deadline
       ),
     5
-  );
+  ).then(() => {
+    settled = true;
+  });
+  t.mock.timers.tick(4);
+  await Promise.resolve();
+  assert.equal(aborted, false);
+  assert.equal(settled, false);
+  t.mock.timers.tick(1);
+  await closing;
   assert.equal(aborted, true);
-  assert.ok(Date.now() - started < 100);
+  assert.equal(settled, true);
+  assert.equal(callbackCompleted, false);
 });
 
 test('exact User Spot manager call is single-use and returns the committed SpotRef', async () => {
@@ -4024,21 +4036,30 @@ test('exact User Spot manager call is single-use and returns the committed SpotR
   let published = false;
   const manager = new ZLinkPublicSpotManager({
     local: {
-      async getOrCreateWithAuthority(_mesh: string, _type: typeof RoomSpot, spotId: string) {
-        assert.equal(staged, true);
-        assert.equal(published, false);
-        created++;
-        return { spotId, state: ZLinkSpotCreateState.Created };
-      },
-      beginUserSpotPublication() {
+      beginUserSpotCreation(_mesh: string, spotId: string) {
         staged = true;
-      },
-      publishUserSpot() {
-        published = true;
-        staged = false;
-      },
-      abortUserSpotPublication() {
-        staged = false;
+        const discard = () => {
+          staged = false;
+        };
+        return {
+          discard,
+          async materialize() {
+            assert.equal(staged, true);
+            assert.equal(published, false);
+            created++;
+            return {
+              spotId,
+              state: ZLinkSpotCreateState.Created,
+              publication: {
+                publish() {
+                  published = true;
+                  staged = false;
+                },
+                abort: discard
+              }
+            };
+          }
+        };
       },
       async close() {
         return true;
@@ -4545,7 +4566,7 @@ function creationLeaseTracker(store: object): Pick<ZLinkOwnerLeaseTracker, 'isOw
 }
 
 test('provider aggregate publishes the preparing state before prepared', async (t) => {
-  const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(100));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(100));
   const store = new ZLinkLocationStoreRepository(provider, () => new Date(100));
   const source = await writeTargetDescriptor(store, 'owner-a', 'node-a', 60_000);
   const destination = await writeTargetDescriptor(store, 'owner-b', 'node-b', 60_000);
@@ -4621,7 +4642,7 @@ for (const boundary of ['attempts', 'elapsed time', 'cancellation', 'target leas
       ? `provider aggregate commit retains its ${boundary} terminal`
       : `provider aggregate commit remains prepared beyond its former ${boundary} boundary`;
   test(description, async (t) => {
-    const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(100));
+    const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(100));
     const store = new ZLinkLocationStoreRepository(provider, () => new Date(100));
     const source = await writeTargetDescriptor(store, 'owner-a', 'node-a', 60_000);
     const destination = await writeTargetDescriptor(store, 'owner-b', 'node-b', 60_000);
@@ -4702,7 +4723,7 @@ for (const boundary of ['attempts', 'elapsed time', 'cancellation', 'target leas
 }
 
 async function writeActorTargetDescriptor(
-  store: ZLinkInMemoryLocationStore,
+  store: ZLinkInMemoryLocationRepository,
   ownerId: string,
   nodeRid: string,
   leaseTtlMs: number
@@ -4741,7 +4762,7 @@ async function writeActorTargetDescriptor(
 }
 
 async function createThroughLiveDescriptor(
-  store: ZLinkInMemoryLocationStore,
+  store: ZLinkInMemoryLocationRepository,
   spotId: string,
   ownerLeaseStore: ZLinkOwnerLeaseStore = store
 ) {
@@ -4946,7 +4967,7 @@ function createDeferred<T>() {
 }
 
 test('capacity Store observations follow reserve commit external polling and failed reads', async () => {
-  const provider = new ZLinkInMemoryProviderLocationStore();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   let fail = false;
   let reads = 0;
   const watched = {
@@ -5023,7 +5044,7 @@ test('capacity Store observations follow reserve commit external polling and fai
 
 for (const outcome of ['abort', 'commit'] as const) {
   test(`provider aggregate marker ${outcome} retains canonical relocation and terminal cleanup omits aggregate`, async () => {
-    const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(100));
+    const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(100));
     const store = new ZLinkLocationStoreRepository(provider, () => new Date(100));
     const source = await writeTargetDescriptor(store, 'owner-a', 'node-a', 60000);
     const destination = await writeTargetDescriptor(store, 'owner-b', 'node-b', 60000);

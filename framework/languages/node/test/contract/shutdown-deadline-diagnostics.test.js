@@ -4,7 +4,6 @@ const {
 } = require('./helpers/diagnostic-submissions.cjs');
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { setTimeout } = require('node:timers/promises');
 const { Injectable, Module, Scope } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
@@ -94,14 +93,16 @@ test(
   async (t) => {
     const closing = heldCallback();
     const closingDeadline = deferred();
+    let closingSignal;
     class Spot {
-      async onClosing(context) {
+      async onClosing(context, cleanupSignal) {
+        closingSignal = cleanupSignal;
         closingDeadline.resolve(context.deadline);
         await closing.wait();
       }
     }
     Injectable({ scope: Scope.TRANSIENT })(Spot);
-    const builder = nest.zlinkFramework().options({ locations: { useInMemoryStores: true } });
+    const builder = nest.zlinkFramework().options({ locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() } });
     builder
       .addRouteMesh(meshName)
       .listen('tcp://127.0.0.1:0')
@@ -113,10 +114,16 @@ test(
     try {
       await app.get(nest.ZLINK_SPOT_MANAGER).create('room').inMesh(meshName).submit();
       const { records } = captureDeadlineDiagnostics(t);
+      const baseNow = Date.now();
+      let elapsed = Math.trunc(performance.now());
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: baseNow });
+      t.mock.method(performance, 'now', () => elapsed);
       const shutdown = app.get(nest.ZLINK_FRAMEWORK_RUNTIME).shutdown({ deadlineMs });
       await closing.entered;
       const deadline = await closingDeadline.promise;
-      await setTimeout(Math.max(0, deadline.getTime() - Date.now()));
+      elapsed += deadlineMs;
+      t.mock.timers.tick(Math.max(0, deadline.getTime() - Date.now()));
+      assert.equal(closingSignal?.aborted, true, 'shutdown deadline must abort onClosing signal');
       closing.release();
       assert.deepEqual(await shutdown, {
         outcome: framework.ZLinkFrameworkTerminationOutcome.ForceStopped,
@@ -128,6 +135,7 @@ test(
       );
       assert.equal(records.length, 1, 'expected one terminal deadline diagnostic');
     } finally {
+      t.mock.timers.reset();
       closing.release();
       await app.close();
     }
@@ -160,7 +168,7 @@ for (const scoped of [false, true]) {
         .bind('ws://127.0.0.1:0')
         .registerSession(SessionFactory);
       if (scoped) {
-        builder.options({ locations: { useInMemoryStores: true } });
+        builder.options({ locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() } });
         builder.addRouteMesh(meshName).listen('tcp://127.0.0.1:0').objects().client();
         stream.enableActorDispatch();
       }
@@ -175,9 +183,14 @@ for (const scoped of [false, true]) {
         await client.connect();
         await connected.promise;
         const { records } = captureDeadlineDiagnostics(t);
+        const baseNow = Date.now();
+        let elapsed = Math.trunc(performance.now());
+        t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: baseNow });
+        t.mock.method(performance, 'now', () => elapsed);
         const shutdown = runtime.shutdown({ deadlineMs });
         await disconnected.entered;
-        await setTimeout(deadlineMs);
+        elapsed += deadlineMs;
+        t.mock.timers.tick(deadlineMs);
         disconnected.release();
         await assertDeadline(
           shutdown,
@@ -187,6 +200,7 @@ for (const scoped of [false, true]) {
             : [[meshDrain], [streamDrain]]
         );
       } finally {
+        t.mock.timers.reset();
         disconnected.release();
         try {
           await client.close();
@@ -291,7 +305,7 @@ test('Host relocation section 14 closing workers', testOptions, async (t) => {
     }
   }
   for (const spot of [Failed, Other]) Injectable({ scope: Scope.TRANSIENT })(spot);
-  const builder = nest.zlinkFramework().options({ locations: { useInMemoryStores: true } });
+  const builder = nest.zlinkFramework().options({ locations: { storeInstance: new framework.ZLinkInMemoryLocationStore() } });
   builder
     .addRouteMesh(meshName)
     .listen('tcp://127.0.0.1:0')

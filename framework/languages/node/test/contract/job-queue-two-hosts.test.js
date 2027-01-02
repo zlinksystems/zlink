@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate: turn } = require('node:timers/promises');
@@ -310,7 +311,7 @@ test('packets relayed to a busy Actor stop the STREAM reader at the maximum', as
   }
   const builder = nestjs
     .zlinkFramework()
-    .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
   builder.configureInboundDispatch().maxQueuedApplicationJobs(BigInt(maximum));
   builder
     .addRouteMesh('relay')

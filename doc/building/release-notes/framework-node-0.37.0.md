@@ -7,6 +7,10 @@
 - The inter-server wire format has changed to protobuf, so 0.37.0 servers do not connect to 0.36.x or older servers. Do not mix 0.36.x and 0.37.0 servers; upgrade all servers together. (#66)
 - The Location Store creation terminal record (`creation-operation-terminal-v2`) also moved to protobuf. With no migration, deploy after the deadline plus five minutes of any in-flight creation. (#66)
 
+## Public API Changes
+
+- Added the official in-memory Location Store `ZLinkInMemoryLocationStore` and removed the `locations.useInMemoryStores` option. A server that runs every role in one process can register it without an external store using `addLocationStore(new ZLinkInMemoryLocationStore())` (or `locations: { storeInstance: new ZLinkInMemoryLocationStore() }`). Stored records disappear when the process exits; do not use it when multiple processes need to discover each other.
+
 ## Behavior changes
 
 - Aligns admission for a Session–Actor binding whose relocation seal has timed out with Session and Actor binding §8.1. (#1827)

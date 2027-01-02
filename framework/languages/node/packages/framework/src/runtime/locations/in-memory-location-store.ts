@@ -1,5 +1,5 @@
 import { ZLinkAggregateInventoryStore } from './aggregate-inventory-store';
-import { ZLinkInMemoryProviderLocationStore } from './in-memory-provider-location-store';
+import { ZLinkInMemoryLocationStore } from '../../contracts/Locations/ZLinkInMemoryLocationStore';
 import { cleanupDiscardedAuthority } from './discarded-authority-cleanup';
 import type { RoutingId } from '../../contracts/Common';
 import { ZLinkSpotKind } from '../../contracts';
@@ -89,7 +89,7 @@ const MAX_LOCATION_GENERATION = 0x7fff_ffff_ffff_ffffn;
 
 const MAX_DESCRIPTOR_OBJECT_CAPABILITIES = 1024;
 
-export class ZLinkInMemoryLocationStore
+export class ZLinkInMemoryLocationRepository
   implements ZLinkDomainLocationStore, ZLinkFanoutLocationStore
 {
   private readonly leases = new Map<string, InMemoryOwnerLease>();
@@ -105,7 +105,7 @@ export class ZLinkInMemoryLocationStore
   private readonly authority: ZLinkInMemoryAuthorityStore;
   protected readonly aggregateInventory: ZLinkAggregateInventoryStore =
     new ZLinkAggregateInventoryStore(
-      new ZLinkInMemoryProviderLocationStore(),
+      new ZLinkInMemoryLocationStore({ seedInitialCounters: false }),
       (fence) => this.authority.aggregateState(fence),
       (fence) => {
         const state = this.authority.aggregateState(fence);

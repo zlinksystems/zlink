@@ -1,5 +1,6 @@
 require('./helpers/telemetry-log-capture');
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const test = require('node:test');
@@ -21,7 +22,7 @@ test(
   },
   async (t) => {
     const clock = fixedRidHostClock(t);
-    const store = new framework.ZLinkInMemoryProviderLocationStore();
+    const store = createEmptyInMemoryLocationStoreForTesting();
     const mesh = `login-${randomUUID()}`;
     const key = Buffer.alloc(32, 17).toString('base64url');
     const apps = [];

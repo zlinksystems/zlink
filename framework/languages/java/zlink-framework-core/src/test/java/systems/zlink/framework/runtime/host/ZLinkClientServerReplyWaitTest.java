@@ -39,12 +39,10 @@ import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDisp
 import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
+import systems.zlink.framework.testsupport.ZLinkTestPorts;
 
-import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
-import java.net.InetAddress;
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -157,8 +155,8 @@ final class ZLinkClientServerReplyWaitTest {
 
     @Test
     void everyRequestOfTwoLoadedHostsWithSmallJobMemoryCompletes() throws Exception {
-        int firstPort = freePort();
-        int secondPort = freePort();
+        int firstPort = ZLinkTestPorts.unused();
+        int secondPort = ZLinkTestPorts.unused();
         // Two waiting replies reach the limit. The requests alone do not.
         long limit = 3L * REPLY_BYTES;
         try (var first = new Server(limit, firstPort, secondPort, true);
@@ -212,7 +210,7 @@ final class ZLinkClientServerReplyWaitTest {
 
     @Test
     void oneProcessCompletesManyLargeRepliesOfItsOwnServer() throws Exception {
-        int port = freePort();
+        int port = ZLinkTestPorts.unused();
         try (var host = new Server(0, port, port, false)) {
             List<CompletableFuture<Pong>> pending =
                     IntStream.range(0, BURST)
@@ -665,12 +663,12 @@ final class ZLinkClientServerReplyWaitTest {
             slow.requestBurst(null);
             await(() -> server.jobs().jobMemoryBytes() > REPLY_BYTES, "no reply waits");
             await(() -> server.handled.get() == BURST, "the handlers did not run");
-            assertReceiveOwnerRests("while replies wait");
+            assertReceiveOwnerRests(server, "while replies wait");
 
             slow.read();
             slow.awaitReplies(BURST);
             await(() -> server.jobs().jobMemoryBytes() == 0L, "job memory was not returned");
-            assertReceiveOwnerRests("after the replies went out");
+            assertReceiveOwnerRests(server, "after the replies went out");
         }
     }
 
@@ -687,25 +685,35 @@ final class ZLinkClientServerReplyWaitTest {
                 await(() -> server.jobs().jobMemoryBytes() == 0L, "job memory was not returned");
                 // The poll that began before may still run.
                 Thread.sleep(300);
-                assertReceiveOwnerRests("after the last reply of round " + round);
+                assertReceiveOwnerRests(server, "after the last reply of round " + round);
             }
         }
     }
 
     /** A readiness that stays set would make its poll return at once and use the whole window. */
-    private static void assertReceiveOwnerRests(String when) throws InterruptedException {
+    private static void assertReceiveOwnerRests(Server server, String when)
+            throws InterruptedException {
         var threads = ManagementFactory.getThreadMXBean();
-        long before = receiveOwnerCpuNanos(threads);
+        long before = receiveOwnerCpuNanos(threads, server.receiveOwnerThreadIds);
         Thread.sleep(500);
-        long used = receiveOwnerCpuNanos(threads) - before;
+        long used = receiveOwnerCpuNanos(threads, server.receiveOwnerThreadIds) - before;
         assertTrue(used < TimeUnit.MILLISECONDS.toNanos(200), when + " it used " + used + " ns");
     }
 
-    private static long receiveOwnerCpuNanos(ThreadMXBean threads) {
+    private static java.util.Set<Long> channelRuntimeThreadIds() {
         return Thread.getAllStackTraces().keySet().stream()
                 .filter(thread -> thread.getName().equals("zlink-java-channel-runtime"))
-                .mapToLong(thread -> Math.max(0L, threads.getThreadCpuTime(thread.threadId())))
-                .sum();
+                .map(Thread::threadId)
+                .collect(java.util.stream.Collectors.toSet());
+    }
+
+    private static long receiveOwnerCpuNanos(ThreadMXBean threads, java.util.Set<Long> threadIds) {
+        assertFalse(threadIds.isEmpty(), "expected server receive-owner thread");
+        long total = 0L;
+        for (long id : threadIds) {
+            total += Math.max(0L, threads.getThreadCpuTime(id));
+        }
+        return total;
     }
 
     private List<String> recorded() {
@@ -745,12 +753,6 @@ final class ZLinkClientServerReplyWaitTest {
         }
     }
 
-    private static int freePort() throws IOException {
-        try (var socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
-            return socket.getLocalPort();
-        }
-    }
-
     /** One host with one handler thread. */
     private static final class Server implements AutoCloseable {
         // In the order in which the handlers ended.
@@ -767,6 +769,7 @@ final class ZLinkClientServerReplyWaitTest {
         final ExecutorService handlers =
                 Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().factory());
         final ZLinkFrameworkRuntime runtime;
+        final java.util.Set<Long> receiveOwnerThreadIds;
 
         Server(long memoryLimit) {
             this(memoryLimit, 0, 0, false);
@@ -796,6 +799,7 @@ final class ZLinkClientServerReplyWaitTest {
             if (memoryLimit != 0) {
                 jobs().configureJobMemoryLimitOnce(OptionalLong.of(memoryLimit * 20L));
             }
+            var runtimeThreadsBefore = channelRuntimeThreadIds();
             runtime =
                     ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                             options,
@@ -812,6 +816,9 @@ final class ZLinkClientServerReplyWaitTest {
                             new ZLinkFrameworkRuntimeTestAccess.Construction()
                                     .channelRequestNanoTime(
                                             () -> System.nanoTime() + skippedNanos.get()));
+            var runtimeThreadsAfter = new java.util.HashSet<>(channelRuntimeThreadIds());
+            runtimeThreadsAfter.removeAll(runtimeThreadsBefore);
+            receiveOwnerThreadIds = java.util.Set.copyOf(runtimeThreadsAfter);
         }
 
         private String peerChannel;

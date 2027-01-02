@@ -21,6 +21,7 @@
 #include <zlink/Contracts/Messaging/operation_contracts.hpp>
 #include <array>
 #include <cerrno>
+#include <limits>
 #include <span>
 #include <stdexcept>
 
@@ -37,6 +38,21 @@ namespace
 // (01-stream-session.ko.md#close-linger). A shutdown only shortens it.
 constexpr auto stream_linger = std::chrono::milliseconds (1000);
 constexpr std::uint64_t k_stream_monitor_hwm_bytes = 128ULL * 1024ULL * 1024ULL;
+
+disconnect_reason_t normalize_disconnect_reason (std::uint64_t raw_value) noexcept
+{
+    if (raw_value > std::numeric_limits<std::uint32_t>::max ())
+        return disconnect_reason_t::unknown;
+    const auto candidate = static_cast<disconnect_reason_t> (raw_value);
+    switch (candidate) {
+        case disconnect_reason_t::unknown:
+        case disconnect_reason_t::handshake_failed:
+        case disconnect_reason_t::transport_error:
+        case disconnect_reason_t::context_terminated:
+            return candidate;
+    }
+    return disconnect_reason_t::unknown;
+}
 
 detail::backend::binding_completion_observer_t
 observe_core_reply_admission (zlink::async_result_t<void> pending,
@@ -778,7 +794,7 @@ void stream_host_service_t::listener_t::handle_core_monitor_event (
     }
     if (monitor_event.event == zlink::monitor_event::disconnected && monitor_event.routing_id) {
         close_core_session (*monitor_event.routing_id, "client_close",
-                            static_cast<disconnect_reason_t> (monitor_event.value));
+                            normalize_disconnect_reason (monitor_event.value));
     }
 }
 

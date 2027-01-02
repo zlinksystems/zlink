@@ -1227,6 +1227,111 @@ public sealed partial class StreamSessionForcedCleanupTests
         Assert.Equal(reason, Convert.ToUInt64(observed));
     }
 
+    [Theory]
+    [InlineData(6UL)]
+    [InlineData(999UL)]
+    [InlineData((1UL << 32) + 3UL)]
+    public async Task Monitor_disconnect_maps_unknown_reason_to_Unknown_and_preserves_terminal_effects(
+        ulong rawReason
+    )
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        var lifetime = new SessionOrderingLifetime();
+        ZLinkFrameworkRuntime runtime = null!;
+        await using var provider = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(lifetime)
+            .AddSingleton(_ => runtime)
+            .BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration);
+        var socket = new TestStreamSocket();
+        var monitor = new TestSocketMonitor();
+        var runner = new ZLinkRuntimeTaskRunner(
+            new ZLinkRuntimeErrorSink(),
+            CancellationToken.None,
+            runtime.ExecutionOwner
+        );
+        var closed = new ConcurrentQueue<(long Count, string? Reason)>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, owner) =>
+            {
+                if (
+                    instrument.Meter.Name == ZLinkMeters.Framework
+                    && instrument.Name == "zlink.stream.connections.closed"
+                )
+                    owner.EnableMeasurementEvents(instrument);
+            },
+        };
+        listener.SetMeasurementEventCallback<long>(
+            (_, value, tags, _) =>
+            {
+                string? transport = null;
+                string? closeReason = null;
+                foreach (var tag in tags)
+                {
+                    if (tag.Key == "transport")
+                        transport = tag.Value?.ToString();
+                    if (tag.Key == "close_reason")
+                        closeReason = tag.Value?.ToString();
+                }
+                if (transport == "disconnect-unknown")
+                    closed.Enqueue((value, closeReason));
+            }
+        );
+        listener.Start();
+        await using var node = new ZLinkStreamNodeRuntime(
+            "disconnect-unknown",
+            provider,
+            socket,
+            monitor,
+            typeof(SessionOrderingSession),
+            runner,
+            "disconnect-unknown"
+        );
+        var routingId = RoutingId.From("disconnect-unknown");
+        node.Start();
+        monitor.Emit(
+            new ZLinkBackendSocketMonitorEvent(
+                ZLinkSocketNativeEventType.ConnectionReady,
+                routingId,
+                "tcp://local",
+                "remote",
+                1,
+                MonitorEventFlags.ConnectionReadyEdge
+            )
+        );
+        await lifetime.WaitConnectedAsync(routingId);
+        monitor.Emit(
+            new ZLinkBackendSocketMonitorEvent(
+                ZLinkSocketNativeEventType.Disconnected,
+                routingId,
+                "tcp://local",
+                "remote",
+                rawReason
+            )
+        );
+        await lifetime.WaitDisconnectedAsync(routingId);
+        Assert.True(await node.DrainSessionsAsync(CancellationToken.None));
+        monitor.Emit(
+            new ZLinkBackendSocketMonitorEvent(
+                ZLinkSocketNativeEventType.Disconnected,
+                routingId,
+                "tcp://local",
+                "remote",
+                rawReason
+            )
+        );
+        await monitor.WaitReceivedAsync(3);
+        await node.DisposeAsync();
+        Assert.Equal(new[] { "connected", "error", "disconnected" }, lifetime.Events(routingId));
+        var error = Assert.Single(lifetime.Errors);
+        Assert.Equal(ZLinkStreamSessionError.TransportError, error.Error);
+        Assert.True(error.DisconnectReason.HasValue);
+        Assert.Equal(ZLinkDisconnectReason.Unknown, error.DisconnectReason.Value);
+        Assert.Equal((1L, (string?)"transport_error"), Assert.Single(closed));
+    }
+
     [Fact]
     public async Task Non_monitor_error_has_no_disconnect_reason_and_keeps_existing_constructor()
     {

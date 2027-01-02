@@ -6,7 +6,7 @@ import {
   type ZLinkStoreWriteRequest
 } from '../../contracts';
 import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
-import { storeKey } from './in-memory-provider-location-store';
+import { storeKey } from './provider-store-helpers';
 import { isCurrentStoreId, storeIdCondition, type ZLinkStoreId } from './store-id';
 
 const FORMAT_KEY = storeKey('zlink:v12:format');

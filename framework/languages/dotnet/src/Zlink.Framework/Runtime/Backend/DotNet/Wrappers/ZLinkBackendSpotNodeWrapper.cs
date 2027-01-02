@@ -484,7 +484,44 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         );
     }
 
-    public async ValueTask<IReadOnlyList<Message>> ActivateInstanceSpotAsync(
+    public ValueTask<IReadOnlyList<Message>> ActivateInstanceSpotAsync(
+        InstanceSpotActivationTarget target,
+        string sourceSpotId,
+        IReadOnlyList<Message> parts,
+        bool request,
+        ulong deadlineUnixMs,
+        TimeSpan timeout,
+        Pb.MetadataFrame? metadata,
+        CancellationToken cancellationToken,
+        ZLinkRequestAdmission? requestAdmission = null
+    ) =>
+        request
+            ? ZLinkCompletionDispatcher.DeliverLifecycle(
+                ActivateInstanceSpotCoreAsync(
+                    target,
+                    sourceSpotId,
+                    parts,
+                    request,
+                    deadlineUnixMs,
+                    timeout,
+                    metadata,
+                    cancellationToken,
+                    requestAdmission
+                )
+            )
+            : ActivateInstanceSpotCoreAsync(
+                target,
+                sourceSpotId,
+                parts,
+                request,
+                deadlineUnixMs,
+                timeout,
+                metadata,
+                cancellationToken,
+                requestAdmission
+            );
+
+    private async ValueTask<IReadOnlyList<Message>> ActivateInstanceSpotCoreAsync(
         InstanceSpotActivationTarget target,
         string sourceSpotId,
         IReadOnlyList<Message> parts,

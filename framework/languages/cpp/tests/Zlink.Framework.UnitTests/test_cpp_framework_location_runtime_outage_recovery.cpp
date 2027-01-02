@@ -740,6 +740,8 @@ TEST_F (StoreOutage, HostRecordsItsRoutingIdInTheNewStore)
             advance (1s);
             renew (runtime);
         }
+        EXPECT_TRUE (
+          eventually ([&] { return lease_access::pending_store_operations (runtime) == 0u; }));
         ASSERT_TRUE (lease_access::snapshot (runtime)->token);
         const auto rows_now = listed ();
         ASSERT_EQ (1u, rows_now.size ());

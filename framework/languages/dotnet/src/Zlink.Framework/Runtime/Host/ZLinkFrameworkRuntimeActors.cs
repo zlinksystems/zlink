@@ -4090,6 +4090,9 @@ internal sealed partial class ZLinkFrameworkRuntime
             && routeContext.MessageFollowHopCount == 0
                 ? routeContext.OperationId.Low
                 : replyRequestId;
+        var isSessionDisconnect =
+            ZLinkStreamProtocolDefaults.DecodeHeader(header).Name
+            == ZLinkRemoteActorJoinPackets.SessionDisconnectedPacketName;
         var wire = ZLinkServiceWireCodec.CreateActorRecord(
             correlation != 0,
             correlation,
@@ -4101,7 +4104,12 @@ internal sealed partial class ZLinkFrameworkRuntime
             ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(parts),
             routeContext.MessageFollowHopCount,
             tail,
-            routeContext.WireMetadata
+            routeContext.WireMetadata,
+            deadlineUnixMs: correlation != 0
+            && !isSessionDisconnect
+            && routeContext.DeadlineUnixMs > 0
+                ? routeContext.DeadlineUnixMs
+                : null
         );
         var timeout = RemainingReplyTime(
             routeContext.DeadlineUnixMs,
@@ -4123,9 +4131,6 @@ internal sealed partial class ZLinkFrameworkRuntime
                 && routeContext.ReplyCapability is { } route
             )
             {
-                var isSessionDisconnect =
-                    ZLinkStreamProtocolDefaults.DecodeHeader(header).Name
-                    == ZLinkRemoteActorJoinPackets.SessionDisconnectedPacketName;
                 var bound = isSessionDisconnect
                     ? default
                     : _actorBoundSessionCoordinator.BoundRequestCallbacks(

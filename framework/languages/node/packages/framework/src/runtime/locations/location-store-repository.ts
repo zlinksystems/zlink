@@ -119,8 +119,8 @@ import {
 } from './location-store-format';
 import { aggregateKey, generation, jsonObject } from './aggregate-record';
 import { decodeAuthorityKey, encodeAuthorityKey } from './authority-key-codec';
-import { ZLinkInMemoryLocationStore } from './in-memory-location-store';
-import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
+import { ZLinkInMemoryLocationRepository } from './in-memory-location-store';
+import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './provider-store-helpers';
 import { clonePendingCreation } from './creation-request-record';
 import {
   ZLinkInternalMeshNodeWriteIntent,
@@ -266,7 +266,7 @@ interface OwnerCleanupActiveItem {
  * provider. Remaining domain families still use the inherited framework-owned
  * repository while their record codecs are migrated.
  */
-export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
+export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationRepository {
   private readonly provider: ZLinkLocationStore;
   private readonly isolation: AuthorityIsolation;
   private isolationRelease?: Promise<void>;

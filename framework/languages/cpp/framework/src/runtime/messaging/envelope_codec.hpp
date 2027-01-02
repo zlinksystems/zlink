@@ -14,6 +14,7 @@
 #include <chrono>
 #include <initializer_list>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <typeindex>
@@ -145,7 +146,8 @@ struct envelope_header_storage_t
 };
 
 // Channel metadata has value semantics. An empty header does not construct a
-// tree, whose sentinel can require a heap allocation even when it has no entries.
+// tree, whose sentinel can require a heap allocation even when it has no entries,
+// and moving stays noexcept even on standard libraries where std::map move can throw.
 class envelope_metadata_t
 {
   public:
@@ -153,6 +155,29 @@ class envelope_metadata_t
     using const_iterator = map_t::const_iterator;
 
     envelope_metadata_t () = default;
+    envelope_metadata_t (const envelope_metadata_t &other) :
+        _values (other._values && !other._values->empty ()
+                   ? std::make_unique<map_t> (*other._values)
+                   : nullptr)
+    {
+    }
+    envelope_metadata_t &operator= (const envelope_metadata_t &other)
+    {
+        if (this != &other) {
+            if (other._values && !other._values->empty ()) {
+                if (_values)
+                    *_values = *other._values;
+                else
+                    _values = std::make_unique<map_t> (*other._values);
+            } else {
+                _values.reset ();
+            }
+        }
+        return *this;
+    }
+    envelope_metadata_t (envelope_metadata_t &&) noexcept = default;
+    envelope_metadata_t &operator= (envelope_metadata_t &&) noexcept = default;
+    ~envelope_metadata_t () = default;
     template <typename Values>
         requires std::is_same_v<std::remove_cvref_t<Values>, map_t>
     envelope_metadata_t (Values &&values)
@@ -162,7 +187,7 @@ class envelope_metadata_t
     envelope_metadata_t (std::initializer_list<map_t::value_type> values)
     {
         if (values.size () != 0)
-            _values.emplace (values);
+            _values = std::make_unique<map_t> (values);
     }
 
     template <typename Values>
@@ -171,8 +196,10 @@ class envelope_metadata_t
     {
         if (values.empty ())
             _values.reset ();
+        else if (_values)
+            *_values = std::forward<Values> (values);
         else
-            _values = std::forward<Values> (values);
+            _values = std::make_unique<map_t> (std::forward<Values> (values));
         return *this;
     }
 
@@ -202,19 +229,36 @@ class envelope_metadata_t
     void clear () noexcept { _values.reset (); }
 
     const map_t &values () const;
-    map_t take_values () && { return _values ? std::move (*_values) : map_t{}; }
+    map_t take_values () &&
+    {
+        if (!_values)
+            return map_t{};
+        map_t taken = std::move (*_values);
+        _values.reset ();
+        return taken;
+    }
 
     friend bool operator== (const envelope_metadata_t &a, const envelope_metadata_t &b)
     {
         if (a.empty ())
             return b.empty ();
-        return a._values == b._values;
+        if (b.empty ())
+            return false;
+        return *a._values == *b._values;
     }
 
   private:
-    map_t &writable () { return _values ? *_values : _values.emplace (); }
-    std::optional<map_t> _values;
+    map_t &writable ()
+    {
+        if (!_values)
+            _values = std::make_unique<map_t> ();
+        return *_values;
+    }
+    std::unique_ptr<map_t> _values;
 };
+
+static_assert (std::is_nothrow_move_constructible_v<envelope_metadata_t>);
+static_assert (std::is_nothrow_move_assignable_v<envelope_metadata_t>);
 
 struct envelope_header_t
 {

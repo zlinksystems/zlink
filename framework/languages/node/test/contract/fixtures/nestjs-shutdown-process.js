@@ -7,6 +7,7 @@ const nestjs = require('../../../packages/nestjs/dist');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../../helpers/fixed-rid-host-clock');
 
 const mode = process.argv[2] ?? 'normal';
+const deadlineMode = mode === 'deadline' || mode === 'expired';
 const resources = new Map();
 const tracking = createHook({
   init(id, type, _trigger, resource) {
@@ -28,8 +29,11 @@ class TimedSpot {
   async onClosing(context, cleanupSignal) {
     closed.push([this.constructor.name, context.reason]);
     if (this instanceof UserSpot && mode === 'failure') throw new Error('closing regression');
-    if (this instanceof UserSpot && mode === 'deadline') {
-      await new Promise((resolve, reject) => {
+    if (this instanceof UserSpot && deadlineMode) {
+      console.error('UserSpot.onClosing cleanupSignal.aborted=' + cleanupSignal.aborted);
+      if (mode === 'expired') assert.equal(cleanupSignal.aborted, true);
+      cleanupSignal.throwIfAborted();
+      await new Promise((_, reject) => {
         cleanupSignal.addEventListener('abort', () => reject(cleanupSignal.reason), { once: true });
       });
     }
@@ -43,7 +47,7 @@ for (const type of [EntrySpot, UserSpot, InstanceSpot]) Injectable({ scope: Scop
 async function main() {
   const hostClock = fixedRidHostClock();
   const builder = nestjs.zlinkFramework().options({
-    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
+    locations: { storeInstance: new framework.ZLinkInMemoryLocationStore(), options: { ownerLeaseFencingMarginMs: 1_100 } }
   });
   builder.addRouteMesh('shutdown-test')
     .listen('tcp://127.0.0.1:0')
@@ -76,7 +80,12 @@ async function main() {
     if (mode === 'failure' && contextDisposes === 1) throw new Error('context dispose failed once');
     await disposeContext();
   };
-  const existing = mode === 'normal' ? undefined : runtime.shutdown({ deadlineMs: mode === 'deadline' ? 50 : 5000 });
+  const existing = mode === 'normal' ? undefined : runtime.shutdown({ deadlineMs: deadlineMode ? 50 : 5000 });
+  if (mode === 'expired') {
+    // Move the child process clock past the deadline before shutdown resumes.
+    const now = performance.now.bind(performance);
+    Object.defineProperty(performance, 'now', { value: () => now() + 100 });
+  }
   const joined = existing === undefined ? undefined : runtime.shutdown();
   await app.close();
   const terminal = await runtime.shutdown();
@@ -91,9 +100,9 @@ async function main() {
     ? framework.ZLinkFrameworkTerminationOutcome.Stopped : framework.ZLinkFrameworkTerminationOutcome.ForceStopped);
   assert.equal(terminal.reason, mode === 'failure'
     ? framework.ZLinkFrameworkTerminationReason.TeardownFailed
-    : mode === 'deadline' ? framework.ZLinkFrameworkTerminationReason.DeadlineExceeded
+    : deadlineMode ? framework.ZLinkFrameworkTerminationReason.DeadlineExceeded
       : framework.ZLinkFrameworkTerminationReason.None);
-  if (mode !== 'deadline') {
+  if (!deadlineMode) {
     assert.deepEqual(closed.map(([name]) => name).sort(), initialized);
     assert.ok(closed.every(([, reason]) => reason === framework.ZLinkSpotCloseReason.HostShutdown));
   }

@@ -26,6 +26,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     private readonly ZLinkRuntimeTaskRunner _taskRunner;
     private readonly ZLinkTimerScheduler _timerScheduler;
     private readonly ZLinkLocationLifecycle? _locationLifecycle;
+    private readonly ZLinkLocationRuntime? _locationRuntime;
     private readonly ZLinkStateLane _lane = new();
     private Task? _disposeTask;
     private Task? _shutdownClosing;
@@ -74,6 +75,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         Node = node;
         _timerScheduler = timerScheduler;
         _locationLifecycle = locationLifecycle;
+        _locationRuntime = services.GetService<ZLinkLocationRuntime>();
         _activationAdmission = new(
             registration.ActivationConcurrencyLimit,
             active => runtime.SetActivationConcurrency(spotChannelName, active)
@@ -335,7 +337,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 locationLifecycle
             );
             node.SetUserSpotOperationTarget(_userSpotOperationTarget);
-            if (services.GetService<ZLinkLocationRuntime>() is { } userSpotLocations)
+            if (_locationRuntime is { } userSpotLocations)
                 userSpotLocations.OwnerLeaseRenewed += _userSpotOperationTarget.OnOwnerLeaseRenewed;
         }
         if (
@@ -354,7 +356,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             );
             node.SetActorCreateOperationTarget(_actorOperationTarget);
             node.SetActorDestroyOperationTarget(_actorOperationTarget);
-            if (services.GetService<ZLinkLocationRuntime>() is { } actorLocations)
+            if (_locationRuntime is { } actorLocations)
                 actorLocations.OwnerLeaseRenewed += _actorOperationTarget.OnOwnerLeaseRenewed;
         }
         if (
@@ -374,7 +376,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 _stopSource.Token
             );
             node.SetInstanceSpotActivationTarget(_instanceSpotActivationTarget);
-            if (services.GetService<ZLinkLocationRuntime>() is { } locations)
+            if (_locationRuntime is { } locations)
                 locations.OwnerLeaseRenewed += _instanceSpotActivationTarget.OnOwnerLeaseRenewed;
         }
         WireNodeRouteDispatch();
@@ -1077,22 +1079,28 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         var failures = new ZLinkFailureCollector();
         if (_peerOwnerValues is { } peerOwnerValues && _peerOwnerPlanRefresh is { } refreshPlans)
         {
-            peerOwnerValues.TargetEligibilityChanged -= refreshPlans;
+            failures.Capture(() => peerOwnerValues.TargetEligibilityChanged -= refreshPlans);
             if (_peerOwnerMeshName is { } peerOwnerMeshName)
-                peerOwnerValues.UnbindRouteRetention(peerOwnerMeshName);
+                failures.Capture(() => peerOwnerValues.UnbindRouteRetention(peerOwnerMeshName));
             _peerOwnerValues = null;
             _peerOwnerMeshName = null;
             _peerOwnerPlanRefresh = null;
         }
         failures.Capture(DetachManualConnections);
-        if (_services.GetService<ZLinkLocationRuntime>() is { } locations)
+        if (_locationRuntime is { } locations)
         {
             if (_userSpotOperationTarget is not null)
-                locations.OwnerLeaseRenewed -= _userSpotOperationTarget.OnOwnerLeaseRenewed;
+                failures.Capture(() =>
+                    locations.OwnerLeaseRenewed -= _userSpotOperationTarget.OnOwnerLeaseRenewed
+                );
             if (_actorOperationTarget is not null)
-                locations.OwnerLeaseRenewed -= _actorOperationTarget.OnOwnerLeaseRenewed;
+                failures.Capture(() =>
+                    locations.OwnerLeaseRenewed -= _actorOperationTarget.OnOwnerLeaseRenewed
+                );
             if (_instanceSpotActivationTarget is not null)
-                locations.OwnerLeaseRenewed -= _instanceSpotActivationTarget.OnOwnerLeaseRenewed;
+                failures.Capture(() =>
+                    locations.OwnerLeaseRenewed -= _instanceSpotActivationTarget.OnOwnerLeaseRenewed
+                );
         }
         await CaptureAsync(() => new ValueTask(CloseLifecycleAsync(deadline)))
             .ConfigureAwait(false);

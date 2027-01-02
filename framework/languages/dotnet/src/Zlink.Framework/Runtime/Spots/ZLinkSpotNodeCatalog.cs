@@ -524,6 +524,8 @@ internal sealed class ZLinkSpotNodeCatalog(
             activation.CancelActiveOperations();
     }
 
+    internal Func<Task>? BeforeLeaseRegistrationForTest { get; set; }
+
     internal Func<ZLinkSpotActivation, ValueTask>? BeforeShutdownCloseForTest { get; set; }
 
     internal async ValueTask CloseLifecycleAsync(
@@ -1154,6 +1156,7 @@ internal sealed class ZLinkSpotNodeCatalog(
         ZLinkActivationConcurrencyAdmission.Lease? admission = null;
         cancellationToken.ThrowIfCancellationRequested();
         var authorityKey = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(requestedSpotId);
+        var term = lifecycle?.CaptureOwnerExecutionTerm();
         if (lifecycle is not null)
             await lifecycle
                 .AwaitLocalDiscardAsync(authorityKey, cancellationToken)
@@ -1199,6 +1202,9 @@ internal sealed class ZLinkSpotNodeCatalog(
         );
         try
         {
+            if (BeforeLeaseRegistrationForTest is { } beforeRegistration)
+                await beforeRegistration().ConfigureAwait(false);
+            preparation.RegisterDiscard(term);
             var nativeSpot = node.GetOrCreateReservedSpot(
                 requestedSpotId,
                 objectGeneration,
@@ -1273,6 +1279,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             );
 
         var authorityKey = ZLinkAuthorityKeyCodec.EncodeSpot(requestedSpotId);
+        var term = lifecycle?.CaptureOwnerExecutionTerm();
         if (lifecycle is not null)
             await lifecycle
                 .AwaitLocalDiscardAsync(authorityKey, cancellationToken)
@@ -1323,6 +1330,9 @@ internal sealed class ZLinkSpotNodeCatalog(
         );
         try
         {
+            if (BeforeLeaseRegistrationForTest is { } beforeRegistration)
+                await beforeRegistration().ConfigureAwait(false);
+            preparation.RegisterDiscard(term);
             var nativeSpot = node.GetOrCreateReservedSpot(
                 requestedSpotId,
                 objectGeneration,
@@ -1370,7 +1380,7 @@ internal sealed class ZLinkSpotNodeCatalog(
         private readonly string _label;
         private readonly object _ownershipLock = new();
         private readonly CancellationToken _cancellationToken;
-        private readonly CancellationTokenRegistration _cancelRegistration;
+        private CancellationTokenRegistration _cancelRegistration;
         private IDisposable? _leaseLostRegistration;
         private IZLinkBackendSpot? _createdNativeSpot;
         private ZLinkSpotActivation? _activation;
@@ -1401,8 +1411,17 @@ internal sealed class ZLinkSpotNodeCatalog(
             _admission = admission;
             _label = label;
             _cancellationToken = cancellationToken;
-            _leaseLostRegistration = lifecycle?.OnOwnerLeaseLost(DetachPending);
-            _cancelRegistration = cancellationToken.Register(DetachPending);
+        }
+
+        public void RegisterDiscard(long? term)
+        {
+            // Admission can lose its term while the lane returns the pending entry.
+            // Throw before native creation so CleanupOnFailureAsync removes only our entry.
+            if (term is { } captured)
+                _leaseLostRegistration =
+                    _lifecycle!.TryRegisterLeaseLoss(captured, _authorityKey, DetachPending)
+                    ?? throw CreateDiscardedException();
+            _cancelRegistration = _cancellationToken.Register(DetachPending);
         }
 
         public void AttachActivation(ZLinkSpotActivation activation)
@@ -1517,12 +1536,17 @@ internal sealed class ZLinkSpotNodeCatalog(
             Interlocked.Exchange(ref _leaseLostRegistration, null)?.Dispose();
         }
 
-        private void DetachPending()
+        private void DetachPending() => DetachPending(null);
+
+        private void DetachPending(IDisposable? publishedSlot)
         {
             if (Interlocked.CompareExchange(ref _state, 2, 0) != 0)
+            {
+                publishedSlot?.Dispose();
                 return;
+            }
+            var discardSlot = publishedSlot ?? _lifecycle?.BeginLocalDiscard(_authorityKey);
             Interlocked.Exchange(ref _leaseLostRegistration, null)?.Dispose();
-            var discardSlot = _lifecycle?.BeginLocalDiscard(_authorityKey);
             _ = Task.Run(async () =>
             {
                 try

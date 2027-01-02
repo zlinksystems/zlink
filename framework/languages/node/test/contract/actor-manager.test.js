@@ -1034,7 +1034,7 @@ test('ZLinkActorManager create notifies Entry Spot after native actor creation',
 });
 
 test('ZLinkActorManager claims location before activation and releases on destroy', async () => {
-  const store = new framework.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
+  const store = new framework.ZLinkInMemoryLocationRepository(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
   const nodeA = await locationLifecycleNode(store, 'owner-a', 'node-a');
   const nodeB = await locationLifecycleNode(store, 'owner-b', 'node-b');
   let activatedA = 0;
@@ -1107,7 +1107,7 @@ test('ZLinkActorManager claims location before activation and releases on destro
 });
 
 test('remote actor takeover fences a stale source release by location generation', async () => {
-  const store = new framework.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
+  const store = new framework.ZLinkInMemoryLocationRepository(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
   const source = await locationLifecycleNode(store, 'owner-source', 'node-source');
   const target = await locationLifecycleNode(store, 'owner-target', 'node-target');
 
@@ -1145,7 +1145,7 @@ test('remote actor takeover fences a stale source release by location generation
 });
 
 test('remote actor takeover preserves moving source state until the commit reply installs the target ref', async () => {
-  const store = new framework.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
+  const store = new framework.ZLinkInMemoryLocationRepository(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
   const source = await locationLifecycleNode(store, 'owner-source', 'node-source');
   const target = await locationLifecycleNode(store, 'owner-target', 'node-target');
   class PlayerActor {
@@ -1196,7 +1196,7 @@ test('remote actor takeover preserves moving source state until the commit reply
 });
 
 test('remote actor takeover cleans up a steady source once', async () => {
-  const store = new framework.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 3)));
+  const store = new framework.ZLinkInMemoryLocationRepository(() => new Date(Date.UTC(2026, 6, 3)));
   const source = await locationLifecycleNode(store, 'owner-source', 'node-source');
   const target = await locationLifecycleNode(store, 'owner-target', 'node-target');
   await liveUserSpotAuthority(store, 'play', 'room-target', 9n);
@@ -1239,7 +1239,7 @@ test('remote actor takeover cleans up a steady source once', async () => {
 });
 
 test('ZLinkActorManager rolls location claim back when activation fails', async () => {
-  const store = new framework.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
+  const store = new framework.ZLinkInMemoryLocationRepository(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
   const node = await locationLifecycleNode(store, 'owner-a', 'node-a');
 
   class FailingFactory {
@@ -4152,7 +4152,7 @@ test('DefaultZLinkActorManager adopts native actor ref before creating routed ac
 });
 
 test('DefaultZLinkActorManager adopts remote native actor ref without claiming actor location', async () => {
-  const store = new framework.ZLinkInMemoryLocationStore(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
+  const store = new framework.ZLinkInMemoryLocationRepository(() => new Date(Date.UTC(2026, 6, 3, 0, 0, 0)));
   const owner = await locationLifecycleNode(store, 'owner-a', 'node-a');
   const remote = await locationLifecycleNode(store, 'owner-b', 'node-b');
 
@@ -5413,3 +5413,227 @@ function createEntryActorRuntime(resolveActor, destroyActor = async () => {}) {
     destroyActor,
   };
 }
+
+
+test('discardCreatedActor cleans metrics, execution tracking, and Entry Spot activation', async () => {
+  const {
+    METRIC_NAMES
+  } = require('../../packages/framework/dist/runtime/diagnostics/runtime-metrics');
+  const metricChanges = [];
+  const tracked = [];
+  const forgotten = [];
+  const discardedActivations = [];
+  const destroyedCleanups = [];
+  const destroyedNativeRefs = [];
+
+  class RollbackFactory {
+    create(context) {
+      return { context };
+    }
+  }
+
+  const nativeNode = createMockSpotNode({
+    async destroyActor(ref) {
+      destroyedNativeRefs.push(ref);
+    }
+  });
+
+  const manager = createActorManager({
+    actorFactories: new Map([['player', RollbackFactory]]),
+    actorMeshNameProvider: () => 'play',
+    nativeActorNode: nativeNode,
+    metrics: {
+      change(name, value) {
+        metricChanges.push([name, value]);
+      }
+    },
+    locationLifecycle: {
+      trackExecution(actor) {
+        tracked.push(actor);
+      },
+      bindActorExecution() {},
+      forgetExecution(actor) {
+        forgotten.push(actor);
+      }
+    },
+    discardActorActivation(actor, error) {
+      discardedActivations.push({ actor, error });
+    },
+    actorDestroyedCleanup(actorId) {
+      destroyedCleanups.push(actorId);
+    }
+  });
+
+  const createdRef = { nodeRid: 'node-a', actorId: 'actor-rollback', generation: 7n };
+  const result = await manager.createReservedActorResult(
+    'actor-rollback',
+    'player',
+    undefined,
+    undefined,
+    () => createdRef
+  );
+  assert.equal(result.status, 'created');
+  const createdActor = manager.getState('actor-rollback').actor;
+  assert.notEqual(createdActor, undefined);
+
+  const netActorCount = () =>
+    metricChanges
+      .filter(([name]) => name === METRIC_NAMES.ActorCount)
+      .reduce((sum, [, delta]) => sum + delta, 0);
+  assert.equal(netActorCount(), 1);
+
+  await manager.discardCreatedActor('actor-rollback', 7n);
+
+  assert.equal(destroyedNativeRefs.length, 1);
+  assert.equal(destroyedNativeRefs[0].generation, 7n);
+  assert.deepEqual(destroyedCleanups, ['actor-rollback']);
+  assert.equal(netActorCount(), 0);
+  assert.deepEqual(forgotten, [createdActor]);
+  assert.equal(discardedActivations.length, 1);
+  assert.equal(discardedActivations[0].actor, createdActor);
+  assert.equal(manager.getState('actor-rollback'), undefined);
+  assert.equal(manager.activeActorCount('play'), 0);
+
+  // Repeated rollback is a no-op and does not decrement zlink.actor.count twice.
+  await manager.discardCreatedActor('actor-rollback', 7n);
+  assert.equal(netActorCount(), 0);
+});
+
+test('discardCreatedActor does not remove a newer Actor created concurrently for the same id', async () => {
+  const {
+    METRIC_NAMES
+  } = require('../../packages/framework/dist/runtime/diagnostics/runtime-metrics');
+  const metricChanges = [];
+  const netActorCount = () =>
+    metricChanges
+      .filter(([name]) => name === METRIC_NAMES.ActorCount)
+      .reduce((sum, [, delta]) => sum + delta, 0);
+
+  class RaceFactory {
+    create(context) {
+      return { context };
+    }
+  }
+
+  // Case A: stale discard arrives while a new creation is waiting before setNativeActorRef (nativeActorRef === undefined).
+  let releaseAcquire;
+  const acquireEntered = new Promise((resolve) => {
+    releaseAcquire = resolve;
+  });
+  let continueAcquire;
+  const acquireGate = new Promise((resolve) => {
+    continueAcquire = resolve;
+  });
+  let destroyCalls = 0;
+  const managerA = createActorManager({
+    actorFactories: new Map([['player', RaceFactory]]),
+    actorMeshNameProvider: () => 'play',
+    nativeActorNode: createMockSpotNode({
+      async destroyActor() {
+        destroyCalls += 1;
+      }
+    }),
+    metrics: {
+      change(name, value) {
+        metricChanges.push([name, value]);
+      }
+    },
+    activationAdmission: {
+      async acquire() {
+        releaseAcquire();
+        await acquireGate;
+        return () => {};
+      }
+    }
+  });
+
+  const creatingA = managerA.createReservedActorResult(
+    'actor-race-a',
+    'player',
+    undefined,
+    undefined,
+    () => ({ nodeRid: 'node-a', actorId: 'actor-race-a', generation: 2n })
+  );
+  await acquireEntered;
+  assert.equal(managerA.getState('actor-race-a')?.nativeActorRef, undefined);
+  await managerA.discardCreatedActor('actor-race-a', 1n);
+  continueAcquire();
+  const resultA = await creatingA;
+  assert.equal(resultA.status, 'created');
+  assert.equal(destroyCalls, 0);
+  assert.equal(managerA.getState('actor-race-a')?.nativeActorRef?.generation, 2n);
+  assert.equal(netActorCount(), 1);
+
+  // Case B: while discardCreatedActor awaits destroyActor, a replacement state is registered for the same id.
+  metricChanges.length = 0;
+  let markDestroyEntered;
+  const destroyEntered = new Promise((resolve) => {
+    markDestroyEntered = resolve;
+  });
+  let finishDestroy;
+  const destroyGate = new Promise((resolve) => {
+    finishDestroy = resolve;
+  });
+  let discardExecutionCallback;
+  const managerB = createActorManager({
+    actorFactories: new Map([['player', RaceFactory]]),
+    actorMeshNameProvider: () => 'play',
+    nativeActorNode: createMockSpotNode({
+      async destroyActor() {
+        markDestroyEntered();
+        await destroyGate;
+      }
+    }),
+    metrics: {
+      change(name, value) {
+        metricChanges.push([name, value]);
+      }
+    },
+    locationLifecycle: {
+      confirmAuthority() {},
+      trackExecution(_actor, _isReady, onDiscard) {
+        discardExecutionCallback = onDiscard;
+      },
+      bindActorExecution() {},
+      forgetExecution() {}
+    }
+  });
+
+  const first = await managerB.createReservedActorResult(
+    'actor-race-b',
+    'player',
+    undefined,
+    undefined,
+    () => ({ nodeRid: 'node-a', actorId: 'actor-race-b', generation: 1n })
+  );
+  assert.equal(first.status, 'created');
+  managerB.adoptCreatedAuthority('actor-race-b', {
+    authorityOwnerGeneration: 1n,
+    objectGeneration: 1n
+  });
+  assert.equal(netActorCount(), 1);
+
+  const discarding = managerB.discardCreatedActor('actor-race-b', 1n);
+  await destroyEntered;
+
+  // Simulate lease-loss detaching generation 1 and a new generation 2 Actor being created for the same id.
+  await discardExecutionCallback(new Error('lease ended'));
+  assert.equal(managerB.getState('actor-race-b'), undefined);
+  assert.equal(netActorCount(), 0);
+
+  const second = await managerB.createReservedActorResult(
+    'actor-race-b',
+    'player',
+    undefined,
+    undefined,
+    () => ({ nodeRid: 'node-a', actorId: 'actor-race-b', generation: 2n })
+  );
+  assert.equal(second.status, 'created');
+  assert.equal(netActorCount(), 1);
+
+  finishDestroy();
+  await discarding;
+
+  assert.equal(managerB.getState('actor-race-b')?.nativeActorRef?.generation, 2n);
+  assert.equal(netActorCount(), 1);
+});
