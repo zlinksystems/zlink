@@ -5,6 +5,7 @@ using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Dispatch;
 using Zlink.Framework.Contracts.Handlers;
+using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.LocationProvider;
@@ -36,7 +37,7 @@ public sealed class FrameworkHostDisposeRouteMeshTests
     [Fact]
     public async Task Host_dispose_without_stop_async_completes_force_stop_and_cleans_up_entry_spot()
     {
-        var store = new FailingOwnerLeaseDeleteStore(new ZLinkInMemoryProviderLocationStore());
+        var store = new FailingOwnerLeaseDeleteStore(new ZLinkInMemoryLocationStore());
         var tracker = new EntrySpotCleanupTracker();
         var host = BuildServerHost(store, tracker);
         await host.StartAsync();
@@ -62,7 +63,7 @@ public sealed class FrameworkHostDisposeRouteMeshTests
     [Fact]
     public async Task Route_mesh_receive_loop_stops_application_receive_without_error_when_job_queue_disposes_with_unread_message()
     {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var tracker = new EntrySpotCleanupTracker();
         var owner = BuildServerHost(backing, tracker);
         await owner.StartAsync();
@@ -134,7 +135,7 @@ public sealed class FrameworkHostDisposeRouteMeshTests
     [Fact]
     public async Task Host_dispose_on_request_completion_continuation_completes()
     {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var tracker = new EntrySpotCleanupTracker();
         var owner = BuildServerHost(backing, tracker);
         await owner.StartAsync();
@@ -180,7 +181,7 @@ public sealed class FrameworkHostDisposeRouteMeshTests
     [Fact]
     public async Task Host_dispose_on_send_completion_continuation_completes()
     {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var tracker = new EntrySpotCleanupTracker();
         var owner = BuildServerHost(backing, tracker);
         await owner.StartAsync();
@@ -223,7 +224,7 @@ public sealed class FrameworkHostDisposeRouteMeshTests
     [Fact]
     public async Task Host_dispose_on_request_completion_with_later_async_disposable_singleton_completes()
     {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var tracker = new EntrySpotCleanupTracker();
         var owner = BuildServerHost(backing, tracker);
         await owner.StartAsync();
@@ -273,7 +274,7 @@ public sealed class FrameworkHostDisposeRouteMeshTests
 
     private static async Task AssertHostDisposeWithoutStopAsync(bool asynchronous)
     {
-        var backing = new ZLinkInMemoryProviderLocationStore();
+        var backing = new ZLinkInMemoryLocationStore();
         var tracker = new EntrySpotCleanupTracker();
         var owner = BuildServerHost(backing, tracker);
         await owner.StartAsync();
