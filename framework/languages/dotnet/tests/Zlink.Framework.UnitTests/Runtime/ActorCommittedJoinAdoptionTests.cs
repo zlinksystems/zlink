@@ -64,7 +64,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
         var roomId = $"jp-room-{Guid.NewGuid():N}";
         var actorRow = ActorMetaKey(actorId);
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         var injected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var joined = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var completion = new TaskCompletionSource<ZLinkActorJoinCompletion>(
@@ -182,7 +182,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
         var roomId = $"jp-room-{Guid.NewGuid():N}";
         var actorRow = ActorMetaKey(actorId);
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         var targetTime = new ControllableTimeProvider(DateTimeOffset.UtcNow);
         var renewInterval = TimeSpan.FromSeconds(5);
         var renewTimeout = TimeSpan.FromSeconds(3);
@@ -490,7 +490,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
         var roomId = $"jp-room-{Guid.NewGuid():N}";
         var actorRow = ActorMetaKey(actorId);
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         var targetTime = new ControllableTimeProvider(DateTimeOffset.UtcNow);
         var renewInterval = TimeSpan.FromSeconds(5);
         var renewTimeout = TimeSpan.FromSeconds(3);
@@ -670,7 +670,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
         var roomId = $"jp-room-{Guid.NewGuid():N}";
         var actorRow = ActorMetaKey(actorId);
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         var targetTime = new ControllableTimeProvider(DateTimeOffset.UtcNow);
         var pausedAfterCommit = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -845,7 +845,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
         var roomId = $"jp-room-{Guid.NewGuid():N}";
         var actorRow = ActorMetaKey(actorId);
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         var normalizationEntered = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -1022,7 +1022,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
         var roomId = $"jp-room-{Guid.NewGuid():N}";
         var actorRow = ActorMetaKey(actorId);
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         var normalizationEntered = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -1215,7 +1215,7 @@ public sealed class ActorCommittedJoinAdoptionTests
     public async Task Same_owner_lease_recovery_after_draining_publish_renews_instead_of_conflicting()
     {
         var storeTime = new ControllableTimeProvider(DateTimeOffset.UtcNow);
-        var shared = new ZLinkInMemoryProviderLocationStore(storeTime);
+        var shared = new ZLinkInMemoryLocationStore(storeTime);
         var time = new ControllableTimeProvider(storeTime.GetUtcNow());
         var renewInterval = TimeSpan.FromSeconds(5);
         var renewTimeout = TimeSpan.FromSeconds(3);
@@ -1274,7 +1274,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
         var roomId = $"jp-room-{Guid.NewGuid():N}";
         var actorRow = ActorMetaKey(actorId);
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         var targetTime = new ControllableTimeProvider(DateTimeOffset.UtcNow);
         var renewInterval = TimeSpan.FromSeconds(5);
         var renewTimeout = TimeSpan.FromSeconds(3);
@@ -1431,7 +1431,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         var room1Id = $"jp-room1-{Guid.NewGuid():N}";
         var room2Id = $"jp-room2-{Guid.NewGuid():N}";
         var actorRow = ActorMetaKey(actorId);
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         var firstFailureInjected = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -1730,7 +1730,7 @@ public sealed class ActorCommittedJoinAdoptionTests
         var actorId = $"jp-actor-{Guid.NewGuid():N}";
         var roomId = $"jp-room-{Guid.NewGuid():N}";
         var actorRow = ActorMetaKey(actorId);
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         var targetTime = new ControllableTimeProvider(DateTimeOffset.UtcNow);
         var renewInterval = TimeSpan.FromSeconds(5);
         var renewTimeout = TimeSpan.FromSeconds(3);

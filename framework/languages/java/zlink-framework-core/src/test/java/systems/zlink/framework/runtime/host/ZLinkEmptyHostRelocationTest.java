@@ -8,7 +8,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 
@@ -112,7 +112,7 @@ final class ZLinkEmptyHostRelocationTest {
 
     private static DefaultZLinkFrameworkOptions options(String rid, boolean withSpots) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var node =
                 options.addRouteMesh(MESH)
                         .listen("tcp://127.0.0.1:0")

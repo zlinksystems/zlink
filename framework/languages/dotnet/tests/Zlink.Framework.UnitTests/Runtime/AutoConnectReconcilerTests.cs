@@ -19,7 +19,7 @@ public sealed class AutoConnectReconcilerTests : IAsyncLifetime
     public async Task SameEndpoint_UsesRidAndOwnerLease(string rid, bool live, int expected)
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         var owner = await store.ClaimLiveOwnerAsync("peer-owner", TimeSpan.FromSeconds(30));
         Assert.Equal(
@@ -963,7 +963,7 @@ public sealed class AutoConnectReconcilerTests : IAsyncLifetime
     public async Task Claimed_Startup_Row_Uses_Renew_Then_Exact_Owner_Cleanup()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
         await runtime.RenewOwnerLeaseOnceAsync();
@@ -1014,7 +1014,7 @@ public sealed class AutoConnectReconcilerTests : IAsyncLifetime
     public async Task Shutdown_After_Drain_Owner_Cleanup_Preserves_Publisher_Descriptor_Without_Lease()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
         await runtime.StartAsync(RoutingId.From("local"));
@@ -1251,7 +1251,7 @@ public sealed class AutoConnectReconcilerTests : IAsyncLifetime
     public async Task Dial_Only_Capability_Without_Identity_Still_Connects_And_Never_Advertises()
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         await using var runtime = new ZLinkLocationRuntime(options, store, time);
         await runtime.RenewOwnerLeaseOnceAsync();
@@ -1333,7 +1333,7 @@ public sealed class AutoConnectReconcilerTests : IAsyncLifetime
     )
     {
         var time = new ManualTimeProvider();
-        var store = new ZLinkInMemoryLocationStore(time);
+        var store = new ZLinkInMemoryLocationRepository(time);
         var publicationStore = new RejectingMeshNodePublicationStore(store);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         configure?.Invoke(options);
@@ -1382,7 +1382,7 @@ public sealed class AutoConnectReconcilerTests : IAsyncLifetime
     }
 
     private sealed record ReconcilerFixture(
-        ZLinkInMemoryLocationStore Store,
+        ZLinkInMemoryLocationRepository Store,
         RejectingMeshNodePublicationStore PublicationStore,
         ZLinkLocationRuntime Runtime,
         FailablePeerResolver PeerResolver,

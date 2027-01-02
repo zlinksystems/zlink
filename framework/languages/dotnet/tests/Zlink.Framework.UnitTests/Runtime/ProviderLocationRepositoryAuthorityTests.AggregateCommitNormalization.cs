@@ -14,9 +14,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData(true)]
     public async Task PreserveAggregateParticipantStoresActorApplicationPayload(bool inMemory)
     {
-        var provider = new ApplyThenThrowLocationStore(new ZLinkInMemoryProviderLocationStore());
+        var provider = new ApplyThenThrowLocationStore(new ZLinkInMemoryLocationStore());
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore()
+            ? new ZLinkInMemoryLocationRepository()
             : new ZLinkProviderLocationRepository(provider);
         var owner = await ClaimAsync(repository, "source-owner");
         var source = Descriptor("source", owner);
@@ -159,10 +159,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     )
     {
         var kind = (ZLinkPlacementObjectKind)participantKind;
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         var provider = new ApplyThenThrowLocationStore(inner);
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore()
+            ? new ZLinkInMemoryLocationRepository()
             : new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "source-owner");
         var targetOwner = await ClaimAsync(repository, "target-owner");
@@ -578,11 +578,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData(true)]
     public async Task AggregateCommitRejectsInvalidAuthorityBeforePublishing(bool inMemory)
     {
-        var provider = new InspectAuthorityBatchLocationStore(
-            new ZLinkInMemoryProviderLocationStore()
-        );
+        var provider = new InspectAuthorityBatchLocationStore(new ZLinkInMemoryLocationStore());
         IZLinkLocationRepository repository = inMemory
-            ? new ZLinkInMemoryLocationStore()
+            ? new ZLinkInMemoryLocationRepository()
             : new ZLinkProviderLocationRepository(provider);
         var sourceOwner = await ClaimAsync(repository, "source-owner");
         var targetOwner = await ClaimAsync(repository, "target-owner");

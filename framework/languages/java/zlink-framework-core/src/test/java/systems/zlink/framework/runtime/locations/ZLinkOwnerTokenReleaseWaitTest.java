@@ -24,12 +24,15 @@ final class ZLinkOwnerTokenReleaseWaitTest {
     void sharesAcrossRowsAndSeparatesGenerations(boolean inMemory) {
         var now = new AtomicLong();
         var storeClock = new ZLinkMonotonicClock(Instant.parse("2026-11-06T00:00:00Z"), now::get);
-        var provider = new ZLinkInMemoryProviderLocationStore(storeClock);
+        var provider =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        storeClock);
         var releaseWait = Duration.ofNanos(15);
         Supplier<ZLinkLocationRepository> repository =
                 () ->
                         inMemory
-                                ? new ZLinkInMemoryLocationStore(storeClock, now::get, releaseWait)
+                                ? new ZLinkInMemoryLocationRepository(
+                                        storeClock, now::get, releaseWait)
                                 : new ZLinkProviderLocationRepository(
                                         provider, now::get, releaseWait);
 

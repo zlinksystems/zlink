@@ -31,10 +31,7 @@ public sealed class SessionRouteBeforeCallbacksTests
         var reportedFailures = new ConcurrentQueue<Exception>();
 
         var transport = new CanonicalRelocationTransportProbe(trace);
-        var locationStore = new RecordingLocationStore(
-            new ZLinkInMemoryProviderLocationStore(),
-            trace
-        );
+        var locationStore = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var actorId = $"route-order-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"route-order-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -234,10 +231,7 @@ public sealed class SessionRouteBeforeCallbacksTests
         trace.ReleaseSourceLeave.SetResult();
 
         var transport = new CanonicalRelocationTransportProbe(trace);
-        var locationStore = new RecordingLocationStore(
-            new ZLinkInMemoryProviderLocationStore(),
-            trace
-        );
+        var locationStore = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var actorId = $"route-fail-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"route-fail-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -323,10 +317,7 @@ public sealed class SessionRouteBeforeCallbacksTests
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         var transport = new CanonicalRelocationTransportProbe(trace);
-        var locationStore = new RecordingLocationStore(
-            new ZLinkInMemoryProviderLocationStore(),
-            trace
-        );
+        var locationStore = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var actorId = $"route-life-fail-{Guid.NewGuid():N}";
         var targetSpotId = $"route-life-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -384,10 +375,7 @@ public sealed class SessionRouteBeforeCallbacksTests
         trace.ReleaseTargetLifecycle.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         var transport = new CanonicalRelocationTransportProbe(trace);
-        var locationStore = new RecordingLocationStore(
-            new ZLinkInMemoryProviderLocationStore(),
-            trace
-        );
+        var locationStore = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var actorId = $"route-once-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"route-once-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -485,10 +473,7 @@ public sealed class SessionRouteBeforeCallbacksTests
         transport.ReleasePrepareCall.SetResult();
         transport.ReleaseCutoverSend.SetResult();
         Func<ZLinkStoreKey, CancellationToken, ValueTask>? beforeRead = null;
-        var locationStore = new RecordingLocationStore(
-            new ZLinkInMemoryProviderLocationStore(),
-            trace
-        )
+        var locationStore = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace)
         {
             BeforeReadAsync = (key, ct) => beforeRead?.Invoke(key, ct) ?? ValueTask.CompletedTask,
         };
@@ -651,10 +636,7 @@ public sealed class SessionRouteBeforeCallbacksTests
         var transport = new CanonicalRelocationTransportProbe(trace);
         transport.ReleasePrepareCall.SetResult();
         transport.ReleaseCutoverSend.SetResult();
-        var locationStore = new RecordingLocationStore(
-            new ZLinkInMemoryProviderLocationStore(),
-            trace
-        );
+        var locationStore = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var actorId = $"route-steady-recover-{viaLeaseRenewal}-{Guid.NewGuid():N}";
         var targetSpotId = $"route-steady-spot-{viaLeaseRenewal}-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -788,10 +770,7 @@ public sealed class SessionRouteBeforeCallbacksTests
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
         var transport = new CanonicalRelocationTransportProbe(trace);
-        var locationStore = new RecordingLocationStore(
-            new ZLinkInMemoryProviderLocationStore(),
-            trace
-        );
+        var locationStore = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         var actorId = $"route-normalize-actor-{withAcceptedRequest}-{Guid.NewGuid():N}";
         var targetSpotId = $"route-normalize-spot-{withAcceptedRequest}-{Guid.NewGuid():N}";
         trace.ActorId = actorId;
@@ -1094,7 +1073,7 @@ public sealed class SessionRouteBeforeCallbacksTests
         trace.ReleaseTargetLifecycle.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         var transport = new CanonicalRelocationTransportProbe(trace);
-        var locationStore = new ZLinkInMemoryProviderLocationStore();
+        var locationStore = new ZLinkInMemoryLocationStore();
         var actorId = $"leave-cancel-actor-{Guid.NewGuid():N}";
         var targetSpotId = $"leave-cancel-spot-{Guid.NewGuid():N}";
         trace.ActorId = actorId;

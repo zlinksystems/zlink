@@ -17,7 +17,7 @@ import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.*;
 
 import java.io.IOException;
@@ -202,7 +202,7 @@ final class ZLinkActorJoinPublicationCompletionTest {
     }
 
     private static final class Scenario {
-        final ZLinkLocationStore sharedStore = new ZLinkInMemoryLocationStore();
+        final ZLinkLocationStore sharedStore = new ZLinkInMemoryLocationRepository();
         final CompletableFuture<Void> injected = new CompletableFuture<>();
         final CompletableFuture<ZLinkActorJoinCompletion> completion = new CompletableFuture<>();
         final java.util.concurrent.atomic.AtomicInteger callbackCount =

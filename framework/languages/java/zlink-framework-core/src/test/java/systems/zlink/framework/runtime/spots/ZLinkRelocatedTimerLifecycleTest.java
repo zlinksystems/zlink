@@ -10,7 +10,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkTimer;
@@ -39,7 +39,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
         ConstructorTimerInstance.ticked = new CompletableFuture<>();
         var configured = controlledOptions();
         var options = configured.options();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("mesh")
                 .listen("inproc://constructor-timer-" + UUID.randomUUID())
                 .objects()
@@ -144,7 +144,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
         ConstructorTimerInstance.ticked = new CompletableFuture<>();
         var configured = controlledOptions();
         var options = configured.options();
-        var locationStore = new ZLinkInMemoryLocationStore();
+        var locationStore = new ZLinkInMemoryLocationRepository();
         options.addLocationStore(locationStore);
         options.addRouteMesh("mesh")
                 .listen("inproc://instance-constructor-" + UUID.randomUUID())
@@ -277,7 +277,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
     void relocationTargetKeepsPendingTickAndCloseBehindItsExistingStagingSeal() throws Exception {
         var configured = controlledOptions();
         var options = configured.options();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("mesh")
                 .listen("inproc://target-ready-" + UUID.randomUUID())
                 .objects()
@@ -391,7 +391,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
         ReadyTimerSpot.requestClose = requestClose;
         var configured = controlledOptions();
         var options = configured.options();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh("mesh")
                 .listen("inproc://timer-ready-" + UUID.randomUUID())
                 .objects()
@@ -506,7 +506,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
         ReadyTimerInstance.reset(false, false);
         var configured = controlledOptions();
         var options = configured.options();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         options.addLocationStore(locations);
         options.addRouteMesh("mesh")
                 .listen("inproc://instance-before-ready-" + UUID.randomUUID())
@@ -607,7 +607,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
         ReadyTimerInstance.reset(handlerFails, requestClose);
         var configured = controlledOptions();
         var options = configured.options();
-        var locationStore = new ZLinkInMemoryLocationStore();
+        var locationStore = new ZLinkInMemoryLocationRepository();
         options.addLocationStore(locationStore);
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
@@ -709,7 +709,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
         ReadyTimerInstance.reset(false, false);
         var configured = controlledOptions();
         var options = configured.options();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         options.addLocationStore(locations);
         options.addRouteMesh("mesh")
                 .listen("inproc://instance-uncommitted-" + UUID.randomUUID())
@@ -792,7 +792,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
         ReadyTimerInstance.reset(false, true);
         var configured = controlledOptions();
         var options = configured.options();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         options.addLocationStore(locations);
         options.addRouteMesh("mesh")
                 .listen("inproc://instance-close-drain-" + UUID.randomUUID())
@@ -858,7 +858,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
         ReadyTimerInstance.reset(false, false);
         var configured = controlledOptions();
         var options = configured.options();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         options.addLocationStore(locations);
         options.addRouteMesh("mesh")
                 .listen("inproc://instance-deadline-race-" + UUID.randomUUID())
@@ -1634,7 +1634,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var server =
                 options.addRouteMesh("mesh")
                         .listen("inproc://timer-rebind-" + UUID.randomUUID())

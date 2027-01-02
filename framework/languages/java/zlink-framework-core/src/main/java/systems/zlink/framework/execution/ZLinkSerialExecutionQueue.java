@@ -13,7 +13,6 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationC
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 
 import zlink.framework.service.v1.ServiceWireV1;
@@ -3447,7 +3446,9 @@ public final class ZLinkSerialExecutionQueue {
                         && !(systems.zlink.framework.runtime.internal.handlers
                                         .ZLinkSuspendInvocationContext.currentSerialExecutionTurn()
                                 instanceof ApplicationTurn)
-                        && !(stage instanceof ZLinkServiceOperationRegistry.Operation<?>)
+                        && !(stage
+                                instanceof
+                                ZLinkServiceCompletionDispatcher.SelfDispatchedCompletion)
                 ? ZLinkServiceCompletionDispatcher.deliver(stage)
                 : managed;
     }

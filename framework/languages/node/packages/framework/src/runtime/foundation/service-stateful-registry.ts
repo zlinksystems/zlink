@@ -499,7 +499,8 @@ export class ServiceStatefulRegistry {
       readonly bindingGeneration: bigint;
       readonly sequence: bigint;
     },
-    directSessionOwner: string | undefined
+    directSessionOwner: string | undefined,
+    directSessionOwnerGeneration?: bigint
   ): boolean {
     const entry = this.bindings.get(actorKey(actor));
     if (
@@ -514,7 +515,10 @@ export class ServiceStatefulRegistry {
     }
     if (
       directSessionOwner !== undefined &&
-      entry.binding.sessionOwnerNodeRid !== directSessionOwner
+      (!routingIdsEqual(entry.binding.sessionOwnerNodeRid, directSessionOwner) ||
+        (directSessionOwnerGeneration !== undefined &&
+          entry.binding.sessionOwnerNodeGeneration !== undefined &&
+          entry.binding.sessionOwnerNodeGeneration !== directSessionOwnerGeneration))
     ) {
       throw new ServiceStaleGenerationError('binding', actor.actorId);
     }

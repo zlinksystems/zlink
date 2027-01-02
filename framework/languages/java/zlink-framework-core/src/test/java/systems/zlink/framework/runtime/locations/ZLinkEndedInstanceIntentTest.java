@@ -138,8 +138,9 @@ final class ZLinkEndedInstanceIntentTest {
         var storeClock = new ZLinkMonotonicClock(Instant.now(), monotonicNanos::get);
         ZLinkLocationStore provider =
                 backend.equals("memory")
-                        ? new ZLinkInMemoryLocationStore(storeClock)
-                        : new ZLinkInMemoryProviderLocationStore(storeClock);
+                        ? new ZLinkInMemoryLocationRepository(storeClock)
+                        : systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess
+                                .create(storeClock);
         var releaseWait = Duration.ofSeconds(1);
         // Runtime resolves public LocationStore providers through the provider repository.
         // The internal in-memory repository is exercised separately by EndedSpotRecreationTest.

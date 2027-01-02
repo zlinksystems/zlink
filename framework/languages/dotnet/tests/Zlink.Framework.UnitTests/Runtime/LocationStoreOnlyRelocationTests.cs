@@ -24,7 +24,7 @@ public sealed class LocationStoreOnlyRelocationTests
     [Fact]
     public async Task User_spot_and_joined_actor_relocate_without_relocation_store()
     {
-        var locationStore = new ZLinkInMemoryProviderLocationStore();
+        var locationStore = new ZLinkInMemoryLocationStore();
         var probe = new Probe();
         await using var source = await StartHostAsync("source", locationStore, probe);
         var actor = await CreateActorAsync(source);
@@ -87,7 +87,7 @@ public sealed class LocationStoreOnlyRelocationTests
     [Fact]
     public async Task Standalone_actor_relocates_without_relocation_store()
     {
-        var locationStore = new ZLinkInMemoryProviderLocationStore();
+        var locationStore = new ZLinkInMemoryLocationStore();
         var probe = new Probe();
         await using var source = await StartHostAsync("source", locationStore, probe);
         var actor = await CreateActorAsync(source);
@@ -139,7 +139,7 @@ public sealed class LocationStoreOnlyRelocationTests
     [Fact]
     public async Task Remote_actor_join_to_user_spot_succeeds_without_relocation_store()
     {
-        var locationStore = new ZLinkInMemoryProviderLocationStore();
+        var locationStore = new ZLinkInMemoryLocationStore();
         var probe = new Probe();
         await using var source = await StartHostAsync(
             "source",
@@ -215,7 +215,7 @@ public sealed class LocationStoreOnlyRelocationTests
 
     private static async Task<HostHandle> StartHostAsync(
         string name,
-        ZLinkInMemoryProviderLocationStore locationStore,
+        ZLinkInMemoryLocationStore locationStore,
         Probe probe,
         bool registerRoom = true
     )

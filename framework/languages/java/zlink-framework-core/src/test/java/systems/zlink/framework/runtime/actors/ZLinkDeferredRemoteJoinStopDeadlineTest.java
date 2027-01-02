@@ -24,7 +24,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation.Admission;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.spots.*;
 
@@ -59,7 +59,7 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
     void unsettledRemoteJoinReportsOneDiagnosticWithoutNotifyingTheSourceActor() throws Exception {
         var evidence = new Observations();
         observations = evidence;
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var sourceStore = new SettlementStore(locations);
         var sourceBackend =
                 ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(

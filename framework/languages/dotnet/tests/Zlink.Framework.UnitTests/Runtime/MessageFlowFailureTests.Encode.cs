@@ -494,7 +494,7 @@ public sealed partial class MessageFlowFailureTests
             {
                 options.DisableImplicitHandlerAutoRegistration();
                 options.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
-                options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+                options.AddLocationStore(new ZLinkInMemoryLocationStore());
                 options.AddClientServerChannel(EncodeWork).Client();
                 options.AddFanoutChannel(EncodeEvents).EnablePublisher();
                 var mesh = options.AddRouteMesh(EncodeMesh).Listen("tcp://127.0.0.1:0");

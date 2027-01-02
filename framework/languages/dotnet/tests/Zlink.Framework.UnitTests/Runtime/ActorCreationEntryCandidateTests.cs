@@ -30,7 +30,7 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         //  The MeshNode descriptor factory is the one publication path; the
         //  stored Location Store row carries the canonical `entryAccepted`.
-        var provider = new ZLinkInMemoryProviderLocationStore(new ManualTimeProvider());
+        var provider = new ZLinkInMemoryLocationStore(new ManualTimeProvider());
         var store = new ZLinkProviderLocationRepository(provider);
         var owner = await store.ClaimLiveOwnerAsync("capability-owner", TimeSpan.FromMinutes(1));
         var descriptor = CreateNodeDescriptor(

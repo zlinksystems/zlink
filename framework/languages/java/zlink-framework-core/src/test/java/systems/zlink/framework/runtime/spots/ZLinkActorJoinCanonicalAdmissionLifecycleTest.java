@@ -29,7 +29,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCo
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
@@ -151,7 +151,7 @@ final class ZLinkActorJoinCanonicalAdmissionLifecycleTest {
                         }
                     };
             var options = new DefaultZLinkFrameworkOptions();
-            options.addLocationStore(new ZLinkInMemoryLocationStore());
+            options.addLocationStore(new ZLinkInMemoryLocationRepository());
             var node = options.addRouteMesh(meshName);
             node.listen("inproc://canon-admit-" + UUID.randomUUID()).setRoutingId(TARGET);
             var objects = node.objects().server();

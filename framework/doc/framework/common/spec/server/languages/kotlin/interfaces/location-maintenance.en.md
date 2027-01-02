@@ -82,6 +82,11 @@ Store query failure is Java `ZLinkFrameworkErrorKind.UNAVAILABLE` and does not
 return a partial page. Raw Spot/Actor authority rows, Store keys,
 provider versions, and scan cursors aren't added to the application query result.
 
+## In-Memory Location Store
+
+A Kotlin application uses Java's `ZLinkInMemoryLocationStore` unchanged. The public surface is owned by the
+[Java Location Public Interface](../../java/interfaces/location-maintenance.en.md#in-memory-location-store).
+
 ## etcd Extension
 
 A Kotlin application uses Java's `ZLinkEtcdLocationStore` and its options class unchanged. A Kotlin-only registration

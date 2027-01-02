@@ -25,7 +25,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -219,7 +219,7 @@ public final class ZLinkSpotRuntimeTestAccess {
 
     static ZLinkTargetRelocationReplies noAcceptedRelocationRequests(
             ZLinkSpotRetireControl.StageRequest request, Consumer<Runnable> resubmit) {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         return new ZLinkTargetRelocationReplies(
                 request,
                 new ZLinkAggregateRelocationCoordinator(locations, ignored -> true),

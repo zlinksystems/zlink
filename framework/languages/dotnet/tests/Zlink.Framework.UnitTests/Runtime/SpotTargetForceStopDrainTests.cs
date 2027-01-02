@@ -252,7 +252,7 @@ namespace Zlink.Framework.UnitTests.Runtime
             trace.ReleaseSourceLeave.TrySetResult();
             var probe = new CanonicalRelocationTransportProbe(trace);
             probe.ReleasePrepareCall.TrySetResult();
-            var store = new ZLinkInMemoryProviderLocationStore();
+            var store = new ZLinkInMemoryLocationStore();
             var spotId = $"force-stop-spot-{Guid.NewGuid():N}";
             // The target runs on a controllable clock so the Shutdown deadline expires at an
             // instant the test picks, not when a wall-clock timer happens to fire.
@@ -555,7 +555,7 @@ namespace Zlink.Framework.UnitTests.Runtime
     // background loops, so only writes can show work started after a deadline.
     internal sealed class CountingLocationStore : IZLinkLocationStore
     {
-        private readonly ZLinkInMemoryProviderLocationStore _inner = new();
+        private readonly ZLinkInMemoryLocationStore _inner = new();
         private System.Collections.Concurrent.ConcurrentQueue<(
             string Description,
             bool IsOwnerLeaseRenewal

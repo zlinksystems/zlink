@@ -37,7 +37,7 @@ public sealed class StartupStoreStallTests
         bool instanceSpots
     )
     {
-        var store = new GatedLocationStore(new ZLinkInMemoryProviderLocationStore());
+        var store = new GatedLocationStore(new ZLinkInMemoryLocationStore());
         store.Hold();
         await using var provider = BuildProvider(store, instanceSpots);
         var hosted = HostedService(provider);
@@ -102,10 +102,7 @@ public sealed class StartupStoreStallTests
         bool instanceSpots
     )
     {
-        var store = new GatedLocationStore(new ZLinkInMemoryProviderLocationStore())
-        {
-            Unavailable = true,
-        };
+        var store = new GatedLocationStore(new ZLinkInMemoryLocationStore()) { Unavailable = true };
         await using var provider = BuildProvider(store, instanceSpots);
         var hosted = HostedService(provider);
         var locations = provider.GetRequiredService<ZLinkLocationRuntime>();
@@ -133,7 +130,7 @@ public sealed class StartupStoreStallTests
     {
         // The lease is held, but the Store never accepts the Serving revision
         // of the claimed descriptor: startup fails and names the write status.
-        var store = new GatedLocationStore(new ZLinkInMemoryProviderLocationStore())
+        var store = new GatedLocationStore(new ZLinkInMemoryLocationStore())
         {
             RejectDescriptorRenew = true,
         };
@@ -152,7 +149,7 @@ public sealed class StartupStoreStallTests
     [Fact]
     public async Task MeshNodeHost_StartupClaimConflict_FailsStartup()
     {
-        var store = new GatedLocationStore(new ZLinkInMemoryProviderLocationStore())
+        var store = new GatedLocationStore(new ZLinkInMemoryLocationStore())
         {
             ReportOwnerLeaseOnce = true,
         };
@@ -166,7 +163,7 @@ public sealed class StartupStoreStallTests
     [Fact]
     public async Task MeshNodeHost_StartupClaimGenerationExhausted_FailsStartup()
     {
-        var store = new GatedLocationStore(new ZLinkInMemoryProviderLocationStore())
+        var store = new GatedLocationStore(new ZLinkInMemoryLocationStore())
         {
             ExhaustOwnerGenerations = true,
         };
@@ -188,7 +185,7 @@ public sealed class StartupStoreStallTests
         DescriptorFault fault
     )
     {
-        var store = new GatedLocationStore(new ZLinkInMemoryProviderLocationStore())
+        var store = new GatedLocationStore(new ZLinkInMemoryLocationStore())
         {
             DescriptorFault = fault,
         };
@@ -232,7 +229,7 @@ public sealed class StartupStoreStallTests
     [Fact]
     public async Task MeshNodeHost_FixedRidInsideReleaseWait_StaysPreparingWithoutFailureReport()
     {
-        var inner = new ZLinkInMemoryProviderLocationStore();
+        var inner = new ZLinkInMemoryLocationStore();
         await PublishDescriptorOfEndedOwnerAsync(inner, "stall-release-wait");
         var store = new GatedLocationStore(inner);
         await using var provider = BuildProvider(store, fixedRid: "stall-release-wait");
@@ -260,7 +257,7 @@ public sealed class StartupStoreStallTests
     [Fact]
     public async Task MeshNodeHost_FixedRidUnconfirmedOutsideReleaseWait_ReportsFailure()
     {
-        var store = new GatedLocationStore(new ZLinkInMemoryProviderLocationStore())
+        var store = new GatedLocationStore(new ZLinkInMemoryLocationStore())
         {
             DescriptorFault = DescriptorFault.Error,
         };
@@ -295,7 +292,7 @@ public sealed class StartupStoreStallTests
     [Fact]
     public async Task MeshNodeHost_DescriptorClaimedByOtherOwner_FailsStartup()
     {
-        var shared = new ZLinkInMemoryProviderLocationStore();
+        var shared = new ZLinkInMemoryLocationStore();
         await using var first = BuildProvider(
             new GatedLocationStore(shared),
             fixedRid: "stall-fixed"

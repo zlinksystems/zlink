@@ -28,7 +28,7 @@ public sealed class AggregateStorageAuthorityReadGoldenTests
             var participant = testCase.GetProperty("participantRow");
             var aggregate = testCase.GetProperty("aggregateRow");
             var payload = testCase.GetProperty("participantPayloadRow");
-            var provider = new ZLinkInMemoryProviderLocationStore();
+            var provider = new ZLinkInMemoryLocationStore();
             Assert.IsType<ZLinkStoreWriteResult.Applied>(
                 await provider.WriteAsync(
                     new ZLinkStoreWriteRequest(

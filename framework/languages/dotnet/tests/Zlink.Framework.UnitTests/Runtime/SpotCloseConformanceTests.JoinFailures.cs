@@ -235,7 +235,7 @@ public sealed partial class SpotCloseConformanceTests
 
     private sealed class JoinSnapshotStore : IZLinkLocationStore
     {
-        private readonly IZLinkLocationStore _inner = new ZLinkInMemoryProviderLocationStore();
+        private readonly IZLinkLocationStore _inner = new ZLinkInMemoryLocationStore();
         private readonly System.Collections.Concurrent.ConcurrentDictionary<
             ZLinkStoreKey,
             ZLinkStoreReadResult

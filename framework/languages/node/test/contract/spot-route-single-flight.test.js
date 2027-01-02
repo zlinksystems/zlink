@@ -683,3 +683,176 @@ test('cached route age is measured from read start not read end', async () => {
   assert.equal(r3.targetOwnerId, 'owner-a');
   assert.equal(h.reads, 2);
 });
+
+test('direct actor route cache age is measured from read start not read end', async () => {
+  const { encodeActorAuthorityIdentity } = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
+  let nowMs = 1_000;
+  let reads = 0;
+  const gate = deferred();
+  const makeActorSnapshot = (nodeRid, storeVersion, gen) => ({
+    kind: 'snapshot',
+    storeVersion: { value: storeVersion },
+    objectGeneration: gen,
+    authorityOwnerGeneration: 1n,
+    ownerId: 'owner-a',
+    ownerLeaseGeneration: 1n,
+    allocation: {
+      state: 'active',
+      objectKind: 'actor',
+      stableType: 'Player',
+      descriptor: { meshName: 'mesh', rid: nodeRid },
+      descriptorLifecycleGeneration: 1n,
+      capacity: { actors: 1, spots: 0, spotType: null }
+    },
+    payload: encodeActorAuthorityIdentity({
+      actor: { actorId: 'actor-1', objectGeneration: gen, meshName: 'mesh', nodeRid },
+      actorType: 'Player',
+      spotKind: ZLinkSpotKind.Entry,
+      spotId: 'entry-1',
+      spotGeneration: 1n,
+      owner: { ownerId: 'owner-a', leaseGeneration: 1n },
+      ownerNodeGeneration: 1n,
+      meshName: 'mesh',
+      state: 'ready'
+    }),
+    pendingCreation: null,
+    storeNow: new Date(nowMs)
+  });
+
+  const resolvers = new ZLinkStoreLocationResolvers({
+    stores: {
+      authorityStore: {
+        async readAuthority() {
+          reads++;
+          if (reads === 1) {
+            await gate.promise;
+            return makeActorSnapshot('node-a', 'v1', 1n);
+          }
+          if (reads === 2) {
+            throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, 'store outage');
+          }
+          return makeActorSnapshot('node-b', 'v2', 2n);
+        }
+      },
+      spotStore: { resolveSpot: async () => undefined },
+      actorStore: { resolveActor: async () => undefined },
+      routeStore: { resolveRoute: async () => undefined }
+    },
+    leaseTracker: {
+      isOwnerTokenLive: async () => true,
+      ownerTokenLeaseDeadlineMs: async () => nowMs + 60_000,
+      ownerTokenLeaseWindow: async () => ({
+        live: true,
+        deadlineMs: nowMs + 60_000,
+        leaseExpiresAt: new Date(nowMs + 60_000)
+      })
+    },
+    routeCacheMaxAgeMs: 15_000,
+    monotonicNowMs: () => nowMs,
+    hasStoreTimeReached: () => false
+  });
+
+  // Read starts at t=0 and takes 10s before completing.
+  const first = resolvers.resolveDirectActorRoute('actor-1');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(reads, 1);
+  nowMs += 10_000;
+  gate.resolve();
+  const r1 = await first;
+  assert.equal(r1.kind, 'ready');
+  assert.equal(String(r1.route.actorRef.nodeRid), 'node-a');
+
+  // At t=14s from start (4s after completion): still fresh cache hit.
+  nowMs += 4_000;
+  const r2 = await resolvers.resolveDirectActorRoute('actor-1');
+  assert.equal(r2.kind, 'ready');
+  assert.equal(String(r2.route.actorRef.nodeRid), 'node-a');
+  assert.equal(reads, 1);
+
+  // At t=15s from start (5s after completion): expired, attempts Store read;
+  // on Store communication failure, retains stale entry while lease is live.
+  nowMs += 1_000;
+  const r3 = await resolvers.resolveDirectActorRoute('actor-1');
+  assert.equal(r3.kind, 'ready');
+  assert.equal(String(r3.route.actorRef.nodeRid), 'node-a');
+  assert.equal(reads, 2);
+
+  // Next read succeeds with node-b.
+  const r4 = await resolvers.resolveDirectActorRoute('actor-1');
+  assert.equal(r4.kind, 'ready');
+  assert.equal(String(r4.route.actorRef.nodeRid), 'node-b');
+  assert.equal(reads, 3);
+});
+
+test('actor row cache age is measured from read start not read end', async () => {
+  let nowMs = 1_000;
+  let reads = 0;
+  const gate = deferred();
+  const makeRow = (nodeRid, gen) => ({
+    actorRef: { actorId: 'actor-row-1', objectGeneration: gen, meshName: 'mesh', nodeRid },
+    ownerId: 'owner-a',
+    leaseGeneration: 1n,
+    ownerNodeGeneration: 1n,
+    membershipEpoch: 1n
+  });
+
+  const resolvers = new ZLinkStoreLocationResolvers({
+    stores: {
+      authorityStore: { readAuthority: async () => ({ kind: 'missing' }) },
+      spotStore: { resolveSpot: async () => undefined },
+      actorStore: {
+        async resolveActor() {
+          reads++;
+          if (reads === 1) {
+            await gate.promise;
+            return makeRow('node-a', 1n);
+          }
+          if (reads === 2) {
+            throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, 'store outage');
+          }
+          return makeRow('node-b', 2n);
+        }
+      },
+      routeStore: { resolveRoute: async () => undefined }
+    },
+    leaseTracker: {
+      isOwnerTokenLive: async () => true,
+      ownerTokenLeaseDeadlineMs: async () => nowMs + 60_000,
+      ownerTokenLeaseWindow: async () => ({
+        live: true,
+        deadlineMs: nowMs + 60_000,
+        leaseExpiresAt: new Date(nowMs + 60_000)
+      })
+    },
+    routeCacheMaxAgeMs: 15_000,
+    monotonicNowMs: () => nowMs,
+    hasStoreTimeReached: () => false
+  });
+
+  // Read starts at t=0 and takes 10s before completing.
+  const first = resolvers.resolveActorRow({ meshName: 'mesh', actorId: 'actor-row-1' });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(reads, 1);
+  nowMs += 10_000;
+  gate.resolve();
+  const r1 = await first;
+  assert.equal(String(r1.actorRef.nodeRid), 'node-a');
+
+  // At t=14s from start (4s after completion): still fresh cache hit.
+  nowMs += 4_000;
+  const r2 = await resolvers.resolveActorRow({ meshName: 'mesh', actorId: 'actor-row-1' });
+  assert.equal(String(r2.actorRef.nodeRid), 'node-a');
+  assert.equal(reads, 1);
+
+  // At t=15s from start (5s after completion): expired, attempts Store read;
+  // on Store communication failure, retains stale entry while lease is live.
+  nowMs += 1_000;
+  const r3 = await resolvers.resolveActorRow({ meshName: 'mesh', actorId: 'actor-row-1' });
+  assert.equal(String(r3.actorRef.nodeRid), 'node-a');
+  assert.equal(reads, 2);
+
+  // Next read succeeds with node-b.
+  const r4 = await resolvers.resolveActorRow({ meshName: 'mesh', actorId: 'actor-row-1' });
+  assert.equal(String(r4.actorRef.nodeRid), 'node-b');
+  assert.equal(reads, 3);
+});

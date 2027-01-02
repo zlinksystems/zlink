@@ -25,7 +25,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOptions
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository
 import systems.zlink.framework.spots.ZLinkEntrySpot
 import systems.zlink.framework.spots.ZLinkEntrySpotContext
 import systems.zlink.framework.testsupport.ZLinkStatusAwait
@@ -35,7 +35,7 @@ class KotlinRelocatedWorkOwnershipTest {
     @Test
     @Timeout(value = 90, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun coroutineHandlerRunsOnceOnTheOwner() {
-        val locations = ZLinkInMemoryLocationStore()
+        val locations = ZLinkInMemoryLocationRepository()
         val sourceStore = ZLinkRelocatedWorkFixture.SourceStore(locations, ACTOR)
         val commit = ZLinkRelocatedWorkFixture.TargetCommit(sourceStore::holdReads)
         ZLinkRelocatedWorkFixture.start(

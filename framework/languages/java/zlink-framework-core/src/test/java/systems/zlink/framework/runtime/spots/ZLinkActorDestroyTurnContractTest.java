@@ -44,7 +44,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservation
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
@@ -937,7 +937,7 @@ final class ZLinkActorDestroyTurnContractTest {
 
     /** The Location Store of the Host, with a hold on each step of the target's destroy. */
     private static final class Store {
-        final ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        final ZLinkInMemoryLocationRepository locations = new ZLinkInMemoryLocationRepository();
         final CompletableFuture<Void> closingReached = new CompletableFuture<>();
         final AtomicInteger closingWrites = new AtomicInteger();
         final CompletableFuture<Void> deleteReached = new CompletableFuture<>();

@@ -67,8 +67,8 @@ for (const byteType of ['Buffer', 'Uint8Array']) {
           '0123456789abcdef0123456789abcdef',
           false
         );
-        assert.equal(typeof encoded[1], 'string');
-        assert.equal(encoded[1], expectedJson);
+        assert.ok(Buffer.isBuffer(encoded[1]));
+        assert.deepEqual(encoded[1], Buffer.from(expectedJson, 'utf8'));
         const request = messages(encoded);
         let reply;
         try {
@@ -80,7 +80,8 @@ for (const byteType of ['Buffer', 'Uint8Array']) {
             typed
           );
           const encodedReply = envelope.encodeChannelReplyParts(header, payload);
-          assert.equal(encodedReply[1], expectedJson);
+          assert.ok(Buffer.isBuffer(encodedReply[1]));
+          assert.deepEqual(encodedReply[1], Buffer.from(expectedJson, 'utf8'));
           reply = messages(encodedReply);
           assertDecoded(envelope.decodeChannelReply(reply), view, typed);
         } finally {
@@ -108,11 +109,14 @@ test('Node default channel JSON encodes bytes without a portable binary string',
       undefined,
       false
     );
-    assert.equal(encoded[1], '{"body":"AQID"}');
+    assert.ok(Buffer.isBuffer(encoded[1]));
+    assert.deepEqual(encoded[1], Buffer.from('{"body":"AQID"}', 'utf8'));
     const request = messages(encoded);
     try {
       const header = envelope.decodeChannelHeader(request, false);
-      assert.equal(envelope.encodeChannelReplyParts(header, { body })[1], '{"body":"AQID"}');
+      const replyPart = envelope.encodeChannelReplyParts(header, { body })[1];
+      assert.ok(Buffer.isBuffer(replyPart));
+      assert.deepEqual(replyPart, Buffer.from('{"body":"AQID"}', 'utf8'));
     } finally {
       for (const message of request) message.close();
     }
@@ -310,25 +314,55 @@ test('byte projection preserves getter, toJSON, cycle and custom replacer effect
     }
     assert.deepEqual(observations[1], observations[0]);
   }
-  compare((events) => ({
-    body: Buffer.from([1, 2]),
-    get value() {
-      events.push('get');
-      return events.length === 1 ? 'first' : 'second';
-    }
-  }));
-  compare((events) => {
-    const value = { body: Buffer.from([1]), later: 'before' };
-    Object.defineProperty(value, 'body', {
-      enumerable: true,
-      get() {
-        events.push('body');
-        value.later = 'after';
-        return Buffer.from([events.length]);
+  // Node single-pass serializer reads each getter once (matching native JSON.stringify),
+  // whereas portableJson uses JSON.stringify + defaultReplacer (2 reads).
+  {
+    const makeValueGetter = (events) => ({
+      body: Buffer.from([1, 2]),
+      get value() {
+        events.push('get');
+        return events.length === 1 ? 'first' : 'second';
       }
     });
-    return value;
-  });
+    const nodeEvents = [];
+    assert.equal(
+      json.stringifyFrameworkJsonV1(makeValueGetter(nodeEvents)),
+      '{"body":"AQI=","value":"first"}'
+    );
+    assert.deepEqual(nodeEvents, ['get']);
+    const portableEvents = [];
+    assert.equal(
+      portableJson.stringifyFrameworkJsonV1(makeValueGetter(portableEvents)),
+      '{"body":"AQI=","value":"first"}'
+    );
+    assert.deepEqual(portableEvents, ['get', 'get']);
+  }
+  {
+    const makeBodyGetter = (events) => {
+      const value = { body: Buffer.from([1]), later: 'before' };
+      Object.defineProperty(value, 'body', {
+        enumerable: true,
+        get() {
+          events.push('body');
+          value.later = 'after';
+          return Buffer.from([events.length]);
+        }
+      });
+      return value;
+    };
+    const nodeEvents = [];
+    assert.equal(
+      json.stringifyFrameworkJsonV1(makeBodyGetter(nodeEvents)),
+      '{"body":"AQ==","later":"after"}'
+    );
+    assert.deepEqual(nodeEvents, ['body']);
+    const portableEvents = [];
+    assert.equal(
+      portableJson.stringifyFrameworkJsonV1(makeBodyGetter(portableEvents)),
+      '{"body":"Ag==","later":"after"}'
+    );
+    assert.deepEqual(portableEvents, ['body', 'body']);
+  }
   compare((events) => ({
     body: Buffer.from([1]),
     value: {

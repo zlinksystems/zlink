@@ -21,7 +21,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
@@ -64,7 +64,7 @@ abstract class InstanceSpotHostRelocationFixture {
 
     @BeforeEach
     void prepare() {
-        store = new ZLinkInMemoryLocationStore();
+        store = new ZLinkInMemoryLocationRepository();
         authorityStore = new ZLinkProviderLocationRepository(store);
         Client.address = new CompletableFuture<>();
         Room.sourceContext = new CompletableFuture<>();

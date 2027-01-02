@@ -7,7 +7,7 @@ using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.Runtime.Locations;
 
-internal sealed partial class ZLinkInMemoryLocationStore
+internal sealed partial class ZLinkInMemoryLocationRepository
 {
     private readonly Dictionary<string, ZLinkAuthoritySnapshot> _authorities = new(
         StringComparer.Ordinal

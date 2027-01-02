@@ -678,7 +678,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         {
             if (timeProvider is not null)
                 options.UseTestTimeProvider(timeProvider);
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            options.AddLocationStore(new ZLinkInMemoryLocationStore());
         });
         builder.Services.AddSingleton(location);
         return builder.Build();
@@ -687,7 +687,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     private sealed class StartupPendingReleaseStore(bool commitBeforeResponse = true)
         : ZLinkLocationStoreTestDouble
     {
-        internal ZLinkInMemoryLocationStore Inner { get; } = new();
+        internal ZLinkInMemoryLocationRepository Inner { get; } = new();
         internal TaskCompletionSource ClaimStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseStarted { get; } =
@@ -2848,7 +2848,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
 
     private sealed class UnresponsiveCleanupProvider : IZLinkLocationStore, IDisposable
     {
-        private readonly ZLinkInMemoryProviderLocationStore _inner = new();
+        private readonly ZLinkInMemoryLocationStore _inner = new();
         internal bool HoldCleanup;
         internal int Calls;
         internal int Disposals;
@@ -3461,7 +3461,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         builder.Services.AddSingleton(new BehaviorNode("source"));
         builder.Services.AddZLinkFramework(options =>
         {
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            options.AddLocationStore(new ZLinkInMemoryLocationStore());
             var mesh = options.AddRouteMesh("shutdown-mesh").Listen("tcp://127.0.0.1:0");
             mesh.Channel("mesh-work")
                 .Server()

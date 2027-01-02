@@ -15,7 +15,7 @@ import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 
@@ -56,7 +56,7 @@ final class ZLinkRelocationFailureReasonTest {
     @ParameterizedTest
     @EnumSource(Fault.class)
     void onlyAStoreFailureIsStoreUnavailable(Fault fault) throws Exception {
-        var inner = new ZLinkInMemoryLocationStore();
+        var inner = new ZLinkInMemoryLocationRepository();
         var inject = new AtomicBoolean();
         var authority = ZLinkAuthorityKeyCodec.decode(ZLinkAuthorityKeyCodec.spot("room"));
         var roomAuthority =
