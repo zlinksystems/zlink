@@ -33,7 +33,7 @@ function observeDealer(onCreate) {
   const createDealer = adapter.createDealerSocket.bind(adapter);
   adapter.createDealerSocket = (context) => {
     const dealer = createDealer(context);
-    onCreate(dealer.nativeInstance);
+    onCreate(dealer.nativeInstance, context.nativeInstance);
     return dealer;
   };
   factory.createChannelAdapter = () => adapter;
@@ -820,20 +820,24 @@ test('PAUSED server is bypassed while both servers are ready', async (t) => {
 });
 
 test('Blocked server is bypassed to healthy server and unsolicited server push logs protocol error without disconnecting', async () => {
-  const ctx = zlink.createContext();
-  const routerA = zlink.createRouterSocket(ctx);
-  const routerB = zlink.createRouterSocket(ctx);
-  routerA.options.linger = 0;
-  routerB.options.linger = 0;
-  routerA.setRoutingId(zlink.RoutingId.from('srv-block-A'));
-  routerB.setRoutingId(zlink.RoutingId.from('srv-block-B'));
-  routerA.options.recvHwm = 1n;
-  routerA.options.peerWeight = 100;
-  routerB.options.peerWeight = 0;
-  routerA.bind('tcp://127.0.0.1:0');
-  routerB.bind('tcp://127.0.0.1:0');
-  const epA = routerA.options.lastEndpoint;
-  const epB = routerB.options.lastEndpoint;
+  const epA = 'inproc://blocked-a';
+  const epB = 'inproc://healthy-b';
+  let routerA;
+  let routerB;
+  function setup(socket, ctx) {
+    dealer = socket;
+    routerA = zlink.createRouterSocket(ctx);
+    routerB = zlink.createRouterSocket(ctx);
+    routerA.options.linger = 0;
+    routerB.options.linger = 0;
+    routerA.setRoutingId(zlink.RoutingId.from('srv-block-A'));
+    routerB.setRoutingId(zlink.RoutingId.from('srv-block-B'));
+    routerA.options.recvHwm = 1n;
+    routerA.options.peerWeight = 100;
+    routerB.options.peerWeight = 0;
+    routerA.bind(epA);
+    routerB.bind(epB);
+  }
 
   const runtimeErrors = [];
   const registration = framework.createFrameworkRegistration({
@@ -846,7 +850,7 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
   let dealer;
   const cliHost = new framework.ZLinkFrameworkRuntimeHost(
     { registration },
-    { backendAdapterFactory: observeDealer(socket => { dealer = socket; }) }
+    { backendAdapterFactory: observeDealer(setup) }
   );
   await cliHost.start();
   cliHost.errorSink.onRuntimeTaskException(({ error }) => {
@@ -874,26 +878,20 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
     };
     await waitUntil(() => readyWithB(0));
 
-    // Only the unread A can accept sends. Ignore transient stalls as TCP drains.
+    // In-process pipes have no TCP buffers that can restore A's write capacity
+    // while it remains unread. B has zero weight until the first blocked probe.
     const probe = Buffer.alloc(64 * 1024);
     const deadline = Date.now() + 5_000;
     let pending;
     while (true) {
       assert.ok(Date.now() < deadline, 'A never backpressured the DEALER');
       const { result, admitted } = dealer.send().message(probe).submit();
-      if (result === zlink.SubmitResult.Ok) {
-        await admitted;
-        continue;
-      }
-      assert.equal(result, zlink.SubmitResult.Backpressured);
-      const stalled = await Promise.race([
-        admitted.then(() => false),
-        new Promise(resolve => setTimeout(() => resolve(true), 100))
-      ]);
-      if (stalled) {
+      if (result === zlink.SubmitResult.Backpressured) {
         pending = admitted;
         break;
       }
+      assert.equal(result, zlink.SubmitResult.Ok);
+      await admitted;
     }
 
     const received = new zlink.Received();
@@ -905,6 +903,7 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
         pending,
         waitUntil(() => routerB.recv(received, zlink.RecvFlags.DontWait), 2_000)
       ]);
+      assert.deepEqual(received.parts[0].data(), probe);
       const clientRidFromB = received.routingId;
 
       async function requestViaB(n) {
@@ -944,10 +943,9 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
       received.close();
     }
   } finally {
-    await cliHost.stop();
     routerA.close();
     routerB.close();
-    ctx.close();
+    await cliHost.stop();
   }
 });
 

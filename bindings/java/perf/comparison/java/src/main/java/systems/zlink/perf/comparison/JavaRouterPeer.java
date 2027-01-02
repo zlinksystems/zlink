@@ -21,7 +21,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.function.Consumer;
 
 final class JavaRouterPeer {
-    private static final Duration RECEIVE_FOREVER = Duration.ofMillis(-1);
+    private static final Duration WAIT_FOREVER = Duration.ofMillis(-1);
 
     @FunctionalInterface
     interface MessageHandler {
@@ -34,7 +34,8 @@ final class JavaRouterPeer {
         String payload = Comparison.payload(size);
         try (var context = Comparison.createContext();
                 var socket = context.createRouterSocket()) {
-            socket.options().recvTimeout(RECEIVE_FOREVER);
+            socket.options().recvTimeout(WAIT_FOREVER);
+            socket.options().sendTimeout(WAIT_FOREVER);
             socket.bind("tcp://127.0.0.1:*");
             var ready = Comparison.runtime();
             ready.put("endpoint", socket.options().lastEndpoint());

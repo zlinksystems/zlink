@@ -538,7 +538,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             var result = await joinable!
                 .Completion.Task.WaitAsync(cancellationToken)
                 .ConfigureAwait(false);
-            if (isInitiator || IsShareableSpotOutcome(result))
+            if (isInitiator || IsShareableSpotOutcome(result) || retrying)
                 return result;
             retrying = true;
         }

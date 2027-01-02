@@ -888,14 +888,8 @@ public sealed partial class ClientServerChannelRuntimeTests
         // 1. Fixed-order interleaving: shutdown runs CleanupOnTerminal between UnsafeRegister and storing _cancelRegistration.
         using (var callerCts = new CancellationTokenSource())
         {
-            var markerRef = await RunFixedOrderCancelRegistrationRaceAsync(callerCts.Token);
-            for (var i = 0; i < 5 && markerRef.IsAlive; i++)
-            {
-                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
-                GC.WaitForPendingFinalizers();
-            }
-            Assert.False(markerRef.IsAlive);
-            GC.KeepAlive(callerCts);
+            var unregisteredCount = await RunFixedOrderCancelRegistrationRaceAsync(callerCts.Token);
+            Assert.Equal(1, unregisteredCount);
         }
 
         // 2. Concurrent race between StartBackpressuredRequest(callerCts.Token) and stopCts.Cancel().
@@ -914,6 +908,12 @@ public sealed partial class ClientServerChannelRuntimeTests
                 errors,
                 new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
             );
+            var registeredCount = 0;
+            var unregisteredCount = 0;
+            client.BeforeCancelRegistrationStoreForTest = () =>
+                Interlocked.Increment(ref registeredCount);
+            client.OnCancelRegistrationUnregisteredForTest = () =>
+                Interlocked.Increment(ref unregisteredCount);
             var submission = ZLinkClientServerClientRuntime.SubmissionCancellation.ForSubmission(
                 callerCts.Token
             );
@@ -949,17 +949,20 @@ public sealed partial class ClientServerChannelRuntimeTests
                 stopCts.Cancel();
             });
             await Task.WhenAll(t1, t2);
+            client.BeforeCancelRegistrationStoreForTest = null;
+            client.OnCancelRegistrationUnregisteredForTest = null;
 
             var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await req.AsTask().WaitAsync(TimeSpan.FromSeconds(2))
             );
             Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
+            Assert.Equal(Volatile.Read(ref registeredCount), Volatile.Read(ref unregisteredCount));
             Assert.Equal(0, client.ActiveDeadlineCount);
             await client.WaitForSentRequestsAsync().WaitAsync(TimeSpan.FromSeconds(2));
         }
     }
 
-    private static async Task<WeakReference> RunFixedOrderCancelRegistrationRaceAsync(
+    private static async Task<int> RunFixedOrderCancelRegistrationRaceAsync(
         CancellationToken callerToken
     )
     {
@@ -983,8 +986,9 @@ public sealed partial class ClientServerChannelRuntimeTests
             TaskCreationOptions.RunContinuationsAsynchronously
         );
 
-        var retentionMarker = new object();
-        var weakMarker = new WeakReference(retentionMarker);
+        var unregisteredCount = 0;
+        client.OnCancelRegistrationUnregisteredForTest = () =>
+            Interlocked.Increment(ref unregisteredCount);
         client.BeforeCancelRegistrationStoreForTest = () => stopCts.Cancel();
 
         var req = client.StartBackpressuredRequest<RecordingReplyDecoder, string>(
@@ -996,12 +1000,12 @@ public sealed partial class ClientServerChannelRuntimeTests
             submission,
             new RecordingReplyDecoder(parts =>
             {
-                _ = retentionMarker;
                 ZLinkMessageParts.DisposeAll(parts);
                 return "ok";
             })
         );
         client.BeforeCancelRegistrationStoreForTest = null;
+        client.OnCancelRegistrationUnregisteredForTest = null;
 
         var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await req.AsTask().WaitAsync(TimeSpan.FromSeconds(2))
@@ -1009,7 +1013,7 @@ public sealed partial class ClientServerChannelRuntimeTests
         Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
         Assert.Equal(0, client.ActiveDeadlineCount);
         await client.WaitForSentRequestsAsync().WaitAsync(TimeSpan.FromSeconds(2));
-        return weakMarker;
+        return Volatile.Read(ref unregisteredCount);
     }
 
     [Fact]
