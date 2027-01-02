@@ -1579,7 +1579,7 @@ public sealed partial class HeldWorkResumeTests
     /// </summary>
     private sealed class RecoveryHost : IAsyncDisposable
     {
-        private readonly ControllableTimeProvider _time = new();
+        private readonly ControllableTimeProvider _time;
         private readonly LocationRuntimeTests.OutageLeaseStore _store;
         private readonly ZLinkLocationOptions _options = null!;
         private readonly ServiceProvider _services;
@@ -1607,8 +1607,9 @@ public sealed partial class HeldWorkResumeTests
 
         internal void Called() => Interlocked.Increment(ref _calls);
 
-        private RecoveryHost(ZLinkUserSpotExecutionMode mode)
+        private RecoveryHost(ZLinkUserSpotExecutionMode mode, DateTimeOffset? initialUtcNow = null)
         {
+            _time = new(initialUtcNow);
             _store = new(new ZLinkInMemoryLocationStore(_time));
             ZLinkLocationOptions options = null!;
             var services = new ServiceCollection().AddSingleton(Probe);
@@ -1652,10 +1653,11 @@ public sealed partial class HeldWorkResumeTests
             ZLinkUserSpotExecutionMode mode,
             bool instance = false,
             bool joined = true,
-            bool withNext = false
+            bool withNext = false,
+            DateTimeOffset? initialUtcNow = null
         )
         {
-            var host = new RecoveryHost(mode);
+            var host = new RecoveryHost(mode, initialUtcNow);
             try
             {
                 await host.InitializeAsync(instance, joined, withNext);

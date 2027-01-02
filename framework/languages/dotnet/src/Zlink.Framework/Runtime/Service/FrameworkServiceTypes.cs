@@ -554,14 +554,14 @@ internal sealed record SpotRelocationIngress(
     internal ZLinkRelocationOrigin? ConfirmedOrigin { get; set; }
 }
 
-/// <param name="Reject">
-/// Refuses the record in its own way. Null when it fails as a record without this admission does.
-/// </param>
 internal sealed record ActorRequestKindData(
     Google.Protobuf.IMessage? Packet,
     ZLinkServiceWireCodec.ReceivedWireDeadline? RequestDeadline
 );
 
+/// <param name="Reject">
+/// Refuses the record in its own way. Null when it fails as a record without this admission does.
+/// </param>
 internal sealed record SpotTargetAdmission(
     Func<Task<DeliveryDecision>> Confirm,
     Action<Exception?>? Reject,

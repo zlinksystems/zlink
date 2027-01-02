@@ -105,8 +105,14 @@ internal sealed class ZLinkActorInboundPipeline(
             }
             else if (frame.RouteContext.DeadlineUnixMs is > 0 and <= long.MaxValue)
             {
+                // Mesh operation deadlines use system UTC. Only the remaining budget
+                // crosses into the execution clock, which can advance independently
+                // or run on a different UTC epoch.
                 frame.RequestDeadline = ZLinkServiceWireCodec
-                    .CaptureWireRequestDeadline(frame.RouteContext.DeadlineUnixMs, clock)
+                    .CaptureWireRequestDeadline(
+                        frame.RouteContext.DeadlineUnixMs,
+                        TimeProvider.System
+                    )
                     ?.ToExecutionDeadline(clock);
             }
         }

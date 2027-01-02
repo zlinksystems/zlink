@@ -440,6 +440,43 @@ public sealed partial class HeldWorkResumeTests
         ZLinkActorReplyDecoder.DecodeTerminal(replyParts, captureFlow: false);
     }
 
+    [Theory]
+    [InlineData(-365)]
+    [InlineData(365)]
+    public async Task FallbackDeadlineUsesSystemUtcWhenExecutionClockUtcDiffers(int clockOffsetDays)
+    {
+        await using var host = await RecoveryHost.StartAsync(
+            ZLinkUserSpotExecutionMode.PerActor,
+            initialUtcNow: DateTimeOffset.UtcNow.AddDays(clockOffsetDays)
+        );
+        var deadlineUnixMs = checked(
+            (ulong)DateTimeOffset.UtcNow.AddSeconds(1).ToUnixTimeMilliseconds()
+        );
+        var wire = CreateRemoteActorRequestWire(host, correlation: 72, deadlineUnixMs);
+        var stateful = ZLinkServiceWireCodec.ProjectStateful(wire, "held-work", host.Clock) with
+        {
+            ReceivedRequestDeadline = null,
+            HasResolvedRequestDeadline = false,
+        };
+
+        var (replyTask, dispatchTask) = await AdmitRemoteFrameWhilePausedAsync(
+            host,
+            stateful,
+            advanceBeforeAdmit: TimeSpan.Zero
+        );
+
+        host.Clock.Advance(TimeSpan.FromSeconds(2));
+        await host.ConfirmAllAsync();
+        await dispatchTask.WaitAsync(Limit);
+
+        var replyParts = await replyTask.WaitAsync(Limit);
+        var error = Assert.Throws<ZLinkFrameworkException>(() =>
+            ZLinkActorReplyDecoder.DecodeTerminal(replyParts, captureFlow: false)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, error.Kind);
+        Assert.Equal(0, host.Probe.Asked);
+    }
+
     private static Pb.ServiceRecord CreateRemoteActorRequestWire(
         RecoveryHost host,
         ulong correlation,
