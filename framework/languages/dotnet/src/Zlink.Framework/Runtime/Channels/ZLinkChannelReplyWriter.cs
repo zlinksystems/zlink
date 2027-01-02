@@ -21,10 +21,6 @@ internal static class ZLinkChannelReplyWriter
         }
     }
 
-    // Spec 27 §4/§7: replies preserve the request's correlation id here; the
-    // two flow fields are filled from the ambient flow context at encode time
-    // (ZLinkEnvelopeCodec.EncodeHeader), which exists only while tracing is
-    // on, so an Off host adds no flow fields to reply envelopes.
     public static ZLinkEnvelopeHeader CreateReplyHeader(
         ZLinkMessageKind kind,
         string channelName,
@@ -32,28 +28,10 @@ internal static class ZLinkChannelReplyWriter
         ZLinkEnvelopeHeader? prepared = null
     )
     {
-        if (prepared is not null)
-            return prepared with
-            {
-                ChannelName = channelName,
-                CorrelationId = request.CorrelationId,
-            };
-        return new ZLinkEnvelopeHeader(
-            kind,
-            channelName,
-            kind == ZLinkMessageKind.Response ? string.Empty : request.MessageName,
-            ZLinkEnvelopeCodec.DefaultContentType,
-            request.CorrelationId,
-            null,
-            null,
-            null,
-            null
-        );
+        var dispatch = ZLinkDispatchHeader.From(request);
+        return CreateReplyHeaderWrite(kind, channelName, in dispatch, prepared).ToHeader();
     }
 
-    // forceFrameworkOrigin marks the reply as framework-generated even when the
-    // caught exception carries no origin (internal infrastructure packets whose
-    // failures never come from an application handler).
     public static ZLinkEnvelopeHeader CreateErrorHeader(
         string channelName,
         ZLinkEnvelopeHeader request,
@@ -61,22 +39,9 @@ internal static class ZLinkChannelReplyWriter
         bool forceFrameworkOrigin = false
     )
     {
-        return new ZLinkEnvelopeHeader(
-            ZLinkMessageKind.Error,
-            channelName,
-            request.MessageName,
-            ZLinkEnvelopeCodec.DefaultContentType,
-            request.CorrelationId,
-            null,
-            null,
-            ZLinkErrorWireNames.NameOf(exception),
-            ZLinkErrorWireNames.MessageOf(exception)
-        )
-        {
-            // zlink.origin=framework marker for framework-generated errors only
-            // (stale-route contract); application handler errors stay unmarked.
-            Metadata = ZLinkErrorOriginWire.ErrorReplyMetadata(exception, forceFrameworkOrigin),
-        };
+        var dispatch = ZLinkDispatchHeader.From(request);
+        return CreateErrorHeaderWrite(channelName, in dispatch, exception, forceFrameworkOrigin)
+            .ToHeader();
     }
 
     public static ZLinkEnvelopeHeader CreateProtocolErrorHeader(
@@ -102,6 +67,10 @@ internal static class ZLinkChannelReplyWriter
         };
     }
 
+    // Spec 27 §4/§7: replies preserve the request's correlation id here; the
+    // two flow fields are filled from the ambient flow context at encode time
+    // (ZLinkEnvelopeCodec.EncodeHeader), which exists only while tracing is
+    // on, so an Off host adds no flow fields to reply envelopes.
     internal static ZLinkEnvelopeHeaderWrite CreateReplyHeaderWrite(
         ZLinkMessageKind kind,
         string channelName,
@@ -129,6 +98,9 @@ internal static class ZLinkChannelReplyWriter
         };
     }
 
+    // forceFrameworkOrigin marks the reply as framework-generated even when the
+    // caught exception carries no origin (internal infrastructure packets whose
+    // failures never come from an application handler).
     internal static ZLinkEnvelopeHeaderWrite CreateErrorHeaderWrite(
         string channelName,
         in ZLinkDispatchHeader request,
@@ -144,6 +116,8 @@ internal static class ZLinkChannelReplyWriter
             CorrelationId = request.CorrelationId,
             ErrorCode = ZLinkErrorWireNames.NameOf(exception),
             ErrorMessage = ZLinkErrorWireNames.MessageOf(exception),
+            // zlink.origin=framework marker for framework-generated errors only
+            // (stale-route contract); application handler errors stay unmarked.
             Metadata = ZLinkErrorOriginWire.ErrorReplyMetadata(exception, forceFrameworkOrigin),
         };
 }

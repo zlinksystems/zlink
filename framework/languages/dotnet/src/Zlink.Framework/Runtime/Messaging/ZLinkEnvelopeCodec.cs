@@ -563,81 +563,16 @@ internal static class ZLinkEnvelopeCodec
         {
             var remaining = ServiceWireValidator.BOUNDS.metadataBytes;
             if (metadata is Dictionary<string, string> metaDict)
-            {
                 foreach (var pair in metaDict)
-                {
-                    var key = pair.Key;
-                    var value = pair.Value;
-                    if (string.IsNullOrEmpty(key) || value is null)
-                        throw new ZLinkEnvelopeProtocolException(
-                            header.ToHeader(),
-                            "ZLink envelope metadata keys must be non-empty."
-                        );
-                    var keyBytes = ValidateAndCountWriteString(in header, key);
-                    var valueBytes = ValidateAndCountWriteString(in header, value);
-                    if (
-                        !ZLinkMeshMetadataCodec.TryAddChannelHeaderEntry(
-                            ref remaining,
-                            keyBytes,
-                            valueBytes
-                        )
-                    )
-                        throw new ZLinkEnvelopeProtocolException(
-                            header.ToHeader(),
-                            $"ZLink envelope metadata exceeds the {ServiceWireValidator.BOUNDS.metadataBytes}-byte limit."
-                        );
-                    var entrySize =
-                        (
-                            keyBytes > 0
-                                ? 1 + ZLinkEnvelopeHeaderWire.VarintSize((uint)keyBytes) + keyBytes
-                                : 0
-                        )
-                        + (
-                            valueBytes > 0
-                                ? 1
-                                    + ZLinkEnvelopeHeaderWire.VarintSize((uint)valueBytes)
-                                    + valueBytes
-                                : 0
-                        );
-                    size += 1 + ZLinkEnvelopeHeaderWire.VarintSize((uint)entrySize) + entrySize;
-                }
-            }
+                    size += ValidateAndMeasureMetadataEntry(
+                        in header,
+                        pair.Key,
+                        pair.Value,
+                        ref remaining
+                    );
             else
                 foreach (var (key, value) in metadata)
-                {
-                    if (string.IsNullOrEmpty(key) || value is null)
-                        throw new ZLinkEnvelopeProtocolException(
-                            header.ToHeader(),
-                            "ZLink envelope metadata keys must be non-empty."
-                        );
-                    var keyBytes = ValidateAndCountWriteString(in header, key);
-                    var valueBytes = ValidateAndCountWriteString(in header, value);
-                    if (
-                        !ZLinkMeshMetadataCodec.TryAddChannelHeaderEntry(
-                            ref remaining,
-                            keyBytes,
-                            valueBytes
-                        )
-                    )
-                        throw new ZLinkEnvelopeProtocolException(
-                            header.ToHeader(),
-                            $"ZLink envelope metadata exceeds the {ServiceWireValidator.BOUNDS.metadataBytes}-byte limit."
-                        );
-                    var entrySize =
-                        (
-                            keyBytes > 0
-                                ? 1 + ZLinkEnvelopeHeaderWire.VarintSize((uint)keyBytes) + keyBytes
-                                : 0
-                        )
-                        + (
-                            valueBytes > 0
-                                ? 1
-                                    + ZLinkEnvelopeHeaderWire.VarintSize((uint)valueBytes)
-                                    + valueBytes
-                                : 0
-                        );
-                    size += 1 + ZLinkEnvelopeHeaderWire.VarintSize((uint)entrySize) + entrySize;
-                }
+                    size += ValidateAndMeasureMetadataEntry(in header, key, value, ref remaining);
         }
 
         var hasFlowId = flowId is not null;
@@ -682,6 +617,35 @@ internal static class ZLinkEnvelopeCodec
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int ValidateAndMeasureMetadataEntry(
+        in ZLinkEnvelopeHeaderWrite header,
+        string key,
+        string value,
+        ref int remaining
+    )
+    {
+        if (string.IsNullOrEmpty(key) || value is null)
+            throw new ZLinkEnvelopeProtocolException(
+                header.ToHeader(),
+                "ZLink envelope metadata keys must be non-empty."
+            );
+        var keyBytes = ValidateAndCountWriteString(in header, key);
+        var valueBytes = ValidateAndCountWriteString(in header, value);
+        if (!ZLinkMeshMetadataCodec.TryAddChannelHeaderEntry(ref remaining, keyBytes, valueBytes))
+            throw new ZLinkEnvelopeProtocolException(
+                header.ToHeader(),
+                $"ZLink envelope metadata exceeds the {ServiceWireValidator.BOUNDS.metadataBytes}-byte limit."
+            );
+        var entrySize =
+            (keyBytes > 0 ? 1 + ZLinkEnvelopeHeaderWire.VarintSize((uint)keyBytes) + keyBytes : 0)
+            + (
+                valueBytes > 0
+                    ? 1 + ZLinkEnvelopeHeaderWire.VarintSize((uint)valueBytes) + valueBytes
+                    : 0
+            );
+        return 1 + ZLinkEnvelopeHeaderWire.VarintSize((uint)entrySize) + entrySize;
+    }
+
     private static int ValidateAndCountWriteString(
         in ZLinkEnvelopeHeaderWrite header,
         string? value
@@ -1266,6 +1230,15 @@ internal static class ZLinkEnvelopeCodec
         }
     }
 
+    internal static ZLinkEnvelopeHeaderView DecodeHeaderView(
+        ZLinkMultipartPayloadView parts,
+        bool validateFlow = true
+    )
+    {
+        EnsurePart(parts, 0, "header");
+        return DecodeHeaderView(parts.GetSpan(0), validateFlow);
+    }
+
     internal static ZLinkEnvelopeHeader DecodeHeader(ReadOnlySpan<byte> bytes, bool validateFlow)
     {
         var prefix = DecodedHeaderPrefixCache.TryMatch(bytes);
@@ -1493,15 +1466,6 @@ internal static class ZLinkEnvelopeCodec
         return DecodeHeader(parts.GetSpan(0), validateFlow);
     }
 
-    internal static ZLinkEnvelopeHeaderView DecodeHeaderView(
-        ZLinkMultipartPayloadView parts,
-        bool validateFlow = true
-    )
-    {
-        EnsurePart(parts, 0, "header");
-        return DecodeHeaderView(parts.GetSpan(0), validateFlow);
-    }
-
     public static ZLinkEnvelopeProtocolException MissingHeader() =>
         new(InvalidProtocolHeader(), "ZLink envelope header is missing.");
 
@@ -1689,6 +1653,9 @@ internal static class ZLinkEnvelopeCodec
 
     private static bool IsValidMessageKind(ZLinkMessageKind kind) =>
         kind is >= ZLinkMessageKind.Request and <= ZLinkMessageKind.Error;
+
+    private static bool IsValidFlowOrigin(int origin) =>
+        origin is >= (int)ZLinkFlowOrigin.Inbound and <= (int)ZLinkFlowOrigin.Lifecycle;
 
     private static bool IsValidFlowOrigin(ZLinkFlowOrigin origin) =>
         origin is >= ZLinkFlowOrigin.Inbound and <= ZLinkFlowOrigin.Lifecycle;

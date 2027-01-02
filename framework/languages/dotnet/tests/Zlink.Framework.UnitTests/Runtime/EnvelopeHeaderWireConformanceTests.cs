@@ -440,4 +440,507 @@ public sealed class EnvelopeHeaderWireConformanceTests
         Assert.Equal(ZLinkFlowOrigin.Inbound, dispatched.FlowOrigin);
         Assert.Equal("v1", dispatched.Metadata!["k1"]);
     }
+
+    // -----------------------------------------------------------------------
+    // 5. Differential fuzzing & edge cases against Google.Protobuf reference
+    // -----------------------------------------------------------------------
+
+    [Fact]
+    public void TryParseWireFields_matches_ProtoChannelHeader_on_deterministic_fuzz_corpus()
+    {
+        var seeds = new[]
+        {
+            BuildProtoBytes(
+                new ProtoChannelHeader
+                {
+                    Kind = ProtoChannelKind.Command,
+                    ChannelName = "orders",
+                    MessageName = "Ping",
+                    ContentType = "application/json",
+                }
+            ),
+            BuildProtoBytes(
+                new ProtoChannelHeader
+                {
+                    Kind = ProtoChannelKind.Request,
+                    ChannelName = "orders",
+                    MessageName = "CreateOrder",
+                    ContentType = "application/json",
+                    CorrelationId = "corr-12345",
+                    Deadline = "2027-01-02T03:04:05.1234567+09:00",
+                    FlowId = "0192f3a0-7b1c-7def-8123-456789abcdef",
+                    FlowOrigin = ProtoFlowOrigin.Inbound,
+                    Source = "svc-a",
+                    Topic = "topic-1",
+                }
+            ),
+            BuildProtoBytes(
+                new ProtoChannelHeader
+                {
+                    Kind = ProtoChannelKind.Error,
+                    ChannelName = "주문채널",
+                    MessageName = "오류메시지",
+                    ContentType = "application/octet-stream",
+                    CorrelationId = "err-1",
+                    ErrorCode = "E_FAIL",
+                    ErrorMessage = "실패 사유",
+                    FlowId = "0192f3a0-7b1c-7def-8123-456789abcdef",
+                    FlowOrigin = (ProtoFlowOrigin)2,
+                    Metadata =
+                    {
+                        new ProtoMetadataEntry { Key = "k1", Value = "v1" },
+                        new ProtoMetadataEntry { Key = "한글키", Value = "한글값" },
+                    },
+                }
+            ),
+            BuildMetadataWithUnknownsAndDuplicates(),
+        };
+
+        var rng = new Random(20270102);
+        const int Iterations = 4000;
+        var acceptedCount = 0;
+        var rejectedCount = 0;
+
+        var fuzzFailures = new List<string>();
+        for (var i = 0; i < Iterations; i++)
+        {
+            var baseBytes = seeds[rng.Next(seeds.Length)];
+            var mutated = MutateBytes(rng, baseBytes, seeds);
+            try
+            {
+                var (ok, _) = AssertTryParseWireFieldsMatchesProto(mutated, $"fuzz[{i}]");
+                if (ok)
+                    acceptedCount++;
+                else
+                    rejectedCount++;
+            }
+            catch (Exception ex)
+            {
+                if (fuzzFailures.Count < 25)
+                    fuzzFailures.Add($"fuzz[{i}]: {ex.Message.Replace('\n', ' ')}");
+            }
+        }
+        if (fuzzFailures.Count > 0)
+            Assert.Fail(
+                $"Fuzz mismatches (showing {fuzzFailures.Count}):\n"
+                    + string.Join("\n", fuzzFailures)
+            );
+
+        Assert.True(acceptedCount > 100, $"Expected >100 accepted fuzz cases, got {acceptedCount}");
+        Assert.True(rejectedCount > 100, $"Expected >100 rejected fuzz cases, got {rejectedCount}");
+    }
+
+    [Fact]
+    public void TryParseWireFields_matches_ProtoChannelHeader_on_targeted_edge_cases()
+    {
+        var cases = new (string Name, byte[] Wire)[]
+        {
+            ("metadata-unknown-fields-and-duplicate-key", BuildMetadataWithUnknownsAndDuplicates()),
+            (
+                "flow-origin-values",
+                Concat(
+                    BuildProtoBytes(
+                        new ProtoChannelHeader
+                        {
+                            Kind = ProtoChannelKind.Request,
+                            ChannelName = "ch",
+                            MessageName = "msg",
+                            ContentType = "application/json",
+                            FlowOrigin = (ProtoFlowOrigin)2,
+                        }
+                    ),
+                    // Trailing flow_origin varint = 2, then 99, then -1 (10-byte varint)
+                    new byte[] { 0x50, 0x02, 0x50, 0x63 },
+                    new byte[] { 0x50, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01 }
+                )
+            ),
+            (
+                "length-over-32bit-string-field-eof",
+                // field 2 (channel_name), length = 0x1_0000_0000 (varint: 80 80 80 80 10), clean EOF
+                new byte[] { 0x12, 0x80, 0x80, 0x80, 0x80, 0x10 }
+            ),
+            (
+                "length-over-32bit-string-field-plus1",
+                // field 2 (channel_name), length = 0x1_0000_0001 followed by 1 byte 'a'
+                new byte[] { 0x12, 0x81, 0x80, 0x80, 0x80, 0x10, 0x61 }
+            ),
+            (
+                "length-over-32bit-metadata-eof",
+                // field 13 (metadata), length = 0x1_0000_0000, clean EOF
+                new byte[] { 0x6A, 0x80, 0x80, 0x80, 0x80, 0x10 }
+            ),
+            (
+                "length-over-32bit-unknown-eof",
+                // field 99 wire type 2, length = 0x1_0000_0000, clean EOF
+                new byte[] { 0x9A, 0x06, 0x80, 0x80, 0x80, 0x80, 0x10 }
+            ),
+            (
+                "length-over-32bit-int32-max-plus-1",
+                // field 2 (channel_name), length = 0x8000_0000 (varint: 80 80 80 80 08)
+                new byte[] { 0x12, 0x80, 0x80, 0x80, 0x80, 0x08, 0x61 }
+            ),
+            (
+                "length-over-32bit-metadata-entry",
+                // field 13 (metadata), length = 0x1_0000_0001
+                new byte[] { 0x6A, 0x81, 0x80, 0x80, 0x80, 0x10, 0x0A, 0x01, 0x61 }
+            ),
+            (
+                "length-over-32bit-unknown-len-field",
+                // field 99 wire type 2 (tag = (99<<3)|2 = 794 -> 0x9A 0x06), length = 0x1_0000_0000
+                new byte[] { 0x9A, 0x06, 0x80, 0x80, 0x80, 0x80, 0x10, 0x00 }
+            ),
+            ("tag-zero", new byte[] { 0x00 }),
+            ("tag-field-number-zero", new byte[] { 0x02, 0x00 }),
+            (
+                "tag-over-32bit",
+                // tag varint with bit 32 set (0x1_0000_0008 -> field 1 + high bit)
+                new byte[] { 0x88, 0x80, 0x80, 0x80, 0x10, 0x01 }
+            ),
+            (
+                "varint-11-bytes",
+                new byte[]
+                {
+                    0x08,
+                    0x81,
+                    0x80,
+                    0x80,
+                    0x80,
+                    0x80,
+                    0x80,
+                    0x80,
+                    0x80,
+                    0x80,
+                    0x80,
+                    0x01,
+                }
+            ),
+            (
+                "varint-10-bytes-high-bits-set",
+                // 10th byte = 0x02 (overflows 64-bit unsigned)
+                new byte[] { 0x08, 0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02 }
+            ),
+            (
+                "unmatched-end-group-tag",
+                // field 20, wire type 4 (end group) without start group
+                new byte[] { 0xA4, 0x01 }
+            ),
+        };
+
+        var failures = new List<string>();
+        foreach (var (name, wire) in cases)
+        {
+            try
+            {
+                AssertTryParseWireFieldsMatchesProto(wire, name);
+            }
+            catch (Exception ex)
+            {
+                failures.Add($"{name}: {ex.Message.Replace('\n', ' ')}");
+            }
+        }
+        if (failures.Count > 0)
+            Assert.Fail($"Targeted mismatches ({failures.Count}):\n" + string.Join("\n", failures));
+    }
+
+    [Fact]
+    public void DecodeHeader_rejects_flow_origin_257_that_would_wrap_byte_to_inbound()
+    {
+        var baseBytes = BuildProtoBytes(
+            new ProtoChannelHeader
+            {
+                Kind = ProtoChannelKind.Request,
+                ChannelName = "orders",
+                MessageName = "Ping",
+                ContentType = "application/json",
+                CorrelationId = "c-flow",
+                FlowId = "0192f3a0-7b1c-7def-8123-456789abcdef",
+            }
+        );
+        // field 10 (flow_origin) = 257 (0x101 -> varint 0x81 0x02), which wraps to 1 (Inbound) if truncated to byte.
+        var wire = Concat(baseBytes, new byte[] { 0x50, 0x81, 0x02 });
+        Assert.Throws<ZLinkEnvelopeProtocolException>(() =>
+            ZLinkEnvelopeCodec.DecodeHeader(wire, validateFlow: true)
+        );
+    }
+
+    [Fact]
+    public void DecodeHeaderView_with_cached_prefix_followed_by_repeated_fixed_fields_matches_ProtoChannelHeader()
+    {
+        // Warm DecodedHeaderPrefixCache with a unique valid header.
+        var initial = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Command,
+            "prefix-repeat-ch",
+            "PrefixRepeatMsg",
+            "application/json",
+            null,
+            null,
+            null,
+            null,
+            null
+        );
+        using var baseWire = ZLinkEnvelopeCodec.EncodeHeader(initial);
+        var baseBytes = baseWire.AsReadOnlySpan().ToArray();
+        _ = ZLinkEnvelopeCodec.DecodeHeader(baseBytes, validateFlow: true);
+        Assert.True(ZLinkEnvelopeCodec.IsDecodedPrefixCached(baseBytes));
+
+        // Append repeated fixed fields (kind=Request, channel_name, message_name, content_type)
+        // plus correlation_id after the cached prefix.
+        var overrideFields = BuildProtoBytes(
+            new ProtoChannelHeader
+            {
+                Kind = ProtoChannelKind.Request,
+                ChannelName = "override-ch",
+                MessageName = "OverrideMsg",
+                ContentType = "application/x-override",
+                CorrelationId = "corr-override",
+            }
+        );
+        var combined = Concat(baseBytes, overrideFields);
+
+        var proto = ProtoChannelHeader.Parser.ParseFrom(combined);
+        var decoded = ZLinkEnvelopeCodec.DecodeHeader(combined, validateFlow: true);
+
+        Assert.Equal((ZLinkMessageKind)(int)proto.Kind, decoded.Kind);
+        Assert.Equal(proto.ChannelName, decoded.ChannelName);
+        Assert.Equal(proto.MessageName, decoded.MessageName);
+        Assert.Equal(proto.ContentType, decoded.ContentType);
+        Assert.Equal(proto.CorrelationId, decoded.CorrelationId);
+    }
+
+    private static byte[] BuildProtoBytes(ProtoChannelHeader proto) => proto.ToByteArray();
+
+    private static byte[] BuildMetadataWithUnknownsAndDuplicates()
+    {
+        var baseHeader = BuildProtoBytes(
+            new ProtoChannelHeader
+            {
+                Kind = ProtoChannelKind.Request,
+                ChannelName = "meta-ch",
+                MessageName = "MetaMsg",
+                ContentType = "application/json",
+                CorrelationId = "c-meta",
+            }
+        );
+
+        // MetadataEntry 1: unknown varint (field 5), key="dup", unknown fixed64 (field 6), value="first", unknown len (field 7)
+        var entry1 = Concat(
+            new byte[] { 0x28, 0x2A }, // field 5 varint = 42
+            new byte[] { 0x0A, 0x03, (byte)'d', (byte)'u', (byte)'p' }, // key = "dup"
+            new byte[] { 0x31, 1, 2, 3, 4, 5, 6, 7, 8 }, // field 6 fixed64
+            new byte[] { 0x12, 0x05, (byte)'f', (byte)'i', (byte)'r', (byte)'s', (byte)'t' }, // value = "first"
+            new byte[] { 0x3A, 0x02, 0xAA, 0xBB }, // field 7 bytes
+            new byte[] { 0x45, 1, 2, 3, 4 } // field 8 fixed32
+        );
+        // MetadataEntry 2: duplicate key="dup", value="second"
+        var entry2 = new byte[]
+        {
+            0x0A,
+            0x03,
+            (byte)'d',
+            (byte)'u',
+            (byte)'p',
+            0x12,
+            0x06,
+            (byte)'s',
+            (byte)'e',
+            (byte)'c',
+            (byte)'o',
+            (byte)'n',
+            (byte)'d',
+        };
+        // MetadataEntry 3: unique key="ok", value=""
+        var entry3 = new byte[] { 0x0A, 0x02, (byte)'o', (byte)'k' };
+
+        return Concat(
+            baseHeader,
+            WrapLenField(0x6A, entry1),
+            WrapLenField(0x6A, entry2),
+            WrapLenField(0x6A, entry3)
+        );
+    }
+
+    private static byte[] WrapLenField(byte tag, byte[] payload)
+    {
+        var buf = new byte[
+            1 + ZLinkEnvelopeHeaderWire.VarintSize((uint)payload.Length) + payload.Length
+        ];
+        buf[0] = tag;
+        var pos = 1;
+        ZLinkEnvelopeHeaderWire.WriteVarint(buf, ref pos, (uint)payload.Length);
+        payload.CopyTo(buf, pos);
+        return buf;
+    }
+
+    private static byte[] Concat(params byte[][] arrays)
+    {
+        var total = 0;
+        foreach (var a in arrays)
+            total += a.Length;
+        var result = new byte[total];
+        var offset = 0;
+        foreach (var a in arrays)
+        {
+            a.CopyTo(result, offset);
+            offset += a.Length;
+        }
+        return result;
+    }
+
+    private static byte[] MutateBytes(Random rng, byte[] source, byte[][] seeds)
+    {
+        var op = rng.Next(6);
+        switch (op)
+        {
+            case 0: // Flip 1..3 random bytes
+            {
+                var copy = (byte[])source.Clone();
+                if (copy.Length == 0)
+                    return copy;
+                var flips = 1 + rng.Next(3);
+                for (var f = 0; f < flips; f++)
+                    copy[rng.Next(copy.Length)] = (byte)rng.Next(256);
+                return copy;
+            }
+            case 1: // Truncate to random length
+            {
+                var len = rng.Next(source.Length + 1);
+                return source[..len];
+            }
+            case 2: // Insert 1..6 random bytes at random offset
+            {
+                var pos = rng.Next(source.Length + 1);
+                var insLen = 1 + rng.Next(6);
+                var result = new byte[source.Length + insLen];
+                source.AsSpan(0, pos).CopyTo(result);
+                for (var j = 0; j < insLen; j++)
+                    result[pos + j] = (byte)rng.Next(256);
+                source.AsSpan(pos).CopyTo(result.AsSpan(pos + insLen));
+                return result;
+            }
+            case 3: // Delete 1..6 bytes at random offset
+            {
+                if (source.Length == 0)
+                    return source;
+                var pos = rng.Next(source.Length);
+                var delLen = Math.Min(1 + rng.Next(6), source.Length - pos);
+                var result = new byte[source.Length - delLen];
+                source.AsSpan(0, pos).CopyTo(result);
+                source.AsSpan(pos + delLen).CopyTo(result.AsSpan(pos));
+                return result;
+            }
+            case 4: // Splice two valid headers (tests reordered / repeated fields)
+            {
+                var other = seeds[rng.Next(seeds.Length)];
+                var a = rng.Next(source.Length + 1);
+                var b = rng.Next(other.Length + 1);
+                return Concat(source[..a], other[b..]);
+            }
+            default: // Append a crafted tricky fragment (varint / tag / over-32bit length / group)
+            {
+                byte[][] fragments =
+                [
+                    [0x12, 0x80, 0x80, 0x80, 0x80, 0x10],
+                    [0x50, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F],
+                    [0x6A, 0x04, 0x0A, 0x02, 0xC3, 0x28],
+                    [0x9A, 0x06, 0x02, 0x01, 0x02],
+                    [0xA3, 0x01, 0x08, 0x01, 0xA4, 0x01],
+                    [0xA3, 0x01, 0x08, 0x01],
+                ];
+                return Concat(source, fragments[rng.Next(fragments.Length)]);
+            }
+        }
+    }
+
+    private static (bool Accepted, string? Error) AssertTryParseWireFieldsMatchesProto(
+        byte[] wire,
+        string caseName
+    )
+    {
+        ProtoChannelHeader? proto = null;
+        bool protoOk;
+        try
+        {
+            proto = ProtoChannelHeader.Parser.ParseFrom(wire);
+            protoOk = true;
+        }
+        catch (Exception ex)
+            when (ex is Google.Protobuf.InvalidProtocolBufferException or ArgumentException)
+        {
+            protoOk = false;
+        }
+
+        ZLinkEnvelopeHeaderView view = default;
+        var viewOk = ZLinkEnvelopeHeaderWire.TryParseWireFields(wire, ref view, out var parseError);
+
+        if (protoOk != viewOk)
+        {
+            Assert.Fail(
+                $"[{caseName}] Acceptance mismatch: ProtoChannelHeader.Parser={protoOk}, "
+                    + $"TryParseWireFields={viewOk} (err={parseError}), hex={Convert.ToHexString(wire)}"
+            );
+        }
+
+        if (!protoOk)
+            return (false, parseError);
+
+        Assert.Equal((int)proto!.Kind, (int)view.Kind);
+        Assert.Equal(proto.ChannelName, Encoding.UTF8.GetString(view.ChannelNameUtf8));
+        Assert.Equal(proto.MessageName, Encoding.UTF8.GetString(view.MessageNameUtf8));
+        Assert.Equal(proto.ContentType, Encoding.UTF8.GetString(view.ContentTypeUtf8));
+
+        Assert.Equal(proto.HasCorrelationId, view.HasCorrelationId);
+        if (proto.HasCorrelationId)
+            Assert.Equal(proto.CorrelationId, Encoding.UTF8.GetString(view.CorrelationIdUtf8));
+
+        Assert.Equal(proto.HasDeadline, view.HasDeadline);
+        if (proto.HasDeadline)
+            Assert.Equal(proto.Deadline, Encoding.UTF8.GetString(view.DeadlineUtf8));
+
+        Assert.Equal(proto.HasErrorCode, view.HasErrorCode);
+        if (proto.HasErrorCode)
+            Assert.Equal(proto.ErrorCode, Encoding.UTF8.GetString(view.ErrorCodeUtf8));
+
+        Assert.Equal(proto.HasErrorMessage, view.HasErrorMessage);
+        if (proto.HasErrorMessage)
+            Assert.Equal(proto.ErrorMessage, Encoding.UTF8.GetString(view.ErrorMessageUtf8));
+
+        Assert.Equal(proto.HasFlowId, view.HasFlowId);
+        if (proto.HasFlowId)
+            Assert.Equal(proto.FlowId, Encoding.UTF8.GetString(view.FlowIdUtf8));
+
+        Assert.Equal(proto.HasFlowOrigin, view.HasFlowOrigin);
+        if (proto.HasFlowOrigin)
+            Assert.Equal((int)proto.FlowOrigin, (int)view.FlowOrigin);
+
+        Assert.Equal(proto.HasSource, view.HasSource);
+        if (proto.HasSource)
+            Assert.Equal(proto.Source, Encoding.UTF8.GetString(view.SourceUtf8));
+
+        Assert.Equal(proto.HasTopic, view.HasTopic);
+        if (proto.HasTopic)
+            Assert.Equal(proto.Topic, Encoding.UTF8.GetString(view.TopicUtf8));
+
+        if (proto.Metadata.Count == 0)
+        {
+            Assert.Null(view.Metadata);
+            Assert.False(view.MetadataHasDuplicate);
+        }
+        else
+        {
+            var expectedMeta = new Dictionary<string, string>(StringComparer.Ordinal);
+            var expectedDup = false;
+            foreach (var entry in proto.Metadata)
+            {
+                if (!expectedMeta.TryAdd(entry.Key, entry.Value))
+                    expectedDup = true;
+            }
+            Assert.Equal(expectedDup, view.MetadataHasDuplicate);
+            Assert.NotNull(view.Metadata);
+            Assert.Equal(expectedMeta.Count, view.Metadata!.Count);
+            foreach (var (k, v) in expectedMeta)
+                Assert.Equal(v, view.Metadata[k]);
+        }
+
+        return (true, null);
+    }
 }

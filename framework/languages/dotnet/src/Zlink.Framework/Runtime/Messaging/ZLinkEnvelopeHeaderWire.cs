@@ -248,21 +248,6 @@ internal static class ZLinkEnvelopeHeaderWire
         return result;
     }
 
-    internal static int MeasureMetadata(IReadOnlyDictionary<string, string> metadata)
-    {
-        var total = 0;
-        foreach (var (key, value) in metadata)
-        {
-            var keyBytes = key.Length > 0 ? Encoding.UTF8.GetByteCount(key) : 0;
-            var valueBytes = value.Length > 0 ? Encoding.UTF8.GetByteCount(value) : 0;
-            var entrySize =
-                (keyBytes > 0 ? 1 + VarintSize((uint)keyBytes) + keyBytes : 0)
-                + (valueBytes > 0 ? 1 + VarintSize((uint)valueBytes) + valueBytes : 0);
-            total += 1 + VarintSize((uint)entrySize) + entrySize;
-        }
-        return total;
-    }
-
     internal static void WriteMetadata(
         Span<byte> destination,
         ref int offset,
@@ -449,7 +434,7 @@ internal static class ZLinkEnvelopeHeaderWire
                         return false;
                     }
                     view.HasFlowOrigin = true;
-                    view.FlowOrigin = (ZLinkFlowOrigin)(int)rawOrigin;
+                    view.FlowOrigin = (int)rawOrigin;
                     break;
                 }
                 case TagSource:
@@ -720,26 +705,6 @@ internal static class ZLinkEnvelopeHeaderWire
         }
     }
 
-    internal static bool Utf8EqualsString(ReadOnlySpan<byte> utf8, string expected)
-    {
-        if (utf8.Length == expected.Length)
-        {
-            for (var i = 0; i < utf8.Length; i++)
-            {
-                var b = utf8[i];
-                if (b >= 0x80)
-                    return StringComparer.Ordinal.Equals(Encoding.UTF8.GetString(utf8), expected);
-                if (b != expected[i])
-                    return false;
-            }
-            return true;
-        }
-        return StringComparer.Ordinal.Equals(
-            utf8.IsEmpty ? string.Empty : Encoding.UTF8.GetString(utf8),
-            expected
-        );
-    }
-
     /// <summary>
     /// Reads an RFC 3339 time directly from UTF-8 bytes without allocating a string.
     /// Accepts any number of fraction digits and Z or a numeric offset.
@@ -894,7 +859,7 @@ internal ref struct ZLinkEnvelopeHeaderView
     internal bool HasFlowId;
     internal ReadOnlySpan<byte> FlowIdUtf8;
     internal bool HasFlowOrigin;
-    internal ZLinkFlowOrigin FlowOrigin;
+    internal int FlowOrigin;
     internal bool HasSource;
     internal ReadOnlySpan<byte> SourceUtf8;
     internal bool HasTopic;
@@ -936,13 +901,6 @@ internal ref struct ZLinkEnvelopeHeaderView
         return ZLinkEnvelopeHeaderWire.TryParseDeadlineUtf8(DeadlineUtf8, out deadline);
     }
 
-    internal readonly bool ChannelNameEquals(string expected)
-    {
-        if (CachedChannelName is not null)
-            return StringComparer.Ordinal.Equals(CachedChannelName, expected);
-        return ZLinkEnvelopeHeaderWire.Utf8EqualsString(ChannelNameUtf8, expected);
-    }
-
     internal readonly ZLinkDispatchHeader ToDispatchHeader(bool validateFlow)
     {
         var hasDeadline = TryGetDeadline(out var parsedDeadline);
@@ -956,7 +914,7 @@ internal ref struct ZLinkEnvelopeHeaderView
             Deadline = hasDeadline ? parsedDeadline : null,
             DeadlineText = null,
             FlowId = validateFlow && HasFlowId ? DecodeUtf8(FlowIdUtf8) : null,
-            FlowOrigin = validateFlow && HasFlowOrigin ? FlowOrigin : null,
+            FlowOrigin = validateFlow && HasFlowOrigin ? (ZLinkFlowOrigin)FlowOrigin : null,
             Metadata = Metadata,
         };
     }
@@ -977,7 +935,7 @@ internal ref struct ZLinkEnvelopeHeaderView
         {
             DeadlineText = HasDeadline ? DecodeUtf8(DeadlineUtf8) : null,
             FlowId = validateFlow && HasFlowId ? DecodeUtf8(FlowIdUtf8) : null,
-            FlowOrigin = validateFlow && HasFlowOrigin ? FlowOrigin : null,
+            FlowOrigin = validateFlow && HasFlowOrigin ? (ZLinkFlowOrigin)FlowOrigin : null,
             Metadata = Metadata,
         };
 
