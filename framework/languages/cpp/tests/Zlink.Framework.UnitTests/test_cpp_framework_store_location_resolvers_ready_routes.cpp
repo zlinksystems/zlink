@@ -968,4 +968,539 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
                      .find ("cannot combine automatic discovery with manual subscriber endpoints"));
     }
 }
+
+class gated_location_repository_t final : public test_location_repository_t
+{
+  public:
+    std::function<zlink::framework::task_t<zlink::framework::authority_read_result_t> (
+      zlink::framework::authority_key_t,
+      zlink::framework::location_store_cancellation_t,
+      std::function<zlink::framework::task_t<zlink::framework::authority_read_result_t> ()>)>
+      on_read_authority;
+
+    std::function<zlink::framework::task_t<zlink::framework::owner_lease_read_result_t> (
+      std::string,
+      zlink::framework::location_store_cancellation_t,
+      std::function<zlink::framework::task_t<zlink::framework::owner_lease_read_result_t> ()>)>
+      on_read_owner_lease;
+
+    zlink::framework::task_t<zlink::framework::authority_read_result_t>
+    read_authority_core (zlink::framework::authority_key_t key,
+                         zlink::framework::location_store_cancellation_t cancellation = {}) override
+    {
+        if (on_read_authority) {
+            auto handler = on_read_authority;
+            auto base_call = [this, key, cancellation] () {
+                return test_location_repository_t::read_authority_core (key, cancellation);
+            };
+            return handler (std::move (key), std::move (cancellation), std::move (base_call));
+        }
+        return test_location_repository_t::read_authority_core (std::move (key),
+                                                                std::move (cancellation));
+    }
+
+    zlink::framework::task_t<zlink::framework::owner_lease_read_result_t>
+    read_owner_lease (std::string owner_id,
+                      zlink::framework::location_store_cancellation_t cancellation = {}) override
+    {
+        if (on_read_owner_lease) {
+            auto handler = on_read_owner_lease;
+            auto base_call = [this, owner_id, cancellation] () {
+                return test_location_repository_t::read_owner_lease (owner_id, cancellation);
+            };
+            return handler (std::move (owner_id), std::move (cancellation), std::move (base_call));
+        }
+        return test_location_repository_t::read_owner_lease (std::move (owner_id),
+                                                             std::move (cancellation));
+    }
+};
+
+zlink::framework::task_t<zlink::framework::authority_read_result_t> gated_authority_read_coro (
+  std::shared_ptr<zlink::framework::task_completion_source_t<void>> entered,
+  std::shared_ptr<zlink::framework::task_completion_source_t<void>> release,
+  std::function<zlink::framework::task_t<zlink::framework::authority_read_result_t> ()> base_call)
+{
+    entered->complete (zlink::framework::result_t<void>::success ());
+    co_await release->task ();
+    co_return co_await base_call ();
+}
+
+zlink::framework::task_t<zlink::framework::authority_read_result_t>
+gated_missing_authority_read_coro (
+  std::shared_ptr<zlink::framework::task_completion_source_t<void>> entered,
+  std::shared_ptr<zlink::framework::task_completion_source_t<void>> release,
+  std::atomic<std::size_t> *read_counter)
+{
+    entered->complete (zlink::framework::result_t<void>::success ());
+    co_await release->task ();
+    read_counter->fetch_add (1, std::memory_order_relaxed);
+    co_return zlink::framework::authority_missing_t{};
+}
+
+zlink::framework::task_t<zlink::framework::authority_read_result_t> pending_authority_read_coro (
+  std::shared_ptr<zlink::framework::task_completion_source_t<void>> entered,
+  std::shared_ptr<
+    zlink::framework::task_completion_source_t<zlink::framework::authority_read_result_t>>
+    pending_read)
+{
+    entered->complete (zlink::framework::result_t<void>::success ());
+    co_return co_await pending_read->task ();
+}
+
+zlink::framework::task_t<zlink::framework::owner_lease_read_result_t> gated_owner_lease_read_coro (
+  std::shared_ptr<zlink::framework::task_completion_source_t<void>> entered,
+  std::shared_ptr<zlink::framework::task_completion_source_t<void>> release,
+  std::function<zlink::framework::task_t<zlink::framework::owner_lease_read_result_t> ()> base_call)
+{
+    entered->complete (zlink::framework::result_t<void>::success ());
+    co_await release->task ();
+    co_return co_await base_call ();
+}
+
+zlink::framework::authority_snapshot_t
+make_ready_spot_authority (const std::string &spot_id,
+                           const std::string &version,
+                           const location_owner_token_t &owner,
+                           std::uint64_t authority_owner_generation = 1)
+{
+    return zlink::framework::authority_snapshot_t{
+      .store_version = version,
+      .payload = user_spot_authority_payload (spot_id, 1, owner.owner_id,
+                                              static_cast<std::uint64_t> (owner.lease_generation)),
+      .object_generation = 1,
+      .authority_owner_generation = authority_owner_generation,
+      .owner = owner,
+      .allocation = zlink::framework::placement_allocation_t{
+        .state = zlink::framework::placement_allocation_state_t::active,
+        .object_kind = zlink::framework::placement_object_kind_t::user_spot,
+        .stable_type = "play",
+        .target = zlink::framework::object_creation_target_t{
+          .mesh_name = "mesh-sf",
+          .node_rid = zlink::framework::node_rid_t::from_string ("node-sf"),
+          .node_lifecycle_generation = 1,
+          .owner = owner}}};
+}
+
+zlink::framework::authority_snapshot_t
+make_ready_actor_authority (const std::string &actor_id,
+                            const std::string &spot_id,
+                            const std::string &version,
+                            const location_owner_token_t &owner)
+{
+    const auto node = zlink::framework::node_rid_t::from_string ("node-sf");
+    return zlink::framework::authority_snapshot_t{
+      .store_version = version,
+      .payload = zlink::framework::runtime::encode_actor_authority_payload (
+        zlink::framework::detail::actor_ref_access_t::make (node, "player", actor_id, 1, {}),
+        spot_id, 1),
+      .object_generation = 1,
+      .authority_owner_generation = 1,
+      .owner = owner,
+      .allocation = zlink::framework::placement_allocation_t{
+        .state = zlink::framework::placement_allocation_state_t::active,
+        .object_kind = zlink::framework::placement_object_kind_t::actor,
+        .stable_type = "player",
+        .target = zlink::framework::object_creation_target_t{.mesh_name = "mesh-sf",
+                                                             .node_rid = node,
+                                                             .node_lifecycle_generation = 1,
+                                                             .owner = owner}}};
+}
+
+TEST (ZLinkFrameworkStoreLocationResolvers, RouteCacheAgeCountsFromReadStartNotFinish)
+{
+    using namespace std::chrono_literals;
+    gated_location_repository_t store;
+    const auto owner = claim_test_owner (store, "owner-age");
+    store.set_authority ("zla1:s:8:spot-age", make_ready_spot_authority ("spot-age", "10", owner));
+    store.set_authority ("zla1:a:9:actor-age",
+                         make_ready_actor_authority ("actor-age", "spot-age", "10", owner));
+
+    std::atomic<bool> slow_first_read{true};
+    store.on_read_authority = [&slow_first_read] (zlink::framework::authority_key_t,
+                                                  zlink::framework::location_store_cancellation_t,
+                                                  auto base_call) {
+        if (slow_first_read.exchange (false)) {
+            std::this_thread::sleep_for (120ms);
+        }
+        return base_call ();
+    };
+
+    location_options_t options;
+    options.route_cache_max_age = 160ms;
+    store_location_resolvers_t resolvers (store, options);
+
+    // Spot: read takes 120ms. Sleeping 70ms after completion puts elapsed time at ~190ms from
+    // start (> 160ms max_age) while only 70ms from completion (< 160ms). Must re-read Store.
+    store.authority_read_count = 0;
+    ASSERT_TRUE (resolvers.resolve_spot_address ({}, "spot-age").result ().value ());
+    EXPECT_EQ (1u, store.authority_read_count.load ());
+    std::this_thread::sleep_for (70ms);
+    ASSERT_TRUE (resolvers.resolve_spot_address ({}, "spot-age").result ().value ());
+    EXPECT_EQ (2u, store.authority_read_count.load ());
+
+    // Actor: same read-start-time age contract.
+    slow_first_read.store (true);
+    store.authority_read_count = 0;
+    ASSERT_TRUE (resolvers.resolve_actor_address ("actor-age").result ().value ());
+    EXPECT_EQ (1u, store.authority_read_count.load ());
+    std::this_thread::sleep_for (70ms);
+    ASSERT_TRUE (resolvers.resolve_actor_address ("actor-age").result ().value ());
+    EXPECT_EQ (2u, store.authority_read_count.load ());
+}
+
+TEST (ZLinkFrameworkStoreLocationResolvers, SpotSingleFlightCoalescesConcurrentReads)
+{
+    using namespace std::chrono_literals;
+    gated_location_repository_t store;
+    const auto owner = claim_test_owner (store, "owner-sf");
+    store.set_authority ("zla1:s:7:spot-sf", make_ready_spot_authority ("spot-sf", "10", owner));
+
+    auto first_entered = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    auto release_first = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    store.on_read_authority = [first_entered, release_first] (
+                                zlink::framework::authority_key_t,
+                                zlink::framework::location_store_cancellation_t, auto base_call) {
+        return gated_authority_read_coro (first_entered, release_first, std::move (base_call));
+    };
+
+    location_options_t options;
+    options.route_cache_max_age = 5s;
+    store_location_resolvers_t resolvers (store, options);
+
+    std::vector<zlink::framework::task_t<std::optional<zlink::framework::runtime::spot_address_t>>>
+      tasks;
+    tasks.reserve (16);
+    tasks.push_back (resolvers.resolve_spot_address ({}, "spot-sf"));
+    ASSERT_TRUE (first_entered->task ().result_for (3s));
+    for (int i = 1; i < 16; ++i)
+        tasks.push_back (resolvers.resolve_spot_address ({}, "spot-sf"));
+
+    release_first->complete (zlink::framework::result_t<void>::success ());
+    for (auto &t : tasks) {
+        const auto res = t.result_for (3s);
+        ASSERT_TRUE (res.has_value ());
+        ASSERT_TRUE (res->has_value ());
+        ASSERT_TRUE (res->value ().has_value ());
+        EXPECT_EQ (res->value ()->store_version, "10");
+    }
+    EXPECT_EQ (1u, store.authority_read_count.load ());
+    EXPECT_EQ (1u, store.owner_read_count.load ());
+}
+
+TEST (ZLinkFrameworkStoreLocationResolvers,
+      SpotSingleFlightSameVersionObservationDoesNotDetachJoinable)
+{
+    using namespace std::chrono_literals;
+    gated_location_repository_t store;
+    const auto owner = claim_test_owner (store, "owner-r1");
+    store.set_authority ("zla1:s:7:spot-r1", make_ready_spot_authority ("spot-r1", "10", owner));
+
+    auto entered = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    auto release = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    store.on_read_authority = [entered, release] (zlink::framework::authority_key_t,
+                                                  zlink::framework::location_store_cancellation_t,
+                                                  auto base_call) {
+        return gated_authority_read_coro (entered, release, std::move (base_call));
+    };
+
+    location_options_t options;
+    options.route_cache_max_age = 5s;
+    store_location_resolvers_t resolvers (store, options);
+
+    auto leader = resolvers.resolve_spot_address ({}, "spot-r1");
+    ASSERT_TRUE (entered->task ().result_for (3s));
+
+    // Repeated same-version external observations must not detach the joinable read.
+    for (int i = 0; i < 5; ++i) {
+        resolvers.observe_authority_version (
+          zlink::framework::runtime::spot_authority_key ("spot-r1"), std::string ("10"));
+    }
+
+    auto joiner = resolvers.resolve_spot_address ({}, "spot-r1");
+    release->complete (zlink::framework::result_t<void>::success ());
+
+    const auto r1 = leader.result_for (3s);
+    const auto r2 = joiner.result_for (3s);
+    ASSERT_TRUE (r1 && r1->has_value () && r1->value ().has_value ());
+    ASSERT_TRUE (r2 && r2->has_value () && r2->value ().has_value ());
+    EXPECT_EQ (1u, store.authority_read_count.load ());
+}
+
+TEST (ZLinkFrameworkStoreLocationResolvers, SpotSingleFlightNewerVersionBlocksLateOldReadCacheWrite)
+{
+    using namespace std::chrono_literals;
+    gated_location_repository_t store;
+    const auto owner = claim_test_owner (store, "owner-r2");
+    store.set_authority ("zla1:s:7:spot-r2", make_ready_spot_authority ("spot-r2", "v1", owner, 1));
+
+    auto owner_entered = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    auto owner_release = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    std::atomic<int> owner_calls{0};
+    store.on_read_owner_lease = [owner_entered, owner_release, &owner_calls] (
+                                  std::string, zlink::framework::location_store_cancellation_t,
+                                  auto base_call) {
+        if (owner_calls.fetch_add (1) == 0) {
+            return gated_owner_lease_read_coro (owner_entered, owner_release,
+                                                std::move (base_call));
+        }
+        return base_call ();
+    };
+
+    location_options_t options;
+    options.route_cache_max_age = 5s;
+    store_location_resolvers_t resolvers (store, options);
+
+    auto old_read = resolvers.resolve_spot_address ({}, "spot-r2");
+    ASSERT_TRUE (owner_entered->task ().result_for (3s));
+
+    // Store advances to v2, external observation detaches v1, and a newer read caches v2.
+    store.set_authority ("zla1:s:7:spot-r2", make_ready_spot_authority ("spot-r2", "v2", owner, 2));
+    resolvers.observe_authority_version (zlink::framework::runtime::spot_authority_key ("spot-r2"),
+                                         std::string ("v2"));
+    const auto new_res = resolvers.resolve_spot_address ({}, "spot-r2").result_for (3s);
+    ASSERT_TRUE (new_res && new_res->has_value () && new_res->value ().has_value ());
+    EXPECT_EQ (new_res->value ()->store_version, "v2");
+
+    // Now let the late v1 read finish; cache must still serve v2 without another Store read.
+    owner_release->complete (zlink::framework::result_t<void>::success ());
+    ASSERT_TRUE (old_read.result_for (3s).has_value ());
+
+    const auto reads_before = store.authority_read_count.load ();
+    const auto cached = resolvers.resolve_spot_address ({}, "spot-r2").result_for (3s);
+    ASSERT_TRUE (cached && cached->has_value () && cached->value ().has_value ());
+    EXPECT_EQ (cached->value ()->store_version, "v2");
+    EXPECT_EQ (cached->value ()->authority_owner_generation, 2u);
+    EXPECT_EQ (reads_before, store.authority_read_count.load ());
+}
+
+TEST (ZLinkFrameworkStoreLocationResolvers, SpotSingleFlightNonReadyResultNotSharedWithJoiners)
+{
+    using namespace std::chrono_literals;
+    gated_location_repository_t store;
+    const auto owner = claim_test_owner (store, "owner-r3");
+    // Initially Missing!
+
+    auto first_entered = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    auto first_release = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    std::atomic<int> call_index{0};
+    store.on_read_authority = [first_entered, first_release, &call_index, &store] (
+                                zlink::framework::authority_key_t,
+                                zlink::framework::location_store_cancellation_t, auto base_call) {
+        if (call_index.fetch_add (1) == 0) {
+            return gated_missing_authority_read_coro (first_entered, first_release,
+                                                      &store.authority_read_count);
+        }
+        return base_call ();
+    };
+
+    location_options_t options;
+    options.route_cache_max_age = 5s;
+    store_location_resolvers_t resolvers (store, options);
+
+    auto leader_a = resolvers.resolve_spot_address ({}, "spot-r3");
+    ASSERT_TRUE (first_entered->task ().result_for (3s));
+
+    // Spot is created AFTER read A started, BEFORE joiners B and C arrive.
+    store.set_authority ("zla1:s:7:spot-r3", make_ready_spot_authority ("spot-r3", "v2", owner));
+    auto joiner_b = resolvers.resolve_spot_address ({}, "spot-r3");
+    auto joiner_c = resolvers.resolve_spot_address ({}, "spot-r3");
+
+    first_release->complete (zlink::framework::result_t<void>::success ());
+
+    const auto res_a = leader_a.result_for (3s);
+    const auto res_b = joiner_b.result_for (3s);
+    const auto res_c = joiner_c.result_for (3s);
+    ASSERT_TRUE (res_a && res_a->has_value ());
+    EXPECT_FALSE (res_a->value ().has_value ());
+    ASSERT_TRUE (res_b && res_b->has_value () && res_b->value ().has_value ());
+    EXPECT_EQ (res_b->value ()->store_version, "v2");
+    ASSERT_TRUE (res_c && res_c->has_value () && res_c->value ().has_value ());
+    EXPECT_EQ (res_c->value ()->store_version, "v2");
+    // Read A (Missing) + 1 coalesced retry read for B & C = 2 total reads.
+    EXPECT_EQ (2u, store.authority_read_count.load ());
+}
+
+TEST (ZLinkFrameworkStoreLocationResolvers, SpotSingleFlightDoesNotJoinExpiredInFlightRead)
+{
+    using namespace std::chrono_literals;
+    gated_location_repository_t store;
+    const auto owner = claim_test_owner (store, "owner-r4");
+    store.set_authority ("zla1:s:7:spot-r4", make_ready_spot_authority ("spot-r4", "10", owner));
+
+    auto first_entered = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    auto first_release = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    std::atomic<int> call_index{0};
+    store.on_read_authority = [first_entered, first_release, &call_index] (
+                                zlink::framework::authority_key_t,
+                                zlink::framework::location_store_cancellation_t, auto base_call) {
+        if (call_index.fetch_add (1) == 0) {
+            return gated_authority_read_coro (first_entered, first_release, std::move (base_call));
+        }
+        return base_call ();
+    };
+
+    location_options_t options;
+    options.route_cache_max_age = 60ms;
+    store_location_resolvers_t resolvers (store, options);
+
+    auto leader_a = resolvers.resolve_spot_address ({}, "spot-r4");
+    ASSERT_TRUE (first_entered->task ().result_for (3s));
+    std::this_thread::sleep_for (80ms);
+
+    // Leader A has exceeded route_cache_max_age, so caller B must not join A.
+    const auto res_b = resolvers.resolve_spot_address ({}, "spot-r4").result_for (3s);
+    ASSERT_TRUE (res_b && res_b->has_value () && res_b->value ().has_value ());
+    EXPECT_EQ (2, call_index.load ());
+
+    first_release->complete (zlink::framework::result_t<void>::success ());
+    ASSERT_TRUE (leader_a.result_for (3s).has_value ());
+}
+
+TEST (ZLinkFrameworkStoreLocationResolvers,
+      SpotSingleFlightReaderShutdownCompletesAllWaitingJoiners)
+{
+    using namespace std::chrono_literals;
+    gated_location_repository_t store;
+    const auto owner = claim_test_owner (store, "owner-stop");
+    store.set_authority ("zla1:s:9:spot-stop",
+                         make_ready_spot_authority ("spot-stop", "10", owner));
+
+    auto entered = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    auto pending_read = std::make_shared<
+      zlink::framework::task_completion_source_t<zlink::framework::authority_read_result_t>> ();
+    std::atomic<int> read_calls{0};
+    store.on_read_authority =
+      [entered, pending_read, &read_calls] (zlink::framework::authority_key_t,
+                                            zlink::framework::location_store_cancellation_t, auto) {
+          read_calls.fetch_add (1, std::memory_order_relaxed);
+          return pending_authority_read_coro (entered, pending_read);
+      };
+
+    location_options_t options;
+    options.route_cache_max_age = 5s;
+    store_location_resolvers_t resolvers (store, options);
+    std::vector<zlink::framework::task_t<std::optional<zlink::framework::runtime::spot_address_t>>>
+      tasks;
+    tasks.push_back (resolvers.resolve_spot_address ({}, "spot-stop"));
+    ASSERT_TRUE (entered->task ().result_for (3s));
+    for (int i = 0; i < 4; ++i)
+        tasks.push_back (resolvers.resolve_spot_address ({}, "spot-stop"));
+
+    // Simulate host/store shutdown cancelling the in-flight leader read.
+    pending_read->complete (
+      zlink::framework::result_t<zlink::framework::authority_read_result_t>::failure (
+        zlink::framework::framework_error_kind_t::shutting_down, "host shutting down"));
+
+    // Leader and all 4 waiting joiners must complete promptly with shutting_down without hanging.
+    for (auto &t : tasks) {
+        const auto res = t.result_for (3s);
+        ASSERT_TRUE (res.has_value ());
+        EXPECT_FALSE (res->has_value ());
+        EXPECT_EQ (res->error_kind (), zlink::framework::framework_error_kind_t::shutting_down);
+    }
+    EXPECT_EQ (1, read_calls.load (std::memory_order_relaxed));
+}
+
+static thread_local bool g_in_spot_sf_leader_completion = false;
+
+zlink::framework::task_t<bool> spot_sf_joiner_context_coro (store_location_resolvers_t *resolvers,
+                                                            std::atomic<bool> *joiner_ran_inline)
+{
+    auto resolved = co_await resolvers->resolve_spot_address ({}, "spot-ctx");
+    if (g_in_spot_sf_leader_completion)
+        joiner_ran_inline->store (true, std::memory_order_release);
+    co_return resolved.has_value ();
+}
+
+TEST (ZLinkFrameworkStoreLocationResolvers, SpotSingleFlightJoinerResumesOffLeaderCompletionStack)
+{
+    using namespace std::chrono_literals;
+    zlink::framework::completion_owner_t completion_owner;
+    gated_location_repository_t store;
+    const auto owner = claim_test_owner (store, "owner-ctx");
+    store.set_authority ("zla1:s:8:spot-ctx", make_ready_spot_authority ("spot-ctx", "10", owner));
+
+    auto entered = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    auto release = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    store.on_read_authority = [entered, release] (zlink::framework::authority_key_t,
+                                                  zlink::framework::location_store_cancellation_t,
+                                                  auto base_call) {
+        return gated_authority_read_coro (entered, release, std::move (base_call));
+    };
+
+    location_options_t options;
+    options.route_cache_max_age = 5s;
+    store_location_resolvers_t resolvers (store, options);
+
+    auto leader = resolvers.resolve_spot_address ({}, "spot-ctx");
+    ASSERT_TRUE (entered->task ().result_for (3s));
+
+    std::atomic<bool> joiner_ran_inline{false};
+    auto joiner_coro = spot_sf_joiner_context_coro (&resolvers, &joiner_ran_inline);
+
+    // Complete the leader Store read inside a completion worker turn where
+    // can_reuse_completion_turn() would otherwise allow inline continuation delivery.
+    auto completed_signal = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    zlink::framework::detail::dispatch_completion (
+      [release, completed_signal] {
+          g_in_spot_sf_leader_completion = true;
+          release->complete (zlink::framework::result_t<void>::success ());
+          g_in_spot_sf_leader_completion = false;
+          completed_signal->complete (zlink::framework::result_t<void>::success ());
+      },
+      false, &completed_signal);
+
+    ASSERT_TRUE (completed_signal->task ().result_for (3s));
+    const auto leader_res = leader.result_for (3s);
+    const auto joiner_res = joiner_coro.result_for (3s);
+    ASSERT_TRUE (leader_res && leader_res->has_value () && leader_res->value ().has_value ());
+    ASSERT_TRUE (joiner_res && joiner_res->has_value () && joiner_res->value ());
+    EXPECT_FALSE (joiner_ran_inline.load (std::memory_order_acquire));
+    EXPECT_EQ (1u, store.authority_read_count.load ());
+}
+
+TEST (ZLinkFrameworkStoreLocationResolvers, SpotSingleFlightExpiryRevalidationBurstCoalesced)
+{
+    using namespace std::chrono_literals;
+    gated_location_repository_t store;
+    const auto owner = claim_test_owner (store, "owner-50ms");
+    store.set_authority ("zla1:s:9:spot-50ms",
+                         make_ready_spot_authority ("spot-50ms", "10", owner));
+
+    location_options_t options;
+    options.route_cache_max_age = 50ms;
+    store_location_resolvers_t resolvers (store, options);
+
+    // Warm the cache.
+    ASSERT_TRUE (resolvers.resolve_spot_address ({}, "spot-50ms").result ().value ());
+    EXPECT_EQ (1u, store.authority_read_count.load ());
+
+    // Wait for the 50ms route cache TTL to expire, then send 16 concurrent reads.
+    std::this_thread::sleep_for (60ms);
+    auto entered = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    auto release = std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    store.on_read_authority = [entered, release] (zlink::framework::authority_key_t,
+                                                  zlink::framework::location_store_cancellation_t,
+                                                  auto base_call) {
+        return gated_authority_read_coro (entered, release, std::move (base_call));
+    };
+
+    std::vector<zlink::framework::task_t<std::optional<zlink::framework::runtime::spot_address_t>>>
+      tasks;
+    tasks.reserve (16);
+    tasks.push_back (resolvers.resolve_spot_address ({}, "spot-50ms"));
+    ASSERT_TRUE (entered->task ().result_for (3s));
+    for (int i = 1; i < 16; ++i)
+        tasks.push_back (resolvers.resolve_spot_address ({}, "spot-50ms"));
+
+    release->complete (zlink::framework::result_t<void>::success ());
+    for (auto &t : tasks) {
+        const auto res = t.result_for (3s);
+        ASSERT_TRUE (res && res->has_value () && res->value ().has_value ());
+    }
+    // 1 initial warm read + 1 coalesced revalidation read for all 16 concurrent callers = 2 total
+    // (previously 1 + 16 = 17).
+    EXPECT_EQ (2u, store.authority_read_count.load ());
+    EXPECT_EQ (2u, store.owner_read_count.load ());
+}
 } // namespace

@@ -34,6 +34,14 @@ struct auto_connect_cache_test_access_t
         });
     }
 
+    static void expire_pending_spot_read (store_location_resolvers_t &cache, const std::string &id)
+    {
+        cache._lane.run_sync ([&] {
+            cache._spot_in_flight.at (id).joinable->started_at -=
+              cache._options.route_cache_max_age;
+        });
+    }
+
     static std::size_t spot_in_flight_attempts (store_location_resolvers_t &cache)
     {
         return cache._lane.run_sync ([&] { return cache._spot_routes.in_flight_attempt_count (); });
@@ -53,7 +61,8 @@ struct auto_connect_cache_test_access_t
         const auto generation = resolver.current_recovery_generation_owned ();
         return resolver
           .cache_ready_route (resolver._spot_routes, std::move (key), std::move (address),
-                              expires_at, generation, owner_lease_read_order_t::begin (0).sequence)
+                              expires_at, generation, owner_lease_read_order_t::begin (0).sequence,
+                              std::chrono::steady_clock::now ())
           .result ()
           .value ();
     }

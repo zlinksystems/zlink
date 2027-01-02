@@ -23,6 +23,7 @@
 #include <memory>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace zlink::framework::runtime
 {
@@ -55,6 +56,8 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
       location_options_t options = {},
       std::shared_ptr<actor_location_observer_t> actor_locations =
         std::make_shared<actor_location_observer_t> ());
+
+    ~store_location_resolvers_t () override;
 
     task_t<std::vector<mesh_node_descriptor_t>> list_live_mesh_nodes (std::string mesh_name);
 
@@ -176,6 +179,37 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
                                 std::uint64_t read_sequence,
                                 const route_revalidation_handle_t *evict_handle = nullptr);
 
+    struct spot_in_flight_outcome_t
+    {
+        bool ready = false;
+        std::optional<spot_address_t> address;
+        std::optional<result_t<std::optional<spot_address_t>>> failure;
+    };
+
+    struct spot_in_flight_read_t
+    {
+        std::string spot_id;
+        std::chrono::steady_clock::time_point started_at{};
+        std::uint64_t start_recovery_generation = 0;
+        std::uint64_t read_sequence = 0;
+        std::optional<std::string> observed_version;
+        bool externally_observed = false;
+        bool superseded = false;
+        std::shared_ptr<task_completion_source_t<spot_in_flight_outcome_t>> completion =
+          std::make_shared<task_completion_source_t<spot_in_flight_outcome_t>> ();
+    };
+
+    struct spot_in_flight_state_t
+    {
+        std::shared_ptr<spot_in_flight_read_t> joinable;
+        std::vector<std::shared_ptr<spot_in_flight_read_t>> active;
+    };
+
+    void detach_spot_in_flight_owned (std::string_view spot_id, bool mark_superseded = false);
+    void detach_spot_in_flight_on_observation_owned (std::string_view spot_id,
+                                                     const std::optional<std::string> &version);
+    void finish_spot_in_flight_owned (const std::shared_ptr<spot_in_flight_read_t> &entry);
+
     task_t<bool>
     cache_ready_route (route_cache_table_t<spot_address_t> &routes,
                        std::string key,
@@ -183,6 +217,7 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
                        std::optional<std::chrono::system_clock::time_point> owner_lease_expires_at,
                        std::uint64_t start_recovery_generation,
                        std::uint64_t read_sequence,
+                       std::chrono::steady_clock::time_point read_started_at,
                        route_revalidation_handle_t handle = {});
 
     task_t<bool> creation_target_is_live (const object_creation_target_t &target);
@@ -206,6 +241,7 @@ class store_location_resolvers_t final : public spot_address_resolver_t,
     mutable state_lane_t _lane;
     route_cache_table_t<spot_address_t> _spot_routes;
     route_cache_table_t<spot_address_t> _actor_routes;
+    std::map<std::string, spot_in_flight_state_t, std::less<>> _spot_in_flight;
     std::uint64_t _store_recovery_generation = 0;
 };
 
