@@ -19,8 +19,8 @@ import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -59,7 +59,7 @@ final class ZLinkAuthorityReadAggregateStorageGoldenTest {
                             ZLinkLocationGolden.providerKey(payloadRow.path("key").asText()),
                             HEX.parseHex(payloadRow.path("hex").asText()),
                             null);
-            var isolated = new ZLinkInMemoryProviderLocationStore();
+            var isolated = new ZLinkInMemoryLocationStore();
             seed(
                     isolated,
                     new ZLinkStorePut(
@@ -110,7 +110,7 @@ final class ZLinkAuthorityReadAggregateStorageGoldenTest {
             assertEquals(isolationVersion, version(isolated, marker));
 
             // Project the same aggregate independently of that active isolation.
-            var provider = new ZLinkInMemoryProviderLocationStore();
+            var provider = new ZLinkInMemoryLocationStore();
             seed(provider, readable, aggregate, payload);
             var repository = new ZLinkProviderLocationRepository(provider);
             String physicalStoreVersion = version(provider, participantKey);
@@ -147,7 +147,7 @@ final class ZLinkAuthorityReadAggregateStorageGoldenTest {
         }
     }
 
-    private static void seed(ZLinkInMemoryProviderLocationStore provider, ZLinkStorePut... rows) {
+    private static void seed(ZLinkInMemoryLocationStore provider, ZLinkStorePut... rows) {
         assertInstanceOf(
                 ZLinkStoreWriteApplied.class,
                 provider.write(new ZLinkStoreWriteRequest(List.of(), List.of(rows)), () -> false)
@@ -155,7 +155,7 @@ final class ZLinkAuthorityReadAggregateStorageGoldenTest {
                         .join());
     }
 
-    private static String version(ZLinkInMemoryProviderLocationStore provider, ZLinkStoreKey key) {
+    private static String version(ZLinkInMemoryLocationStore provider, ZLinkStoreKey key) {
         return assertInstanceOf(
                         ZLinkStoreReadFound.class,
                         provider.read(key, () -> false).toCompletableFuture().join())

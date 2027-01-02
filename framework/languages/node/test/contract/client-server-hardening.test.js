@@ -830,3 +830,102 @@ test('3.5 Continuous unsolicited server messages are capped per drain turn so co
   );
   await sockets.dispose();
 });
+
+test('ClientServer automatic Draining descriptor before any Core weight event reports default weight 100', async () => {
+  const registration = internal.createFrameworkRegistration({
+    channels: { orders: { client: { manualConnections: [] } } },
+    locations: { useInMemoryStores: true }
+  });
+  let emitMonitor;
+  const endpoint = 'tcp://127.0.0.1:9402';
+  const sockets = new internal.ZLinkChannelSocketRegistry(
+    registration,
+    {
+      createDealerSocket: () => ({
+        nativeInstance: {},
+        peerWeight: 100,
+        sendHighWaterMark: 0,
+        receiveHighWaterMark: 0,
+        sendTimeoutMs: -1,
+        maxMessageSize: -1,
+        setChannelName() {},
+        setRoutingId() {},
+        connect() {},
+        disconnect() {},
+        connectionAttemptsSnapshot: () => [
+          { endpoint, state: zlink.ConnectionAttemptState.Connected }
+        ],
+        recv() {
+          return undefined;
+        },
+        async dispose() {}
+      })
+    },
+    {},
+    {
+      openSocketMonitor: () => ({
+        nativeInstance: {},
+        onEvent(cb) {
+          emitMonitor = cb;
+        },
+        drain() {
+          return 0;
+        },
+        async dispose() {}
+      })
+    }
+  );
+  try {
+    const baseDescriptor = {
+      channelName: 'orders',
+      serverRid: 'server-draining',
+      lifecycleGeneration: 1n,
+      descriptorRevision: 1n,
+      endpoint,
+      weight: 0,
+      state: framework.ZLinkFrameworkRuntimeState.Draining,
+      securityIdentity: 'default',
+      ownerId: 'owner-1',
+      leaseGeneration: 1n,
+      updatedAt: new Date()
+    };
+    sockets.replaceAutomaticClientServerDescriptors('orders', [baseDescriptor]);
+    let targets = sockets.clientServerActiveTargets('orders');
+    assert.equal(targets.length, 1);
+    assert.equal(targets[0].state, 'retiring');
+    assert.equal(
+      targets[0].weight,
+      100,
+      'before Core reports PeerAdmissionChanged, weight must remain default 100 even for a weight-0 Draining descriptor'
+    );
+
+    sockets.replaceAutomaticClientServerDescriptors('orders', [
+      {
+        ...baseDescriptor,
+        descriptorRevision: 2n,
+        state: framework.ZLinkFrameworkRuntimeState.Serving
+      }
+    ]);
+    targets = sockets.clientServerActiveTargets('orders');
+    assert.equal(targets.length, 1);
+    assert.equal(
+      targets[0].weight,
+      100,
+      'before Core reports PeerAdmissionChanged, weight must remain default 100 even for a weight-0 Serving descriptor'
+    );
+
+    emitMonitor({
+      nativeEvent: internal.ZLinkSocketNativeEventType.PeerAdmissionChanged,
+      routingId: 'server-draining',
+      localAddr: '',
+      remoteAddr: endpoint,
+      value: 0n,
+      readyEdge: false,
+      connectionId: 1n
+    });
+    targets = sockets.clientServerActiveTargets('orders');
+    assert.equal(targets[0].weight, 0, 'once Core reports weight 0, snapshot must reflect 0');
+  } finally {
+    await sockets.dispose();
+  }
+});

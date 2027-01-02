@@ -54,6 +54,7 @@ struct accepted_record_authority_query_t
     std::uint64_t requested_authority_owner_generation = 0;
     std::uint64_t requested_object_generation = 0;
     bool direct_actor_message = false;
+    bool direct_bound_session_send = false;
     bool disconnect_notification = false;
 };
 

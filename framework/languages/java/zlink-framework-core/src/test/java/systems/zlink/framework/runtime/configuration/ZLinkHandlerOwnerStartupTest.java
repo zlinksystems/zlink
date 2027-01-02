@@ -10,7 +10,7 @@ import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorSendHandler;
 import systems.zlink.framework.spots.ZLinkSpotContext;
@@ -49,7 +49,7 @@ final class ZLinkHandlerOwnerStartupTest {
     @SafeVarargs
     private static DefaultZLinkFrameworkOptions options(Class<? extends ZLinkSpot<?>>... types) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addHandlersFromPackageOf(ZLinkHandlerOwnerStartupTest.class);
         var server =
                 options.addRouteMesh("handler-owner")

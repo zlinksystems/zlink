@@ -35,7 +35,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReserved;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
@@ -69,7 +69,7 @@ final class ZLinkInstanceSpotLostBeforeRegistrationTest {
     void creationPathLostBetweenConfirmReadyAndRegistrationLeavesNothing() throws Exception {
         var spotId = "create-lost-spot";
         var monotonicNanos = new AtomicLong();
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var repo = new ZLinkProviderLocationRepository(store, monotonicNanos::get, Duration.ZERO);
         var scheduler = new RecordingScheduler();
         try (var runtime = startServer(store, repo, scheduler)) {
@@ -123,7 +123,7 @@ final class ZLinkInstanceSpotLostBeforeRegistrationTest {
     void relocationPathLostBetweenConfirmReadyAndRegistrationLeavesNothing() throws Exception {
         var spotId = "reloc-lost-spot";
         var monotonicNanos = new AtomicLong();
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var repo = new ZLinkProviderLocationRepository(store, monotonicNanos::get, Duration.ZERO);
         var scheduler = new RecordingScheduler();
         var workerPool = new ZLinkWorkerPool(1, 1, Duration.ofSeconds(30));
@@ -202,7 +202,7 @@ final class ZLinkInstanceSpotLostBeforeRegistrationTest {
     void relocationPathAttachesDiscardFailureToRightLost() throws Exception {
         var spotId = "reloc-lost-cleanup-fail";
         var monotonicNanos = new AtomicLong();
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var repo = new ZLinkProviderLocationRepository(store, monotonicNanos::get, Duration.ZERO);
         var cleanupFailure = new RuntimeException("instance close failed");
         var scheduler = new RecordingScheduler();
@@ -326,7 +326,7 @@ final class ZLinkInstanceSpotLostBeforeRegistrationTest {
     }
 
     private static ZLinkFrameworkRuntime startServer(
-            ZLinkInMemoryLocationStore store,
+            ZLinkInMemoryLocationRepository store,
             ZLinkLocationRepository repo,
             RecordingScheduler scheduler)
             throws Exception {

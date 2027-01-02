@@ -15,6 +15,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.channels.ZLinkRouteMeshRuntimeOptions;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
@@ -27,8 +28,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTesting;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 
 import java.lang.management.ManagementFactory;
 import java.time.Duration;
@@ -123,7 +123,7 @@ final class ZLinkRouteMeshRuntimeViewTest {
     void registeredStatusPrecedesStartupAndRetainsThePublisherAfterShutdown() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0");
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addClientServerChannel("work").client();
         options.addFanoutChannel("events")
                 .enableSubscriber()
@@ -379,13 +379,13 @@ final class ZLinkRouteMeshRuntimeViewTest {
     void notRequiredPeerKeepsTheTopologyReady() throws Exception {
         RoutingId targetRid = rid("view-not-required-target");
         var target = new DefaultZLinkFrameworkOptions();
-        target.addLocationStore(new ZLinkInMemoryLocationStore());
+        target.addLocationStore(new ZLinkInMemoryLocationRepository());
         var targetNode =
                 target.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingId(targetRid);
         targetNode.objects().client();
         try (var targetRuntime = start(target)) {
             var source = new DefaultZLinkFrameworkOptions();
-            source.addLocationStore(new ZLinkInMemoryLocationStore());
+            source.addLocationStore(new ZLinkInMemoryLocationRepository());
             var sourceNode =
                     source.addRouteMesh(MESH)
                             .listen("tcp://127.0.0.1:0")
@@ -422,7 +422,7 @@ final class ZLinkRouteMeshRuntimeViewTest {
             unavailableEndpoint = endpoint(targetRuntime);
         }
         var source = new DefaultZLinkFrameworkOptions();
-        source.addLocationStore(new ZLinkInMemoryLocationStore());
+        source.addLocationStore(new ZLinkInMemoryLocationRepository());
         var sourceNode =
                 source.addRouteMesh(MESH)
                         .listen("tcp://127.0.0.1:0")
@@ -460,14 +460,14 @@ final class ZLinkRouteMeshRuntimeViewTest {
     void registeredChannelWithoutReadyTargetDoesNotDegradeTopology() throws Exception {
         RoutingId targetRid = rid("view-channel-target");
         var target = new DefaultZLinkFrameworkOptions();
-        target.addLocationStore(new ZLinkInMemoryLocationStore());
+        target.addLocationStore(new ZLinkInMemoryLocationRepository());
         var targetNode =
                 target.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingId(targetRid);
         targetNode.channelName("work").server().setWeight(0);
         try (var admissionLog = new AdmissionLog();
                 var targetRuntime = start(target)) {
             var source = new DefaultZLinkFrameworkOptions();
-            source.addLocationStore(new ZLinkInMemoryLocationStore());
+            source.addLocationStore(new ZLinkInMemoryLocationRepository());
             var sourceNode =
                     source.addRouteMesh(MESH)
                             .listen("tcp://127.0.0.1:0")
@@ -554,7 +554,7 @@ final class ZLinkRouteMeshRuntimeViewTest {
             unavailableEndpoint = endpoint(targetRuntime);
         }
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var node = options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setPlacementWeight(0);
         node.objects().server();
         node.channelName("work").server();
@@ -573,7 +573,7 @@ final class ZLinkRouteMeshRuntimeViewTest {
     @Test
     void observationStartsWithWeightChangedBeforeSubscription() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         options.addRouteMesh(MESH)
                 .listen("tcp://127.0.0.1:0")
                 .setPlacementWeight(100)
@@ -620,7 +620,7 @@ final class ZLinkRouteMeshRuntimeViewTest {
     @ValueSource(ints = {0, 100})
     void localPlacementIgnoresStaleStoreResult(int weight) throws Exception {
         var localRid = rid("stale-store");
-        var store = new HeldScanStore(new ZLinkInMemoryProviderLocationStore());
+        var store = new HeldScanStore(new ZLinkInMemoryLocationStore());
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.addRouteMesh(MESH)
@@ -695,7 +695,7 @@ final class ZLinkRouteMeshRuntimeViewTest {
     @Test
     void placementEventsProjectCapacityAndWeightChanges() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var node =
                 options.addRouteMesh(MESH)
                         .listen("tcp://127.0.0.1:0")
@@ -800,7 +800,7 @@ final class ZLinkRouteMeshRuntimeViewTest {
      */
     @Test
     void statusQueryDoesNotReadTheLocationStoreWhileStoreResponsesAreHeld() throws Exception {
-        var store = new HeldScanStore(new ZLinkInMemoryProviderLocationStore());
+        var store = new HeldScanStore(new ZLinkInMemoryLocationStore());
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.addRouteMesh(MESH)

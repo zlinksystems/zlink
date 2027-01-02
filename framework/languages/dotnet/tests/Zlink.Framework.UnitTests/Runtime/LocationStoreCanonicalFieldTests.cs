@@ -10,7 +10,7 @@ public sealed class LocationStoreCanonicalFieldTests
     [Fact]
     public async Task MeshNode_descriptor_uses_the_canonical_field_table()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
 
         var owner = Assert
@@ -135,7 +135,7 @@ public sealed class LocationStoreCanonicalFieldTests
     [Fact]
     public async Task ClientServer_descriptor_uses_the_canonical_field_table()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
 
         var owner = Assert
@@ -205,7 +205,7 @@ public sealed class LocationStoreCanonicalFieldTests
     [Fact]
     public async Task FanoutPublisher_descriptor_uses_the_canonical_field_table()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
 
         var owner = Assert
@@ -277,7 +277,7 @@ public sealed class LocationStoreCanonicalFieldTests
     [Fact]
     public async Task Authority_row_is_a_single_opaque_key_using_the_canonical_envelope()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
 
         var owner = Assert

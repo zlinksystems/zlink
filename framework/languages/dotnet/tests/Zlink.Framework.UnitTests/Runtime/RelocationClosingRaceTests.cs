@@ -37,7 +37,7 @@ public sealed class RelocationClosingRaceTests
         string mismatch
     )
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         await using var source = await RaceHost.StartAsync("source", rawStore);
         var actorId = $"mismatch-actor-{Guid.NewGuid():N}";
         _ = await source.CreateActorAsync(actorId);
@@ -90,7 +90,7 @@ public sealed class RelocationClosingRaceTests
     [Fact]
     public async Task Actor_closing_read_before_local_cleanup_is_skipped()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         await using var source = await RaceHost.StartAsync("source", rawStore);
         var actorId = $"closing-cleanup-{Guid.NewGuid():N}";
         _ = await source.CreateActorAsync(actorId);
@@ -131,7 +131,7 @@ public sealed class RelocationClosingRaceTests
     [Fact]
     public async Task Actor_destroyed_before_different_generation_closing_read_is_skipped()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         await using var source = await RaceHost.StartAsync("source", rawStore);
         var actorId = $"closing-different-generation-{Guid.NewGuid():N}";
         _ = await source.CreateActorAsync(actorId);
@@ -176,7 +176,7 @@ public sealed class RelocationClosingRaceTests
     [InlineData("owner")]
     public async Task Spot_closing_authority_mismatch_fails_relocation_decision(string mismatch)
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         await using var source = await RaceHost.StartAsync("source", rawStore);
         var spotId = $"mismatch-instance-{Guid.NewGuid():N}";
         _ = await source
@@ -243,7 +243,7 @@ public sealed class RelocationClosingRaceTests
     [Fact]
     public async Task Actor_destroyed_during_earlier_batch_is_not_relocated()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var shellCaptureEntered = Signal();
         var releaseShellCapture = Signal();
 
@@ -295,7 +295,7 @@ public sealed class RelocationClosingRaceTests
     [InlineData(ObjectKind.InstanceSpot)]
     public async Task Spot_closed_during_earlier_batch_is_not_relocated(ObjectKind kind)
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var actorCaptureEntered = Signal();
         var releaseActorCapture = Signal();
 
@@ -336,7 +336,7 @@ public sealed class RelocationClosingRaceTests
     [Fact]
     public async Task Spot_closed_and_disposed_after_snapshot_with_other_spot_and_actor_is_skipped()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var actorCaptureEntered = Signal();
         var releaseActorCapture = Signal();
 
@@ -382,7 +382,7 @@ public sealed class RelocationClosingRaceTests
     [Fact]
     public async Task Preflight_skips_spot_closed_and_disposed_after_snapshot()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var scanEntered = Signal();
         var releaseScan = Signal();
 
@@ -431,7 +431,7 @@ public sealed class RelocationClosingRaceTests
     [InlineData(ObjectKind.InstanceSpot)]
     public async Task Relocation_waits_for_closing_write_and_skips_when_committed(ObjectKind kind)
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var closingStarted = Signal();
         var releaseClosing = Signal();
         var meshName = $"closing-race-{Guid.NewGuid():N}";
@@ -483,7 +483,7 @@ public sealed class RelocationClosingRaceTests
     [InlineData(ObjectKind.InstanceSpot)]
     public async Task Relocation_waits_for_closing_write_and_moves_when_write_fails(ObjectKind kind)
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var closingStarted = Signal();
         var releaseClosing = Signal();
 
@@ -542,7 +542,7 @@ public sealed class RelocationClosingRaceTests
     [InlineData(ObjectKind.InstanceSpot)]
     public async Task Closing_write_without_response_is_settled_by_authority_read(ObjectKind kind)
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var readBackObserved = Signal();
 
         await using var source = await RaceHost.StartAsync("source", rawStore);
@@ -572,7 +572,7 @@ public sealed class RelocationClosingRaceTests
     [InlineData(ObjectKind.InstanceSpot)]
     public async Task Relocated_completes_before_skipped_object_cleanup_finishes(ObjectKind kind)
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var cleanupEntered = Signal();
         var releaseCleanup = Signal();
 
@@ -621,7 +621,7 @@ public sealed class RelocationClosingRaceTests
         ObjectKind kind
     )
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var readBackFailed = Signal();
 
         await using var source = await RaceHost.StartAsync("source", rawStore);
@@ -666,7 +666,7 @@ public sealed class RelocationClosingRaceTests
         ObjectKind kind
     )
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var closingStarted = Signal();
         var releaseClosing = Signal();
 
@@ -704,7 +704,7 @@ public sealed class RelocationClosingRaceTests
         ObjectKind kind
     )
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var captureEntered = Signal();
         var releaseCapture = Signal();
 
@@ -759,7 +759,7 @@ public sealed class RelocationClosingRaceTests
     [InlineData(true)]
     public async Task SpotWide_preflight_uses_current_members(bool holdDelete)
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         await using var source = await RaceHost.StartAsync("source", rawStore);
         var spot = await source.CreateUserSpotAsync();
         var actor = await source.CreateActorAsync($"a-{Guid.NewGuid():N}");
@@ -833,7 +833,7 @@ public sealed class RelocationClosingRaceTests
     [Fact]
     public async Task SpotWide_member_authority_follows_the_source_seal()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         await using var source = await RaceHost.StartAsync("source", rawStore);
         var spot = await source.CreateUserSpotAsync();
         var actor = await source.CreateActorAsync($"member-{Guid.NewGuid():N}");
@@ -883,7 +883,7 @@ public sealed class RelocationClosingRaceTests
     [Fact]
     public async Task SpotWide_member_actor_destroy_during_capture_fails_with_unavailable()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var captureEntered = Signal();
         var releaseCapture = Signal();
 
@@ -927,7 +927,7 @@ public sealed class RelocationClosingRaceTests
     [Fact]
     public async Task PerActor_User_Spot_follows_host_relocation_order()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var source = await RaceHost.StartAsync("source", store);
         var spot = await source.CreatePerActorSpotAsync();
         var ids = new[] { $"a-{Guid.NewGuid():N}", $"b-{Guid.NewGuid():N}" };
@@ -1015,7 +1015,7 @@ public sealed class RelocationClosingRaceTests
 
     private static async Task RunCanonicalTargetStagingAsync(string? reading)
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         await using var source = await RaceHost.StartAsync("source", store);
         var spot = await source.CreateUserSpotAsync();
         var actor = await source.CreateActorAsync($"member-{Guid.NewGuid():N}");
@@ -1286,7 +1286,7 @@ public sealed class RelocationClosingRaceTests
     [Fact]
     public async Task PerActor_member_destroy_during_capture_fails_with_unavailable_and_restores()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var captureEntered = Signal();
         var releaseCapture = Signal();
 
@@ -1330,7 +1330,7 @@ public sealed class RelocationClosingRaceTests
     [Fact]
     public async Task Empty_PerActor_shell_close_closing_first_skips_shell()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var cleanupEntered = Signal();
         var releaseCleanup = Signal();
 
@@ -1376,7 +1376,7 @@ public sealed class RelocationClosingRaceTests
     [Fact]
     public async Task Empty_PerActor_shell_close_during_seal_fails_with_unavailable_and_relocates()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var sealEntered = Signal();
         var releaseSeal = Signal();
 
@@ -1418,7 +1418,7 @@ public sealed class RelocationClosingRaceTests
     [Fact]
     public async Task Actor_with_missing_authority_before_relocation_is_skipped()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var captureEntered = Signal();
         var releaseCapture = Signal();
 
@@ -1474,7 +1474,7 @@ public sealed class RelocationClosingRaceTests
     [Fact]
     public async Task Spot_relocate_preseal_failure_returns_not_committed_and_preserves_serving()
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
 
         await using var source = await RaceHost.StartAsync("source", rawStore);
         var spotRef = await source.CreateUserSpotAsync();
@@ -1579,7 +1579,7 @@ public sealed class RelocationClosingRaceTests
         ObjectKind kind
     )
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var scanStarted = Signal();
         var cleanupEntered = Signal();
         var releaseCleanup = Signal();
@@ -1633,7 +1633,7 @@ public sealed class RelocationClosingRaceTests
         ObjectKind kind
     )
     {
-        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var rawStore = new ZLinkInMemoryLocationStore();
         var captureEntered = Signal();
         var releaseCapture = Signal();
 

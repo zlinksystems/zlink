@@ -38,6 +38,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 
 final class RouteSendCall
         implements ZLinkSendCall,
@@ -830,16 +831,19 @@ final class ChannelSendCall
 }
 
 final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
+    private static final AtomicIntegerFieldUpdater<ChannelRequestCall> SUBMITTED =
+            AtomicIntegerFieldUpdater.newUpdater(ChannelRequestCall.class, "submitted");
+
     private CompletableFuture<Void> requestAdmission;
 
-    private final AtomicBoolean submitGate;
+    private volatile int submitted;
     private final java.util.function.Supplier<ZLinkChannelRuntime> host;
     private ZLinkChannelCallRuntime runtime;
     private final String channelName;
     private ZLinkChannelSocketRegistry sockets;
     private final Duration defaultTimeout;
     final ZLinkFrameworkMultipartView payload;
-    private final Optional<String> packetName;
+    private final String packetName;
     private Duration timeout;
     private final String contentType;
     private final ZLinkChannelEnvelope.PreparedNames channelNames;
@@ -852,7 +856,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
             ZLinkChannelSocketRegistry sockets,
             Duration defaultTimeout,
             ZLinkFrameworkMultipartView payload,
-            Optional<String> packetName,
+            String packetName,
             Duration timeout,
             String contentType,
             ZLinkChannelEnvelope.PreparedNames channelNames,
@@ -870,7 +874,6 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                 channelNames,
                 names,
                 metadata,
-                new AtomicBoolean(),
                 null);
     }
 
@@ -880,15 +883,13 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
             ZLinkChannelSocketRegistry sockets,
             Duration defaultTimeout,
             ZLinkFrameworkMultipartView payload,
-            Optional<String> packetName,
+            String packetName,
             Duration timeout,
             String contentType,
             ZLinkChannelEnvelope.PreparedNames channelNames,
             ZLinkChannelEnvelope.PreparedNames names,
             ZLinkApplicationMetadata metadata,
-            AtomicBoolean submitGate,
             java.util.function.Supplier<ZLinkChannelRuntime> host) {
-        this.submitGate = submitGate;
         this.host = host;
         this.runtime = runtime;
         this.channelName = channelName;
@@ -909,7 +910,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
             ZLinkChannelSocketRegistry sockets,
             Duration defaultTimeout,
             ZLinkFrameworkMultipartView payload,
-            Optional<String> packetName,
+            String packetName,
             Duration timeout,
             String contentType,
             ZLinkChannelEnvelope.PreparedNames channelNames,
@@ -927,7 +928,6 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                 channelNames,
                 names,
                 metadata,
-                new AtomicBoolean(),
                 host);
     }
 
@@ -966,7 +966,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
 
     private <TReply> ZLinkRequestStage<TReply> startSubmit(
             Class<TReply> replyType, boolean manage) {
-        CompletionStage<TReply> duplicate = ZLinkOneWayCalls.beginOneWay(submitGate, this);
+        CompletionStage<TReply> duplicate = ZLinkOneWayCalls.beginOneWay(SUBMITTED, this, this);
         if (duplicate != null)
             return ZLinkRequestStages.observe(
                     duplicate, ZLinkCompletionBridge.newCancellationFuture());
@@ -1016,7 +1016,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                         CompletableFuture.failedFuture(expired));
             }
             var operationId = ZLinkServiceOperationIds.next();
-            String reqPacket = packetName.orElse(null);
+            String reqPacket = packetName;
             Message record;
             try {
                 record =
@@ -1024,7 +1024,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                                 ZLinkChannelEnvelope.create(
                                         ZLinkChannelEnvelope.KIND_REQUEST,
                                         channelName,
-                                        packetName.orElse(""),
+                                        packetName == null ? "" : packetName,
                                         contentType,
                                         null,
                                         selectedMetadata == null
@@ -1100,7 +1100,8 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
             return client.requestRecord(
                     record,
                     remainingTimeout,
-                    parts -> runtime.decodeClientServerReply(parts, replyType),
+                    runtime,
+                    replyType,
                     metric,
                     started,
                     ambientFlow,
@@ -1159,7 +1160,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                 runtime.registeredEnvelopeParts(
                         systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.KIND_REQUEST,
                         channelName,
-                        packetName,
+                        Optional.ofNullable(packetName),
                         payload,
                         contentType,
                         metadata.values(),
@@ -1239,7 +1240,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                                         ZLinkMessageFlowOutcome.REPLY_RECEIVED,
                                         surface,
                                         ZLinkDispatchMessageKind.REQUEST,
-                                        packetName.orElse(null),
+                                        packetName,
                                         surface == ZLinkDispatchErrorSurface.CHANNEL
                                                 ? null
                                                 : channelName,

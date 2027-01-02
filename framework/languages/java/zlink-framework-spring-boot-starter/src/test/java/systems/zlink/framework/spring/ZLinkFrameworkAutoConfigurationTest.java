@@ -58,7 +58,7 @@ import systems.zlink.framework.runtime.internal.configuration.ZLinkLegacyTopolog
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotCreateCall;
@@ -702,12 +702,13 @@ final class ZLinkFrameworkAutoConfigurationTest {
     @EnableZLinkFramework
     static class LocationStoreBeanConfig {
         @Bean
-        ZLinkInMemoryLocationStore locationStore() {
-            return new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locationStore() {
+            return new ZLinkInMemoryLocationRepository();
         }
 
         @Bean
-        ZLinkFrameworkConfigurer locationStoreConfigurer(ZLinkInMemoryLocationStore locationStore) {
+        ZLinkFrameworkConfigurer locationStoreConfigurer(
+                ZLinkInMemoryLocationRepository locationStore) {
             return options -> options.addLocationStore(locationStore);
         }
     }
@@ -870,13 +871,13 @@ final class ZLinkFrameworkAutoConfigurationTest {
     @EnableZLinkFramework
     static class SpotNodeWithLocationStoreConfig {
         @Bean
-        ZLinkInMemoryLocationStore locationStore() {
-            return new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository locationStore() {
+            return new ZLinkInMemoryLocationRepository();
         }
 
         @Bean
         ZLinkFrameworkConfigurer spotNodeWithLocationStoreConfigurer(
-                ZLinkInMemoryLocationStore locationStore) {
+                ZLinkInMemoryLocationRepository locationStore) {
             return options -> {
                 options.addLocationStore(locationStore);
                 var mesh = ZLinkLegacyTopology.addSpotMesh(options, "game");

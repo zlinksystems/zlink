@@ -36,7 +36,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkSpotBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkStreamBackendAdapter;
 import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -170,7 +170,7 @@ class ZLinkClientServerDrainOrderTest {
     @Test
     void storeServerShutdownKeepsDrainingDescriptorUntilAcceptedHandlerCompletes()
             throws Exception {
-        ZLinkInMemoryLocationStore store = new ZLinkInMemoryLocationStore();
+        ZLinkInMemoryLocationRepository store = new ZLinkInMemoryLocationRepository();
         ZLinkProviderLocationRepository storeReader = new ZLinkProviderLocationRepository(store);
         CountDownLatch handlerEntered = new CountDownLatch(1);
         CompletableFuture<Pong> releaseReply = new CompletableFuture<>();

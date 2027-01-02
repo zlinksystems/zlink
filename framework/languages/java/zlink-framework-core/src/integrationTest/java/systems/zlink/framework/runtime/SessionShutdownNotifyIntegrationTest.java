@@ -31,7 +31,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationReason;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationResult;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.streams.ZLinkSession;
@@ -255,7 +255,7 @@ final class SessionShutdownNotifyIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var actorHost = startActorHost(locations, id);
                 var sessionHost = startSessionHost(locations, id + "-s1");
                 var rebindHost = startSessionHost(locations, id + "-s2")) {
@@ -360,7 +360,7 @@ final class SessionShutdownNotifyIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var actorHost = startActorHost(locations, id);
                 var sessionHost = startSessionHost(locations, id + "-s", expire)) {
             ActorRef actorRef = createActor(actorHost, id);
@@ -432,7 +432,7 @@ final class SessionShutdownNotifyIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var actorHost = startActorHost(locations, id);
                 var sessionHost = startSessionHost(locations, id + "-s")) {
             ActorRef actorRef = createActor(actorHost, id);
@@ -480,7 +480,7 @@ final class SessionShutdownNotifyIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var actorHost = startActorHost(locations, id);
                 var sessionHost = startSessionHost(locations, id + "-s")) {
             ActorRef actorRef = createActor(actorHost, id);
@@ -529,7 +529,7 @@ final class SessionShutdownNotifyIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var actorHost = startActorHost(locations, id);
                 var sessionHost = startSessionHost(locations, id + "-s")) {
             ActorRef actorRef = createActor(actorHost, id);
@@ -564,7 +564,7 @@ final class SessionShutdownNotifyIntegrationTest {
         ACTIVE_ACTOR.set(actorObs);
         ACTIVE_SESSION.set(sessionObs);
 
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var actorHost = startActorHost(locations, id);
         try (var sessionHost = startSessionHost(locations, id + "-s")) {
             ActorRef actorRef = createActor(actorHost, id);
@@ -602,7 +602,7 @@ final class SessionShutdownNotifyIntegrationTest {
     }
 
     private static ZLinkFrameworkRuntime startActorHost(
-            ZLinkInMemoryLocationStore locations, String suffix) {
+            ZLinkInMemoryLocationRepository locations, String suffix) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -622,12 +622,12 @@ final class SessionShutdownNotifyIntegrationTest {
     }
 
     private static ZLinkFrameworkRuntime startSessionHost(
-            ZLinkInMemoryLocationStore locations, String suffix) {
+            ZLinkInMemoryLocationRepository locations, String suffix) {
         return startSessionHost(locations, suffix, false);
     }
 
     private static ZLinkFrameworkRuntime startSessionHost(
-            ZLinkInMemoryLocationStore locations, String suffix, boolean shortDeadline) {
+            ZLinkInMemoryLocationRepository locations, String suffix, boolean shortDeadline) {
         var options = new DefaultZLinkFrameworkOptions();
         if (shortDeadline) {
             options.setDefaultRequestTimeout(Duration.ofSeconds(2));

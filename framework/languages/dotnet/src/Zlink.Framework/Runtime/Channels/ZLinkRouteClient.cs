@@ -152,18 +152,12 @@ internal sealed class ZLinkChannelSendCall<TMessage>(
             if (runtime.TryResolveClientServerClientRuntime(channelName, out var clientRuntime))
             {
                 var record = EncodeClientServerRecord();
-                var csPending = clientRuntime!.SendRecordAsync(
+                return clientRuntime!.SendRecordAcceptedAsync(
                     record,
                     cancellationToken,
-                    runtime.OutboundDrainingToken
+                    runtime.OutboundDrainingToken,
+                    "Channel send"
                 );
-                if (csPending.IsCompletedSuccessfully)
-                {
-                    ZLinkOneWaySubmitOutcome.EnsureAccepted(csPending.Result, "Channel send");
-                    return ValueTask.CompletedTask;
-                }
-
-                return AwaitChannelSendAsync(csPending);
             }
 
             var parts = EncodePayloadParts(out var metadata);

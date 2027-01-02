@@ -23,7 +23,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvi
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshBackendAdapter;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -63,7 +63,7 @@ final class ZLinkSameNodeJoinBarrierTest {
         AtomicInteger meshJoinSubmissions = new AtomicInteger();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         // OnJoinedActor의 완료를 보류하여 Join completion 전 수신을 확인한다.
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var node = options.addRouteMesh("game");
         node.listen("inproc://same-node-join-barrier-" + System.nanoTime())
                 .setRoutingId(RoutingId.from("same-node-join-barrier"));

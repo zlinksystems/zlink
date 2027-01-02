@@ -34,7 +34,7 @@ import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
@@ -70,7 +70,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
 
     @Test
     void singlePhaseTransitionDoesNotReadSameAuthorityKeyTwice() throws Exception {
-        var base = new ZLinkInMemoryLocationStore();
+        var base = new ZLinkInMemoryLocationRepository();
         var recording = new RecordingStore(base);
         var repo = new ZLinkProviderLocationRepository(recording);
         var coordinator = new ZLinkAggregateRelocationCoordinator(repo, owner -> true);
@@ -113,7 +113,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
 
     @Test
     void advancePublishedAndCommitDoNotDuplicateAuthorityReads() throws Exception {
-        var base = new ZLinkInMemoryLocationStore();
+        var base = new ZLinkInMemoryLocationRepository();
         var recording = new RecordingStore(base);
         var repo = new ZLinkProviderLocationRepository(recording);
         var coordinator = new ZLinkAggregateRelocationCoordinator(repo, owner -> true);
@@ -209,7 +209,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
 
     @Test
     void concurrentAuthorityChangeBetweenReadAndWriteConflictsAndRereads() throws Exception {
-        var base = new ZLinkInMemoryLocationStore();
+        var base = new ZLinkInMemoryLocationRepository();
         var recording = new RecordingStore(base);
         var repo = new ZLinkProviderLocationRepository(recording);
         var coordinator = new ZLinkAggregateRelocationCoordinator(repo, owner -> true);
@@ -315,7 +315,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
 
     @Test
     void staleKnownSnapshotEarlyConflictRereadsFreshAuthority() throws Exception {
-        var base = new ZLinkInMemoryLocationStore();
+        var base = new ZLinkInMemoryLocationRepository();
         var repo = new ZLinkProviderLocationRepository(base);
         var coordinator = new ZLinkAggregateRelocationCoordinator(repo, owner -> true);
 
@@ -403,7 +403,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
 
     @Test
     void corruptSpotDoesNotIsolateWhenTargetLeaseIsInvalid() throws Exception {
-        var base = new ZLinkInMemoryLocationStore();
+        var base = new ZLinkInMemoryLocationRepository();
         var recording = new RecordingStore(base);
         var repo = new ZLinkProviderLocationRepository(recording);
         var coordinator = new ZLinkAggregateRelocationCoordinator(repo, owner -> true);
@@ -517,7 +517,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
 
     @Test
     void advancePublishedValidationFailureWritesNoParticipant() throws Exception {
-        var base = new ZLinkInMemoryLocationStore();
+        var base = new ZLinkInMemoryLocationRepository();
         var recording = new RecordingStore(base);
         var repo = new ZLinkProviderLocationRepository(recording);
         var coordinator = new ZLinkAggregateRelocationCoordinator(repo, owner -> true);
@@ -626,7 +626,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
     void leaseLossOrIsolationAfterReadBlocksCommit() throws Exception {
         // Sub-case A: owner lease replaced between read and CAS write.
         {
-            var base = new ZLinkInMemoryLocationStore();
+            var base = new ZLinkInMemoryLocationRepository();
             var recording = new RecordingStore(base);
             var repo = new ZLinkProviderLocationRepository(recording);
             var coordinator = new ZLinkAggregateRelocationCoordinator(repo, owner -> true);
@@ -688,7 +688,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
 
         // Sub-case B: isolation marker inserted right before CAS write.
         {
-            var base = new ZLinkInMemoryLocationStore();
+            var base = new ZLinkInMemoryLocationRepository();
             var recording = new RecordingStore(base);
             var repo = new ZLinkProviderLocationRepository(recording);
             var coordinator = new ZLinkAggregateRelocationCoordinator(repo, owner -> true);
@@ -787,7 +787,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
             throws Exception {
         // Sub-case A: clearStandaloneSourceProgress succeeds when owner changes before lease check
         {
-            var base = new ZLinkInMemoryLocationStore();
+            var base = new ZLinkInMemoryLocationRepository();
             var recording = new RecordingStore(base);
             var repo = new ZLinkProviderLocationRepository(recording);
             var coordinator = new ZLinkAggregateRelocationCoordinator(repo, owner -> true);
@@ -841,7 +841,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
 
         // Sub-case B: abortSourceProgress reports the refreshed owner snapshot on conflict
         {
-            var base = new ZLinkInMemoryLocationStore();
+            var base = new ZLinkInMemoryLocationRepository();
             var recording = new RecordingStore(base);
             var repo = new ZLinkProviderLocationRepository(recording);
             var coordinator = new ZLinkAggregateRelocationCoordinator(repo, owner -> true);
@@ -906,7 +906,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
 
         // Sub-case C: direct known-path compareExchange returns fresh snapshot on invalid lease
         {
-            var base = new ZLinkInMemoryLocationStore();
+            var base = new ZLinkInMemoryLocationRepository();
             var repo = new ZLinkProviderLocationRepository(base);
             var srcOwner = claim(repo, "src-owner");
             var dstOwner = claim(repo, "dst-owner");
@@ -936,7 +936,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
     void knownPathWriteSucceedsOverLeftoverAbortedAndCommittedAggregateMarkers() throws Exception {
         // Sub-case A: leftover aborted aggregate marker
         {
-            var base = new ZLinkInMemoryLocationStore();
+            var base = new ZLinkInMemoryLocationRepository();
             var recording = new RecordingStore(base);
             var repo = new ZLinkProviderLocationRepository(recording);
             var srcOwner = claim(repo, "src-owner");
@@ -1076,7 +1076,7 @@ final class ZLinkStoreTripOrderAndSafetyTest {
 
         // Sub-case B: leftover committed aggregate marker
         {
-            var base = new ZLinkInMemoryLocationStore();
+            var base = new ZLinkInMemoryLocationRepository();
             var recording = new RecordingStore(base);
             var repo = new ZLinkProviderLocationRepository(recording);
             var srcOwner = claim(repo, "src-owner");

@@ -23,6 +23,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.binding.ZLinkJavaDurableRequest;
@@ -41,7 +42,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
@@ -592,7 +592,8 @@ final class ZLinkObjectCreationDeadlineTest {
             ActorCreateRequest request, CompletionStage<ActorCreateResponse> response) {}
 
     private static final class DelayedCommitStore implements ZLinkLocationStore {
-        private final ZLinkLocationStore delegate = new ZLinkInMemoryProviderLocationStore();
+        private final ZLinkLocationStore delegate =
+                ZLinkInMemoryLocationStoreTestAccess.createEmpty();
         final CompletableFuture<Void> commitStarted = new CompletableFuture<>();
         final CompletableFuture<Void> releaseCommit = new CompletableFuture<>();
         final CompletableFuture<Void> reservationWriteStarted = new CompletableFuture<>();

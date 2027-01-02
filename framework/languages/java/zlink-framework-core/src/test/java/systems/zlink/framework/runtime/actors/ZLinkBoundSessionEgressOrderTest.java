@@ -11,7 +11,7 @@ import systems.zlink.framework.runtime.binding.ZLinkStreamAdmissionTestFixture;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.*;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.streams.*;
 import systems.zlink.framework.spots.*;
@@ -37,7 +37,7 @@ final class ZLinkBoundSessionEgressOrderTest {
 
     private void exercise(boolean push) throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
-        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addLocationStore(new ZLinkInMemoryLocationRepository());
         var server =
                 options.addRouteMesh("egress-order")
                         .listen("inproc://egress-order-" + UUID.randomUUID())

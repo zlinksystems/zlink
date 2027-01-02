@@ -486,8 +486,7 @@ test('Arriving request during drain receives Rejected, and after server queue st
     resolveApplicationJobQueueConfiguration
   } = require('../../packages/framework/dist/runtime/host/application-job-queue');
   const {
-    currentApplicationJobPermit,
-    runWithApplicationJobPermit
+    currentApplicationJobPermit
   } = require('../../packages/framework/dist/runtime/application-jobs/application-job-queue-scope');
   const fakeRouter = {
     nativeInstance: {},
@@ -537,12 +536,11 @@ test('Arriving request during drain receives Rejected, and after server queue st
           return this;
         },
         submit() {
-          const currentPermit = currentApplicationJobPermit();
-          assert.strictEqual(currentPermit, activePermit);
+          assert.equal(currentApplicationJobPermit(), undefined);
+          assert.equal(activePermit.isReleased, true);
           assert.equal(queue.snapshot().permitsInUse, 0n);
           replyPermitObservations.push({
-            currentPermit,
-            expectedPermit: activePermit,
+            permitReleased: activePermit.isReleased,
             permitsInUse: queue.snapshot().permitsInUse
           });
           submittedReplies.push(buffered);
@@ -576,16 +574,20 @@ test('Arriving request during drain receives Rejected, and after server queue st
     );
     try {
       activePermit = permit;
-      await runWithApplicationJobPermit(permit, () =>
-        dispatcher.dispatch(
-          { parts: requestParts, routingId: 'client-1', replyToken: `tok-${correlationId}` },
-          router
-        )
+      await dispatcher.dispatch(
+        { parts: requestParts, routingId: 'client-1', replyToken: `tok-${correlationId}` },
+        router,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        permit
       );
       const observation = replyPermitObservations.at(-1);
-      assert.strictEqual(observation.currentPermit, observation.expectedPermit);
-      assert.strictEqual(observation.expectedPermit, permit);
+      assert.equal(observation.permitReleased, true);
       assert.equal(observation.permitsInUse, 0n);
+      assert.equal(permit.isReleased, true);
       assert.equal(releaseCount, 1);
       assert.equal(queue.snapshot().permitsInUse, 0n);
     } finally {

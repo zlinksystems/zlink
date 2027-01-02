@@ -193,7 +193,7 @@ public sealed class SingleDealerServerTests
     [Fact]
     public async Task StoreServerShutdown_KeepsDrainingDescriptorUntilAcceptedHandlerReplies()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var gate = new HandlerGate();
         var serverServices = new ServiceCollection();
         serverServices.AddSingleton(gate);
@@ -522,7 +522,9 @@ public sealed class SingleDealerServerTests
         )
         {
             var time = new ManualTimeProvider();
-            var store = new HangingRenewClientServerStore(new ZLinkInMemoryLocationStore(time));
+            var store = new HangingRenewClientServerStore(
+                new ZLinkInMemoryLocationRepository(time)
+            );
             var locationOptions = new ZLinkLocationOptions
             {
                 OwnerLeaseTtl = TimeSpan.FromSeconds(10),
@@ -799,7 +801,7 @@ public sealed class SingleDealerServerTests
         }
     }
 
-    private sealed class HangingRenewClientServerStore(ZLinkInMemoryLocationStore inner)
+    private sealed class HangingRenewClientServerStore(ZLinkInMemoryLocationRepository inner)
         : ZLinkLocationStoreTestDouble
     {
         private int _hangNext;
@@ -2071,7 +2073,7 @@ public sealed class SingleDealerServerTests
         }
     }
 
-    private sealed class CasPausingClientServerStore(ZLinkInMemoryLocationStore inner)
+    private sealed class CasPausingClientServerStore(ZLinkInMemoryLocationRepository inner)
         : ZLinkLocationStoreTestDouble
     {
         private int _pauseNextServingRenew;
@@ -2171,7 +2173,7 @@ public sealed class SingleDealerServerTests
     [Fact]
     public async Task DrainingPublication_SerializesBehindInFlightServingPublication_AndNeverGetsLost()
     {
-        var backing = new ZLinkInMemoryLocationStore();
+        var backing = new ZLinkInMemoryLocationRepository();
         var store = new CasPausingClientServerStore(backing);
         var locationOptions = new ZLinkLocationOptions
         {
@@ -2249,7 +2251,7 @@ public sealed class SingleDealerServerTests
         }
     }
 
-    private sealed class CountingRenewalClientServerStore(ZLinkInMemoryLocationStore inner)
+    private sealed class CountingRenewalClientServerStore(ZLinkInMemoryLocationRepository inner)
         : ZLinkLocationStoreTestDouble
     {
         private int _leaseRenewCount;
@@ -2325,7 +2327,7 @@ public sealed class SingleDealerServerTests
     public async Task UnchangedServerDescriptor_SurvivesMultipleLeasePeriodsUnderFakeClock_AndClientKeepsTargetAndCanCall()
     {
         var clock = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryLocationStore(clock);
+        var backing = new ZLinkInMemoryLocationRepository(clock);
         var store = new CountingRenewalClientServerStore(backing);
         var locationOptions = new ZLinkLocationOptions
         {
@@ -2375,7 +2377,7 @@ public sealed class SingleDealerServerTests
         clientServices.AddZLinkFramework(options =>
         {
             options.DisableImplicitHandlerAutoRegistration();
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            options.AddLocationStore(new ZLinkInMemoryLocationStore());
             options.AddClientServerChannel("work").Client();
         });
         await using var clientProvider = clientServices.BuildServiceProvider();

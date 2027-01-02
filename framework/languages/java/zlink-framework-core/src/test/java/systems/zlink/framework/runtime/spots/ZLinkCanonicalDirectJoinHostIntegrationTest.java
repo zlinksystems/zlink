@@ -69,7 +69,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFix
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -164,7 +164,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 options(
                         TARGET_RID,
                         "inproc://canonical-missing-target-" + UUID.randomUUID(),
-                        new ZLinkInMemoryLocationStore(),
+                        new ZLinkInMemoryLocationRepository(),
                         Duration.ofSeconds(1));
         try (var host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
             var spots =
@@ -196,7 +196,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
     @ValueSource(booleans = {true, false})
     void acceptedJoinWithoutPrepareIsReleasedByTargetShutdownOrExpiry(boolean shutdown)
             throws Exception {
-        var locationStore = new ZLinkInMemoryLocationStore();
+        var locationStore = new ZLinkInMemoryLocationRepository();
         var targetOptions =
                 options(TARGET_RID, "inproc://join-no-prepare-target", locationStore, TIMEOUT);
         var sourceOptions =
@@ -472,7 +472,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         SECOND_SESSION_SEAL_SENT.set(new CompletableFuture<>());
         SECOND_SESSION_SEAL.set(null);
         SESSION_SEAL.set(null);
-        var locationStore = new ZLinkInMemoryLocationStore();
+        var locationStore = new ZLinkInMemoryLocationRepository();
         var missingAuthority = new MissingAuthorityReadGate();
         var missingDeadline =
                 notice != null && notice.controlsDeadline() ? new MissingDeadline() : null;
@@ -1854,7 +1854,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
     private static DefaultZLinkFrameworkOptions options(
             RoutingId rid,
             String endpoint,
-            ZLinkInMemoryLocationStore locations,
+            ZLinkInMemoryLocationRepository locations,
             Duration sourceRetention) {
         var options = new DefaultZLinkFrameworkOptions();
         if (currentScenario == Scenario.NEXT_DEFERRED_JOIN)

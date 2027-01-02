@@ -14,7 +14,7 @@ public sealed class CreationReservationDeadlineTests
     )
     {
         const string objectId = "cancel-after-reserve";
-        var store = new SpotCloseFaultStore(new ZLinkInMemoryProviderLocationStore());
+        var store = new SpotCloseFaultStore(new ZLinkInMemoryLocationStore());
         await using var host = await SpotCloseHost.StartAsync(
             store,
             configureLocations: locations =>
@@ -57,7 +57,7 @@ public sealed class CreationReservationDeadlineTests
     )
     {
         const string objectId = "deadline-object";
-        var store = new SpotCloseFaultStore(new ZLinkInMemoryProviderLocationStore());
+        var store = new SpotCloseFaultStore(new ZLinkInMemoryLocationStore());
         await using var host = await SpotCloseHost.StartAsync(
             store,
             configureLocations: locations =>
