@@ -3099,7 +3099,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             if (serverRid is null || serverRid.Value.Size == 0)
                 continue;
 
-            var weight = mon is not null ? mon.Weight : (autoDesc?.Weight ?? DefaultPeerWeight);
+            var weight = mon is not null ? mon.Weight : DefaultPeerWeight;
 
             ZLinkClientServerServerState peerState;
             bool ready;

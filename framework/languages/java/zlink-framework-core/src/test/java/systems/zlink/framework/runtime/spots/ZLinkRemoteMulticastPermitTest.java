@@ -14,7 +14,7 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotCreateState;
@@ -53,7 +53,7 @@ final class ZLinkRemoteMulticastPermitTest {
             PublisherSpot.createdContext.set(null);
             String suffix = Long.toUnsignedString(System.nanoTime(), 36);
             RoutingId targetRid = RoutingId.from("multicast-permit-target-" + suffix);
-            var store = new ZLinkInMemoryLocationStore();
+            var store = new ZLinkInMemoryLocationRepository();
 
             var targetOptions = new DefaultZLinkFrameworkOptions();
             targetOptions.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -90,7 +90,7 @@ final class ZLinkRemoteMulticastPermitTest {
                 sourceOptions.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 // Explicit peering supplies the remote topology. Separate stores keep discovery
                 // from concurrently creating a second peer connection in this permit test.
-                sourceOptions.addLocationStore(new ZLinkInMemoryLocationStore());
+                sourceOptions.addLocationStore(new ZLinkInMemoryLocationRepository());
                 var sourceNode = sourceOptions.addRouteMesh("game");
                 sourceNode
                         .listen("tcp://127.0.0.1:0")

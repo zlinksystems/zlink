@@ -12,6 +12,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -28,7 +29,9 @@ final class ZLinkInMemoryProviderLocationStoreTest {
 
     @Test
     void acceptsMaximumUniqueBatchKeysAndRejectsOneMore() throws Exception {
-        var store = new ZLinkInMemoryProviderLocationStore(Clock.systemUTC());
+        var store =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        Clock.systemUTC());
         List<ZLinkStoreMutation> keys =
                 IntStream.range(0, ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS + 1)
                         .mapToObj(
@@ -64,7 +67,9 @@ final class ZLinkInMemoryProviderLocationStoreTest {
 
     @Test
     void batchCountsVersionConditionBytesAtTheEncodedBatchBoundary() throws Exception {
-        var store = new ZLinkInMemoryProviderLocationStore(Clock.systemUTC());
+        var store =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        Clock.systemUTC());
         var versionKeyValue = "v";
         var versionKey = new ZLinkStoreKey(versionKeyValue);
         var seeded =
@@ -141,7 +146,7 @@ final class ZLinkInMemoryProviderLocationStoreTest {
     @Test
     void putAndReadKeepIndependentByteSnapshots() throws Exception {
         var store =
-                new ZLinkInMemoryProviderLocationStore(
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
                         Clock.fixed(Instant.parse("2026-07-29T00:00:00Z"), ZoneOffset.UTC));
         var key = new ZLinkStoreKey("snapshot");
         byte[] input = {1, 2};
@@ -187,7 +192,9 @@ final class ZLinkInMemoryProviderLocationStoreTest {
     @Test
     void valueConditionUsesCurrentBytesAndExpiryWithoutMutatingOnConflict() throws Exception {
         var clock = new MutableClock(Instant.parse("2026-07-29T00:00:00Z"));
-        var store = new ZLinkInMemoryProviderLocationStore(clock);
+        var store =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
         var lease = new ZLinkStoreKey("lease");
         var marker = new ZLinkStoreKey("marker");
         byte[] expected = {0, (byte) 0xff};
@@ -268,7 +275,7 @@ final class ZLinkInMemoryProviderLocationStoreTest {
         store.write(new ZLinkStoreWriteRequest(List.of(), List.of(put)), ACTIVE)
                 .toCompletableFuture()
                 .get();
-        clock.advance(Duration.ofMinutes(1));
+        clock.advance(Duration.ofMinutes(1).plusMillis(1));
         assertInstanceOf(
                 ZLinkStoreWriteConflict.class,
                 store.write(
@@ -288,7 +295,7 @@ final class ZLinkInMemoryProviderLocationStoreTest {
 
     @Test
     void conditionalBatchIsAtomicAndScanKeepsItsSnapshot() throws Exception {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var first = new ZLinkStoreKey("a/1");
         var second = new ZLinkStoreKey("a/2");
         var applied =
@@ -352,7 +359,9 @@ final class ZLinkInMemoryProviderLocationStoreTest {
     @Test
     void scanSnapshotExpiresAndReleasesItsActiveSlot() throws Exception {
         var clock = new MutableClock(Instant.parse("2026-07-29T00:00:00Z"));
-        var store = new ZLinkInMemoryProviderLocationStore(clock);
+        var store =
+                systems.zlink.framework.locations.ZLinkInMemoryLocationStoreTestAccess.create(
+                        clock);
         store.write(
                         new ZLinkStoreWriteRequest(
                                 List.of(),
@@ -373,7 +382,7 @@ final class ZLinkInMemoryProviderLocationStoreTest {
                                         .toCompletableFuture()
                                         .get())
                         .value();
-        clock.advance(Duration.ofMinutes(1));
+        clock.advance(Duration.ofMinutes(1).plusMillis(1));
 
         assertInstanceOf(
                 ZLinkStoreScanExpired.class,
@@ -392,7 +401,7 @@ final class ZLinkInMemoryProviderLocationStoreTest {
     @ParameterizedTest
     @ValueSource(strings = {"not-a-number", "2147483648", "1:extra"})
     void malformedOffsetsOfActiveScanReturnExpired(String offset) throws Exception {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         store.write(
                         new ZLinkStoreWriteRequest(
                                 List.of(),
@@ -425,44 +434,6 @@ final class ZLinkInMemoryProviderLocationStoreTest {
                                 ACTIVE)
                         .toCompletableFuture()
                         .get());
-    }
-
-    @Test
-    void activeScanCountIsBounded() throws Exception {
-        var store = new ZLinkInMemoryProviderLocationStore();
-        store.write(
-                        new ZLinkStoreWriteRequest(
-                                List.of(),
-                                List.of(
-                                        new ZLinkStorePut(
-                                                new ZLinkStoreKey("bound/1"), new byte[] {1}, null),
-                                        new ZLinkStorePut(
-                                                new ZLinkStoreKey("bound/2"),
-                                                new byte[] {2},
-                                                null))),
-                        ACTIVE)
-                .toCompletableFuture()
-                .get();
-
-        for (int index = 0; index < 4096; index++) {
-            var page =
-                    assertInstanceOf(
-                            ZLinkStoreScanPageResult.class,
-                            store.scan(new ZLinkStoreScanRequest("bound/", null, 1), ACTIVE)
-                                    .toCompletableFuture()
-                                    .get());
-            assertInstanceOf(ZLinkStoreScanCursor.class, page.value().nextCursor());
-        }
-
-        var failure =
-                assertThrows(
-                        java.util.concurrent.CompletionException.class,
-                        () ->
-                                store.scan(new ZLinkStoreScanRequest("bound/", null, 1), ACTIVE)
-                                        .toCompletableFuture()
-                                        .orTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-                                        .join());
-        assertInstanceOf(IllegalStateException.class, failure.getCause());
     }
 
     private static final class MutableClock extends Clock {

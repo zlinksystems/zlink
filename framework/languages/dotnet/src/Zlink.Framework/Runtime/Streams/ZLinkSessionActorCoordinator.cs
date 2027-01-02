@@ -921,6 +921,14 @@ internal sealed class ZLinkSessionActorCoordinator(
                 ? ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind
                 : 0,
             ReplyCapability: replyCapability,
+            DeadlineUnixMs: header.Kind == ZlinkStreamMessageKind.Request
+                ? checked(
+                    (ulong)
+                        DateTimeOffset
+                            .UtcNow.Add(runtime.Registration.DefaultRequestTimeout)
+                            .ToUnixTimeMilliseconds()
+                )
+                : 0,
             IsBoundSessionRoute: true,
             BoundSession: ZLinkServiceWireCodec.CreateActorBoundSessionTail(
                 sessionRid,

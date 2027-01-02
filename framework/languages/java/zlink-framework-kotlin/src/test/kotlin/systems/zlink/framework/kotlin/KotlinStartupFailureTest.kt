@@ -13,9 +13,9 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.context.annotation.Configuration
 import systems.zlink.contracts.core.RoutingId
 import systems.zlink.framework.locationprovider.ZLinkLocationStore
+import systems.zlink.framework.locations.ZLinkInMemoryLocationStore
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore
 import systems.zlink.framework.spring.EnableZLinkFramework
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer
 import systems.zlink.framework.testkit.FakeZLinkBackendAdapterFactory
@@ -24,7 +24,7 @@ class KotlinStartupFailureTest {
     @Test
     fun routingIdConflictFailsContextRefresh() =
         runBlocking<Unit> {
-            val store = ZLinkInMemoryProviderLocationStore()
+            val store = ZLinkInMemoryLocationStore()
             val fixedRid = RoutingId.from("kotlin-startup-conflict")
             context(store, "inproc://kotlin-startup-owner", fixedRid).use { owner ->
                 context(store, "inproc://kotlin-startup-conflict", fixedRid).use { conflict ->
@@ -38,7 +38,7 @@ class KotlinStartupFailureTest {
 
     @Test
     fun successfulRefreshWaitsForRuntimeStartup() {
-        context(ZLinkInMemoryProviderLocationStore(), "inproc://kotlin-startup-ready").use {
+        context(ZLinkInMemoryLocationStore(), "inproc://kotlin-startup-ready").use {
             it.refresh()
             assertTrue(it.getBean(ZLinkFrameworkRuntime::class.java).isReady)
         }

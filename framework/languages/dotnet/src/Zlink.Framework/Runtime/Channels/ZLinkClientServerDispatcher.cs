@@ -39,19 +39,27 @@ internal sealed class ZLinkClientServerDispatcher(
     )
     {
         var serverRidHex = identity?.ServerRidHex;
-        var envelope = decodedEnvelope ?? ReadHeader(received);
-        ZLinkEnvelopeHeader header;
+        ZLinkDispatchHeader header;
+        ZLinkMultipartPayloadView payload;
         try
         {
-            if (envelope.Error is { } error)
-                throw error;
-            header = envelope.Header!;
+            if (decodedEnvelope is { } preDecoded)
+            {
+                if (preDecoded.Error is { } error)
+                    throw error;
+                header = ZLinkDispatchHeader.From(preDecoded.Header!);
+                payload = preDecoded.Payload;
+            }
+            else
+            {
+                header = DecodeDispatchHeader(received, out payload);
+            }
             Execution.ZLinkProcessExecutionPool.NameHandler(header.MessageName);
             if (!StringComparer.Ordinal.Equals(header.ChannelName, channelName))
             {
                 LogWrongChannel(channelName, header.ChannelName, received, resolvePeerAddress);
                 throw new ZLinkEnvelopeProtocolException(
-                    header,
+                    header.ToHeader(),
                     $"ClientServer channel '{channelName}' received an envelope for "
                         + $"'{header.ChannelName}'."
                 );
@@ -80,7 +88,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 router,
                 received,
                 replyGate,
-                header,
+                header.ToHeader(),
                 "ClientServer command envelope cannot carry a reply token.",
                 serverRidHex,
                 receivedAt,
@@ -95,7 +103,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 router,
                 received,
                 replyGate,
-                header,
+                header.ToHeader(),
                 "ClientServer request envelope requires a reply token.",
                 serverRidHex,
                 receivedAt,
@@ -110,7 +118,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 router,
                 received,
                 replyGate,
-                header,
+                header.ToHeader(),
                 $"ClientServer server cannot accept '{header.Kind}' envelopes.",
                 serverRidHex,
                 receivedAt,
@@ -118,8 +126,6 @@ internal sealed class ZLinkClientServerDispatcher(
             );
             return;
         }
-
-        var payload = envelope.Payload;
 
         // Spec 27 §5: the ClientServer handler context preserves the inbound
         // flow pair, so downstream calls reuse it and the reply encoder finds
@@ -141,7 +147,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 router,
                 received,
                 replyGate,
-                header,
+                header.ToHeader(),
                 identity?.IsFenced ?? false,
                 serverRidHex,
                 receivedAt,
@@ -158,7 +164,7 @@ internal sealed class ZLinkClientServerDispatcher(
                     router,
                     received,
                     replyGate,
-                    header,
+                    header.ToHeader(),
                     identity.IsFenced,
                     serverRidHex,
                     receivedAt,
@@ -209,8 +215,8 @@ internal sealed class ZLinkClientServerDispatcher(
                                     s.replyGate,
                                     s.router,
                                     s.received,
-                                    s.header,
-                                    replyHeader,
+                                    in s.header,
+                                    in replyHeader,
                                     reply,
                                     replyType,
                                     s.serverRidHex,
@@ -226,8 +232,8 @@ internal sealed class ZLinkClientServerDispatcher(
                                     s.replyGate,
                                     s.router,
                                     s.received,
-                                    s.header,
-                                    errorHeader,
+                                    in s.header,
+                                    in errorHeader,
                                     null,
                                     null,
                                     s.serverRidHex,
@@ -240,7 +246,7 @@ internal sealed class ZLinkClientServerDispatcher(
                             metadata,
                             receivedAt: receivedAt,
                             serverRid: serverRidHex,
-                            waitingReply: static s => TakeWaiting(s.header)
+                            waitingReply: static s => TakeWaiting(s.received.ReplyToken)
                         )
                         .ConfigureAwait(false);
                     break;
@@ -251,6 +257,18 @@ internal sealed class ZLinkClientServerDispatcher(
             if (releaseAcceptedWorkHere)
                 identity!.EndAcceptedWork();
         }
+    }
+
+    private ZLinkDispatchHeader DecodeDispatchHeader(
+        Received received,
+        out ZLinkMultipartPayloadView payload
+    )
+    {
+        payload = received.IsSinglePart
+            ? ZLinkEnvelopeCodec.DecodeChannelRecord(received.FirstPart())
+            : ZLinkEnvelopeCodec.DecodeChannelRecord(received.Parts);
+        var validateFlow = flowCaptureEnabled();
+        return ZLinkEnvelopeCodec.DecodeDispatchHeader(payload, validateFlow);
     }
 
     internal (
@@ -640,7 +658,7 @@ internal sealed class ZLinkClientServerDispatcher(
 
     private static ZLinkClientServerReplyRequest CreateReplyRequest(
         Received received,
-        ZLinkEnvelopeHeader header,
+        in ZLinkDispatchHeader header,
         DateTimeOffset? receivedAt,
         long receivedTimestamp
     ) =>
@@ -648,7 +666,7 @@ internal sealed class ZLinkClientServerDispatcher(
             received.RoutingId.GetValueOrDefault(),
             received.ReplyToken,
             received.RouteGeneration,
-            header,
+            in header,
             receivedAt,
             receivedTimestamp
         );
@@ -659,13 +677,42 @@ internal sealed class ZLinkClientServerDispatcher(
     [ThreadStatic]
     private static ZLinkWaitingReply? _waitingReply;
 
-    private static ZLinkWaitingReply? TakeWaiting(ZLinkEnvelopeHeader request)
+    private static ZLinkWaitingReply? TakeWaiting(ReplyToken? replyToken)
     {
         var waiting = _waitingReply;
         _waitingReply = null;
-        return waiting is not null && ReferenceEquals(waiting.Request.Header, request)
-            ? waiting
-            : null;
+        return waiting is not null && waiting.Request.ReplyToken == replyToken ? waiting : null;
+    }
+
+    private ZLinkWaitingReply? Reply(
+        string channelName,
+        ZLinkChannelReplyGate replyGate,
+        IRouterSocket router,
+        Received received,
+        ZLinkEnvelopeHeader requestHeader,
+        ZLinkEnvelopeHeader replyHeader,
+        object? body,
+        Type? bodyType,
+        string? serverRid,
+        DateTimeOffset? receivedAt,
+        long receivedTimestamp
+    )
+    {
+        var dispatchHeader = ZLinkDispatchHeader.From(requestHeader);
+        var replyWrite = ZLinkEnvelopeHeaderWrite.From(replyHeader);
+        return Reply(
+            channelName,
+            replyGate,
+            router,
+            received,
+            in dispatchHeader,
+            in replyWrite,
+            body,
+            bodyType,
+            serverRid,
+            receivedAt,
+            receivedTimestamp
+        );
     }
 
     // The turn of the caller ends here: a reply without room waits in the queue of its
@@ -676,8 +723,8 @@ internal sealed class ZLinkClientServerDispatcher(
         ZLinkChannelReplyGate replyGate,
         IRouterSocket router,
         Received received,
-        ZLinkEnvelopeHeader requestHeader,
-        ZLinkEnvelopeHeader replyHeader,
+        in ZLinkDispatchHeader requestHeader,
+        in ZLinkEnvelopeHeaderWrite replyHeader,
         object? body,
         Type? bodyType,
         string? serverRid,
@@ -701,12 +748,12 @@ internal sealed class ZLinkClientServerDispatcher(
                         .Submit(
                             CreateReplyRequest(
                                 state.received,
-                                state.requestHeader,
+                                in state.requestHeader,
                                 state.receivedAt,
                                 state.receivedTimestamp
                             ),
                             ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
-                                state.replyHeader,
+                                in state.replyHeader,
                                 state.body,
                                 state.bodyType,
                                 state.codecs
@@ -733,7 +780,7 @@ internal sealed class ZLinkClientServerDispatcher(
             return waiting;
         // The listener no longer takes replies (section 6, step 4).
         return replyGate.Replies?.Refuse(
-            CreateReplyRequest(received, requestHeader, receivedAt, receivedTimestamp)
+            CreateReplyRequest(received, in requestHeader, receivedAt, receivedTimestamp)
         );
     }
 }

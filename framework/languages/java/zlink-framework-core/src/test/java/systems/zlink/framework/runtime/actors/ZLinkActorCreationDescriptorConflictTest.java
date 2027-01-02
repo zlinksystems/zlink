@@ -30,7 +30,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -342,7 +342,7 @@ final class ZLinkActorCreationDescriptorConflictTest {
     }
 
     private static final class InvalidRequestStore implements ZLinkLocationStore {
-        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
+        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationRepository();
         private final InvalidRequest invalid;
         private final CompletableFuture<Void> reservationDeleted = new CompletableFuture<>();
         private final AtomicInteger invalidations = new AtomicInteger();
@@ -511,7 +511,7 @@ final class ZLinkActorCreationDescriptorConflictTest {
 
     private static final class DescriptorRepublishStore implements ZLinkLocationStore {
         private static final String CREATION_TERMINAL_PREFIX = "creation-terminal\0";
-        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
+        private final ZLinkLocationStore inner = new ZLinkInMemoryLocationRepository();
         private final AtomicInteger conflicts = new AtomicInteger();
         private final AtomicBoolean republished = new AtomicBoolean();
 

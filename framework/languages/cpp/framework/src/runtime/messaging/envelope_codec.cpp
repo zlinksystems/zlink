@@ -502,6 +502,13 @@ bool parse_metadata_entry_view (std::string_view bytes,
     return cursor == end;
 }
 
+inline flow_origin_t decode_wire_flow_origin (std::uint32_t value) noexcept
+{
+    return (value >= 1u && value <= 4u)
+             ? static_cast<flow_origin_t> (value)
+             : static_cast<flow_origin_t> (0);
+}
+
 bool parse_channel_header_coded_fallback (std::span<const std::byte> bytes,
                                           bool capture_flow,
                                           bool view_text,
@@ -581,7 +588,7 @@ bool parse_channel_header_coded_fallback (std::span<const std::byte> bytes,
             if (!input.ReadVarint32 (&value))
                 return false;
             if (capture_flow)
-                header.flow_origin = static_cast<flow_origin_t> (static_cast<std::int32_t> (value));
+                header.flow_origin = decode_wire_flow_origin (value);
         } else if (field == channel_header_proto_t::kMetadataFieldNumber
                    && wire == wire_t::WIRETYPE_LENGTH_DELIMITED) {
             std::string_view entry_bytes;
@@ -672,7 +679,7 @@ bool parse_channel_header_view (std::span<const std::byte> bytes,
             if (!read_varint32_fast (cursor, end, value))
                 return false;
             if (capture_flow)
-                header.flow_origin = static_cast<flow_origin_t> (static_cast<std::int32_t> (value));
+                header.flow_origin = decode_wire_flow_origin (value);
         } else if (field == 13u && wire == 2u) {
             std::string_view entry_bytes;
             if (!read_length_delimited_fast (cursor, end, entry_bytes))

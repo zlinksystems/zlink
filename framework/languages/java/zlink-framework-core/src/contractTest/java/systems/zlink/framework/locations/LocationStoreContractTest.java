@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.locations.*;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkLiveLocationRows;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeQueryService;
@@ -60,7 +60,7 @@ final class LocationStoreContractTest {
 
     @Test
     void registrationKeepsOneUnifiedProviderBoundary() {
-        ZLinkInMemoryLocationStore store = newStore();
+        ZLinkInMemoryLocationRepository store = newStore();
         ZLinkProviderLocationRepository repository = repository(store);
         ZLinkRegisteredLocationStores stores =
                 ZLinkRegisteredLocationStores.fromUnified(repository);
@@ -71,7 +71,7 @@ final class LocationStoreContractTest {
 
     @Test
     void descriptorPublicationUsesOwnerLeaseAndLifecycleFences() throws Exception {
-        ZLinkInMemoryLocationStore store = newStore();
+        ZLinkInMemoryLocationRepository store = newStore();
         ZLinkProviderLocationRepository repository = repository(store);
         ZLinkLocationOwnerToken ownerA =
                 ((ZLinkOwnerLeaseClaimed)
@@ -114,7 +114,7 @@ final class LocationStoreContractTest {
 
     @Test
     void runtimeQueryProjectsOnlyConfiguredLiveMeshDescriptors() throws Exception {
-        ZLinkInMemoryLocationStore store = newStore();
+        ZLinkInMemoryLocationRepository store = newStore();
         ZLinkProviderLocationRepository repository = repository(store);
         ZLinkRegisteredLocationStores stores =
                 ZLinkRegisteredLocationStores.fromUnified(repository);
@@ -176,11 +176,12 @@ final class LocationStoreContractTest {
                                 "systems.zlink.framework.runtime.internal.locations.ZLinkRouteLocation"));
     }
 
-    private static ZLinkInMemoryLocationStore newStore() {
-        return new ZLinkInMemoryLocationStore(Clock.fixed(STORE_NOW, ZoneOffset.UTC));
+    private static ZLinkInMemoryLocationRepository newStore() {
+        return new ZLinkInMemoryLocationRepository(Clock.fixed(STORE_NOW, ZoneOffset.UTC));
     }
 
-    private static ZLinkProviderLocationRepository repository(ZLinkInMemoryLocationStore store) {
+    private static ZLinkProviderLocationRepository repository(
+            ZLinkInMemoryLocationRepository store) {
         return new ZLinkProviderLocationRepository(store);
     }
 

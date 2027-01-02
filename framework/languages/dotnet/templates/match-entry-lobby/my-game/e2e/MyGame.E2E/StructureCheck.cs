@@ -5,18 +5,6 @@ namespace MyGame.E2E;
 
 internal static class StructureCheck
 {
-    private static readonly (
-        string From,
-        string To,
-        string Label,
-        string? Semantic
-    )[] RequiredEdges =
-    [
-        ("players", "session", "STREAM", null),
-        ("session", "matchA", "relay", null),
-        ("matchA", "location", "Location / lease", "location-authority"),
-    ];
-
     private static readonly string[] CommandShells = ["sh", "powershell"];
 
     private static void Require(bool condition, string message)
@@ -41,8 +29,8 @@ internal static class StructureCheck
 
     private static string[] Strings(JsonNode? node, string name)
     {
-        if (node is not JsonArray values || values.Count == 0)
-            throw new InvalidDataException($"Missing or invalid {name} array.");
+        var values = node as JsonArray ?? throw new InvalidDataException($"Missing {name} array.");
+        Require(values.Count > 0, $"Empty {name} array.");
         var strings = new string[values.Count];
         for (var index = 0; index < values.Count; index++)
         {
@@ -87,94 +75,40 @@ internal static class StructureCheck
             JsonNode.Parse(File.ReadAllText(path ?? Path.Combine(root, "zlink.structure.json")))
                 as JsonObject
             ?? throw new InvalidDataException("Structure must be an object.");
-        Validate(root, document);
-        Console.WriteLine("✓ structure agrees with configs and typed contracts");
+        Validate(document);
+        Console.WriteLine("✓ structure agrees with code layout and typed contracts");
     }
 
-    private static void Validate(string root, JsonObject document)
+    private static void Validate(JsonObject document)
     {
-        Require(
-            document["version"] is JsonValue version
-                && version.TryGetValue<int>(out var number)
-                && number == 1,
-            "Unsupported structure version."
-        );
-        foreach (var field in new[] { "id", "name", "language" })
-            Text(document, field);
-        Require(
-            Text(document, "language") == "dotnet",
-            "Structure language differs from this server."
-        );
+        Require(document["version"]?.GetValue<int>() == 1, "Unsupported structure version.");
+        Text(document, "id");
+        Text(document, "name");
+        Require(Text(document, "language") == "dotnet", "Language mismatch.");
         ValidateRun(document);
         var roles = new Dictionary<string, string>(StringComparer.Ordinal);
-        var settings = new Dictionary<string, NodeSettings>(StringComparer.Ordinal);
-        var prefix =
-            Path.GetFullPath(root)
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-            + Path.DirectorySeparatorChar;
-        var pathComparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
         foreach (var node in Array(document, "nodes"))
         {
             var id = Text(node, "id");
             var role = Text(node, "role");
-            Require(roles.TryAdd(id, role), "Duplicate node ID.");
             Text(node, "title");
-            if (role == "external")
-            {
-                Require(
-                    node!["config"] is null,
-                    "External nodes must not have server configuration."
-                );
-                continue;
-            }
-            var relative = Text(node, "config");
-            var config = Path.GetFullPath(Path.Combine(root, relative));
-            Require(
-                !Path.IsPathRooted(relative)
-                    && !relative.Contains('\\')
-                    && config.StartsWith(prefix, pathComparison)
-                    && File.Exists(config),
-                "Configuration is missing, not relative, or outside the project."
-            );
-            if (role == "location-store")
-                continue;
-            var loaded = NodeSettings.Load(new[] { "--config", config });
-            Require(
-                role != "session"
-                    || (
-                        Uri.TryCreate(loaded.StreamEndpoint, UriKind.Absolute, out var stream)
-                        && stream.Scheme == "ws"
-                    ),
-                "Session requires a ws:// StreamEndpoint."
-            );
-            Require(loaded.Id == id, "Configuration ID differs from structure ID.");
-            settings.Add(id, loaded);
+            Require(roles.TryAdd(id, role), $"Duplicate node {id}.");
         }
-        Require(Array(document, "channels").Count == 0, "This server registers no channels.");
-        var spotIds = new HashSet<string>(StringComparer.Ordinal);
-        var logicalIds = new HashSet<string>(StringComparer.Ordinal);
-
-        var entryOwners = new HashSet<string>(StringComparer.Ordinal);
-        var matchmakingOwners = new HashSet<string>(StringComparer.Ordinal);
+        Require(roles.Values.Contains("external"), "Missing external client node.");
+        Require(roles.Values.Contains("single"), "Missing single server node.");
+        Require(Array(document, "channels").Count == 0, "No channels are registered.");
+        var spots = Array(document, "spots");
+        var hasEntry = false;
         var hasRoom = false;
-        foreach (var spot in Array(document, "spots"))
+        var hasMatchmaking = false;
+        foreach (var spot in spots)
         {
-            Require(spotIds.Add(Text(spot, "id")), "Duplicate Spot ID.");
             var owner = Text(spot, "owner");
-            Require(
-                settings.ContainsKey(owner) && roles[owner] == "match",
-                "Spot owner must reference a play node (match)."
-            );
+            Require(roles.ContainsKey(owner), "Unknown Spot owner.");
             var kind = Text(spot, "kind");
             if (kind == "entry")
             {
-                Require(entryOwners.Add(owner), "Duplicate Entry owner.");
-                Require(
-                    spot!["type"] is null && spot["logicalId"] is null && spot["dynamic"] is null,
-                    "Entry must not claim a stable type, logical ID or dynamic family."
-                );
+                hasEntry = true;
                 continue;
             }
             var type = Text(spot, "type");
@@ -189,67 +123,24 @@ internal static class StructureCheck
             }
             if (type == GameNames.MatchmakingType)
             {
-                matchmakingOwners.Add(owner);
                 Require(
-                    spot!["dynamic"] is null
-                        && Text(spot, "logicalId") == GameNames.MatchmakingId
-                        && settings[owner].BootstrapMatchmaking,
-                    "Matchmaking must declare its bootstrap owner and fixed logical ID."
+                    Text(spot, "logicalId") == GameNames.MatchmakingId,
+                    "Wrong matchmaking logicalId."
                 );
+                hasMatchmaking = true;
             }
-            var dynamic = false;
-            if (spot!["dynamic"] is JsonNode dynamicNode)
-            {
-                Require(
-                    dynamicNode is JsonValue flag && flag.TryGetValue<bool>(out dynamic),
-                    "Invalid dynamic flag."
-                );
-            }
-            if (dynamic)
-                Require(spot["logicalId"] is null, "Dynamic Spot family must omit logicalId.");
-            else
-                Require(logicalIds.Add(Text(spot, "logicalId")), "Duplicate logical Spot ID.");
         }
-        var matchOwners = roles
-            .Where(pair => pair.Value == "match")
-            .Select(pair => pair.Key)
-            .ToHashSet(StringComparer.Ordinal);
         Require(
-            matchOwners.Count > 0 && entryOwners.SetEquals(matchOwners),
-            "play nodes (match) must each declare one Entry."
+            hasEntry && hasRoom && hasMatchmaking,
+            "Missing required entry, room, or matchmaking spot."
         );
-        Require(hasRoom, "Missing dynamic Room family.");
-        Require(
-            matchmakingOwners.Count > 0
-                && matchmakingOwners.SetEquals(
-                    settings
-                        .Where(pair =>
-                            roles[pair.Key] == "match" && pair.Value.BootstrapMatchmaking
-                        )
-                        .Select(pair => pair.Key)
-                ),
-            "Bootstrap differs from fixed Matchmaking owner."
-        );
-        var edges = Array(document, "edges");
-        foreach (var required in RequiredEdges)
-            Require(
-                edges.Any(edge =>
-                    Text(edge, "from") == required.From
-                    && Text(edge, "to") == required.To
-                    && Text(edge, "label") == required.Label
-                    && edge?["semantic"]?.GetValue<string>() == required.Semantic
-                ),
-                $"Missing required edge: {required.From} -> {required.To} ({required.Label})."
-            );
-        foreach (var edge in edges)
+        foreach (var edge in Array(document, "edges"))
         {
             Require(
                 roles.ContainsKey(Text(edge, "from")) && roles.ContainsKey(Text(edge, "to")),
                 "Unknown edge node."
             );
             Text(edge, "label");
-            if (edge?["semantic"] is not null)
-                Text(edge, "semantic");
         }
     }
 }

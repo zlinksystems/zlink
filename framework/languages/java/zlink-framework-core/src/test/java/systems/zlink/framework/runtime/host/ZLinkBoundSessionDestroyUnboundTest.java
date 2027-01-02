@@ -14,7 +14,7 @@ import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.streams.ZLinkStreamActorControl;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
@@ -172,7 +172,10 @@ final class ZLinkBoundSessionDestroyUnboundTest {
     }
 
     private static DefaultZLinkFrameworkOptions actorOptions(
-            String mesh, String rid, ZLinkInMemoryLocationStore locations, boolean withStream) {
+            String mesh,
+            String rid,
+            ZLinkInMemoryLocationRepository locations,
+            boolean withStream) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -194,7 +197,10 @@ final class ZLinkBoundSessionDestroyUnboundTest {
     }
 
     private static DefaultZLinkFrameworkOptions gatewayOptions(
-            String mesh, String rid, ZLinkInMemoryLocationStore locations, String peerEndpoint) {
+            String mesh,
+            String rid,
+            ZLinkInMemoryLocationRepository locations,
+            String peerEndpoint) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -283,7 +289,7 @@ final class ZLinkBoundSessionDestroyUnboundTest {
         sessionDisconnected = new AtomicBoolean(false);
         var mesh =
                 "du-" + (twoNodes ? "2n-" : "1n-") + UUID.randomUUID().toString().substring(0, 8);
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
 
         try (var actorHost =
                 readyHost(

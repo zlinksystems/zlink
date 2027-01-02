@@ -34,7 +34,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             ? new TestHostMessageFlowListener(flowPath)
             : null;
         var store = new PreflightAuthorityCountingStore(
-            new ZLinkInMemoryProviderLocationStore(),
+            new ZLinkInMemoryLocationStore(),
             steadyActorIds.Append(actorId).Select(ZLinkActorAuthorityPayloadCodec.AuthorityKey),
             ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
         );

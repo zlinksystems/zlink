@@ -138,7 +138,7 @@ public sealed class StandaloneActorRelocationRuntimeTests
     {
         await using var locations = new ZLinkLocationRuntime(
             new ZLinkLocationOptions(),
-            new ZLinkInMemoryLocationStore()
+            new ZLinkInMemoryLocationRepository()
         );
         Assert.True(await locations.RenewOwnerLeaseOnceAsync());
         var owner = locations.OwnerToken;

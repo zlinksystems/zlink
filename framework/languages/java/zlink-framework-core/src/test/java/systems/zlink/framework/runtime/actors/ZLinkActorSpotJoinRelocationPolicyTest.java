@@ -18,7 +18,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.*;
 
 import java.lang.reflect.InvocationTargetException;
@@ -36,7 +36,7 @@ final class ZLinkActorSpotJoinRelocationPolicyTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void disabledPolicyRejectsOnlyCrossNodeJoin(boolean mixedFactories) throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         var wireRequests = new AtomicInteger();
         var targetBackend =
                 ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
@@ -119,7 +119,7 @@ final class ZLinkActorSpotJoinRelocationPolicyTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            String rid, ZLinkInMemoryLocationStore locations, boolean mixedFactories) {
+            String rid, ZLinkInMemoryLocationRepository locations, boolean mixedFactories) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);

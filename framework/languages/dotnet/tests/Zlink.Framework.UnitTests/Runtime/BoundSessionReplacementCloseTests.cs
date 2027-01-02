@@ -61,7 +61,7 @@ public sealed class BoundSessionReplacementCloseTests(ITestOutputHelper output)
             {
                 o.DisableImplicitHandlerAutoRegistration();
                 o.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
-                o.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+                o.AddLocationStore(new ZLinkInMemoryLocationStore());
                 var objects = o.AddRouteMesh("replacement")
                     .Listen("tcp://127.0.0.1:0")
                     .Objects()

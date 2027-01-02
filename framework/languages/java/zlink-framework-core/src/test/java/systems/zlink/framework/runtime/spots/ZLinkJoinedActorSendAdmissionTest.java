@@ -31,7 +31,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -90,7 +90,7 @@ final class ZLinkJoinedActorSendAdmissionTest {
 
     @Test
     void remoteSourceLeaveEntersItsSpotGate() throws Exception {
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var source = start(options("leave-source", locations, null, true));
                 var target =
                         start(
@@ -183,7 +183,7 @@ final class ZLinkJoinedActorSendAdmissionTest {
             throws Exception {
         boolean observe = crossNode && sendFromSource;
         if (observe) joinedRelease = new CompletableFuture<>();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var source =
                 start(options("send-join-source", locations, null, !crossNode, executionMode))) {
             ZLinkFrameworkRuntime target =
@@ -258,7 +258,7 @@ final class ZLinkJoinedActorSendAdmissionTest {
     void stagedForwardArrivingAfterJoinedCallbackUsesCommittedFence(
             ZLinkUserSpotExecutionMode executionMode) throws Exception {
         probe.forwardRelease = new CompletableFuture<>();
-        var locations = new ZLinkInMemoryLocationStore();
+        var locations = new ZLinkInMemoryLocationRepository();
         try (var source = start(options("late-source", locations, null, false, executionMode))) {
             var target =
                     start(
@@ -448,7 +448,7 @@ final class ZLinkJoinedActorSendAdmissionTest {
 
     private static DefaultZLinkFrameworkOptions options(
             String routingIdPrefix,
-            ZLinkInMemoryLocationStore locations,
+            ZLinkInMemoryLocationRepository locations,
             String sourceEndpoint,
             boolean hostsTable) {
         return options(
@@ -461,13 +461,14 @@ final class ZLinkJoinedActorSendAdmissionTest {
 
     private static DefaultZLinkFrameworkOptions options(
             String routingIdPrefix,
-            ZLinkInMemoryLocationStore locations,
+            ZLinkInMemoryLocationRepository locations,
             String sourceEndpoint,
             boolean hostsTable,
             ZLinkUserSpotExecutionMode executionMode) {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
-        options.addLocationStore(locations == null ? new ZLinkInMemoryLocationStore() : locations);
+        options.addLocationStore(
+                locations == null ? new ZLinkInMemoryLocationRepository() : locations);
         var node = options.addRouteMesh("game");
         // These scenarios use fresh MeshNodes. Keep the names as diagnostic prefixes.
         node.listen("tcp://127.0.0.1:0").setRoutingIdPrefix(routingIdPrefix);

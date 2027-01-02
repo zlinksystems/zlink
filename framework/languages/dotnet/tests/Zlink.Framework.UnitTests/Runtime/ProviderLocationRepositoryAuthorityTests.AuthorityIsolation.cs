@@ -23,7 +23,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     )
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var observed = new InspectAuthorityBatchLocationStore(store);
         var repository = new ZLinkProviderLocationRepository(observed, time);
         var options = new ZLinkLocationOptions();
@@ -171,7 +171,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     )
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var observed = new InspectAuthorityBatchLocationStore(store);
         var options = new ZLinkLocationOptions();
         var interval = options.OwnerLeaseRenewInterval;
@@ -240,7 +240,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task ExpiredIsolationPageCannotExtendLeaseOrAcknowledgePartialScan()
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var observed = new InspectAuthorityBatchLocationStore(store);
         var repository = new ZLinkProviderLocationRepository(observed, time);
         var options = new ZLinkLocationOptions();
@@ -292,7 +292,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     )
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var observed = new InspectAuthorityBatchLocationStore(backing);
         var repository = new ZLinkProviderLocationRepository(observed, time);
         var options = new ZLinkLocationOptions();
@@ -432,7 +432,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task IsolationReleaseDelayAndStoreFailureDoNotFailOwnerRenewal()
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var observed = new InspectAuthorityBatchLocationStore(backing);
         var repository = new ZLinkProviderLocationRepository(observed, time);
         var options = new ZLinkLocationOptions();
@@ -516,7 +516,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task ShutdownWaitsForBackgroundIsolationCleanup(bool dispose)
     {
         var time = new ControllableTimeProvider();
-        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var backing = new ZLinkInMemoryLocationStore(time);
         var observed = new InspectAuthorityBatchLocationStore(backing);
         var repository = new ZLinkProviderLocationRepository(observed, time);
         await using var runtime = new ZLinkLocationRuntime(
@@ -577,7 +577,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task FailedLocalCompletionPostponesAcknowledgmentUntilNextScanResolvesIt()
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(store, time);
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
@@ -620,7 +620,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task InvalidIsolationTimestampDoesNotBlockLeaseAcknowledgment()
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(store, time);
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
@@ -740,7 +740,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task IsolationRequiresExactAuthorityAndReconcilesLostReplies(string race)
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var key = ZLinkAuthorityKeyCodec.EncodeActor("race");
         var authority = ZLinkProviderLocationRepository.AuthorityMetaKey(key);
         var marker = new ZLinkStoreKey("authority-isolation\0actor\0race");
@@ -836,7 +836,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task MissingIsolationTimeAllowsAcknowledgmentButPreventsRelease()
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var observed = new InspectAuthorityBatchLocationStore(store);
         var repository = new ZLinkProviderLocationRepository(observed, time);
         var options = new ZLinkLocationOptions();
@@ -903,7 +903,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task IsolationReleaseChecksTimeAndCleanupEvidence(string damage, bool eligible)
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var observed = new InspectAuthorityBatchLocationStore(store);
         var repository = new ZLinkProviderLocationRepository(observed, time);
         var options = new ZLinkLocationOptions();
@@ -1067,7 +1067,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task IsolationRevisionRaceClosesOnlyTheAffectedActorBeforeLeaseAcknowledgment()
     {
         var time = new ControllableTimeProvider();
-        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var store = new ZLinkInMemoryLocationStore(time);
         var observed = new InspectAuthorityBatchLocationStore(store);
         var repository = new ZLinkProviderLocationRepository(observed, time);
         await using var runtime = new ZLinkLocationRuntime(
@@ -1158,7 +1158,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task UnreadableAuthorityIsIsolatedOnceWithItsRawVersionAndDomainRevision()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
         var owner = await ClaimAsync(repository, "isolation-owner");
         var descriptor = Descriptor("isolation-node", owner);
@@ -1268,7 +1268,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Fact]
     public async Task ConditionOnly_authority_batch_checks_isolation_marker_atomically()
     {
-        var store = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkInMemoryLocationStore();
         var authorityKey = new ZLinkStoreKey("authority\0spot\0cond-only");
         var markerKey = new ZLinkStoreKey("authority-isolation\0spot\0cond-only");
         var targetKey = new ZLinkStoreKey("membership\0cond-only");

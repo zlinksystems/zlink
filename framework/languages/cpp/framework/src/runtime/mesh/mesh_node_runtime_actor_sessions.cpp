@@ -441,11 +441,14 @@ request_task_t<std::optional<zlink::message_t>> mesh_node_runtime_t::relay_appli
             co_return result_t<std::optional<zlink::message_t>>::success (std::nullopt);
         }
 
+        const bool is_session_disconnect =
+          header.message_name == runtime::protocol::session_disconnected_packet_name;
         host::pending_operation_t operation;
         auto submission = request_to_actor (
           native_actor, encoded.items (), operation, timeout, {}, authority_owner_generation,
           owner_lease_generation, wire_bound_session_source, node_generation, scope,
-          bound_session_source ? bound_session_source->reply_submission : nullptr);
+          bound_session_source ? bound_session_source->reply_submission : nullptr,
+          is_session_disconnect);
         auto admitted = co_await detail::request_admission_source_t{};
         observe_request_failure (operation, admitted, "Actor relay request");
         const auto submitted = co_await submission;

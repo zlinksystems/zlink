@@ -61,10 +61,14 @@ internal static class Scenarios
         }
         if (run.IsAttached)
             return;
-        await run.Session.CommandAsync(NodeProtocol.Drain);
-        await run.Session.WaitLineAsync(NodeProtocol.RelocationRequested, ct);
-        await run.Session.WaitLineAsync(NodeProtocol.Relocated, ct);
-        await run.Session.WaitLineAsync(NodeProtocol.SafeToShutdown, ct);
-        await run.Session.StopAsync();
+        await run.Server.CommandAsync(NodeProtocol.Ping);
+        var pong = await run.Server.WaitLineAsync(NodeProtocol.PongPrefix, ct);
+        if (pong != "ping")
+            throw new InvalidOperationException($"Unexpected ping reply: '{pong}'.");
+        await run.Server.CommandAsync(NodeProtocol.Drain);
+        await run.Server.WaitLineAsync(NodeProtocol.RelocationRequested, ct);
+        await run.Server.WaitLineAsync(NodeProtocol.Relocated, ct);
+        await run.Server.WaitLineAsync(NodeProtocol.SafeToShutdown, ct);
+        await run.Server.StopAsync();
     }
 }

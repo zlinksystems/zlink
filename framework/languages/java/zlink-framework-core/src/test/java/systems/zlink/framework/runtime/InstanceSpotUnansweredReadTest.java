@@ -11,7 +11,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
-import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationRepository;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.*;
 
@@ -53,7 +53,7 @@ final class InstanceSpotUnansweredReadTest {
     @Test
     void closeEndsTheSpotsWhileReadyMessagesWaitForTheirReads() throws Exception {
         closingSpots = new CountDownLatch(2);
-        var store = new ZLinkInMemoryLocationStore();
+        var store = new ZLinkInMemoryLocationRepository();
         var spotId = "ready-" + UUID.randomUUID();
         var reads = new HeldPeerReads();
         var targetOptions = options(store);
@@ -171,7 +171,8 @@ final class InstanceSpotUnansweredReadTest {
     private static final class HeldReadHost implements AutoCloseable {
         final String readySpotId = "ready-" + UUID.randomUUID();
         final HeldReadStore store =
-                new HeldReadStore(new ZLinkInMemoryLocationStore(), "held-" + UUID.randomUUID());
+                new HeldReadStore(
+                        new ZLinkInMemoryLocationRepository(), "held-" + UUID.randomUUID());
         final ZLinkFrameworkRuntime runtime;
 
         HeldReadHost() throws Exception {
@@ -262,13 +263,13 @@ final class InstanceSpotUnansweredReadTest {
 
     /** Holds the read of one Spot ID that its target starts after the sender resolved it. */
     private static final class HeldReadStore implements ZLinkLocationStore {
-        private final ZLinkInMemoryLocationStore delegate;
+        private final ZLinkInMemoryLocationRepository delegate;
         private final CompletableFuture<Void> entered = new CompletableFuture<>();
         private final CompletableFuture<Void> answer = new CompletableFuture<>();
         private final String spotId;
         private volatile boolean targetReads;
 
-        HeldReadStore(ZLinkInMemoryLocationStore delegate, String spotId) {
+        HeldReadStore(ZLinkInMemoryLocationRepository delegate, String spotId) {
             this.delegate = delegate;
             this.spotId = spotId;
         }

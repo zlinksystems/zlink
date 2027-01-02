@@ -16,10 +16,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         var timeout = TimeSpan.FromSeconds(15);
         var actorId = $"disconnected-actor-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace { ActorId = actorId };
-        var locationStore = new RecordingLocationStore(
-            new ZLinkInMemoryProviderLocationStore(),
-            trace
-        );
+        var locationStore = new RecordingLocationStore(new ZLinkInMemoryLocationStore(), trace);
         await using var owner = await RelocationBehaviorHost.StartAsync(
             "source",
             trace,
