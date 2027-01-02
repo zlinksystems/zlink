@@ -2170,6 +2170,47 @@ final class ZLinkStreamRuntimeIngressTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {6, 999, -1})
+    void disconnectedMapsUnknownReasonToUnknownAndCleansUpSessionOnce(int rawReason)
+            throws Exception {
+        FakeStream stream = new FakeStream();
+        List<String> closeReasons = new CopyOnWriteArrayList<>();
+        CountDownLatch closeReasonRecorded = new CountDownLatch(1);
+        try (var ignored = installClosedMetricSink(closeReasons, closeReasonRecorded::countDown)) {
+            ZLinkStreamRuntime runtime = start(stream, 0);
+            runtimes.add(runtime);
+            stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+            TestSession session = TestSession.connected.get(5, TimeUnit.SECONDS);
+            stream.errorHandler.handle(PEER_A, MonitorEventType.DISCONNECTED, rawReason, "closed");
+            assertEquals(
+                    List.of("error:closed", "disconnected"),
+                    session.transportClosed.get(5, TimeUnit.SECONDS));
+            assertEquals(1, session.transportErrors.size());
+            ZLinkStreamError error = session.transportErrors.getFirst();
+            assertEquals(
+                    systems.zlink.framework.streams.ZLinkStreamSessionError.TRANSPORT_ERROR,
+                    error.error());
+            assertTrue(error.disconnectReason().isPresent(), "UNKNOWN=0 is present too");
+            assertEquals(
+                    systems.zlink.framework.streams.ZLinkDisconnectReason.UNKNOWN,
+                    error.disconnectReason().orElseThrow());
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (runtime.sessions.values().stream().anyMatch(m -> m.containsKey(PEER_A))) {
+                assertTrue(
+                        System.nanoTime() < deadline,
+                        "session must be unregistered after unknown disconnect reason");
+                Thread.sleep(10);
+            }
+            // A repeated monitor event must not create a second callback or closed metric.
+            stream.errorHandler.handle(PEER_A, MonitorEventType.DISCONNECTED, rawReason, "closed");
+            runtime.closeAsync().toCompletableFuture().join();
+            assertEquals(1, session.transportErrors.size());
+            assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of("transport_error"), closeReasons);
+        }
+    }
+
     @Test
     void nonDisconnectedErrorHasNoDisconnectReason() throws Exception {
         FakeStream stream = new FakeStream();
