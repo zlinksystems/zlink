@@ -482,6 +482,8 @@ frozen_record_t summarize_frozen_application_record (frozen_application_record_t
     result.operation = record.operation;
     result.operation_kind = record.operation_kind;
     result.reply_route_id = record.reply_route_id;
+    result.deadline_unix_ms = record.deadline_unix_ms;
+    result.received_request_deadline = record.received_request_deadline;
     if (const auto *body = std::get_if<frozen_spot_application_body_t> (&record.body)) {
         result.target = frozen_target_identity_t{
           relocation_object_kind_t::user_spot,  body->target.spot_id,
@@ -1799,6 +1801,8 @@ zlink::message_t encode_route_mesh_actor (const actor_message_header_t &route,
     if (route.correlation) {
         auto &request = *record.mutable_actor_request ();
         request.set_correlation (*route.correlation);
+        if (route.deadline_unix_ms && *route.deadline_unix_ms > 0)
+            request.set_deadline_unix_ms (*route.deadline_unix_ms);
         write (request);
     } else {
         write (*record.mutable_actor_send ());
@@ -1843,8 +1847,12 @@ actor_message_header_t read_route_mesh_actor (const pb::ServiceRecord &record)
         }
         return route;
     };
-    if (record.has_actor_request ())
-        return read (record.actor_request (), record.actor_request ().correlation ());
+    if (record.has_actor_request ()) {
+        auto route = read (record.actor_request (), record.actor_request ().correlation ());
+        if (record.actor_request ().has_deadline_unix_ms ())
+            route.deadline_unix_ms = record.actor_request ().deadline_unix_ms ();
+        return route;
+    }
     return read (record.actor_send (), std::nullopt);
 }
 

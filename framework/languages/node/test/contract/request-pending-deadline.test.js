@@ -180,63 +180,71 @@ for (const admittedBeforeDeadline of [false, true])
       bindingRequestReply
     } = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-support');
     const { SubmitResult } = require('@zlink-systems/zlink');
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+    t.mock.method(performance, 'now', () => Date.now());
     const owner = new RequestRuntime();
     const register = t.mock.method(OperationRegistry.prototype, 'register');
+    const readiness = deferred();
+    const bound = deferred();
     const admitted = deferred();
     const reply = deferred();
     let seen;
     let closed = 0;
-const entry = owner.begin(60);
-const request = owner.run(
-      entry,
-      (receiver) => {
-        seen = entry;
-        void waitRequestReply(
-          new Promise((resolve) => setTimeout(resolve, 20)),
-          'readiness',
-          entry
-        ).then(
-          () => {
-            assert.equal(entry.isPending(), true, 'readiness must not complete the entry');
-            if (admittedBeforeDeadline) admitted.resolve();
-            bindingRequestReply(
-              {
-                result: SubmitResult.Backpressured,
-                admitted: admitted.promise,
-                reply: reply.promise
-              },
-              receiver,
-              entry
-            );
-          },
-          (error) => receiver.operationFailed(entry.id, error)
-        );
-      },
-      (parts) => {
-        if (!entry.isPending()) for (const part of parts) part.close();
-        return parts;
-      },
-      (error) => error
-    );
+    try {
+      const entry = owner.begin(60);
+      const request = owner.run(
+        entry,
+        (receiver) => {
+          seen = entry;
+          void waitRequestReply(readiness.promise, 'readiness', entry).then(
+            () => {
+              assert.equal(entry.isPending(), true, 'readiness must not complete the entry');
+              if (admittedBeforeDeadline) admitted.resolve();
+              bindingRequestReply(
+                {
+                  result: SubmitResult.Backpressured,
+                  admitted: admitted.promise,
+                  reply: reply.promise
+                },
+                receiver,
+                entry
+              );
+              bound.resolve();
+            },
+            (error) => receiver.operationFailed(entry.id, error)
+          );
+        },
+        (parts) => {
+          if (!entry.isPending()) for (const part of parts) part.close();
+          return parts;
+        },
+        (error) => error
+      );
 
-    await assert.rejects(
-      request,
-      (error) => error.kind === ZLinkFrameworkErrorKind.DeadlineExceeded
-    );
-    assert.equal(register.mock.callCount(), 1);
-    assert.equal(owner.registry.size, 0);
-    assert.equal(seen.isPending(), false);
-    reply.resolve([
-      {
-        close() {
-          closed++;
+      t.mock.timers.tick(20);
+      readiness.resolve();
+      await bound.promise;
+      t.mock.timers.tick(40);
+      await assert.rejects(
+        request,
+        (error) => error.kind === ZLinkFrameworkErrorKind.DeadlineExceeded
+      );
+      assert.equal(register.mock.callCount(), 1);
+      assert.equal(owner.registry.size, 0);
+      assert.equal(seen.isPending(), false);
+      reply.resolve([
+        {
+          close() {
+            closed++;
+          }
         }
-      }
-    ]);
-    admitted.resolve();
-    await new Promise(setImmediate);
-    assert.equal(closed, 1);
-    owner.close();
+      ]);
+      admitted.resolve();
+      await new Promise(setImmediate);
+      assert.equal(closed, 1);
+    } finally {
+      owner.close();
+    }
   });
 test('binding consumes the supplied entry across async admission without registering', async (t) => {
   const {

@@ -126,12 +126,12 @@ void check_close_during_ingress (bool stop_host)
     ASSERT_EQ (host::public_host_runtime_test_access_t::owned_infrastructure_tasks (*owner), 1u);
     if (!stop_host)
         EXPECT_TRUE (sessions.close (connection).closed);
-    auto ended = std::make_shared<std::promise<void>> ();
+    auto ended = std::make_shared<std::promise<std::chrono::steady_clock::time_point>> ();
     auto closed = ended->get_future ();
     const auto deadline = std::chrono::steady_clock::now () + 5s;
     std::thread shutdown ([owner, ended, deadline] {
         owner->close (deadline);
-        ended->set_value ();
+        ended->set_value (std::chrono::steady_clock::now ());
     });
     const bool finished = closed.wait_until (deadline + 5s) == std::future_status::ready;
     if (finished)
@@ -139,7 +139,7 @@ void check_close_during_ingress (bool stop_host)
     else
         shutdown.detach ();
     ASSERT_TRUE (finished);
-    EXPECT_LT (std::chrono::steady_clock::now (), deadline);
+    EXPECT_LT (closed.get (), deadline);
     const auto result = terminal.result_for (2s);
     ASSERT_TRUE (result);
     EXPECT_FALSE (*result);
