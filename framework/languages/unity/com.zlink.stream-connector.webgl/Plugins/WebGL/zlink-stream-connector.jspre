@@ -1098,7 +1098,6 @@ var ZlinkStreamConnectorBundle = (() => {
   var lookupGetter = Object.prototype.__lookupGetter__;
   var MAX_PLAIN_JSON_DEPTH = 32;
   var LARGE_OBJECT_PLAIN_THRESHOLD = 24;
-  var JSON_STRING_ESCAPE_RE = /["\\\u0000-\u001f\ud800-\udfff]/;
   var stringifyFrameworkJsonV1 = createFrameworkJsonV1Stringifier(encodeBase64);
   function createFrameworkJsonV1Stringifier(encodeBytes, primitiveBrands, protobufTypes = protobufMessageTypes) {
     const policy = { encodeBytes, protobufTypes };
@@ -1149,7 +1148,7 @@ var ZlinkStreamConnectorBundle = (() => {
       }
       return '"' + value + '"';
     }
-    return JSON_STRING_ESCAPE_RE.test(value) ? JSON.stringify(value) : '"' + value + '"';
+    return JSON.stringify(value);
   }
   function rejectCustomToJson(obj, key) {
     const toJson2 = obj.toJSON;
@@ -1976,6 +1975,12 @@ var ZlinkStreamConnectorBundle = (() => {
     for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
     return bytes;
   }
+  var ASCII_ESCAPE_TABLE = new Uint8Array(128);
+  for (let code = 0; code < 32; code++) {
+    ASCII_ESCAPE_TABLE[code] = 1;
+  }
+  ASCII_ESCAPE_TABLE[34] = 1;
+  ASCII_ESCAPE_TABLE[92] = 1;
 
   // packages/stream-wire/src/internal/packet-json-contract.ts
   var ZLINK_DECORATOR_METADATA = Symbol.for("@zlink-systems/framework:decorator");

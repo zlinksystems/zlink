@@ -41,7 +41,6 @@ const lookupGetter = (
 ).__lookupGetter__;
 const MAX_PLAIN_JSON_DEPTH = 32;
 const LARGE_OBJECT_PLAIN_THRESHOLD = 24;
-const JSON_STRING_ESCAPE_RE = /["\\\u0000-\u001f\ud800-\udfff]/;
 
 export const stringifyFrameworkJsonV1 = createFrameworkJsonV1Stringifier(encodeBase64);
 
@@ -123,7 +122,7 @@ function quoteJsonString(value: string): string {
     }
     return '"' + value + '"';
   }
-  return JSON_STRING_ESCAPE_RE.test(value) ? JSON.stringify(value) : '"' + value + '"';
+  return JSON.stringify(value);
 }
 
 function rejectCustomToJson(obj: object, key: string): void {
@@ -1149,4 +1148,422 @@ function decodeBase64(value: string): Uint8Array {
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
   return bytes;
+}
+
+export interface JsonUtf8BufferOps<TBuffer extends Uint8Array = Uint8Array> {
+  allocUnsafe(size: number): TBuffer;
+  copy(
+    source: TBuffer,
+    target: TBuffer,
+    targetStart: number,
+    sourceStart: number,
+    sourceEnd: number
+  ): void;
+  writeUtf8(target: TBuffer, value: string, offset: number, maxLength: number): number;
+  byteLengthUtf8(value: string): number;
+}
+
+export interface FrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array = Uint8Array> {
+  encode(value: unknown, schema?: ZLinkJsonSchema, replacer?: JsonReplacer): TBuffer;
+  borrow(value: unknown, schema?: ZLinkJsonSchema): Uint8Array;
+  release(bytes: Uint8Array): void;
+}
+
+const UTF8_SCRATCH_INITIAL_BYTES = 65_536;
+const UTF8_SCRATCH_MAX_RETAINED_BYTES = 1_048_576;
+const ASCII_ESCAPE_TABLE = new Uint8Array(128);
+for (let code = 0; code < 0x20; code++) {
+  ASCII_ESCAPE_TABLE[code] = 1;
+}
+ASCII_ESCAPE_TABLE[0x22] = 1;
+ASCII_ESCAPE_TABLE[0x5c] = 1;
+
+interface Utf8WriteState<TBuffer extends Uint8Array> {
+  buf: TBuffer;
+  pos: number;
+}
+
+/** @internal Creates a single-pass UTF-8 encoder that writes framework-json-v1 bytes directly. */
+export function createFrameworkJsonV1Utf8Encoder<TBuffer extends Uint8Array>(
+  encodeBytes: (bytes: Uint8Array) => string,
+  utf8: JsonUtf8BufferOps<TBuffer>,
+  primitiveBrands?: JsonPrimitiveBrands,
+  protobufTypes: ProtobufMessageTypes = protobufMessageTypes
+): FrameworkJsonV1Utf8Encoder<TBuffer> {
+  const policy: JsonValuePolicy = { encodeBytes, protobufTypes };
+  const stringify = createFrameworkJsonV1Stringifier(encodeBytes, primitiveBrands, protobufTypes);
+  let sharedScratch = utf8.allocUnsafe(UTF8_SCRATCH_INITIAL_BYTES);
+  let scratchBusy = false;
+
+  function frameworkJsonV1Replacer(
+    this: Record<string, unknown>,
+    key: string,
+    item: unknown
+  ): unknown {
+    return frameworkJsonV1Value(this[key], item, policy);
+  }
+
+  function ensure(state: Utf8WriteState<TBuffer>, need: number): void {
+    const required = state.pos + need;
+    if (required <= state.buf.length) return;
+    let nextLength = state.buf.length * 2;
+    while (nextLength < required) {
+      nextLength *= 2;
+    }
+    const grown = utf8.allocUnsafe(nextLength);
+    utf8.copy(state.buf, grown, 0, 0, state.pos);
+    state.buf = grown;
+  }
+
+  function writeRawStringUtf8(state: Utf8WriteState<TBuffer>, text: string): void {
+    const byteLength = utf8.byteLengthUtf8(text);
+    ensure(state, byteLength);
+    state.pos += utf8.writeUtf8(state.buf, text, state.pos, byteLength);
+  }
+
+  function writeAscii(state: Utf8WriteState<TBuffer>, text: string): void {
+    const len = text.length;
+    ensure(state, len);
+    const buf = state.buf;
+    let pos = state.pos;
+    for (let i = 0; i < len; i++) {
+      buf[pos++] = text.charCodeAt(i);
+    }
+    state.pos = pos;
+  }
+
+  function writeJsonStringUtf8(state: Utf8WriteState<TBuffer>, value: string): void {
+    const len = value.length;
+    if (len < 48) {
+      ensure(state, len + 2);
+      const buf = state.buf;
+      const start = state.pos;
+      let pos = start;
+      buf[pos++] = 0x22;
+      for (let i = 0; i < len; i++) {
+        const ch = value.charCodeAt(i);
+        if (ch >= 0x20 && ch < 0x80 && ch !== 0x22 && ch !== 0x5c) {
+          buf[pos++] = ch;
+        } else {
+          state.pos = start;
+          writeRawStringUtf8(state, JSON.stringify(value));
+          return;
+        }
+      }
+      buf[pos++] = 0x22;
+      state.pos = pos;
+      return;
+    }
+    ensure(state, len * 3 + 2);
+    const buf = state.buf;
+    const start = state.pos;
+    const contentStart = start + 1;
+    buf[start] = 0x22;
+    const written = utf8.writeUtf8(buf, value, contentStart, len * 3);
+    if (written === len) {
+      // UTF-8 writes 1 byte per code unit iff every code unit is 0x00..0x7F
+      // (no non-ASCII characters and no lone surrogates).
+      const end = contentStart + len;
+      let clean = true;
+      for (let i = contentStart; i < end; i++) {
+        if (ASCII_ESCAPE_TABLE[buf[i]!] !== 0) {
+          clean = false;
+          break;
+        }
+      }
+      if (clean) {
+        buf[end] = 0x22;
+        state.pos = end + 1;
+        return;
+      }
+    }
+    state.pos = start;
+    writeRawStringUtf8(state, JSON.stringify(value));
+  }
+
+  function writeProjectedValueUtf8(
+    state: Utf8WriteState<TBuffer>,
+    value: unknown,
+    key: string,
+    ancestors: object[]
+  ): boolean {
+    const type = typeof value;
+    if (type === 'string') {
+      writeJsonStringUtf8(state, value as string);
+      return true;
+    }
+    if (type === 'number') {
+      if (!Number.isFinite(value)) {
+        throw new TypeError('framework-json-v1 only accepts finite JSON numbers.');
+      }
+      writeAscii(state, '' + (value as number));
+      return true;
+    }
+    if (type === 'boolean') {
+      writeAscii(state, value === true ? 'true' : 'false');
+      return true;
+    }
+    if (value === null) {
+      writeAscii(state, 'null');
+      return true;
+    }
+    if (type === 'bigint') {
+      const big = value as bigint;
+      if (big < SIGNED_64_MIN || big > UNSIGNED_64_MAX) {
+        throw new RangeError('framework-json-v1 64-bit integer is outside the supported range.');
+      }
+      const digits = big.toString(10);
+      ensure(state, digits.length + 2);
+      const buf = state.buf;
+      let pos = state.pos;
+      buf[pos++] = 0x22;
+      for (let i = 0; i < digits.length; i++) {
+        buf[pos++] = digits.charCodeAt(i);
+      }
+      buf[pos++] = 0x22;
+      state.pos = pos;
+      return true;
+    }
+    if (type === 'function') {
+      const toJson = (value as { readonly toJSON?: unknown }).toJSON;
+      if (typeof toJson === 'function') {
+        return writeProjectedValueUtf8(state, toJson.call(value, key), key, ancestors);
+      }
+      return false;
+    }
+    if (type !== 'object') return false;
+
+    const obj = value as object;
+    if (primitiveBrands!.isProxy!(obj) || primitiveBrands!.isBoxedPrimitive!(obj)) {
+      const fallback = JSON.stringify(obj, frameworkJsonV1Replacer) as string | undefined;
+      if (fallback === undefined) return false;
+      writeRawStringUtf8(state, fallback);
+      return true;
+    }
+    if (obj instanceof Uint8Array) {
+      if (hasOwn.call(obj, 'toJSON')) {
+        const toJson = (obj as { readonly toJSON?: unknown }).toJSON;
+        if (typeof toJson === 'function') toJson.call(obj, key);
+      }
+      writeJsonStringUtf8(state, policy.encodeBytes(obj));
+      return true;
+    }
+    if (obj instanceof Date) {
+      throw new TypeError('framework-json-v1 does not implicitly encode Date values.');
+    }
+    if (isRawJson !== undefined && isRawJson(obj)) {
+      writeRawStringUtf8(state, obj.rawJSON);
+      return true;
+    }
+    for (let i = 0; i < ancestors.length; i++) {
+      if (ancestors[i] === obj) throw new TypeError('Converting circular structure to JSON');
+    }
+    if (ancestors.length >= MAX_PLAIN_JSON_DEPTH) {
+      const fallback = JSON.stringify(obj, frameworkJsonV1Replacer) as string | undefined;
+      if (fallback === undefined) return false;
+      writeRawStringUtf8(state, fallback);
+      return true;
+    }
+
+    const proto: unknown = Object.getPrototypeOf(obj);
+    if (Array.isArray(obj)) {
+      if (proto !== Array.prototype || 'toJSON' in Array.prototype || hasOwn.call(obj, 'toJSON')) {
+        rejectCustomToJson(obj, key);
+      }
+      ancestors.push(obj);
+      const len = obj.length;
+      ensure(state, 1);
+      state.buf[state.pos++] = 0x5b;
+      for (let i = 0; i < len; i++) {
+        if (i > 0) {
+          ensure(state, 1);
+          state.buf[state.pos++] = 0x2c;
+        }
+        const item: unknown = obj[i];
+        const t = typeof item;
+        if (t === 'number') {
+          if (!Number.isFinite(item)) {
+            throw new TypeError('framework-json-v1 only accepts finite JSON numbers.');
+          }
+          writeAscii(state, '' + (item as number));
+        } else if (t === 'string') {
+          writeJsonStringUtf8(state, item as string);
+        } else if (t === 'boolean') {
+          writeAscii(state, item === true ? 'true' : 'false');
+        } else if (item === null || t === 'undefined' || t === 'symbol') {
+          writeAscii(state, 'null');
+        } else if (!writeProjectedValueUtf8(state, item, '' + i, ancestors)) {
+          writeAscii(state, 'null');
+        }
+      }
+      ancestors.pop();
+      ensure(state, 1);
+      state.buf[state.pos++] = 0x5d;
+      return true;
+    }
+
+    if (proto !== Object.prototype && proto !== null) {
+      rejectProtobufAt(obj, FRAMEWORK_JSON_V1_PROFILE, policy.protobufTypes);
+    }
+    if (
+      proto === Object.prototype
+        ? 'toJSON' in Object.prototype || hasOwn.call(obj, 'toJSON')
+        : proto !== null || hasOwn.call(obj, 'toJSON')
+    ) {
+      rejectCustomToJson(obj, key);
+    }
+
+    const keys = Object.keys(obj);
+    ancestors.push(obj);
+    const record = obj as Record<string, unknown>;
+    ensure(state, 1);
+    state.buf[state.pos++] = 0x7b;
+    let first = true;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i]!;
+      const item = record[k];
+      const t = typeof item;
+      if (t === 'undefined' || t === 'symbol') continue;
+      if (t === 'string') {
+        if (first) first = false;
+        else {
+          ensure(state, 1);
+          state.buf[state.pos++] = 0x2c;
+        }
+        writeJsonStringUtf8(state, k);
+        ensure(state, 1);
+        state.buf[state.pos++] = 0x3a;
+        writeJsonStringUtf8(state, item as string);
+      } else if (t === 'number') {
+        if (!Number.isFinite(item)) {
+          throw new TypeError('framework-json-v1 only accepts finite JSON numbers.');
+        }
+        if (first) first = false;
+        else {
+          ensure(state, 1);
+          state.buf[state.pos++] = 0x2c;
+        }
+        writeJsonStringUtf8(state, k);
+        ensure(state, 1);
+        state.buf[state.pos++] = 0x3a;
+        writeAscii(state, '' + (item as number));
+      } else if (t === 'boolean') {
+        if (first) first = false;
+        else {
+          ensure(state, 1);
+          state.buf[state.pos++] = 0x2c;
+        }
+        writeJsonStringUtf8(state, k);
+        ensure(state, 1);
+        state.buf[state.pos++] = 0x3a;
+        writeAscii(state, item === true ? 'true' : 'false');
+      } else if (item === null) {
+        if (first) first = false;
+        else {
+          ensure(state, 1);
+          state.buf[state.pos++] = 0x2c;
+        }
+        writeJsonStringUtf8(state, k);
+        ensure(state, 1);
+        state.buf[state.pos++] = 0x3a;
+        writeAscii(state, 'null');
+      } else {
+        const mark = state.pos;
+        if (!first) {
+          ensure(state, 1);
+          state.buf[state.pos++] = 0x2c;
+        }
+        writeJsonStringUtf8(state, k);
+        ensure(state, 1);
+        state.buf[state.pos++] = 0x3a;
+        if (writeProjectedValueUtf8(state, item, k, ancestors)) {
+          first = false;
+        } else {
+          state.pos = mark;
+        }
+      }
+    }
+    ancestors.pop();
+    ensure(state, 1);
+    state.buf[state.pos++] = 0x7d;
+    return true;
+  }
+
+  function encodeIntoState(
+    state: Utf8WriteState<TBuffer>,
+    value: unknown,
+    schema?: ZLinkJsonSchema,
+    replacer?: JsonReplacer
+  ): void {
+    if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
+      throw new TypeError('framework-json-v1 payload is not a JSON value.');
+    }
+    if (
+      schema !== undefined ||
+      replacer !== undefined ||
+      primitiveBrands?.isProxy === undefined ||
+      primitiveBrands.isBoxedPrimitive === undefined
+    ) {
+      writeRawStringUtf8(state, stringify(value, schema, replacer));
+      return;
+    }
+    if (!writeProjectedValueUtf8(state, value, '', [])) {
+      throw new TypeError('framework-json-v1 payload is not a JSON value.');
+    }
+  }
+
+  function finishShared(state: Utf8WriteState<TBuffer>): void {
+    sharedScratch =
+      state.buf.length > UTF8_SCRATCH_MAX_RETAINED_BYTES
+        ? utf8.allocUnsafe(UTF8_SCRATCH_INITIAL_BYTES)
+        : state.buf;
+    scratchBusy = false;
+  }
+
+  function encode(value: unknown, schema?: ZLinkJsonSchema, replacer?: JsonReplacer): TBuffer {
+    const useShared = !scratchBusy;
+    if (useShared) scratchBusy = true;
+    const state: Utf8WriteState<TBuffer> = {
+      buf: useShared ? sharedScratch : utf8.allocUnsafe(4096),
+      pos: 0
+    };
+    try {
+      encodeIntoState(state, value, schema, replacer);
+      const owned = utf8.allocUnsafe(state.pos);
+      utf8.copy(state.buf, owned, 0, 0, state.pos);
+      return owned;
+    } finally {
+      if (useShared) finishShared(state);
+    }
+  }
+
+  function borrow(value: unknown, schema?: ZLinkJsonSchema): Uint8Array {
+    const useShared = !scratchBusy;
+    if (useShared) scratchBusy = true;
+    const state: Utf8WriteState<TBuffer> = {
+      buf: useShared ? sharedScratch : utf8.allocUnsafe(4096),
+      pos: 0
+    };
+    try {
+      encodeIntoState(state, value, schema);
+      if (useShared) {
+        sharedScratch = state.buf;
+      }
+      return state.buf.subarray(0, state.pos);
+    } catch (error) {
+      if (useShared) finishShared(state);
+      throw error;
+    }
+  }
+
+  function release(bytes: Uint8Array): void {
+    if (scratchBusy && bytes.buffer === sharedScratch.buffer) {
+      if (sharedScratch.length > UTF8_SCRATCH_MAX_RETAINED_BYTES) {
+        sharedScratch = utf8.allocUnsafe(UTF8_SCRATCH_INITIAL_BYTES);
+      }
+      scratchBusy = false;
+    }
+  }
+
+  return { encode, borrow, release };
 }

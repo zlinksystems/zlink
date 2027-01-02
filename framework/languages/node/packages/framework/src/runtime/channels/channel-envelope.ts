@@ -42,7 +42,13 @@ import {
   validateJsonDecodeType
 } from '../messaging/payload-codec';
 import { isCanonicalCodecContentType } from '../../contracts/Configuration/CodecContentType';
-import { parseFrameworkJsonV1, stringifyFrameworkJsonV1 } from '../messaging/framework-json-v1';
+import {
+  borrowFrameworkJsonV1Utf8,
+  encodeFrameworkJsonV1Utf8,
+  parseFrameworkJsonV1,
+  releaseFrameworkJsonV1Utf8,
+  stringifyFrameworkJsonV1
+} from '../messaging/framework-json-v1';
 import { markPayloadEncodeFailure } from '../diagnostics/encode-failure';
 import { currentOrCreateFlow } from '../diagnostics/flow-context';
 import { encodeChannelMultipartApplicationPayload } from '../foundation/service-wire-m6a-codec';
@@ -678,6 +684,8 @@ function encodePayload(
   let declaredType;
   let contentType: string;
   let message: MessageLike;
+  let borrowedJson: Uint8Array | undefined;
+  const isRecord = forService === 'record' || forService === 'record-buffer';
   try {
     if (isZLinkMessage(value) && value.isEncoded()) {
       const payload = value.toEncodedPayload();
@@ -696,47 +704,49 @@ function encodePayload(
         const payload = selected.serializer.serialize(value);
         contentType = selected.contentType;
         message = borrowEncodedPayload(payload) ?? payload.data();
+      } else if (Buffer.isBuffer(value) || value instanceof Uint8Array || isMessage(value)) {
+        contentType = BINARY_CONTENT_TYPE;
+        message = value;
       } else {
-        contentType = contentTypeOf(value);
-        message = toMessageLike(value, readZLinkPacketJsonContract(packetName)?.[contractPart]);
+        contentType = JSON_CONTENT_TYPE;
+        const schema = readZLinkPacketJsonContract(packetName)?.[contractPart];
+        if (isRecord) {
+          borrowedJson = borrowFrameworkJsonV1Utf8(value, schema);
+          message = borrowedJson;
+        } else {
+          message = encodeFrameworkJsonV1Utf8(value, schema);
+        }
       }
     }
   } catch (error) {
     throw markPayloadEncodeFailure(error);
   }
-  const flow = request ?? (createFlow ? currentOrCreateFlow('Application') : undefined);
-  return writeChannelOutput(
-    kind,
-    channelName,
-    packetName,
-    contentType,
-    request === undefined
-      ? correlationIdForOutboundKind(kind, correlationId)
-      : request.correlationId,
-    deadlineUnixMs === undefined ? null : formatDeadlineText(deadlineUnixMs),
-    topic ?? null,
-    contractPart === 'reply' ? undefined : null,
-    contractPart === 'reply' ? undefined : null,
-    undefined,
-    applicationMetadataRecord(metadata),
-    flow?.flowId,
-    flow?.flowOrigin,
-    message,
-    forService
-  );
-}
-
-function toMessageLike(value: unknown, schema?: ZLinkJsonSchema): MessageLike {
-  if (Buffer.isBuffer(value) || value instanceof Uint8Array || isMessage(value)) {
-    return value;
+  try {
+    const flow = request ?? (createFlow ? currentOrCreateFlow('Application') : undefined);
+    return writeChannelOutput(
+      kind,
+      channelName,
+      packetName,
+      contentType,
+      request === undefined
+        ? correlationIdForOutboundKind(kind, correlationId)
+        : request.correlationId,
+      deadlineUnixMs === undefined ? null : formatDeadlineText(deadlineUnixMs),
+      topic ?? null,
+      contractPart === 'reply' ? undefined : null,
+      contractPart === 'reply' ? undefined : null,
+      undefined,
+      applicationMetadataRecord(metadata),
+      flow?.flowId,
+      flow?.flowOrigin,
+      message,
+      forService
+    );
+  } finally {
+    if (borrowedJson !== undefined) {
+      releaseFrameworkJsonV1Utf8(borrowedJson);
+    }
   }
-  return encodeJsonText(value, schema);
-}
-
-function contentTypeOf(value: unknown): string {
-  return Buffer.isBuffer(value) || value instanceof Uint8Array || isMessage(value)
-    ? BINARY_CONTENT_TYPE
-    : JSON_CONTENT_TYPE;
 }
 
 function isMessage(value: unknown): value is Message {

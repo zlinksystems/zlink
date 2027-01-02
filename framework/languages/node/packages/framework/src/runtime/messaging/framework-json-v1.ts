@@ -10,6 +10,24 @@ export const stringifyFrameworkJsonV1 = profile.createFrameworkJsonV1Stringifier
   frameworkProtobufMessageTypes
 );
 
+const nodeUtf8Encoder = profile.createFrameworkJsonV1Utf8Encoder<Buffer>(
+  encodeNodeBase64,
+  {
+    allocUnsafe: (size) => Buffer.allocUnsafe(size),
+    copy: (source, target, targetStart, sourceStart, sourceEnd) => {
+      source.copy(target, targetStart, sourceStart, sourceEnd);
+    },
+    writeUtf8: (target, value, offset, maxLength) => target.write(value, offset, maxLength, 'utf8'),
+    byteLengthUtf8: (value) => Buffer.byteLength(value, 'utf8')
+  },
+  types,
+  frameworkProtobufMessageTypes
+);
+
+export const encodeFrameworkJsonV1Utf8 = nodeUtf8Encoder.encode;
+export const borrowFrameworkJsonV1Utf8 = nodeUtf8Encoder.borrow;
+export const releaseFrameworkJsonV1Utf8 = nodeUtf8Encoder.release;
+
 function encodeNodeBase64(bytes: Uint8Array): string {
   // Borrow the exact byte range. Native Base64 avoids a spread argument list
   // and an intermediate binary string without copying the input storage.
