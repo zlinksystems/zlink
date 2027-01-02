@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { createRelayHost } = require('./fixtures/relay-host');
 const startedHosts = [];
 function createTopologyHost(...args) {
@@ -574,7 +575,7 @@ test(
 
 test('Framework shutdown disposes the registered Location Store after runtime cleanup', async () => {
   let disposed = 0;
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const store = {
     read: provider.read.bind(provider),
     write: provider.write.bind(provider),

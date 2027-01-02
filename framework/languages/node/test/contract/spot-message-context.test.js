@@ -1,14 +1,12 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const test = require('node:test');
 const { Injectable, Module, Scope } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
-const {
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const nest = require('../../packages/nestjs/dist');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 

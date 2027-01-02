@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { destroyTerminal } = require('../helpers/actor-destroy-terminal');
@@ -24,7 +25,7 @@ test('Nest fresh Spot creation preserves constructor failure', async (t) => {
   }
   const options = nestjs
     .zlinkFramework()
-    .addLocationStore(integration.createEmptyInMemoryLocationStoreForTesting());
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
   options.configureLocations().ownerLeaseFencingMarginMs(1_100);
   const mesh = options
     .addRouteMesh('nest-audit-fresh')
@@ -76,7 +77,7 @@ test('Nest fresh Spot creation uses its owning module private dependencies', asy
   Module({ providers: [PrivateDependency, OwnedSpot] })(OwnerModule);
   const options = nestjs
     .zlinkFramework()
-    .addLocationStore(integration.createEmptyInMemoryLocationStoreForTesting());
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
   options.configureLocations().ownerLeaseFencingMarginMs(1_100);
   const mesh = options
     .addRouteMesh('nest-audit-owner')
@@ -183,14 +184,14 @@ module.exports = { PingHandler };
 });
 
 test('Nest rejects duplicate Location Store registration', () => {
-  const store = integration.createEmptyInMemoryLocationStoreForTesting();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const options = nestjs.zlinkFramework();
   assert.equal(options.addLocationStore(store), options);
   assert.throws(() => options.addLocationStore(store), /Location Store is already registered/);
 });
 
 test('Framework rejects duplicate Location Store registration', () => {
-  const store = integration.createEmptyInMemoryLocationStoreForTesting();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   assert.throws(
     () =>
       integration.createFrameworkOptions((options) => {
@@ -323,7 +324,7 @@ test('Nest Actor decorators dispatch selected methods through public Actor clien
   framework.ZLinkPacket('nest.audit.room.request')(RoomRequest);
   const options = nestjs
     .zlinkFramework()
-    .addLocationStore(integration.createEmptyInMemoryLocationStoreForTesting());
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
   options.configureLocations().ownerLeaseFencingMarginMs(1_100);
   const mesh = options
     .addRouteMesh('nest-audit-method')

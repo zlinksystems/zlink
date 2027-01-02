@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { actorAuthorityPayload } = require('./helpers/location-aggregate-fixture');
@@ -9,10 +10,7 @@ const {
 } = require('./helpers/location-aggregate-actor-fixture');
 const { RoutingId } = require('@zlink-systems/zlink');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
-const {
-  createEmptyInMemoryLocationStoreForTesting,
-  ZLinkLocationStoreRepository
-} = require('../../packages/framework/dist/internal');
+const { ZLinkLocationStoreRepository } = require('../../packages/framework/dist/internal');
 const {
   encodeServiceUserSpotAuthorityPayload
 } = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');

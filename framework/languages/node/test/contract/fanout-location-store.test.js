@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -130,7 +131,7 @@ test('automatic fanout registration requires only the opaque location provider S
     locations: { storeInstance: {} }
   }), /Location Store must implement read, write, and scan/);
 
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   assert.doesNotThrow(() => internal.createFrameworkRegistration({
     channels: { events: { routingId: 'publisher', publisher: { bind: 'tcp://127.0.0.1:9501' } } },
     locations: { storeInstance: provider }

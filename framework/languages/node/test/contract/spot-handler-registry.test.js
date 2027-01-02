@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -85,11 +86,7 @@ test('different Spot subscription registrations remain independent', () => {
 
 for (const kind of ['spotPacketHandlers', 'spotSubscriptionHandlers', 'spotActorSendHandlers', 'spotActorRequestHandlers', 'entrySpotPacketHandlers', 'entrySpotActorSendHandlers']) {
   test(`${kind} rejects a base owner at startup and accepts an exact owner`, () => {
-    const {
-      createFrameworkRegistration,
-      ZLinkConfigurationException,
-      createEmptyInMemoryLocationStoreForTesting
-    } = require('../../packages/framework/dist/internal');
+    const { createFrameworkRegistration, ZLinkConfigurationException } = require('../../packages/framework/dist/internal');
     class BaseSpot {}
     class DerivedSpot extends BaseSpot {}
     class OwnerHandler {}
@@ -125,10 +122,7 @@ test('Nest handler scan rejects a base Spot owner through the startup validator'
   require('reflect-metadata');
   const { createDiscoveredRegistration } = require('../../packages/nestjs/dist/registration-composer');
   const { zlinkSpotPacketHandler } = require('../../packages/nestjs/dist/decorators');
-  const {
-    ZLinkConfigurationException,
-    createEmptyInMemoryLocationStoreForTesting
-  } = require('../../packages/framework/dist/internal');
+  const { ZLinkConfigurationException } = require('../../packages/framework/dist/internal');
   class BaseSpot {}
   class DerivedSpot extends BaseSpot {}
   class ScannedOwnerHandler { async handle() {} }

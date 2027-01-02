@@ -2,6 +2,7 @@
 'use strict';
 
 require('reflect-metadata');
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setTimeout: wait } = require('node:timers/promises');
@@ -26,7 +27,7 @@ test(
   { timeout: 30_000 },
   async (t) => {
     const mesh = `node-1716-${process.pid}`;
-    const provider = internal.createEmptyInMemoryLocationStoreForTesting();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const entered = deferred();
     const release = deferred();
     class Ask {}

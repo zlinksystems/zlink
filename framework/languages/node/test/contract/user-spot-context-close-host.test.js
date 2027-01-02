@@ -1,5 +1,6 @@
 'use strict';
 
+const { EmptyLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Injectable, Module, Scope } = require('@nestjs/common');
@@ -87,10 +88,7 @@ for (const expire of [false, true]) {
     Injectable({ scope: Scope.TRANSIENT })(Room);
     class Other {}
     Injectable({ scope: Scope.TRANSIENT })(Other);
-    const {
-      EmptyLocationStoreForTesting
-    } = require('../../packages/framework/dist/internal');
-    let observe = false;
+        let observe = false;
     let observed;
     const authorityRead = new Promise((resolve) => {
       observed = resolve;

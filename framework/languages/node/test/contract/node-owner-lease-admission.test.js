@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { createRelayMeshHost } = require('./fixtures/relay-host');
 'use strict';
 
@@ -12,7 +13,7 @@ const { ZLinkSubmitStatus } = require('../../packages/framework/dist/runtime/mes
 
 function scenario(t, ownerUsable) {
   const registration = framework.createFrameworkRegistrationWithBuilder(builder => {
-    builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+    builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder.addRouteMesh('mesh').objects().server();
   });
   const { host, admission, relay, meshRuntime } = createRelayMeshHost({ registration });

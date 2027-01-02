@@ -5,15 +5,13 @@
 // target that no longer has such an Entry refuses before the factory so the requester excludes
 // that host run.
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { RoutingId } = require('@zlink-systems/zlink');
 const nestjs = require('../../packages/nestjs/dist');
-const {
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   ZLinkActorPlacementCoordinator
 } = require('../../packages/framework/dist/runtime/host/actor-placement-coordinator');

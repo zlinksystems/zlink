@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { ZLinkInMemoryLocationStore } = require('../../packages/framework/dist');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const { startupClaim } = require('./fixtures/startup-claim');
@@ -55,7 +56,7 @@ for (const scenario of [
     const scanEntered = new Promise((resolve) => { enterScan = resolve; });
     let settleScan;
     const scanSettlement = new Promise((resolve) => { settleScan = resolve; });
-    const provider = framework.createEmptyInMemoryLocationStoreForTesting();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const runtimeEvents = [];
     const spiAfterDeadline = [];
     const publicTerminals = [];
@@ -212,7 +213,7 @@ for (const scenario of [
 
 function createPollingHost(t, { scan, write } = {}) {
   mockHostTimers(t, 100_000);
-  const provider = framework.createEmptyInMemoryLocationStoreForTesting();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const storeCalls = [];
   const callbacks = [];
   const terminals = [];
@@ -502,7 +503,7 @@ test('Host hands an unresponsive Store scan to a lifetime keeper at the Shutdown
 
 for (const emptyFirstPage of [true, false]) {
   test(`Actor discovery consumes continuation after ${emptyFirstPage ? 'empty page' : 'candidate and preserves Store failure'}`, async () => {
-    const provider = framework.createEmptyInMemoryLocationStoreForTesting();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const { host, meshRuntime: hostMesh } = createMeshHost({
       registration: framework.createFrameworkRegistration({
         locations: { storeInstance: provider },
@@ -589,7 +590,7 @@ test('bounded terminal replay refreshes recency and evicts only the oldest recor
 });
 
 test('framework and NestJS builders register location store options', async () => {
-  const store = framework.createEmptyInMemoryLocationStoreForTesting();
+  const store = createEmptyInMemoryLocationStoreForTesting();
 
   const options = framework.createFrameworkOptions((builder) => {
     builder.addLocationStore(store);
@@ -649,7 +650,7 @@ test('Session relocation seal timeout is a positive finite Location option', () 
 });
 
 test('framework runtime host uses the explicit location store for Actor lifecycle and authority routing', () => {
-  const store = framework.createEmptyInMemoryLocationStoreForTesting();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const runtime = new framework.ZLinkFrameworkRuntimeHost({
     registration: framework.createFrameworkRegistration({
       locations: {
@@ -675,7 +676,7 @@ for (const deadlineExpires of [false, true]) {
     const claim = startupClaim(t, store);
     const host = new framework.ZLinkFrameworkRuntimeHost({
       registration: framework.createFrameworkRegistration({
-        locations: { storeInstance: framework.createEmptyInMemoryLocationStoreForTesting() }
+        locations: { storeInstance: createEmptyInMemoryLocationStoreForTesting() }
       })
     }, { backendAdapterFactory: fakeBackendAdapterFactory([], rid('late-host-claim')) });
     const runtime = host.locationOwner.ensureRuntime(undefined);
@@ -708,7 +709,7 @@ for (const deadlineExpires of [false, true]) {
 
 test('host shutdown cancels startup and releases a provider claim committed after cancellation', async () => {
   const calls = [];
-  const inner = framework.createEmptyInMemoryLocationStoreForTesting();
+  const inner = createEmptyInMemoryLocationStoreForTesting();
   let resolveStarted;
   const claimStarted = new Promise(resolve => { resolveStarted = resolve; });
   let claimSignal;
@@ -753,7 +754,7 @@ test('host shutdown cancels startup and releases a provider claim committed afte
 
 for (const failedPhase of ['confirmation', 'release']) {
   test(`host shutdown reports startup ${failedPhase} cleanup failure without retry`, async () => {
-    const inner = framework.createEmptyInMemoryLocationStoreForTesting();
+    const inner = createEmptyInMemoryLocationStoreForTesting();
     let claimKey;
     let claimSignal;
     let committed = false;
@@ -819,7 +820,7 @@ for (const failedPhase of ['confirmation', 'release']) {
 
 test('host shutdown deadline bounds a pending opaque write reconciliation', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  const inner = framework.createEmptyInMemoryLocationStoreForTesting();
+  const inner = createEmptyInMemoryLocationStoreForTesting();
   let claimKey;
   let committed = false;
   let resolveStarted;
@@ -874,7 +875,7 @@ test('host shutdown deadline bounds a pending opaque write reconciliation', asyn
 
 test('direct host stop uses one existing default deadline for a pending provider', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  const inner = framework.createEmptyInMemoryLocationStoreForTesting();
+  const inner = createEmptyInMemoryLocationStoreForTesting();
   let blockScan = false;
   let cleanupSignal;
   let finishScan;
@@ -1039,7 +1040,7 @@ test('framework host republishes the current lifecycle state after owner lease r
 for (let iteration = 1; iteration <= 40; iteration++) {
   test(`Serving cleanup preserves Actor placement at the publication boundary (${iteration}/40)`, async () => {
     const now = () => new Date(1000);
-    const provider = framework.createEmptyInMemoryLocationStoreForTesting(now);
+    const provider = createEmptyInMemoryLocationStoreForTesting(now);
     const { host, meshRuntime } = createMeshHost({
       registration: framework.createFrameworkRegistration({
         locations: { storeInstance: provider },
@@ -1173,7 +1174,7 @@ test('Preparing host without a usable owner lease stays excluded during recovery
 
 test('framework runtime host starts location runtime and injects lifecycle into managers', async () => {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const provider = framework.createEmptyInMemoryLocationStoreForTesting(now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(now);
   const store = new framework.ZLinkLocationStoreRepository(provider, now);
   const calls = [];
   const nodeRid = rid('node-a');
@@ -1233,7 +1234,7 @@ test('framework runtime host starts location runtime and injects lifecycle into 
 
 test('framework host publishes every local descriptor after degraded startup recovers its owner lease', async () => {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const inner = framework.createEmptyInMemoryLocationStoreForTesting(now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(now);
   const store = new framework.ZLinkLocationStoreRepository(inner, now);
   let unavailable = true;
   const provider = {
@@ -1308,7 +1309,7 @@ test('framework host publishes every local descriptor after degraded startup rec
 
 test('framework host without an owner lease stays Preparing until it publishes descriptors', async () => {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const inner = framework.createEmptyInMemoryLocationStoreForTesting(now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(now);
   const store = new framework.ZLinkLocationStoreRepository(inner, now);
   let unavailable = true;
   const guard = (operation) => {
@@ -1396,7 +1397,7 @@ test('a Fixed RID host stays Preparing while its previous owner release delay is
   let storeNow = Date.UTC(2026, 6, 3, 0, 0, 0);
   let monotonicMs = 0;
   t.mock.method(performance, 'now', () => monotonicMs);
-  const inner = framework.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeNow));
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeNow));
   const seedStore = new framework.ZLinkLocationStoreRepository(
     inner,
     () => new Date(storeNow),
@@ -1520,7 +1521,7 @@ test('a Fixed RID release wait is not a startup task failure until publication i
   let monotonicMs = 0;
   let storeNow = Date.UTC(2026, 6, 3, 0, 0, 0);
   t.mock.method(performance, 'now', () => monotonicMs);
-  const inner = framework.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeNow));
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeNow));
   await seedFixedRidDescriptor(
     new framework.ZLinkLocationStoreRepository(inner, () => new Date(storeNow)),
     'play',
@@ -1599,7 +1600,7 @@ test('a Fixed RID release wait is not a startup task failure until publication i
 test('a Serving Fixed RID host republishes its descriptor after its own lease generation changes', async t => {
   let storeNow = Date.UTC(2026, 6, 3, 0, 0, 0);
   const clock = fixedRidHostClock(t);
-  const inner = framework.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeNow));
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeNow));
   const runtime = new framework.ZLinkFrameworkRuntimeHost({
     registration: framework.createFrameworkRegistration({
       locations: {
@@ -1711,7 +1712,7 @@ for (const storage of ['provider', 'in-memory']) {
     const clock = { advance(milliseconds) { monotonicMs += milliseconds; storeNow += milliseconds; } };
     const provider =
       storage === 'provider'
-        ? framework.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeNow))
+        ? createEmptyInMemoryLocationStoreForTesting(() => new Date(storeNow))
         : undefined;
     const sharedStore =
       storage === 'provider'
@@ -2566,7 +2567,7 @@ async function fixedRidRegressionScenario(t, storage) {
   t.mock.method(performance, 'now', () => monotonicMs);
   const provider =
     storage === 'provider'
-      ? framework.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeNow))
+      ? createEmptyInMemoryLocationStoreForTesting(() => new Date(storeNow))
       : undefined;
   const store =
     provider === undefined
@@ -2643,7 +2644,7 @@ async function fixedRidRegressionScenario(t, storage) {
 test('Fixed RID startup observes every mesh before the shared release-delay boundary', async t => {
   let storeNow = Date.UTC(2026, 6, 3, 0, 0, 0);
   const clock = fixedRidHostClock(t);
-  const inner = framework.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeNow));
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeNow));
   const seedStore = new framework.ZLinkLocationStoreRepository(
     inner,
     () => new Date(storeNow),
@@ -2714,7 +2715,7 @@ test('a Fixed RID host that shut down normally restarts without waiting', async 
   let monotonicMs = 0;
   let meshNodeMutations = 0;
   t.mock.method(performance, 'now', () => monotonicMs);
-  const inner = framework.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeNow));
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeNow));
   const provider = {
     read: inner.read.bind(inner),
     scan: inner.scan.bind(inner),
@@ -2784,7 +2785,7 @@ test('a Fixed RID host that shut down normally restarts without waiting', async 
 for (const fault of ['error', 'noAnswer']) {
   test(`framework host with an unconfirmed descriptor write (${fault}) starts Preparing and serves after the next renew`, async () => {
     const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-    const inner = framework.createEmptyInMemoryLocationStoreForTesting(now);
+    const inner = createEmptyInMemoryLocationStoreForTesting(now);
     const store = new framework.ZLinkLocationStoreRepository(inner, now);
     let descriptorFault = true;
     let faultedWrites = 0;
@@ -3037,7 +3038,7 @@ test('framework host whose descriptor is claimed by another owner fails startup'
   let monotonicMs = 0;
   t.mock.method(performance, 'now', () => monotonicMs);
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const inner = framework.createEmptyInMemoryLocationStoreForTesting(now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(now);
   const createHost = () => new framework.ZLinkFrameworkRuntimeHost({
     registration: framework.createFrameworkRegistration({
       locations: {
@@ -3323,7 +3324,7 @@ test('framework host startup begins a lifecycle flow', async () => {
 
 test('framework runtime host starts channel auto-connect loops from location peers', async () => {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const provider = framework.createEmptyInMemoryLocationStoreForTesting(now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(now);
   const store = new framework.ZLinkLocationStoreRepository(provider, now);
   const calls = [];
   const nodeRid = rid('node-a');
@@ -3429,7 +3430,7 @@ test('framework runtime host starts channel auto-connect loops from location pee
 
 test('manual Mesh router connection suppresses only the matching store-driven route', async () => {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const provider = framework.createEmptyInMemoryLocationStoreForTesting(now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(now);
   const store = new framework.ZLinkLocationStoreRepository(provider, now);
   const calls = [];
   const nodeRid = rid('node-a');
@@ -3501,7 +3502,7 @@ async function resolveFrameworkRegistration(module) {
 
 test('concurrent Relocate joins the running operation while a reply row is pending', async () => {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const provider = framework.createEmptyInMemoryLocationStoreForTesting(now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(now);
   const calls = [];
   const nodeRid = rid('node-join-deadline');
   const runtime = new framework.ZLinkFrameworkRuntimeHost({
@@ -3578,7 +3579,7 @@ function recoverableHostScenario(
   ownerLeaseRenewTimeoutMs = 250
 ) {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const inner = framework.createEmptyInMemoryLocationStoreForTesting(now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(now);
   let unavailable = true;
   const provider = {
     read(key, signal) {

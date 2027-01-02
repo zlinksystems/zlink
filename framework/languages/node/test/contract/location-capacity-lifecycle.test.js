@@ -1,12 +1,7 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const {
-  ZLinkInMemoryLocationRepository,
-  createEmptyInMemoryLocationStoreForTesting,
-  ZLinkLocationStoreRepository,
-  ZLinkLocationWriteIntent,
-  ZLinkLocationWriteStatus
-} = require('../../packages/framework/dist/internal');
+const { ZLinkInMemoryLocationRepository, ZLinkLocationStoreRepository, ZLinkLocationWriteIntent, ZLinkLocationWriteStatus } = require('../../packages/framework/dist/internal');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');

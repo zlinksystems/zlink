@@ -1,15 +1,9 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {
-  ZLinkFrameworkErrorKind,
-  createEmptyInMemoryLocationStoreForTesting,
-  ZLinkLocationStoreRepository,
-  ZLinkLocationWriteIntent,
-  ZLinkLocationWriteStatus,
-  ZLinkRouteKind
-} = require('../../packages/framework/dist/internal');
+const { ZLinkFrameworkErrorKind, ZLinkLocationStoreRepository, ZLinkLocationWriteIntent, ZLinkLocationWriteStatus, ZLinkRouteKind } = require('../../packages/framework/dist/internal');
 const { RoutingId } = require('@zlink-systems/zlink');
 const {
   aggregateKey

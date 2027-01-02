@@ -1,4 +1,5 @@
 'use strict';
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -8,9 +9,6 @@ const { Module, Injectable } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
-const {
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const telemetry = require('./helpers/telemetry-log-capture');
 
 function deferred() {

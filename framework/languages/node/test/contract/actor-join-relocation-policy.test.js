@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Module } = require('@nestjs/common');
@@ -13,9 +14,6 @@ const {
 const {
   ServiceWireCommand
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
-const {
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const deferred = require('./helpers/deferred.cjs');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 

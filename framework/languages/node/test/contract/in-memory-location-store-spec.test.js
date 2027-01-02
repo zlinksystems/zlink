@@ -1,13 +1,10 @@
 'use strict';
 
+const { createInMemoryLocationStoreForTesting, getInMemoryLocationStoreStatsForTesting } = require('./fixtures/in-memory-location-store');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const framework = require('../../packages/framework/dist');
-const {
-  createInMemoryLocationStoreForTesting,
-  getInMemoryLocationStoreStatsForTesting,
-  storeKey
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
+const { storeKey } = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
@@ -161,6 +158,40 @@ test('expiry index does not accumulate on repeated renewals and reclaims unread 
   assert.equal(readProbe.kind, 'missing');
   assert.equal(getInMemoryLocationStoreStatsForTesting(store).entryCount, baselineEntries);
   assert.equal(getInMemoryLocationStoreStatsForTesting(store).expiryIndexCount, 0);
+});
+
+test('the first page retains its snapshot for one minute after copying the page', async () => {
+  let elapsed = 0n;
+  let buildingPage = false;
+  const store = createInMemoryLocationStoreForTesting({
+    wallClock: () => 1000,
+    monotonicNs: () => {
+      const sample = elapsed;
+      if (buildingPage) elapsed = 5_000_000_000n;
+      return sample;
+    }
+  });
+  const prefix = 'page-time/';
+  await store.write({
+    conditions: [],
+    mutations: ['a', 'b'].map((id) => ({
+      kind: 'put',
+      key: storeKey(prefix + id),
+      bytes: Buffer.from(id)
+    }))
+  });
+
+  buildingPage = true;
+  const first = await store.scan({ prefix, limit: 1 });
+  buildingPage = false;
+  assert.equal(first.kind, 'page');
+  assert.equal(first.value.storeNow.getTime(), 1000);
+  assert.ok(first.value.nextCursor);
+  elapsed += 59_999_000_000n;
+  const last = await store.scan({ prefix, limit: 1, cursor: first.value.nextCursor });
+  assert.equal(last.kind, 'page');
+  assert.equal(last.value.storeNow.getTime(), 1000);
+  assert.equal(last.value.items[0].key.value, prefix + 'b');
 });
 
 test('scan snapshots are retained only when paginated and evicted after one minute', async () => {

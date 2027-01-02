@@ -1,6 +1,7 @@
 'use strict';
 
 require('reflect-metadata');
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const net = require('node:net');
 const test = require('node:test');
@@ -38,9 +39,6 @@ const {
   internalFrameworkErrorKind
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
 const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
-const {
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');

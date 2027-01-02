@@ -1,6 +1,7 @@
 'use strict';
 
 // Actor model §6.5, §6.8 and §9: destroy and re-creation from a Spot turn of the Entry Spot.
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { EventEmitter } = require('node:events');
@@ -9,10 +10,7 @@ const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const nestjs = require('../../packages/nestjs/dist');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
-const {
-  ZLinkEntrySpotActivation,
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../packages/framework/dist/internal');
+const { ZLinkEntrySpotActivation } = require('../../packages/framework/dist/internal');
 const connector = require('../../packages/stream-connector/dist');
 const {
   decodeActorAuthorityPayload

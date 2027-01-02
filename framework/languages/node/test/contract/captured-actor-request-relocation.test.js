@@ -1,12 +1,10 @@
 'use strict';
 
+const { EmptyLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { inspect } = require('node:util');
 const framework = require('../../packages/framework/dist');
-const {
-  EmptyLocationStoreForTesting
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   actorId,
   sourceRid,

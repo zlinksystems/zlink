@@ -1,4 +1,5 @@
 'use strict';
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const telemetry = require('./helpers/telemetry-log-capture');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -8,9 +9,6 @@ const { randomUUID } = require('node:crypto');
 const { Module, Injectable } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
-const {
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const {
   ServiceStatefulRuntime

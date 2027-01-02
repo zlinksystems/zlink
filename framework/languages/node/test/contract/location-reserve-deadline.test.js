@@ -1,15 +1,10 @@
 'use strict';
 // Location runtime §7.1: nothing is submitted after the deadline of the operation. The creation of
 // an Actor and of a User Spot uses the same Store call.
+const { EmptyLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {
-  EmptyLocationStoreForTesting,
-  ZLinkInMemoryLocationRepository,
-  ZLinkLocationStoreRepository,
-  ZLinkLocationWriteIntent,
-  ZLinkLocationWriteStatus
-} = require('../../packages/framework/dist/internal');
+const { ZLinkInMemoryLocationRepository, ZLinkLocationStoreRepository, ZLinkLocationWriteIntent, ZLinkLocationWriteStatus } = require('../../packages/framework/dist/internal');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
 const {
   encodeAuthorityKey

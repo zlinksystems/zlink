@@ -1,11 +1,8 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const test = require('node:test');
-const {
-  ZLinkHostServiceRelocationRuntime,
-  createEmptyInMemoryLocationStoreForTesting,
-  ZLinkLocationStoreRepository
-} = require('../../packages/framework/dist/internal');
+const { ZLinkHostServiceRelocationRuntime, ZLinkLocationStoreRepository } = require('../../packages/framework/dist/internal');
 const {
   ZLinkInMemoryLocationRepository
 } = require('../../packages/framework/dist/runtime/locations/in-memory-location-store');

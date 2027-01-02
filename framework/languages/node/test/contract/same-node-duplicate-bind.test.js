@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const test = require('node:test');
@@ -250,7 +251,7 @@ for (const scenario of cases) {
     }
     const builder = nestjs
       .zlinkFramework()
-      .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+      .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder.configureDispatch().messageFlow('normal');
     builder
       .addRouteMesh('binding')

@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { serviceRecord } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
@@ -36,9 +37,6 @@ const {
 const {
   ZLinkAggregateInventoryStore
 } = require('../../packages/framework/dist/runtime/locations/aggregate-inventory-store');
-const {
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist/contracts');
 
 function pointer(document, value) {

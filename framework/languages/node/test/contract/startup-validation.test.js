@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { ZLinkInMemoryLocationStore } = require('../../packages/framework/dist');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -61,21 +62,21 @@ test('Node registration rejects mixed automatic and manual fanout subscriber sou
 test('Node registration requires an explicit identity mode for a Store-backed fanout publisher', () => {
   assert.throws(
     () => framework.createFrameworkRegistration(framework.createFrameworkOptions((builder) => {
-      builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+      builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
       builder.addFanoutChannel('events').enablePublisher();
     })),
     /publisher must select a fixed routing id or an automatic routing id prefix/
   );
 
   assert.doesNotThrow(() => framework.createFrameworkRegistration(framework.createFrameworkOptions((builder) => {
-    builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+    builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder.addFanoutChannel('events')
       .enablePublisher()
       .setRoutingIdPrefix('events');
   })));
 
   assert.doesNotThrow(() => framework.createFrameworkRegistration(framework.createFrameworkOptions((builder) => {
-    builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+    builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder.addFanoutChannel('events')
       .enablePublisher()
       .routingId('events-publisher');
@@ -346,7 +347,7 @@ test('STREAM Actor dispatch is opt-in and requires global authority prerequisite
 
   assert.throws(
     () => framework.createFrameworkRegistration(framework.createFrameworkOptions((builder) => {
-      builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+      builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
       builder.addStreamNode('gateway').registerSession(Session).enableActorDispatch();
     })),
     /at least one local Object Client or Server MeshNode/
@@ -354,7 +355,7 @@ test('STREAM Actor dispatch is opt-in and requires global authority prerequisite
 
   const registration = framework.createFrameworkRegistration(
     framework.createFrameworkOptions((builder) => {
-      builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+      builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
       builder.addRouteMesh('players').objects().client();
       builder.addRouteMesh('parties').objects().client();
       builder.addStreamNode('gateway').registerSession(Session).enableActorDispatch();
@@ -421,7 +422,7 @@ test('Node registration rejects invalid Spot timer options before startup', () =
   class EntrySpot {}
   class TimerHandler {}
   const registrationWithTimer = (timerKind, timer) => ({
-    locations: { storeInstance: framework.createEmptyInMemoryLocationStoreForTesting() },
+    locations: { storeInstance: createEmptyInMemoryLocationStoreForTesting() },
     spotNodes: {
       game: {
         router: { bind: 'tcp://127.0.0.1:0' },
@@ -735,7 +736,7 @@ test('Object role requires a Location Store and relocatable or Instance Spot fac
   assert.doesNotThrow(() =>
     framework.createFrameworkRegistration(
       framework.createFrameworkOptions((builder) => {
-        builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+        builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
         builder
           .addRouteMesh('game')
           .listen('inproc://disabled-room')
@@ -753,7 +754,7 @@ test('Object role requires a Location Store and relocatable or Instance Spot fac
     assert.doesNotThrow(() =>
       framework.createFrameworkRegistration(
         framework.createFrameworkOptions((builder) => {
-          builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+          builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
           builder
             .addRouteMesh('game')
             .listen('inproc://relocatable-room')
@@ -772,7 +773,7 @@ test('Object role requires a Location Store and relocatable or Instance Spot fac
     assert.doesNotThrow(() =>
       framework.createFrameworkRegistration(
         framework.createFrameworkOptions((builder) => {
-          builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+          builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
           builder
             .addRouteMesh('game')
             .listen('inproc://relocatable-actor')
@@ -793,7 +794,7 @@ test('Object role requires a Location Store and relocatable or Instance Spot fac
     assert.doesNotThrow(() =>
       framework.createFrameworkRegistration(
         framework.createFrameworkOptions((builder) => {
-          builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+          builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
           builder
             .addRouteMesh('game')
             .listen('inproc://instance-room')

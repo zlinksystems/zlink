@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
@@ -134,7 +135,7 @@ test(
     }
     const builder = nestjs
       .zlinkFramework()
-      .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+      .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder
       .addRouteMesh('game')
       .listen('tcp://127.0.0.1:0')

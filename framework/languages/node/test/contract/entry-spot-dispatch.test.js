@@ -1,5 +1,6 @@
 require('reflect-metadata');
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { createRelayHost, createRelayMeshHost } = require('./fixtures/relay-host');
 const assert = require('node:assert/strict');
 const { Module } = require('@nestjs/common');
@@ -17,9 +18,6 @@ const {
   RequestResult, SubmitResult
 } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { encodeActorReply } = require('../../packages/framework/dist/runtime/actors/actor-reply');
-const {
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const {
   ZLinkRuntimeTaskErrorSink,

@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const test = require('node:test');
@@ -29,7 +30,6 @@ const {
   ZLinkFrameworkRuntimeState: RuntimeState,
   ZLinkFrameworkTerminationOutcome: TerminationOutcome,
   ZLinkFrameworkTerminationReason: TerminationReason,
-  createEmptyInMemoryLocationStoreForTesting,
   ZLinkLocationStoreRepository
 } = framework;
 

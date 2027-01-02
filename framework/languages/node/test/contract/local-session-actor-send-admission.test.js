@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate: nextTurn } = require('node:timers/promises');
@@ -87,7 +88,7 @@ test('local session Actor SEND completes at FIFO admission', { timeout: 30000 },
   }
   const builder = nestjs
     .zlinkFramework()
-    .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
   builder.configureDispatch().messageFlow('normal');
   builder
     .addRouteMesh('local-send')

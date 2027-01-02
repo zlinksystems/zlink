@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
@@ -8,7 +9,7 @@ const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fix
 
 test('lost Preparing publication still prepares object authorities before Serving', async (t) => {
   const hostClock = fixedRidHostClock(t);
-  const inner = framework.createEmptyInMemoryLocationStoreForTesting();
+  const inner = createEmptyInMemoryLocationStoreForTesting();
   let lostWrite = false;
   let confirmationKey;
   const provider = {
@@ -98,7 +99,7 @@ test('lost Preparing publication still prepares object authorities before Servin
 for (const applied of [false, true]) {
   for (const lostState of ['preparing', 'serving']) {
     test(`startup confirms a later descriptor after a lost ${lostState} write result, applied ${applied}`, async (t) => {
-      const inner = framework.createEmptyInMemoryLocationStoreForTesting();
+      const inner = createEmptyInMemoryLocationStoreForTesting();
       const repository = new framework.ZLinkLocationStoreRepository(inner);
       let lostWrite = false;
       let confirmationKey;

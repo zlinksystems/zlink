@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
@@ -13,7 +14,7 @@ const {
 
 for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
   test(`User Spot placement validates a ${leaseState} descriptor owner lease`, async (t) => {
-    const provider = framework.createEmptyInMemoryLocationStoreForTesting();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const { host, meshRuntime } = createStartedMeshHost({
       registration: framework.createFrameworkRegistration({
         locations: { storeInstance: provider },
@@ -116,7 +117,7 @@ for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
 
 for (const leaseState of ['expired', 'missing', 'replaced', 'live']) {
   test(`Actor placement validates a ${leaseState} descriptor owner lease`, async (t) => {
-    const provider = framework.createEmptyInMemoryLocationStoreForTesting();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     const { host, meshRuntime } = createStartedMeshHost({
       registration: framework.createFrameworkRegistration({
         locations: { storeInstance: provider },

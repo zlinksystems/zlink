@@ -137,7 +137,10 @@ async function run() {
   class AppModule {}
   Module({
     imports: [
-      nest.ZLinkModule.forRoot({ ...builder.build(), locations: { storeInstance: new ZLinkInMemoryLocationStore() } })
+      nest.ZLinkModule.forRoot({
+        ...builder.build(),
+        locations: { storeInstance: new ZLinkInMemoryLocationStore() }
+      })
     ],
     providers: [
       ActorFactory,

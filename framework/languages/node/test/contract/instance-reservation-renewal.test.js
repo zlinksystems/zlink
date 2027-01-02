@@ -1,14 +1,12 @@
 'use strict';
 // Location runtime §7.1: the owner lease renewal of the host deletes a reservation that the Store
 // applied after its request had failed.
+const { EmptyLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Injectable, Module, Scope } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../packages/framework/dist');
-const {
-  EmptyLocationStoreForTesting
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const nestjs = require('../../packages/nestjs/dist');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 

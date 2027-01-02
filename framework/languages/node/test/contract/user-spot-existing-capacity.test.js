@@ -1,5 +1,6 @@
 'use strict';
 
+const { EmptyLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Injectable, Module, Scope } = require('@nestjs/common');
@@ -131,7 +132,7 @@ async function creationFixture(policy = 'disabled') {
   let holdDescriptor = false,
     conflictRelease = false,
     releaseConflicts = 0;
-  class Provider extends internal.EmptyLocationStoreForTesting {
+  class Provider extends EmptyLocationStoreForTesting {
     async read(key, signal) {
       if (holdDescriptor && key.value.startsWith('mesh-node\0')) {
         holdDescriptor = false;

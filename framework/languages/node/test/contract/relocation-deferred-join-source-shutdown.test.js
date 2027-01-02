@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { observeDiagnosticSubmissions } = require('./helpers/diagnostic-submissions.cjs');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
@@ -10,7 +11,6 @@ const { NestFactory } = require('@nestjs/core');
 const { MeterProvider, MetricReader } = require('@opentelemetry/sdk-metrics');
 const { Message } = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist');
-const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');

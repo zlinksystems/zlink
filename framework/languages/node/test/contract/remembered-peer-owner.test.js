@@ -3,6 +3,7 @@
 // Contract tests for peer owner retention during Store outages (Location runtime §4.1, §5, §7.3,
 // §9.3, Session-Actor binding §4).
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
@@ -30,14 +31,7 @@ const { encodeRoutingIdStorageHex } = require('../../packages/framework/dist/run
 const {
   encodeActorAuthorityIdentity
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
-const {
-  ServiceStatefulRuntime,
-  createEmptyInMemoryLocationStoreForTesting,
-  ZLinkLocationAutoConnectType,
-  ZLinkLocationStoreRepository,
-  ZLinkLocationRuntime,
-  ZLinkLocationWriteIntent
-} = require('../../packages/framework/dist/internal');
+const { ServiceStatefulRuntime, ZLinkLocationAutoConnectType, ZLinkLocationStoreRepository, ZLinkLocationRuntime, ZLinkLocationWriteIntent } = require('../../packages/framework/dist/internal');
 const {
   decodeRouteMeshIngress
 } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');

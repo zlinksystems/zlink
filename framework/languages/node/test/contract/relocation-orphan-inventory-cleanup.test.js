@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { setImmediate: nextTurn } = require('node:timers/promises');
@@ -9,18 +10,7 @@ const { etcdFixture } = require('./helpers/etcd-fixture');
 const framework = require('../../packages/framework/dist');
 const nest = require('../../packages/nestjs/dist');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
-const {
-  createFrameworkRegistration,
-  ZLinkActorTransferRuntime,
-  ZLinkFrameworkRuntimeHost,
-  ZLinkHostServiceRelocationRuntime,
-  ZLinkRouteMeshRuntimeCoordinator,
-  ZLinkStreamBindingRuntime,
-  createEmptyInMemoryLocationStoreForTesting,
-  ZLinkLocationStoreRepository,
-  ZLinkLocationWriteIntent,
-  ZLinkLocationWriteStatus
-} = require('../../packages/framework/dist/internal');
+const { createFrameworkRegistration, ZLinkActorTransferRuntime, ZLinkFrameworkRuntimeHost, ZLinkHostServiceRelocationRuntime, ZLinkRouteMeshRuntimeCoordinator, ZLinkStreamBindingRuntime, ZLinkLocationStoreRepository, ZLinkLocationWriteIntent, ZLinkLocationWriteStatus } = require('../../packages/framework/dist/internal');
 const {
   ZLinkInMemoryLocationRepository
 } = require('../../packages/framework/dist/runtime/locations/in-memory-location-store');

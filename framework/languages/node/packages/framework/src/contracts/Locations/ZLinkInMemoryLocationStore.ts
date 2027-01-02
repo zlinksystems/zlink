@@ -36,6 +36,7 @@ export interface ZLinkInMemoryLocationStoreInternalOptions {
   readonly wallClock?: () => number;
   readonly monotonicNs?: () => bigint;
   readonly seedInitialCounters?: boolean;
+  readonly nextVersion?: () => ZLinkStoreVersion;
 }
 
 /** @internal */
@@ -86,12 +87,11 @@ export class ZLinkInMemoryLocationStore implements ZLinkLocationStore {
   private readonly originWallMs: number;
   private readonly originMonotonicNs: bigint;
   private readonly monotonicNs: () => bigint;
-  private readonly versionPrefix: string;
+  private readonly nextVersion: () => ZLinkStoreVersion;
   private readonly values = new Map<string, StoredValue>();
   private readonly expiryHeap: ExpiryEntry[] = [];
   private readonly expiryIndex = new Map<string, number>();
   private readonly scans = new Map<string, ScanSnapshot>();
-  private nextVersionSeq = 0n;
 
   constructor();
   /** @internal */
@@ -101,7 +101,10 @@ export class ZLinkInMemoryLocationStore implements ZLinkLocationStore {
     this.monotonicNs = internalOptions?.monotonicNs ?? process.hrtime.bigint;
     this.originWallMs = wallClock();
     this.originMonotonicNs = this.monotonicNs();
-    this.versionPrefix = randomBytes(16).toString('hex');
+    const versionPrefix = randomBytes(16).toString('hex');
+    let sequence = 0n;
+    this.nextVersion =
+      internalOptions?.nextVersion ?? (() => makeStoreVersion(`${versionPrefix}:${++sequence}`));
 
     if (internalOptions?.seedInitialCounters ?? true) {
       const initialValue = Math.max(1, Math.trunc(this.originWallMs));
@@ -263,6 +266,8 @@ export class ZLinkInMemoryLocationStore implements ZLinkLocationStore {
 
     const nextOffset = sliceEnd(allItems, 0, request.limit);
     const selected = allItems.slice(0, nextOffset);
+    const storeNow = new Date(nowMs);
+    const items = selected.map((item) => toScanItem(item, storeNow));
     let nextCursor: ZLinkStoreScanCursor | undefined;
     if (nextOffset < allItems.length) {
       const snapshotId = randomUUID();
@@ -270,15 +275,14 @@ export class ZLinkInMemoryLocationStore implements ZLinkLocationStore {
         prefix: request.prefix,
         items: allItems,
         storeNowMs: nowMs,
-        expiresAtMs: nowMs + SCAN_RETENTION_MS
+        expiresAtMs: this.nowMs() + SCAN_RETENTION_MS
       });
       nextCursor = makeScanCursor(`${snapshotId}:${nextOffset}`);
     }
-    const storeNow = new Date(nowMs);
     return {
       kind: 'page',
       value: {
-        items: selected.map((item) => toScanItem(item, storeNow)),
+        items,
         nextCursor,
         storeNow
       }
@@ -290,10 +294,6 @@ export class ZLinkInMemoryLocationStore implements ZLinkLocationStore {
     const elapsedMs =
       elapsedNs >= 0n ? elapsedNs / 1_000_000n : -((-elapsedNs + 999_999n) / 1_000_000n);
     return this.originWallMs + Number(elapsedMs);
-  }
-
-  private nextVersion(): ZLinkStoreVersion {
-    return makeStoreVersion(`${this.versionPrefix}:${(++this.nextVersionSeq).toString()}`);
   }
 
   private putEntry(

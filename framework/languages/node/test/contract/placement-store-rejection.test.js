@@ -1,4 +1,5 @@
 'use strict';
+const { EmptyLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { ZLinkInMemoryLocationStore } = require('../../packages/framework/dist');
 
 const assert = require('node:assert/strict');
@@ -531,7 +532,7 @@ test('a closed owner admission refuses new route lookups with ShuttingDown befor
 
 test('a Location Store that cannot be read ends creation with Unavailable', async () => {
   const outage = new Error('provider is down');
-  class Provider extends internal.EmptyLocationStoreForTesting {
+  class Provider extends EmptyLocationStoreForTesting {
     async read() {
       throw outage;
     }

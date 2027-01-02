@@ -1,6 +1,4 @@
-const {
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../../packages/framework/dist/runtime/locations/provider-store-helpers');
+const { createEmptyInMemoryLocationStoreForTesting } = require('../fixtures/in-memory-location-store');
 const {
   RelocationReplyStore
 } = require('../../../packages/framework/dist/runtime/locations/relocation-reply-store');

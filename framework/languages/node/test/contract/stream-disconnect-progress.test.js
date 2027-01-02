@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const test = require('node:test');
@@ -12,7 +13,6 @@ const nestjs = require('../../packages/nestjs/dist');
 const connector = require('../../packages/stream-connector/dist');
 // Existing test store implements the public location-store SPI; no runtime
 // object, Actor state, callback queue or socket is obtained through this import.
-const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 
 const STAGE_MS = 5000;
 const DISCONNECT_BUDGET_MS = 8_000;

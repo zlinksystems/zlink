@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -47,7 +48,7 @@ function deferred() {
 async function createDiscardedJoinHarness(t) {
   let now = 1_000;
   const storeNow = () => new Date(now);
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(storeNow);
+  const provider = createEmptyInMemoryLocationStoreForTesting(storeNow);
   const repository = new internal.ZLinkLocationStoreRepository(
     provider,
     storeNow,

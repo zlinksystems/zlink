@@ -1,9 +1,7 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const {
-  createEmptyInMemoryLocationStoreForTesting,
-  storeKey
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
+const { storeKey } = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   RelocationReplyStore
 } = require('../../packages/framework/dist/runtime/locations/relocation-reply-store');

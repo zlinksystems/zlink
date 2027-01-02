@@ -1,3 +1,4 @@
+import { createEmptyInMemoryLocationStoreForTesting } from '../contract/fixtures/m6c-location-store';
 import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import { creationPreparationError } from '../../packages/framework/src/runtime/creation-preparation-error';
 import {
@@ -38,7 +39,6 @@ import { ZLinkInMemoryAuthorityStore } from '../../packages/framework/src/runtim
 import { ZLinkInMemoryLocationRepository } from '../../packages/framework/src/runtime/locations/in-memory-location-store';
 import {
   PROVIDER_STORAGE_NAMESPACE_PREFIX,
-  createEmptyInMemoryLocationStoreForTesting,
   storeKey
 } from '../../packages/framework/src/runtime/locations/provider-store-helpers';
 import { ZLinkLocationStoreRepository } from '../../packages/framework/src/runtime/locations/location-store-repository';

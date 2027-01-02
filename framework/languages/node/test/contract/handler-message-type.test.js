@@ -1,5 +1,6 @@
 require('reflect-metadata');
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -39,9 +40,6 @@ const {
   createManualPublishHandlers,
   createDiscoveredPublishHandlers
 } = require('../../packages/nestjs/dist/handler-adapters');
-const {
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const { createBrowserSafeStreamApp } = require('./helpers/browser-safe-stream-app');
 
 test('ZLinkMessageTypeResolver is exported beside Type from the public contracts', () => {

@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 if (process.env.ZLINK_JOIN_TEST_FLOW_FILE) {
   const fs = require('node:fs');
   const { logs } = require('@opentelemetry/api-logs');
@@ -40,9 +41,6 @@ const connector = require('../../packages/stream-connector/dist');
 const { createBrowserSafeStreamApp } = require('./helpers/browser-safe-stream-app');
 const { actorAuthorityPayload, userSpotAuthorityPayload } = require('./helpers/location-aggregate-fixture');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
-const {
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');

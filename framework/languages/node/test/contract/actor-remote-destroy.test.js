@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { serviceHead } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const { AsyncLocalStorage } = require('node:async_hooks');
@@ -6,7 +7,6 @@ const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const nest = require('../../packages/nestjs/dist');
 const { ZLinkFrameworkErrorKind, ZLinkPeerState } = require('../../packages/framework/dist');
-const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 const {
   M6bServiceWireCommand
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');

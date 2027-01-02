@@ -1,12 +1,9 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {
-  ZLinkFrameworkErrorKind,
-  createEmptyInMemoryLocationStoreForTesting,
-  ZLinkLocationStoreRepository
-} = require('../../packages/framework/dist/internal');
+const { ZLinkFrameworkErrorKind, ZLinkLocationStoreRepository } = require('../../packages/framework/dist/internal');
 
 const STORE_ID = { value: 'store-id' };
 const FORMAT = { value: 'zlink:v12:format' };

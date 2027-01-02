@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -195,7 +196,7 @@ test('Store Server keeps Draining descriptor and owner lease alive until accepte
     }
   }
 
-  const providerStore = framework.createEmptyInMemoryLocationStoreForTesting();
+  const providerStore = createEmptyInMemoryLocationStoreForTesting();
   const registration = framework.createFrameworkRegistration({
     channels: {
       orders: {
@@ -286,7 +287,7 @@ test('Store Server keeps Draining descriptor and owner lease alive until accepte
 test('Automatic Client receives the accepted final reply after it reconciles a missing descriptor', async () => {
   const started = deferred();
   const release = deferred();
-  const providerStore = framework.createEmptyInMemoryLocationStoreForTesting();
+  const providerStore = createEmptyInMemoryLocationStoreForTesting();
   const serverRegistration = framework.createFrameworkRegistration({
     channels: {
       orders: {

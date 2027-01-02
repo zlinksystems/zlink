@@ -1,13 +1,11 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const nest = require('../../packages/nestjs/dist');
 const { ZLinkPeerState } = require('../../packages/framework/dist');
-const {
-  createFrameworkRegistration,
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../packages/framework/dist/internal');
+const { createFrameworkRegistration } = require('../../packages/framework/dist/internal');
 const {
   DEFAULT_REQUEST_TIMEOUT_MS
 } = require('../../packages/framework/dist/contracts/Configuration/Registration');

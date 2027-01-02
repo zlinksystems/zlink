@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const test = require('node:test');
@@ -11,7 +12,6 @@ const {
   ZLinkFrameworkErrorKind,
   ZLinkFrameworkException
 } = require('../../packages/framework/dist');
-const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/internal');
 const {
   createCodecRegistry
 } = require('../../packages/framework/dist/contracts/Configuration/RegistrationCodecRegistry');

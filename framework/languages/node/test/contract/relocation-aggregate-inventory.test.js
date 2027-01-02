@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { readRelocationStream } = require('./helpers/relocation-stream');
 const { goldenPath, schemaPath } = require('../../scripts/wire-paths');
@@ -9,10 +10,7 @@ const { fixtureInventory, providerKey } = require('./helpers/aggregate-inventory
 const {
   ZLinkAggregateInventoryStore
 } = require('../../packages/framework/dist/runtime/locations/aggregate-inventory-store');
-const {
-  createEmptyInMemoryLocationStoreForTesting,
-  storeKey
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
+const { storeKey } = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 
 const {
   encodeAuthorityKey

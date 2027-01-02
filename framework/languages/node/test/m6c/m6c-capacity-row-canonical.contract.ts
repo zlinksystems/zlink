@@ -1,3 +1,4 @@
+import { createEmptyInMemoryLocationStoreForTesting } from '../contract/fixtures/m6c-location-store';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -8,7 +9,6 @@ import {
   ZLinkLocationWriteIntent,
   ZLinkLocationWriteStatus
 } from '../../packages/framework/src/contracts/Locations/Writes';
-import { createEmptyInMemoryLocationStoreForTesting } from '../../packages/framework/src/runtime/locations/provider-store-helpers';
 import { ZLinkLocationStoreRepository } from '../../packages/framework/src/runtime/locations/location-store-repository';
 
 test('capacity uses canonical v12 counter keys for each Spot type', async () => {

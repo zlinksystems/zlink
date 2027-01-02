@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { readRelocationStream } = require('./helpers/relocation-stream');
 const { goldenPath } = require('../../scripts/wire-paths');
 const assert = require('node:assert/strict');
@@ -7,10 +8,7 @@ const golden = require(goldenPath('aggregate-storage-v1.json'));
 const {
   ZLinkAggregateInventoryStore
 } = require('../../packages/framework/dist/runtime/locations/aggregate-inventory-store');
-const {
-  PROVIDER_STORAGE_NAMESPACE_PREFIX,
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
+const { PROVIDER_STORAGE_NAMESPACE_PREFIX } = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
@@ -279,10 +277,12 @@ async function standaloneActorFixture({
   const sourcePayload = Buffer.from(expected.sourceAuthorityPayloadHex, 'hex');
   const leaseTtl = 60_000;
   let now = Date.now();
-  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(now));
   // Compare targets using the same source Store versions in both fixtures.
   let sequence = 0;
-  provider.nextVersion = () => ({ value: String(++sequence) });
+  const provider = createEmptyInMemoryLocationStoreForTesting(
+    () => new Date(now),
+    () => ({ value: String(++sequence) })
+  );
   const inventoryAccesses = [];
   const inventoryPrefix = PROVIDER_STORAGE_NAMESPACE_PREFIX + 'aggregate-inventory:';
   const read = provider.read.bind(provider);

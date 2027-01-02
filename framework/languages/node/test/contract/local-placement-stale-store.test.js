@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
@@ -17,7 +18,7 @@ for (const weight of [0, 100]) {
     async () => {
       const host = new framework.ZLinkFrameworkRuntimeHost({
         registration: framework.createFrameworkRegistration({
-          locations: { storeInstance: framework.createEmptyInMemoryLocationStoreForTesting() },
+          locations: { storeInstance: createEmptyInMemoryLocationStoreForTesting() },
           spotNodes: {
             play: {
               router: { bind: 'tcp://127.0.0.1:0' },

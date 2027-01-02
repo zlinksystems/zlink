@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const golden = require('../../scripts/wire-paths').goldenPath;
@@ -6,10 +7,7 @@ const { fixtureInventory } = require('./helpers/aggregate-inventory-golden');
 const {
   ZLinkAggregateInventoryStore
 } = require('../../packages/framework/dist/runtime/locations/aggregate-inventory-store');
-const {
-  createEmptyInMemoryLocationStoreForTesting,
-  storeKey
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
+const { storeKey } = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist/contracts/Errors/ZLinkFrameworkException');
 
 const READ_CONCURRENCY_LIMIT = 16;

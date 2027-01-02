@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { aggregateDescriptor } = require('./helpers/location-aggregate-fixture');
 const { relocationInventoryStore } = require('./fixtures/relocation-authority-store');
 const assert = require('node:assert/strict');
@@ -81,7 +82,7 @@ for (const notification of ['delayed', 'lost', 'early-v12']) {
     const authorityKey = encodeAuthorityKey('actor', sourceRef.actorId);
     let committedOwnerGeneration = previousOwnerGeneration + 1n;
     if (early) {
-      const store = framework.createEmptyInMemoryLocationStoreForTesting();
+      const store = createEmptyInMemoryLocationStoreForTesting();
       const repository = new framework.ZLinkLocationStoreRepository(store);
       const seed = await store.write({
         conditions: [],

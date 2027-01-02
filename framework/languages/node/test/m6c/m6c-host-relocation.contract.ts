@@ -1,3 +1,4 @@
+import { createEmptyInMemoryLocationStoreForTesting } from '../contract/fixtures/m6c-location-store';
 import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import {
   decodeServiceWireFields,
@@ -5,10 +6,7 @@ import {
 } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { goldenPath } from '../../scripts/wire-paths';
 import { zlinkRuntimeDefaultLocationOptions } from '../../packages/framework/src/contracts/Locations/Options';
-import {
-  createEmptyInMemoryLocationStoreForTesting,
-  storeKey
-} from '../../packages/framework/src/runtime/locations/provider-store-helpers';
+import { storeKey } from '../../packages/framework/src/runtime/locations/provider-store-helpers';
 import { RelocationReplyStore } from '../../packages/framework/src/runtime/locations/relocation-reply-store';
 import {
   ZLinkMessageFlowDelivery,

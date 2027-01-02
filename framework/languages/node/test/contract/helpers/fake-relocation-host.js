@@ -1,10 +1,7 @@
 'use strict';
 
-const {
-  ZLinkFrameworkRuntimeHost,
-  createEmptyInMemoryLocationStoreForTesting,
-  createFrameworkRegistration
-} = require('../../../packages/framework/dist/internal');
+const { createEmptyInMemoryLocationStoreForTesting } = require('../fixtures/in-memory-location-store');
+const { ZLinkFrameworkRuntimeHost, createFrameworkRegistration } = require('../../../packages/framework/dist/internal');
 
 function createFakeConnectableSocket(kind) {
   const socket = {

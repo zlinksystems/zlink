@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { channelRecord, channelFields, serviceRecord, serviceHead } = require('./helpers/framework-record');
 const { observeDiagnosticSubmissions } = require('./helpers/diagnostic-submissions.cjs');
 const { createMeshHost } = require('./fixtures/mesh-host');
@@ -3947,7 +3948,7 @@ test('CH-002 manual endpoint round-robin distributes requests across three serve
 });
 
 test('DSC-008 requestToChannel traffic survives location scale-out and scale-in', async () => {
-  const locationProvider = framework.createEmptyInMemoryLocationStoreForTesting();
+  const locationProvider = createEmptyInMemoryLocationStoreForTesting();
   const locationQuery = new framework.ZLinkLocationStoreRepository(locationProvider);
   const providerA = createScaleoutProvider(locationProvider, 'tcp://127.0.0.1:0', 'provider-a');
   const providerB = createScaleoutProvider(locationProvider, 'tcp://127.0.0.1:0', 'provider-b');

@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { createPublisherRuntime } = require('./fixtures/publisher-runtime');
 const assert = require('node:assert/strict');
 const failUnexpectedRuntimeTask = {
@@ -395,7 +396,7 @@ test('RouteMesh runtime weight changes reject invalid values as configuration er
 test('MeshNode descriptors keep an explicit Spot stable type instead of adding a class-name alias', async () => {
   class ConfiguredRoomSpot {}
   const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
-    builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+    builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder.addRouteMesh('game')
       .objects().server()
       .addSpotFactory('game.room', ConfiguredRoomSpot, (factory) => factory.disableRelocation());
@@ -434,7 +435,7 @@ test('MeshNode descriptors keep an explicit Spot stable type instead of adding a
 test('Object Server descriptor publishes an Entry Spot ID without application Entry Spot registration', async () => {
   class PlayerActorFactory {}
   const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
-    builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+    builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder.addRouteMesh('game')
       .objects().server()
       .addActorFactory('player', PlayerActorFactory, (factory) => factory.disableRelocation());

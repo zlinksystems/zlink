@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./in-memory-location-store');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: wait } = require('node:timers/promises');
@@ -7,9 +8,6 @@ const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('../../../packages/framework/dist');
 const nest = require('../../../packages/nestjs/dist');
-const {
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../../packages/framework/dist/runtime/locations/provider-store-helpers');
 
 const channel = 'events';
 // 'configured' is subscribed in configure(), 'decorated' by the handler decorator. No User Spot

@@ -1,6 +1,6 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { createEmptyInMemoryLocationStoreForTesting } = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const { etcdFixture } = require('./helpers/etcd-fixture');
 
 test('in-memory Store provider rounds 1.5 ms retention up to 2 ms', async () => {

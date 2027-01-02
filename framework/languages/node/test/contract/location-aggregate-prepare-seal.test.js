@@ -1,15 +1,7 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {
-  ZLinkFrameworkErrorKind,
-  ZLinkFrameworkException,
-  createEmptyInMemoryLocationStoreForTesting,
-  ZLinkAggregateInventoryStore,
-  ZLinkAggregateInventoryConflictError,
-  ZLinkLocationStoreRepository,
-  ZLinkLocationWriteIntent,
-  ZLinkLocationWriteStatus
-} = require('../../packages/framework/dist/internal');
+const { ZLinkFrameworkErrorKind, ZLinkFrameworkException, ZLinkAggregateInventoryStore, ZLinkAggregateInventoryConflictError, ZLinkLocationStoreRepository, ZLinkLocationWriteIntent, ZLinkLocationWriteStatus } = require('../../packages/framework/dist/internal');
 const {
   aggregateDescriptor,
   aggregateRequest,

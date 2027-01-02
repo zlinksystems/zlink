@@ -1,5 +1,6 @@
 'use strict';
 
+const { EmptyLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -10,7 +11,7 @@ const {
   ZLinkFrameworkRuntimeState,
   ZLinkSpotCreateState
 } = require('../../packages/framework/dist');
-const { EmptyLocationStoreForTesting, ZLinkInMemoryLocationStore } = require('../../packages/framework/dist/internal');
+const { ZLinkInMemoryLocationStore } = require('../../packages/framework/dist/internal');
 const { etcdFixture } = require('./helpers/etcd-fixture');
 
 const meshName = 'opaque-version';

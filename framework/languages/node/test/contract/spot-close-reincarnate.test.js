@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const zlink = require('@zlink-systems/zlink');
@@ -82,7 +83,7 @@ test('Reincarnate CAS rejects Reserved and expired lease and preserves owner and
 
 test('opaque provider Reincarnate batches both generation counters and fences rejected writes', async () => {
   const now = new Date(100);
-  const inner = framework.createEmptyInMemoryLocationStoreForTesting(() => now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => now);
   const batches = [];
   const counterKeys = new Set([
     'zlink:v12:object-counter\0spot\0close-room',

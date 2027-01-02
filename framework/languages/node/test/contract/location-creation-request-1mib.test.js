@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const { randomFillSync } = require('node:crypto');
 const fs = require('node:fs');
@@ -23,9 +24,6 @@ const etcdAdmin = require('../../packages/framework-locations-etcd/dist/admin');
 const {
   ZLinkInMemoryLocationRepository
 } = require('../../packages/framework/dist/runtime/locations/in-memory-location-store');
-const {
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 
 const {
   ZLinkActorPlacementCoordinator

@@ -1,4 +1,5 @@
 'use strict';
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { randomBytes } = require('node:crypto');
@@ -136,7 +137,7 @@ function meshDescriptor(meshName, rid, ownerToken, lifecycleGeneration, revision
 test('renew conflict followed by live exact read preserves objects and next renewal succeeds', async (t) => {
   let mono = 1_000;
   let storeTime = 1_000;
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
   const rawWrite = provider.write.bind(provider);
   let injectSelfConflict = true;
   provider.write = async (request, signal) => {
@@ -204,7 +205,7 @@ test('renew conflict followed by live exact read preserves objects and next rene
 test('renew conflict followed by exact-read timeout marks store unreachable without discarding', async (t) => {
   let mono = 1_000;
   let storeTime = 1_000;
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
   const rawWrite = provider.write.bind(provider);
   const rawRead = provider.read.bind(provider);
   let conflictInjected = false;
@@ -272,7 +273,7 @@ test('renew conflict followed by exact-read timeout marks store unreachable with
 });
 
 test('caller abort cancellation does not mark store unreachable', async (t) => {
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(1_000));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(1_000));
   const rawRead = provider.read.bind(provider);
   provider.read = async (key, signal) => {
     signal?.throwIfAborted();
@@ -295,7 +296,7 @@ test('caller abort cancellation does not mark store unreachable', async (t) => {
 test('store replacement discards objects, rotates ownerId, republishes descriptor without wait, and opens', async (t) => {
   let mono = 1_000;
   let storeTime = 1_000;
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
   const timers = fakeTimers();
   const { repository, runtime } = createStoreBackedRuntime({
     provider,
@@ -382,7 +383,7 @@ test('store replacement discards objects, rotates ownerId, republishes descripto
 test('delayed response from replaced store does not advance confirmed store time', async (t) => {
   let mono = 1_000;
   let storeTime = 1_000;
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
   const rawRead = provider.read.bind(provider);
   const heldRead = deferred();
   let holdOnce = true;
@@ -426,7 +427,7 @@ test('delayed response from replaced store does not advance confirmed store time
 });
 
 test('owner counter regression after completed observation triggers store replacement', async (t) => {
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(1_000));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(1_000));
   const { repository, runtime } = createStoreBackedRuntime({
     provider,
     nowMs: () => 1_000,
@@ -451,7 +452,7 @@ test('owner counter regression after completed observation triggers store replac
 
 test('rejoin format preparation exceeding renew timeout fails attempt and restarts cleanly', async (t) => {
   let mono = 1_000;
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(mono));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(mono));
   const timers = fakeTimers();
   const { repository, runtime } = createStoreBackedRuntime({
     provider,
@@ -495,7 +496,7 @@ test('rejoin format preparation exceeding renew timeout fails attempt and restar
 
 test('rule 4 stall confirmation replaces probe id and ignores pre-stall ack for confirmation', async (t) => {
   let mono = 1_000;
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(1_000));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(1_000));
   const timers = fakeTimers();
   const { runtime } = createStoreBackedRuntime({
     provider,
@@ -570,7 +571,7 @@ test('mesh store contact encoding and StoreTime ACK payload round-trip cleanly',
 test('namespace scan detects object servers across meshes and keeps host open when none exist', async (t) => {
   let mono = 1_000;
   let storeTime = 1_000;
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
   const timers = fakeTimers();
   const { repository, runtime } = createStoreBackedRuntime({
     provider,
@@ -643,7 +644,7 @@ test('namespace scan detects object servers across meshes and keeps host open wh
 test('authority isolation keeps objects registered after renewal started and skips stale scans', async (t) => {
   let mono = 1_000;
   let storeTime = 1_000;
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
   const timers = fakeTimers();
   const { repository, runtime } = createStoreBackedRuntime({
     provider,
@@ -806,7 +807,7 @@ test('route cache stays usable while store is unreachable and evicts when confir
 test('shutdown stops heartbeat before releasing owner lease', async (t) => {
   const mono = 1_000;
   const events = [];
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(1_000));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(1_000));
   const rawWrite = provider.write.bind(provider);
   provider.write = async (request, signal) => {
     for (const m of request.mutations) {
@@ -836,7 +837,7 @@ test('shutdown stops heartbeat before releasing owner lease', async (t) => {
 });
 
 test('inspectRuntime reports execution right state cleanly', async (t) => {
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(1_000));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(1_000));
   const { runtime } = createStoreBackedRuntime({
     provider,
     nowMs: () => 1_000,
@@ -874,7 +875,7 @@ test('host runtime rejoins and opens execution right through descriptor republis
   }
 
   let storeTime = Date.now();
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
   const builder = nestjs
     .zlinkFramework()
     .addLocationStore(provider)
@@ -991,7 +992,7 @@ test('execution right deadline timer uses elapsed clock consistently across non-
   let staleMono = 100;
   let storeTime = 1_760_000_000_000;
   const scheduledDelays = [];
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
   const repository = new internal.ZLinkLocationStoreRepository(
     provider,
     () => new Date(storeTime),
@@ -1053,7 +1054,7 @@ test('execution right deadline timer uses elapsed clock consistently across non-
 test('other object host check distinguishes mesh name and discards scan after store change', async (t) => {
   let mono = 1_000;
   let storeTime = 1_000;
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTime));
   const timers = fakeTimers();
   const { repository, runtime } = createStoreBackedRuntime({
     provider,

@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { inspect } = require('node:util');
@@ -8,9 +9,6 @@ const framework = require('../../packages/framework/dist');
 const {
   ZLinkActorHandoffCoordinator
 } = require('../../packages/framework/dist/runtime/actors/actor-handoff');
-const {
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const {
   actorId,
   timeout,

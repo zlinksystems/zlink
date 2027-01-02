@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const { goldenPath } = require('../../scripts/wire-paths');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const { liveUserSpotAuthority } = require('../helpers/live-user-spot-authority');
@@ -206,7 +207,7 @@ test('authority key codec consumes the shared fixture and rejects non-canonical 
 });
 
 test('an isolation racing renewal closes the old Actor first and acknowledges it after its cleanup', async (t) => {
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const repository = testLocationStoreRepository(provider);
   const runtime = runtimeFor(repository, { ownerId: 'live' });
   await runtime.start(rid('live'));
@@ -317,7 +318,7 @@ async function isolationFixture(t, kind = 'actor') {
   const margin = 100;
   let now = 0;
   const storeNow = () => new Date(now);
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(storeNow);
+  const provider = createEmptyInMemoryLocationStoreForTesting(storeNow);
   const repository = new internal.ZLinkLocationStoreRepository(
     provider,
     storeNow,
@@ -1288,15 +1289,15 @@ test('isolation writes the shared Store key and canonical value vectors', async 
   const vector = (name) => values.find((entry) => entry.name === 'authorityIsolation' + name);
   const marker = vector('Marker-confirmed').decoded;
   const owner = vector('Ack').decoded;
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(
-    () => new Date(marker.isolatedAtStoreMs)
+  // Use the opaque versions captured by the shared fixture.
+  let sequence = 0;
+  const provider = createEmptyInMemoryLocationStoreForTesting(
+    () => new Date(marker.isolatedAtStoreMs),
+    () => ({ value: String(++sequence) })
   );
   const repository = new internal.ZLinkLocationStoreRepository(provider);
   const key = authorityKeys.encodeAuthorityKey(marker.kind, marker.id);
   const put = (value, bytes) => ({ kind: 'put', key: { value }, bytes: Buffer.from(bytes) });
-  // Use the opaque versions captured by the shared fixture.
-  let sequence = 0;
-  t.mock.method(provider, 'nextVersion', () => ({ value: String(++sequence) }));
   const mutations = Array.from({ length: Number(marker.brokenRawVersion) - 3 }, (_, i) =>
     put('padding-' + i, '')
   );
@@ -1744,7 +1745,7 @@ test('isolation checks a shared descriptor once when releasing two reservations'
 
 test('an expired isolation scan cannot extend the lease deadline', async (t) => {
   let now = 0;
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(now));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(now));
   const repository = testLocationStoreRepository(provider);
   const runtime = runtimeFor(repository, {
     ownerId: 'expired-scan',
@@ -2887,7 +2888,7 @@ test('location runtime schedules heartbeats from the actual monotonic start afte
 
 test('location runtime keeps lease usable until confirmed Store time reaches expiry', async () => {
   let storeTimeMs = 0;
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTimeMs));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeTimeMs));
   const store = new internal.ZLinkLocationStoreRepository(
     provider,
     () => new Date(storeTimeMs),
@@ -3568,7 +3569,7 @@ function placementDescriptor(nodeRid, stableType, placementWeight, active, reser
 test('descriptor queries require the exact owner lease generation', async () => {
   let nowMs = Date.UTC(2026, 6, 3, 0, 0, 0);
   const store = testLocationStoreRepository(
-    internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(nowMs)),
+    createEmptyInMemoryLocationStoreForTesting(() => new Date(nowMs)),
     () => new Date(nowMs)
   );
   const first = await store.claimOwnerLease('owner-query-generation', 30_000);
@@ -4585,7 +4586,7 @@ test('Entry Spot route resolution excludes non-serving nodes during replacement'
 
 test('production repository persists owner lease and MeshNode records through only opaque Store primitives', async () => {
   let nowMs = Date.UTC(2026, 6, 3, 0, 0, 0);
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(nowMs));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(nowMs));
   assert.deepEqual(
     ['read', 'scan', 'write'].filter((method) => typeof provider[method] === 'function'),
     ['read', 'scan', 'write']
@@ -4673,7 +4674,7 @@ test('production repository lets NewClaim replace only descriptors whose owner l
   let monotonicMs = 0;
   t.mock.method(performance, 'now', () => monotonicMs);
   let nowMs = Date.UTC(2026, 8, 20, 0, 0, 0);
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(nowMs));
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(nowMs));
   const repository = new internal.ZLinkLocationStoreRepository(
     provider,
     () => new Date(nowMs),
@@ -4771,7 +4772,7 @@ test('production repository lets NewClaim replace only descriptors whose owner l
 
 test('production repository reclaims a Reserved authority after the Store reports its owner lease expired', async () => {
   const now = new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const inner = internal.createEmptyInMemoryLocationStoreForTesting(() => now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => now);
   const source = testLocationStoreRepository(inner, () => now);
   const expired = new OwnerLeaseReadOverride(inner, 'owner-expired', (storeNow) => storeNow);
   const recovery = testLocationStoreRepository(expired, () => now);
@@ -4819,7 +4820,7 @@ test('production repository reclaims a Reserved authority after the Store report
 
 test('production repository does not reclaim a live owner Reserved authority', async () => {
   const now = new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
   const repository = testLocationStoreRepository(provider, () => now);
   const sourceOwner = await repository.claimOwnerLease('owner-live-source', 30_000);
   const targetOwner = await repository.claimOwnerLease('owner-live-target', 30_000);
@@ -4860,7 +4861,7 @@ test('production repository does not reclaim a live owner Reserved authority', a
 
 test('production repository rejects a Reserved authority whose owner lease omits expiry', async () => {
   const now = new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const inner = internal.createEmptyInMemoryLocationStoreForTesting(() => now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => now);
   const source = testLocationStoreRepository(inner, () => now);
   const corrupt = new OwnerLeaseReadOverride(inner, 'owner-corrupt', () => undefined);
   const recovery = testLocationStoreRepository(corrupt, () => now);
@@ -4931,7 +4932,7 @@ for (const mutation of ['replaceOwner', 'replaceRow', 'deleteRow', 'regressRevis
 
 async function descriptorConflictScenario(mutation) {
   const now = new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const inner = internal.createEmptyInMemoryLocationStoreForTesting(() => now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => now);
   const provider = new DescriptorCasConflictLocationStore(inner, mutation);
   const repository = testLocationStoreRepository(provider, () => now);
   const claimed = await repository.claimOwnerLease(`descriptor-${mutation}`, 30_000);
@@ -5109,7 +5110,7 @@ class DescriptorCasConflictLocationStore {
 }
 
 test('production repository leaves authority record and next-to-issue counters unchanged at generation exhaustion', async () => {
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const repository = testLocationStoreRepository(provider);
   const owner = await repository.claimOwnerLease('owner-generation-ceiling', 30_000);
   assert.equal(owner.kind, 'claimed');
@@ -5220,7 +5221,7 @@ test('production repository rejects non-canonical decimal bytes for every counte
     for (const counter of ['object-counter', 'authority-owner-counter']) {
       const globalId = `counter-${counter}-${malformed}`;
       const counterKey = `zlink:v12:${counter}\0actor\0${globalId}`;
-      const provider = internal.createEmptyInMemoryLocationStoreForTesting();
+      const provider = createEmptyInMemoryLocationStoreForTesting();
       const repository = testLocationStoreRepository(provider);
       const owner = await repository.claimOwnerLease(globalId, 30_000);
       assert.equal(owner.kind, 'claimed');
@@ -5268,7 +5269,7 @@ test('production repository rejects non-canonical decimal bytes for every counte
       );
     }
 
-    const provider = internal.createEmptyInMemoryLocationStoreForTesting();
+    const provider = createEmptyInMemoryLocationStoreForTesting();
     assert.equal(
       (
         await provider.write({
@@ -5292,7 +5293,7 @@ test('production repository rejects non-canonical decimal bytes for every counte
 });
 
 test('production repository rejects legacy public records without recordVersion', async () => {
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting();
+  const provider = createEmptyInMemoryLocationStoreForTesting();
   const authorityKey = authorityKeys.encodeAuthorityKey('actor', 'legacy-record');
   const written = await provider.write({
     conditions: [{ kind: 'missing', key: { value: `authority\0actor\0legacy-record` } }],
@@ -5315,7 +5316,7 @@ test('production repository rejects legacy public records without recordVersion'
 
 test('production owner sweep preserves descriptors without issuing delete writes', async () => {
   const now = new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const inner = internal.createEmptyInMemoryLocationStoreForTesting(() => now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => now);
   const writes = [];
   const provider = {
     read: inner.read.bind(inner),
@@ -5378,7 +5379,7 @@ test('production owner sweep preserves descriptors without issuing delete writes
 
 test('production repository restarts an expired owner cleanup scan from its first page', async () => {
   const now = new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const inner = internal.createEmptyInMemoryLocationStoreForTesting(() => now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => now);
   let expireNextScan = false;
   let scanCalls = 0;
   const provider = {
@@ -5423,7 +5424,7 @@ test('production repository restarts an expired owner cleanup scan from its firs
 
 test('production repository release retries after a renewal of the same token lands first (#4902)', async () => {
   const now = new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const inner = internal.createEmptyInMemoryLocationStoreForTesting(() => now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => now);
   const leaseRepository = testLocationStoreRepository(inner, () => now);
   const claimed = await leaseRepository.claimOwnerLease('owner-renewed', 30_000);
   assert.equal(claimed.kind, 'claimed');
@@ -5453,7 +5454,7 @@ test('production repository release retries after a renewal of the same token la
 
 test('production repository does not delete a row after its owner lease is replaced', async () => {
   const now = new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const inner = internal.createEmptyInMemoryLocationStoreForTesting(() => now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => now);
   const leaseRepository = testLocationStoreRepository(inner, () => now);
   let ownerToken;
   let replaced = false;
@@ -5498,7 +5499,7 @@ test('production repository does not delete a row after its owner lease is repla
 
 test('location runtime reconciles an opaque write applied before its response is lost', async () => {
   const now = new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const inner = internal.createEmptyInMemoryLocationStoreForTesting(() => now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => now);
   const provider = new ReplyLossLocationStore(inner);
   const repository = testLocationStoreRepository(provider, () => now);
   const runtime = runtimeFor(repository, {
@@ -5522,7 +5523,7 @@ test('location runtime reconciles an opaque write applied before its response is
 
 test('location runtime preserves a corrupt owner lease error during claim confirmation', async () => {
   const now = new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const inner = internal.createEmptyInMemoryLocationStoreForTesting(() => now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => now);
   const provider = new ReplyLossLocationStore(inner);
   const repository = testLocationStoreRepository(provider, () => now);
   const runtime = runtimeFor(repository, { ownerId: 'owner-corrupt' });
@@ -5542,7 +5543,7 @@ test('location runtime preserves a corrupt owner lease error during claim confir
 
 test('production repository rejects an ambiguous owner lease without an expiry as corrupt', async () => {
   const now = new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const inner = internal.createEmptyInMemoryLocationStoreForTesting(() => now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => now);
   const provider = new ReplyLossLocationStore(inner);
   const repository = testLocationStoreRepository(provider, () => now);
 
@@ -5562,7 +5563,7 @@ test('production repository rejects an ambiguous owner lease without an expiry a
 
 test('production repository reports conflict for a live owner lease with an expiry', async () => {
   const now = new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
   const repository = testLocationStoreRepository(provider, () => now);
   const claimed = await repository.claimOwnerLease('owner-conflict', 30_000);
 
@@ -5580,7 +5581,7 @@ test('production repository reports conflict for a live owner lease with an expi
 
 test('production repository shares ClientServer and fanout discovery through only opaque Store primitives', async () => {
   const now = new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
   const writer = testLocationStoreRepository(provider, () => now);
   const reader = testLocationStoreRepository(provider, () => now);
   const claimed = await writer.claimOwnerLease('owner-a', 30_000);
@@ -5722,7 +5723,7 @@ class OwnerLeaseReadOverride {
 
 test('production repository shares Spot Actor and route ownership through only opaque Store primitives', async () => {
   const now = new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => now);
+  const provider = createEmptyInMemoryLocationStoreForTesting(() => now);
   const writer = testLocationStoreRepository(provider, () => now);
   const reader = testLocationStoreRepository(provider, () => now);
   const claimed = await writer.claimOwnerLease('owner-a', 30_000);
@@ -5978,7 +5979,7 @@ async function waitForCondition(predicate, timeoutMs = 200) {
 
 test('creation Store calculations follow authority and owner qualification', async (t) => {
   const now = new Date();
-  const inner = internal.createEmptyInMemoryLocationStoreForTesting(() => now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(() => now);
   let armed = false;
   let unblock;
   let reached;
@@ -6187,7 +6188,7 @@ class FlakyOwnerLeaseStore {
 }
 
 async function creationDescriptorFixture(objectKind = 'actor') {
-  const inner = internal.createEmptyInMemoryLocationStoreForTesting();
+  const inner = createEmptyInMemoryLocationStoreForTesting();
   const writes = [];
   let beforeWrite;
   const provider = {
@@ -6477,7 +6478,7 @@ test('sameLifecycleDescriptorRepublishRebuildsQualifiedConflictWithoutRepeatingF
 test('#2646 owner sweep preserves publisher descriptors in both stores', async () => {
   for (const store of [
     testInMemoryLocationStore(),
-    testLocationStoreRepository(internal.createEmptyInMemoryLocationStoreForTesting())
+    testLocationStoreRepository(createEmptyInMemoryLocationStoreForTesting())
   ]) {
     const owner = await store.claimOwnerLease('cleanup-owner', 30_000);
     assert.equal(owner.kind, 'claimed');
@@ -6567,7 +6568,7 @@ test('#2646 stop preserves replacement leases before and after deadline', async 
 test('#2646 owner sweep deletes matching authority and preserves another owner', async () => {
   for (const store of [
     testInMemoryLocationStore(),
-    testLocationStoreRepository(internal.createEmptyInMemoryLocationStoreForTesting())
+    testLocationStoreRepository(createEmptyInMemoryLocationStoreForTesting())
   ]) {
     const owner = await store.claimOwnerLease('authority-cleanup-owner', 30_000);
     const other = await store.claimOwnerLease('authority-other-owner', 30_000);

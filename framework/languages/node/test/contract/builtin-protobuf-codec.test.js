@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const test = require('node:test');
@@ -526,7 +527,7 @@ test('remote Actor replies and pushes preserve generated Protobuf across two Mes
     decodeStreamFrame, decodeStreamHeader, ZLinkStreamCodec, ZLinkStreamMessageKind
   } = require('../../packages/framework/dist/runtime/streams/protocol');
   const clock = fixedRidHostClock(t);
-  const store = framework.createEmptyInMemoryLocationStoreForTesting();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const meshName = 'protobuf-relay';
   const actorId = 'remote-protobuf-actor';
 

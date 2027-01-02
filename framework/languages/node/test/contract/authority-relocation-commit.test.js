@@ -1,18 +1,11 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
   decodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
-const {
-  ZLinkHostServiceRelocationRuntime,
-  ZLinkInMemoryAuthorityStore,
-  createEmptyInMemoryLocationStoreForTesting,
-  ZLinkFrameworkRuntimeState,
-  ZLinkLocationStoreRepository,
-  ZLinkLocationWriteIntent,
-  ZLinkLocationWriteStatus
-} = require('../../packages/framework/dist/internal');
+const { ZLinkHostServiceRelocationRuntime, ZLinkInMemoryAuthorityStore, ZLinkFrameworkRuntimeState, ZLinkLocationStoreRepository, ZLinkLocationWriteIntent, ZLinkLocationWriteStatus } = require('../../packages/framework/dist/internal');
 const {
   PROVIDER_STORAGE_NAMESPACE_PREFIX,
   storeKey

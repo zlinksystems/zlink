@@ -1,3 +1,4 @@
+import { createEmptyInMemoryLocationStoreForTesting } from '../contract/fixtures/m6c-location-store';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -5,7 +6,6 @@ import {
   ZLinkFrameworkException
 } from '../../packages/framework/src/contracts';
 import { ZLinkInMemoryLocationRepository } from '../../packages/framework/src/runtime/locations/in-memory-location-store';
-import { createEmptyInMemoryLocationStoreForTesting } from '../../packages/framework/src/runtime/locations/provider-store-helpers';
 import { ZLinkLocationStoreRepository } from '../../packages/framework/src/runtime/locations/location-store-repository';
 import { createActive, reserveRequest, writeTargetDescriptor } from './user-spot-authority-fixture';
 

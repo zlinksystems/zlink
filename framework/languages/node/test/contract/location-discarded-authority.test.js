@@ -1,4 +1,5 @@
 'use strict';
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const flow = require('./helpers/telemetry-log-capture');
@@ -91,7 +92,7 @@ for (const publicKind of ['actor', 'user_spot'])
         let storeUtc = Date.now(),
           unavailable = false,
           providerIo = 0;
-        const provider = internal.createEmptyInMemoryLocationStoreForTesting(() => new Date(storeUtc));
+        const provider = createEmptyInMemoryLocationStoreForTesting(() => new Date(storeUtc));
         for (const name of ['read', 'scan', 'write']) {
           const operation = provider[name].bind(provider);
           provider[name] = (...args) => {
@@ -212,7 +213,7 @@ for (const kind of ['Actor', 'Spot', 'SpotFailure']) {
         }
         async restore() {}
       }
-      const provider = internal.createEmptyInMemoryLocationStoreForTesting();
+      const provider = createEmptyInMemoryLocationStoreForTesting();
       const store = new internal.ZLinkLocationStoreRepository(provider);
       const builder = nestjs.zlinkFramework()
         .addLocationStore(provider)
@@ -349,7 +350,7 @@ async function cleanupFixture(
     utc = 0;
   const timers = new Set();
   const date = () => new Date(utc);
-  const backing = internal.createEmptyInMemoryLocationStoreForTesting(date);
+  const backing = createEmptyInMemoryLocationStoreForTesting(date);
   const store = provider
     ? new internal.ZLinkLocationStoreRepository(backing, date, undefined, () => now, 100)
     : new internal.ZLinkInMemoryLocationRepository(date, () => now, 100);

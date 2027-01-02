@@ -4,6 +4,7 @@
 // argv[3]: what the handler does after the deadline, 'reply' or 'throw'.
 // Prints one line of JSON.
 require('reflect-metadata');
+const { createEmptyInMemoryLocationStoreForTesting } = require('./in-memory-location-store');
 const net = require('node:net');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Injectable, Module, Scope } = require('@nestjs/common');
@@ -12,9 +13,6 @@ const { logs } = require('@opentelemetry/api-logs');
 const { LoggerProvider } = require('@opentelemetry/sdk-logs');
 const nestjs = require('../../../packages/nestjs/dist');
 const internal = require('../../../packages/framework/dist/internal');
-const {
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../../packages/framework/dist/runtime/locations/provider-store-helpers');
 
 const [kind, late] = process.argv.slice(2);
 const MESH = 'held-handler-mesh';

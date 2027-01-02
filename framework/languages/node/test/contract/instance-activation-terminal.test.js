@@ -1,5 +1,6 @@
 'use strict';
 
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setTimeout: waitForTestGuard } = require('node:timers/promises');
@@ -7,9 +8,6 @@ const framework = require('../../packages/framework/dist/internal');
 const {
   ZLinkLocationStoreRepository
 } = require('../../packages/framework/dist/runtime/locations/location-store-repository');
-const {
-  createEmptyInMemoryLocationStoreForTesting
-} = require('../../packages/framework/dist/runtime/locations/provider-store-helpers');
 const { ServiceStatefulRuntime } = require('../../packages/framework/dist/internal');
 const {
   encodeMultipartPayload

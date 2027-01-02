@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const zlink = require('@zlink-systems/zlink');
@@ -505,7 +506,7 @@ test('Framework-issued Entry Spot IDs are lowercase UUID v4 identities', () => {
 test('provider repository confirms a repeated MeshNode NewClaim whose first response was lost', async () => {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
   const store = new internal.ZLinkLocationStoreRepository(
-    internal.createEmptyInMemoryLocationStoreForTesting(now),
+    createEmptyInMemoryLocationStoreForTesting(now),
     now
   );
   const lease = await store.claimOwnerLease('mesh-owner', 30_000);
@@ -563,7 +564,7 @@ test('provider repository confirms a repeated MeshNode NewClaim whose first resp
 
 test('provider repository confirms a MeshNode descriptor write whose response was lost', async () => {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
-  const inner = internal.createEmptyInMemoryLocationStoreForTesting(now);
+  const inner = createEmptyInMemoryLocationStoreForTesting(now);
   let loseNextMeshWrite = false;
   const provider = {
     read: (key, signal) => inner.read(key, signal),

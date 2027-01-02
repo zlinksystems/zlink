@@ -1,3 +1,4 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -281,7 +282,7 @@ test('ZLinkModule.forRoot exposes capability providers only when registration en
     }
   }
   const module = nestjs.ZLinkModule.forRoot(nestjs.zlinkFramework()
-    .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting())
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting())
     .options({ spotPublisherClients: ['events'] })
     .addRouteMesh('game')
       .listen('tcp://127.0.0.1:0')
@@ -332,7 +333,7 @@ test('ZLinkModule.forRoot creates Spot manager before runtime bootstrap', async 
     }
   }
   const builder = nestjs.zlinkFramework();
-  builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+  builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
   const module = nestjs.ZLinkModule.forRoot(builder
     .addRouteMesh('game')
       .listen('tcp://127.0.0.1:0')
@@ -354,7 +355,7 @@ test('ZLinkModule.forRoot creates Spot manager before runtime bootstrap', async 
 
 test('ZLinkModule.forRoot public DI clients expose callable framework contracts', async () => {
   const builder = nestjs.zlinkFramework()
-    .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting())
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting())
     .options({ spotPublisherClients: ['spot-events'] });
   const mesh = builder.addRouteMesh('actors')
     .listen('tcp://127.0.0.1:0')
@@ -1312,7 +1313,7 @@ test('ZLinkModule.forRoot with grouped handlers exposes capability providers thr
   nestjs.zlinkRequestHandler('api', 'GetProfile')(ProfileHandler);
 
   const options = nestjs.zlinkFramework()
-    .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting())
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting())
     .options({ spotPublisherClients: ['events'] });
   const gameMesh = options.addRouteMesh('game')
     .listen(spotEndpoint)
@@ -1388,7 +1389,7 @@ test('ZLinkModule.forRoot exposes exact create calls for registered Spot factori
     }
   }
   const options = nestjs.zlinkFramework()
-    .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting())
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting())
     .options({ spotFactories: [StageSpot] });
   const mesh = options.addRouteMesh('game')
     .listen('tcp://127.0.0.1:0');
@@ -1425,7 +1426,7 @@ test('ZLinkModule.forRoot preserves Spot factories in the formal MeshNode regist
   Inject(SpotDependency)(StageSpot, undefined, 0);
 
   const options = nestjs.zlinkFramework()
-    .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
   const mesh = options.addRouteMesh('game')
     .listen(spotEndpoint)
     .routingId('game-node');
@@ -1465,7 +1466,7 @@ test('ZLinkModule.forRoot preserves Entry Spot type in the formal MeshNode regis
   Inject(EntryDependency)(StageEntrySpot, undefined, 0);
 
   const options = nestjs.zlinkFramework()
-    .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
   const mesh = options.addRouteMesh('game')
     .listen(spotEndpoint)
     .routingId('game-node');
@@ -1501,7 +1502,7 @@ test('ZLinkModule.forRoot preserves Actor factories in the formal MeshNode regis
   Inject(ActorDependency)(PlayerActorFactory, undefined, 0);
 
   const options = nestjs.zlinkFramework()
-    .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
   const mesh = options.addRouteMesh('game')
     .listen(spotEndpoint)
     .routingId('game-node');
@@ -1582,7 +1583,7 @@ test('ZLinkModule.forRoot discovers SPOT actor request handler decorators from N
 
   class TestModule {}
   const options = nestjs.zlinkFramework()
-    .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting());
   const mesh = options.addRouteMesh('game')
     .listen(spotEndpoint)
     .routingId('game-node');
@@ -1680,7 +1681,7 @@ test('ZLinkModule.forRoot attaches discovered packet handlers to Instance Spot f
   })(ReserveMatchHandler);
 
   const options = nestjs.zlinkFramework()
-    .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting())
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting())
     ;
   options.addRouteMesh('matchmaking')
     .listen(spotEndpoint)
@@ -1871,7 +1872,7 @@ test('Nest builders preserve process listener identity and global Actor dispatch
   const network = builder.configureNetwork();
   network.bindHost = '0.0.0.0';
   network.advertiseHost = 'node.internal';
-  builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+  builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
   builder.addRouteMesh('players').objects().client();
   builder.addRouteMesh('parties')
     .setBindHost('127.0.0.2')
@@ -1945,7 +1946,7 @@ test('zlinkFramework preserves actor relocation adapters in the factory registra
   class PlayerActorFactory {}
   class PlayerActorRelocationAdapter {}
   const builder = nestjs.zlinkFramework()
-    .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting())
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting())
     ;
   const mesh = builder.addRouteMesh('game')
     .listen('inproc://actor-transfer')
@@ -2047,7 +2048,7 @@ test('framework options builder maps the formal RouteMesh registration flow into
   };
 
   const options = framework.createFrameworkOptions((builder) => {
-    builder.addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting());
+    builder.addLocationStore(createEmptyInMemoryLocationStoreForTesting());
     builder.configureStreamCompression().use(streamCompressionCodec);
     const events = builder.addFanoutChannel('events');
     events
@@ -2238,7 +2239,7 @@ test('zlinkFramework builder maps stream node registration without raw server co
   class StageEntrySpot {}
 
   const options = nestjs.zlinkFramework()
-    .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting())
+    .addLocationStore(createEmptyInMemoryLocationStoreForTesting())
     .options({ spotPublisherClients: ['game.spot'] });
   options.addRouteMesh('api')
         .listen('tcp://127.0.0.1:9113')
@@ -2361,7 +2362,7 @@ test('ZLinkModule.forRoot registers explicit MeshNode publisher clients', async 
 });
 
 test('ZLinkModule.forRoot exposes only the public Spot manager capability', async () => {
-  const store = framework.createEmptyInMemoryLocationStoreForTesting();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   class ManagedSpot {}
   const options = nestjs.zlinkFramework().addLocationStore(store);
   const mesh = options.addRouteMesh('game')
@@ -2397,7 +2398,7 @@ test('ZLinkModule.forRootFactory exposes capability providers through the real N
   const module = nestjs.ZLinkModule.forRootFactory({
     async useFactory() {
       const options = nestjs.zlinkFramework()
-        .addLocationStore(framework.createEmptyInMemoryLocationStoreForTesting())
+        .addLocationStore(createEmptyInMemoryLocationStoreForTesting())
         .options({ spotPublisherClients: ['game-events'] });
       const mesh = options.addRouteMesh('game')
         .listen(spotEndpoint)

@@ -1,10 +1,10 @@
+const { createEmptyInMemoryLocationStoreForTesting } = require('./fixtures/in-memory-location-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const deferred = require('./helpers/deferred.cjs');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const connector = require('../../packages/stream-connector/dist');
-const framework = require('../../packages/framework/dist/internal');
 const nest = require('../../packages/nestjs/dist');
 
 function withTimeout(promise, timeoutMs, label) {
@@ -18,7 +18,7 @@ function withTimeout(promise, timeoutMs, label) {
 test('login admission limits two registered listeners and bypasses real Actor and Store calls', {
   timeout: 10_000
 }, async (t) => {
-  const store = framework.createEmptyInMemoryLocationStoreForTesting();
+  const store = createEmptyInMemoryLocationStoreForTesting();
   const storeWork = [];
   for (const operation of ['read', 'write', 'scan']) {
     const original = store[operation].bind(store);
