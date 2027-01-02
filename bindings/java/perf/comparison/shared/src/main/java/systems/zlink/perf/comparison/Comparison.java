@@ -15,6 +15,15 @@ import com.sun.management.OperatingSystemMXBean;
 
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.Zlink;
+import systems.zlink.contracts.errors.ZlinkBindException;
+import systems.zlink.contracts.errors.ZlinkCloseException;
+import systems.zlink.contracts.errors.ZlinkConfigException;
+import systems.zlink.contracts.errors.ZlinkConnectException;
+import systems.zlink.contracts.errors.ZlinkException;
+import systems.zlink.contracts.errors.ZlinkHandlerException;
+import systems.zlink.contracts.errors.ZlinkRecvException;
+import systems.zlink.contracts.errors.ZlinkRequestException;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.sockets.AutoHwmProfile;
 
 import java.io.IOException;
@@ -342,8 +351,35 @@ final class Comparison {
      * receive when a worker fails, so every failure of a serving target ends the process here.
      */
     static void endProcess(Throwable reason) {
+        describeZlinkFailure(reason);
         reason.printStackTrace();
         System.exit(1);
+    }
+
+    private static void describeZlinkFailure(Throwable reason) {
+        for (Throwable current = reason; current != null; current = current.getCause()) {
+            if (current instanceof ZlinkException zlink) {
+                Object result =
+                        switch (zlink) {
+                            case ZlinkBindException e -> e.getResult();
+                            case ZlinkCloseException e -> e.getResult();
+                            case ZlinkConfigException e -> e.getResult();
+                            case ZlinkConnectException e -> e.getResult();
+                            case ZlinkHandlerException e -> e.getResult();
+                            case ZlinkRecvException e -> e.getResult();
+                            case ZlinkRequestException e -> e.getResult();
+                            case ZlinkSubmitException e -> e.getResult();
+                            default -> zlink.getCode();
+                        };
+                System.err.printf(
+                        "%s: result=%s code=%d errno=%d%n",
+                        zlink.getClass().getSimpleName(),
+                        result,
+                        zlink.getCode(),
+                        zlink.getNativeErrno());
+                return;
+            }
+        }
     }
 
     /** Which target thread parses, validates and answers a message. */
