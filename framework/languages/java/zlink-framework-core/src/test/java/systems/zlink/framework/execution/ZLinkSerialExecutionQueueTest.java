@@ -34,6 +34,7 @@ import java.util.OptionalLong;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -3233,6 +3234,191 @@ final class ZLinkSerialExecutionQueueTest {
                 queue.trySealRelocation().toCompletableFuture().join().orElseThrow();
         assertFalse(queue.abortRelocation(first).toCompletableFuture().join());
         assertTrue(queue.abortRelocation(second).toCompletableFuture().join());
+    }
+
+    @Test
+    void sharedSpotBoundarySerializesMemberPublicationWithGateCheck() throws Exception {
+        CountingExecutor executor = new CountingExecutor();
+        ZLinkSerialExecutionQueue spot =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        ZLinkSerialExecutionQueue actor =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.actorDelivery());
+        var gate = new ZLinkSerialExecutionQueue.SharedSpotGate(spot);
+        actor.bindSharedSpotGate(gate);
+
+        CompletableFuture<Void> spotYield = new CompletableFuture<>();
+        CompletableFuture<Void> spotTurn =
+                spot.enqueue(() -> ZLinkSerialExecutionQueue.yieldCurrent(spotYield), null)
+                        .toCompletableFuture();
+        executor.take().run();
+        assertFalse(spotTurn.isDone());
+
+        var reservation = gate.reserveBoundary(List.of(actor, spot)).toCompletableFuture();
+        executor.runUntil(reservation);
+        var boundaries = reservation.join();
+        assertEquals(2, boundaries.size());
+        while (!executor.pending.isEmpty()) {
+            executor.take().run();
+        }
+        assertFalse(boundaries.get(actor).reached().toCompletableFuture().isDone());
+
+        CountDownLatch published = new CountDownLatch(1);
+        CountDownLatch gateChecked = new CountDownLatch(1);
+        CompletableFuture<Boolean> protectedRead = new CompletableFuture<>();
+        actor.publishedApplication =
+                new ConcurrentLinkedDeque<>() {
+                    @Override
+                    public ZLinkSerialExecutionQueue.Entry peekFirst() {
+                        if (Thread.currentThread().getName().equals("boundary-check")) {
+                            protectedRead.complete(Thread.holdsLock(actor));
+                        }
+                        return super.peekFirst();
+                    }
+
+                    @Override
+                    public boolean add(ZLinkSerialExecutionQueue.Entry entry) {
+                        boolean added = super.add(entry);
+                        published.countDown();
+                        try {
+                            gateChecked.await(200, TimeUnit.MILLISECONDS);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return added;
+                    }
+                };
+
+        CompletableFuture<Void> enqueued = new CompletableFuture<>();
+        Thread producer =
+                Thread.ofPlatform()
+                        .daemon(true)
+                        .start(
+                                () -> {
+                                    try {
+                                        actor.enqueue(
+                                                () -> CompletableFuture.completedFuture(null),
+                                                null);
+                                        enqueued.complete(null);
+                                    } catch (Throwable failure) {
+                                        enqueued.completeExceptionally(failure);
+                                    }
+                                });
+        assertTrue(published.await(3, TimeUnit.SECONDS));
+
+        spot.enqueue(() -> CompletableFuture.completedFuture(null), null);
+        Runnable gateTask = executor.take();
+        CompletableFuture<Void> gateDone = new CompletableFuture<>();
+        Thread gateThread =
+                Thread.ofPlatform()
+                        .name("boundary-check")
+                        .daemon(true)
+                        .start(
+                                () -> {
+                                    try {
+                                        gateTask.run();
+                                        gateChecked.countDown();
+                                        gateDone.complete(null);
+                                    } catch (Throwable failure) {
+                                        gateChecked.countDown();
+                                        gateDone.completeExceptionally(failure);
+                                    }
+                                });
+
+        enqueued.get(3, TimeUnit.SECONDS);
+        gateDone.get(3, TimeUnit.SECONDS);
+        producer.join(3000);
+        gateThread.join(3000);
+
+        assertTrue(protectedRead.get(3, TimeUnit.SECONDS));
+
+        spotYield.complete(null);
+        executor.runUntil(boundaries.get(actor).reached().toCompletableFuture());
+        boundaries.values().forEach(ZLinkSerialExecutionQueue.RelocationBoundary::release);
+        for (var boundary : boundaries.values()) {
+            executor.runUntil(boundary.finished().toCompletableFuture());
+        }
+        executor.runUntil(spot.awaitQuiescence().toCompletableFuture());
+        executor.runUntil(actor.awaitQuiescence().toCompletableFuture());
+        actor.close();
+        spot.close();
+    }
+
+    @Test
+    void sharedSpotGateDrainsLifecycleWorkWhileApplicationExecutionIsPaused() throws Exception {
+        class PauseOnApplicationStart
+                implements ZLinkSpotCloseCallAccess.ExecutionPolicy, ZLinkExecutionAvailability {
+            private volatile boolean paused = true;
+            private volatile boolean pauseNextStart;
+
+            @Override
+            public void check(boolean application) {}
+
+            @Override
+            public void checkStarted(boolean application) {}
+
+            @Override
+            public ZLinkSpotCloseCallAccess.StartOutcome tryStart(boolean application) {
+                if (application && (paused || pauseNextStart)) {
+                    pauseNextStart = false;
+                    paused = true;
+                    return ZLinkSpotCloseCallAccess.StartOutcome.PAUSED;
+                }
+                return ZLinkSpotCloseCallAccess.StartOutcome.ALLOW;
+            }
+
+            @Override
+            public boolean paused() {
+                return paused;
+            }
+
+            @Override
+            public void onResume(Runnable action) {}
+
+            @Override
+            public void lifecycleSettled() {}
+        }
+
+        CountingExecutor executor = new CountingExecutor();
+        ZLinkSerialExecutionQueue spot =
+                new ZLinkSerialExecutionQueue(
+                        executor,
+                        ZLinkExecutionLanePolicy.spot(),
+                        1,
+                        ZLinkSerialExecutionQueue.DEFAULT_OWNER_TIME_BUDGET);
+        new ZLinkSerialExecutionQueue.SharedSpotGate(spot);
+        var execution = new PauseOnApplicationStart();
+        spot.executionPolicy(execution);
+
+        // Stage the application turn in applicationPending while paused, leaving the gate idle.
+        CompletableFuture<Void> application =
+                spot.enqueue(() -> CompletableFuture.completedFuture(null), null)
+                        .toCompletableFuture();
+        executor.take().run();
+        assertFalse(application.isDone());
+
+        // Allow nextCandidate() to select the application turn after the first lifecycle burst,
+        // then pause on tryStart() so restorePaused() runs with lifecycle2 still pending.
+        execution.pauseNextStart = true;
+        execution.paused = false;
+
+        CompletableFuture<Void> lifecycle1 =
+                spot.enqueueLifecycleAdmission(() -> CompletableFuture.completedFuture(null))
+                        .toCompletableFuture();
+        CompletableFuture<Void> lifecycle2 =
+                spot.enqueueLifecycleAdmission(() -> CompletableFuture.completedFuture(null))
+                        .toCompletableFuture();
+        executor.runUntil(lifecycle2);
+        assertTrue(lifecycle1.isDone(), "first lifecycle turn must complete");
+        assertTrue(
+                lifecycle2.isDone(),
+                "waiting lifecycle turn must drain even when application execution pauses");
+        assertFalse(application.isDone(), "paused application turn must remain pending");
+
+        execution.paused = false;
+        spot.resumePending();
+        executor.runUntil(application);
+        executor.runUntil(spot.awaitQuiescence().toCompletableFuture());
+        spot.close();
     }
 
     private static ZLinkSerialExecutionQueue batchQueue(Executor executor, Duration budget) {
