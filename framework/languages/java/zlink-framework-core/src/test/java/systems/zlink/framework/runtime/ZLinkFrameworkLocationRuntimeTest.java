@@ -61,8 +61,10 @@ class ZLinkFrameworkLocationRuntimeTest {
         try (ZLinkFrameworkRuntime runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(options, new MinimalBackend())) {
             String id = "host-entry-00000000-0000-4000-8000-000000000001";
-            runtime.spotManager().getOrCreate("host-entry-00000000-0000-3000-8000-000000000001", "room");
-            runtime.spotManager().getOrCreate("host-entry-00000000-0000-4000-A000-000000000001", "room");
+            runtime.spotManager()
+                    .getOrCreate("host-entry-00000000-0000-3000-8000-000000000001", "room");
+            runtime.spotManager()
+                    .getOrCreate("host-entry-00000000-0000-4000-A000-000000000001", "room");
             var error =
                     assertThrows(
                             ZLinkFrameworkException.class,
