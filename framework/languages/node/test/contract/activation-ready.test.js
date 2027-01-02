@@ -624,6 +624,10 @@ function clock() {
     }
   };
 }
+const {
+  ZLinkUnconfirmedReservationTracker
+} = require('../../packages/framework/dist/runtime/locations/target-creation-settlement');
+
 function owner(options = {}) {
   const timerClock = clock();
   const ready = deferred();
@@ -701,6 +705,7 @@ function owner(options = {}) {
     timerClock
   );
   coordinator = new ZLinkUserSpotCreationCoordinator({
+    reservationTracker: options.tracker,
     store,
     leaseTracker: { isOwnerTokenLive: async () => true },
     targetHost: () => ({
@@ -728,6 +733,7 @@ function owner(options = {}) {
     defaultTimeoutMs: 1000
   });
   return {
+    store,
     timerClock,
     ticks,
     ready,
@@ -1655,23 +1661,96 @@ test('User Spot publication retains the prepared activation', async (t) => {
   assert.ok(runtime.manager.resolveRelocationActivation('mesh', 'ready-room'));
 });
 
-test('User Spot publication preserves the preparation error and releases the activation', async (t) => {
-  const runtime = owner();
-  t.after(() => runtime.dispose());
+function failPublication(runtime, dispose) {
   const registry = runtime.manager.activations;
   const publish = registry.publish.bind(registry);
   const original = new Error('preparation');
   registry.publish = (...args) => {
+    registry.publish = publish;
     const activation = publish(...args);
     const executor = activation.serialExecutor;
     const finish = executor.finishPreparation.bind(executor);
     executor.finishPreparation = async () => {
       await finish();
       assert.equal(executor.isPreparing, false);
+      if (dispose) activation.nativeSpot = { dispose };
       throw original;
     };
     return activation;
   };
+  return original;
+}
+
+test('User Spot publication preserves the preparation error and releases the activation', async (t) => {
+  const runtime = owner();
+  t.after(() => runtime.dispose());
+  const original = failPublication(runtime);
   await assert.rejects(runtime.create(), (error) => error === original);
-  assert.equal(registry.activationForClose('mesh', 'ready-room'), undefined);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(runtime.manager.activations.activationForClose('mesh', 'ready-room'), undefined);
+});
+
+test('User Spot publication completes local disposal before releasing its generation', async (t) => {
+  const tracker = new ZLinkUnconfirmedReservationTracker();
+  const runtime = owner({ tracker });
+  t.after(() => runtime.dispose());
+  let calls = 0;
+  const original = failPublication(runtime, async () => {
+    if (++calls === 1) throw new Error('dispose');
+  });
+  await assert.rejects(runtime.create(), (error) => error === original);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(tracker.size, 1);
+  assert.equal(calls, 1);
+  assert.ok(runtime.manager.activations.activationForClose('mesh', 'ready-room'));
+  await tracker.settleOnRenewal(runtime.store, () => ({ ownerId: 'owner', leaseGeneration: 1n }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 2);
+  assert.equal(tracker.size, 0);
+  assert.equal(runtime.manager.activations.activationForClose('mesh', 'ready-room'), undefined);
+  await runtime.create();
+});
+
+test('User Spot publication keeps renewal available during disposal', async (t) => {
+  const tracker = new ZLinkUnconfirmedReservationTracker();
+  const runtime = owner({ tracker });
+  const gate = deferred();
+  t.after(() => runtime.dispose());
+  t.after(() => gate.resolve());
+  let calls = 0;
+  const original = failPublication(runtime, async () => {
+    if (++calls === 1) throw new Error('dispose');
+    await gate.promise;
+  });
+  await assert.rejects(runtime.create(), (error) => error === original);
+  await new Promise((resolve) => setImmediate(resolve));
+  const token = () => ({ ownerId: 'owner', leaseGeneration: 1n });
+  await tracker.settleOnRenewal(runtime.store, token);
+  const reservation = tracker.track({ kind: 'user_spot', globalId: 'another' }, 'other', {
+    owner: token()
+  });
+  reservation.finishUnconfirmedCleanup();
+  let reads = 0;
+  await tracker.settleOnRenewal(
+    {
+      async readAuthority() {
+        reads++;
+        return {
+          kind: 'snapshot',
+          pendingCreation: { reservationId: 'other' },
+          storeVersion: { value: 'v' }
+        };
+      },
+      async abort() {
+        return { kind: 'aborted' };
+      }
+    },
+    token
+  );
+  assert.equal(reads, 1);
+  assert.equal(calls, 2);
+  assert.equal(tracker.size, 1);
+  gate.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(tracker.size, 0);
 });

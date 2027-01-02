@@ -3511,7 +3511,12 @@ export class ZLinkFrameworkRuntimeHost
                       publication: {
                         publish: () => local.publishUserSpot(meshName, record.spotId as never),
                         abort: () =>
-                          local.abortUserSpotPublication(meshName, record.spotId as never)
+                          local.abortUserSpotPublication(
+                            meshName,
+                            record.spotId as never,
+                            undefined,
+                            authority.objectGeneration
+                          )
                       }
                     };
                   } catch (error) {

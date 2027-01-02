@@ -288,7 +288,13 @@ export class ZLinkPublicSpotManager implements ZLinkSpotManager {
             ...result,
             publication: {
               publish: () => this.options.local.publishUserSpot(target.meshName, spotId),
-              abort: () => this.options.local.abortUserSpotPublication(target.meshName, spotId)
+              abort: () =>
+                this.options.local.abortUserSpotPublication(
+                  target.meshName,
+                  spotId,
+                  undefined,
+                  authority.objectGeneration
+                )
             }
           };
         } catch (error) {

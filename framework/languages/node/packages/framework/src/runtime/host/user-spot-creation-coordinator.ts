@@ -1006,15 +1006,17 @@ export class ZLinkUserSpotCreationCoordinator {
           );
           await publication?.publish();
         } catch (error) {
-          const release = async () => {
-            await abortPublicationSafely(publication);
+          const discardLocal = async () => {
+            await publication?.abort();
             await discard?.();
             this.forgetReadyRoute(spot.spotId, ready);
-            const cleanup = () => this.releaseReady(record.spotId, ready, ownsLive);
-            if (tracker !== undefined) await tracker.releaseReady(owner, cleanup);
-            else await cleanup();
           };
-          void release().catch(() => undefined);
+          const cleanup = () => this.releaseReady(record.spotId, ready, ownsLive);
+          const release =
+            tracker !== undefined
+              ? tracker.releaseReady(owner, cleanup, discardLocal)
+              : discardLocal().then(cleanup);
+          void release.catch(() => undefined);
           throw error;
         }
       };

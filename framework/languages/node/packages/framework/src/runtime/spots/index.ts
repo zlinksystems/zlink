@@ -1824,23 +1824,25 @@ export class DefaultZLinkSpotManager {
     }
     const published = this.activations.publish(meshName, spotId);
     if (published === undefined) return;
-    try {
-      this.options.locationLifecycle?.bindSpotExecution(meshName, spotId, published.spot);
-      await published.serialExecutor.finishPreparation();
-    } catch (error) {
-      await this.discardUserSpotActivation(meshName, spotId, published).catch(() => undefined);
-      throw error;
-    }
+    this.options.locationLifecycle?.bindSpotExecution(meshName, spotId, published.spot);
+    await published.serialExecutor.finishPreparation();
   }
 
   async abortUserSpotPublication(
     meshName: string,
     spotId: RoutingId,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    expectedGeneration?: bigint
   ): Promise<void> {
-    this.activations.abandonStage(meshName, spotId);
     const activation = this.activations.activationForClose(meshName, spotId);
-    if (activation?.serialExecutor.isPreparing !== true) return;
+    if (expectedGeneration !== undefined && activation?.objectGeneration !== expectedGeneration)
+      return;
+    this.activations.abandonStage(meshName, spotId);
+    if (
+      activation === undefined ||
+      (expectedGeneration === undefined && !activation.serialExecutor.isPreparing)
+    )
+      return;
 
     const discard = () => this.discardUserSpotActivation(meshName, spotId, activation);
     if (signal?.aborted === true) {

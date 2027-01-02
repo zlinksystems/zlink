@@ -129,28 +129,46 @@ interface TrackedReservationEntry {
   continued: boolean;
 }
 
+interface PendingReady {
+  readonly owner: ZLinkLocationOwnerToken;
+  readonly cleanup: () => Promise<boolean>;
+  discardLocal: (() => Promise<void>) | undefined;
+  running: boolean;
+}
+
 /**
  * Tracks target-owned reservations whose submitted writes are not yet confirmed so owner lease
  * renewals clean up late writes left behind by ended creations (§7, §7.1).
  */
 export class ZLinkUnconfirmedReservationTracker {
   private readonly entries = new Map<string, TrackedReservationEntry>();
-  private readonly pendingReady = new Set<{
-    owner: ZLinkLocationOwnerToken;
-    cleanup: () => Promise<boolean>;
-  }>();
+  private readonly pendingReady = new Set<PendingReady>();
   private settling = false;
 
-  async releaseReady(
+  releaseReady(
     owner: ZLinkLocationOwnerToken,
-    cleanup: () => Promise<boolean>
+    cleanup: () => Promise<boolean>,
+    discardLocal?: () => Promise<void>
   ): Promise<void> {
+    const entry = { owner, cleanup, discardLocal, running: false };
+    this.pendingReady.add(entry);
+    return this.tryReleaseReady(entry).catch(() => undefined);
+  }
+
+  private async tryReleaseReady(entry: PendingReady): Promise<void> {
+    if (entry.running) return;
+    entry.running = true;
     try {
-      if (await cleanup()) return;
-    } catch {
-      // The application has already received its publication error. Renewal handles DataLost.
+      if (entry.discardLocal !== undefined) {
+        await entry.discardLocal();
+        entry.discardLocal = undefined;
+      }
+      if (this.pendingReady.has(entry) && (await entry.cleanup())) this.pendingReady.delete(entry);
+    } catch (error) {
+      if (isDataLost(error)) throw error;
+    } finally {
+      entry.running = false;
     }
-    this.pendingReady.add({ owner, cleanup });
   }
 
   get size(): number {
@@ -283,12 +301,20 @@ export class ZLinkUnconfirmedReservationTracker {
       }
     }
     for (const entry of [...this.pendingReady]) {
+      if (!sameOwner(currentOwner(), entry.owner)) {
+        this.pendingReady.delete(entry);
+        continue;
+      }
+      if (entry.running) continue;
+      if (entry.discardLocal !== undefined) {
+        // A local lifecycle callback can remain pending beyond any renewal.
+        void this.tryReleaseReady(entry).catch(() => undefined);
+        continue;
+      }
       try {
-        if (!sameOwner(currentOwner(), entry.owner) || (await entry.cleanup())) {
-          this.pendingReady.delete(entry);
-        }
+        await this.tryReleaseReady(entry);
       } catch (error) {
-        if (isDataLost(error)) firstDataLost ??= error;
+        firstDataLost ??= error;
       }
     }
     if (firstDataLost !== undefined) throw firstDataLost;

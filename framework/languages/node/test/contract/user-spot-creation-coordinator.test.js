@@ -324,10 +324,17 @@ const {
 } = require('../../packages/framework/dist/runtime/locations/target-creation-settlement');
 
 for (const mode of ['direct', 'readback', 'renewal', 'successor', 'lease', 'timeout', 'version']) {
-  test(`User Spot releases only its own generation (${mode})`, async () => {
+  test(`User Spot releases only its own generation (${mode})`, async (t) => {
     let row;
     let attempts = 0;
     const tracker = new ZLinkUnconfirmedReservationTracker();
+    let registered;
+    const release = tracker.releaseReady.bind(tracker);
+    tracker.releaseReady = (...args) => (registered = release(...args));
+    const deadline = new AbortController();
+    if (mode === 'timeout')
+      t.mock.method(AbortSignal, 'timeout', () => deadline.signal, { times: 1 });
+    let aborted = false;
     const host = targetHost();
     const events = [];
     const store = {
@@ -351,12 +358,24 @@ for (const mode of ['direct', 'readback', 'renewal', 'successor', 'lease', 'time
       async readAuthority() {
         return row;
       },
-      async compareExchangeAuthority(key, version, mutation) {
+      async compareExchangeAuthority(key, version, mutation, signal) {
         events.push('delete');
         assert.deepEqual(version, row.storeVersion);
         assert.equal(mutation.kind, 'delete');
         if (++attempts === 1 && mode === 'renewal') throw new Error('offline');
-        if (attempts === 1 && mode === 'timeout') return new Promise(() => {});
+        if (attempts === 1 && mode === 'timeout') {
+          return new Promise((_, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => {
+                aborted = true;
+                reject(signal.reason);
+              },
+              { once: true }
+            );
+            deadline.abort();
+          });
+        }
         if (attempts === 1 && mode === 'lease') throw new Error('offline');
         if (attempts === 1 && mode === 'version') {
           row = { ...row, storeVersion: { value: 'updated' } };
@@ -402,10 +421,9 @@ for (const mode of ['direct', 'readback', 'renewal', 'successor', 'lease', 'time
       }),
       (error) => error === original
     );
-    await new Promise((resolve) => setImmediate(resolve));
-    if (mode === 'timeout') {
-      await new Promise((resolve) => setTimeout(resolve, 40));
-    }
+    assert.ok(registered);
+    await registered;
+    if (mode === 'timeout') assert.equal(aborted, true);
     if (['renewal', 'timeout', 'lease', 'version'].includes(mode)) assert.equal(tracker.size, 1);
     await tracker.settleOnRenewal(
       store,
