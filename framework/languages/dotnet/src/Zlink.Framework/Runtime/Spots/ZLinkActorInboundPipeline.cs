@@ -85,27 +85,29 @@ internal sealed class ZLinkActorInboundPipeline(
             return;
         }
 
-        // Only the originating host knows the actual Actor timeout. The remote STREAM
-        // header has no deadline, even if a transport supplied a route timeout.
+        // Preserve the decode-time monotonic deadline for all Actor requests, except
+        // session_disconnected control frames which must not be dropped on held expiry.
         for (var index = 0; index < frames.Count; index++)
         {
             var frame = frames[index];
             if (
-                frame.Header.Kind == ZlinkStreamMessageKind.Request
-                && frame.SourceNodeRid == frame.Actor.NodeRid
-                && !frame.RouteContext.IsBoundSessionRoute
-                && frame.RouteContext.DeadlineUnixMs is > 0 and <= 253402300799999
+                frame.Header.Kind != ZlinkStreamMessageKind.Request
+                || ZLinkActorBoundSessionRelay.IsSessionDisconnectedPacket(frame.Header)
             )
+                continue;
+
+            var clock = runtime.Registration.TimeProvider;
+            if (frame.RouteContext.HasResolvedRequestDeadline)
             {
-                var clock = runtime.Registration.TimeProvider;
-                var due = DateTimeOffset.FromUnixTimeMilliseconds(
-                    (long)frame.RouteContext.DeadlineUnixMs
+                frame.RequestDeadline = frame.RouteContext.RequestDeadline?.ToExecutionDeadline(
+                    clock
                 );
-                // Mesh operation deadlines use system UTC. Only the remaining budget
-                // crosses into the execution clock, which can advance independently.
-                var remaining = due - DateTimeOffset.UtcNow;
-                if (remaining > TimeSpan.Zero)
-                    frame.RequestDeadline = clock.GetElapsedTime(0) + remaining;
+            }
+            else if (frame.RouteContext.DeadlineUnixMs is > 0 and <= long.MaxValue)
+            {
+                frame.RequestDeadline = ZLinkServiceWireCodec
+                    .CaptureWireRequestDeadline(frame.RouteContext.DeadlineUnixMs, clock)
+                    ?.ToExecutionDeadline(clock);
             }
         }
 

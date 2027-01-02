@@ -6648,6 +6648,24 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         ulong DeadlineUnixMs
     );
 
+    private ZLinkServiceWireCodec.ReceivedWireDeadline? CaptureLocalOperationDeadline(
+        bool request,
+        PendingOperation? operation
+    )
+    {
+        if (!request || operation is null || operation.Deadline == TimeSpan.MaxValue)
+            return null;
+        var timestamp = _deadlineTimeProvider.GetTimestamp();
+        var remaining = operation.Deadline - _deadlineTimeProvider.GetElapsedTime(0, timestamp);
+        return remaining > TimeSpan.Zero
+            ? new ZLinkServiceWireCodec.ReceivedWireDeadline(
+                remaining,
+                timestamp,
+                _deadlineTimeProvider
+            )
+            : null;
+    }
+
     private bool IsLocalTarget(RoutingId targetRid) => targetRid == _routingId;
 
     internal async ValueTask SendToActorDirectAsync(
@@ -6726,7 +6744,11 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
         cancellationToken.ThrowIfCancellationRequested();
         if (targetNodeRid == _routingId)
         {
-            var stateful = ZLinkServiceWireCodec.ProjectStateful(wire, _meshName);
+            var stateful = ZLinkServiceWireCodec.ProjectStateful(
+                wire,
+                _meshName,
+                _deadlineTimeProvider
+            );
             var authority = new ObservedAuthority(
                 stateful.TargetNodeGeneration,
                 stateful.AuthorityOwnerGeneration,
@@ -6771,7 +6793,10 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                 ownerLeaseGeneration: stateful.OwnerLeaseGeneration,
                 messageFollowHopCount: stateful.MessageFollowHopCount,
                 replyRouteId: correlation,
-                actorPacket: ZLinkServiceWireCodec.ActorCommand(wire)
+                deadlineUnixMs: stateful.DeadlineUnixMs,
+                actorPacket: ZLinkServiceWireCodec.ActorCommand(wire),
+                requestDeadline: stateful.ReceivedRequestDeadline,
+                hasResolvedRequestDeadline: stateful.HasResolvedRequestDeadline
             )
             {
                 ApplicationPayloadBytes = SumParts(parts, 1),
@@ -6996,7 +7021,10 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                     authority.TargetNodeGeneration,
                     authority.AuthorityOwnerGeneration,
                     authority.OwnerLeaseGeneration,
-                    ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(parts)
+                    ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(parts),
+                    deadlineUnixMs: request && operation is { DeadlineUnixMs: > 0 }
+                        ? operation.DeadlineUnixMs
+                        : null
                 );
                 if (request && operation is not null)
                     return SubmitNativeDurableRequest(
@@ -7108,7 +7136,9 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                         ?? throw new InvalidOperationException(
                             "Actor requests require an absolute deadline."
                         )
-                    : 0
+                    : 0,
+                requestDeadline: CaptureLocalOperationDeadline(request, operation),
+                hasResolvedRequestDeadline: request
             );
             record.ApplicationPayloadBytes = SumParts(retained, 1);
             EnqueueOwned(
@@ -8663,7 +8693,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                 return ProcessStateful(
                     sourceRid,
                     generation,
-                    ZLinkServiceWireCodec.ProjectStateful(wire, _meshName),
+                    ZLinkServiceWireCodec.ProjectStateful(wire, _meshName, _deadlineTimeProvider),
                     ref ownership,
                     rawPayload: payload,
                     rawMetadata: metadata,
@@ -10658,7 +10688,7 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
                         stateful.AuthorityOwnerGeneration,
                         stateful.OwnerLeaseGeneration,
                         stateful.MessageFollowHopCount,
-                        0,
+                        stateful.DeadlineUnixMs,
                         default,
                         Array.Empty<Message>(),
                         messageFollowReply
@@ -10745,11 +10775,14 @@ internal sealed partial class ZLinkManagedMeshNode : IMeshNode
             ownerLeaseGeneration: stateful.OwnerLeaseGeneration,
             messageFollowHopCount: stateful.MessageFollowHopCount,
             replyRouteId: stateful.Correlation,
+            deadlineUnixMs: stateful.DeadlineUnixMs,
             instanceIntent: instanceFollow,
             readyInstanceRoute: spotTargetAdmission is null ? stateful.ReadyInstanceRoute : null,
             applicationPayloadView: rawPayload,
             actorPacket: actorPacket,
-            targetSpot: spot
+            targetSpot: spot,
+            requestDeadline: stateful.ReceivedRequestDeadline,
+            hasResolvedRequestDeadline: stateful.HasResolvedRequestDeadline
         );
         record.ApplicationPayloadBytes = SumParts(rawPayload, 1);
         return EnqueueOwned(

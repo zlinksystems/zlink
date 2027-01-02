@@ -8,6 +8,7 @@
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 
 #include "runtime/mesh/raw_mesh_node_internal.hpp"
@@ -2334,10 +2335,15 @@ task_t<bool> raw_mesh_node_owner_t::request_to_actor (
   std::shared_ptr<foundation::operation_registry_t> registered,
   std::optional<foundation::operation_registry_t::clock_t::time_point> original_deadline,
   foundation::operation_scope_t scope,
-  std::shared_ptr<detail::stream_reply_submission_t> bound_session_reply_submission)
+  std::shared_ptr<detail::stream_reply_submission_t> bound_session_reply_submission,
+  actor_wire_deadline_t wire_deadline)
 {
     const auto deadline =
       original_deadline ? *original_deadline : capture_request_deadline (timeout);
+    const auto wire_deadline_unix_ms =
+      wire_deadline.mode == actor_wire_deadline_t::mode_t::compute_from_request
+        ? std::optional<std::uint64_t>{messaging::request_deadline_unix_ms (deadline)}
+        : wire_deadline.deadline_unix_ms;
     const auto local = _topology.local_descriptor ();
     std::optional<bound_session_request_info_t> bound_session_info;
     if (bound_session_source && bound_session_source->binding_generation != 0
@@ -2355,12 +2361,13 @@ task_t<bool> raw_mesh_node_owner_t::request_to_actor (
     return request_with_header (
       target_routing_id,
       [source_actor, target, local, operation, message_follow_hop_count, &application_payload,
-       bound_session_source = std::move (bound_session_source)] (std::uint64_t correlation,
-                                                                 std::size_t bytes) {
+       bound_session_source = std::move (bound_session_source),
+       wire_deadline_unix_ms] (std::uint64_t correlation, std::size_t bytes) {
           const auto exact = operation.value_or (
             protocol::wire_operation_id_t{local.lifecycle_generation, correlation});
           return protocol::encode_route_mesh_actor ({exact, message_follow_hop_count, correlation,
-                                                     source_actor, target, bound_session_source},
+                                                     source_actor, target, bound_session_source,
+                                                     wire_deadline_unix_ms},
                                                     application_payload, bytes);
       },
       protocol::service_command_t::kActorRequest, application_payload, deadline,

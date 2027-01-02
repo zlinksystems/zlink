@@ -557,6 +557,11 @@ internal sealed record SpotRelocationIngress(
 /// <param name="Reject">
 /// Refuses the record in its own way. Null when it fails as a record without this admission does.
 /// </param>
+internal sealed record ActorRequestKindData(
+    Google.Protobuf.IMessage? Packet,
+    ZLinkServiceWireCodec.ReceivedWireDeadline? RequestDeadline
+);
+
 internal sealed record SpotTargetAdmission(
     Func<Task<DeliveryDecision>> Confirm,
     Action<Exception?>? Reject,
@@ -1001,7 +1006,9 @@ internal struct MeshReceiveRecord
         ZlinkSubmitException? submitFailure = null,
         ZLinkManagedMeshNode.NativeApplicationReply? nativeApplicationReply = null,
         Google.Protobuf.IMessage? actorPacket = null,
-        ZLinkManagedSpot? targetSpot = null
+        ZLinkManagedSpot? targetSpot = null,
+        ZLinkServiceWireCodec.ReceivedWireDeadline? requestDeadline = null,
+        bool hasResolvedRequestDeadline = false
     )
     {
         Kind = kind;
@@ -1019,7 +1026,9 @@ internal struct MeshReceiveRecord
         PartCount = partCount;
         TerminalResult = terminalResult;
         FailureErrno = failureErrno;
-        _kindData = readyInstanceRoute ?? (object?)actorPacket ?? kindData;
+        _kindData = hasResolvedRequestDeadline
+            ? new ActorRequestKindData(actorPacket, requestDeadline)
+            : readyInstanceRoute ?? (object?)actorPacket ?? kindData;
         InstanceIntent = instanceIntent;
         _replyRoute = reply ?? (object?)nativeApplicationReply;
         _terminalReply = terminalReply;
@@ -1066,7 +1075,11 @@ internal struct MeshReceiveRecord
     // Ingress records carry the payload size once it is known. This keeps the
     // mailbox and dispatch pump from rediscovering envelope boundaries.
     internal ulong? ApplicationPayloadBytes { get; set; }
-    internal Google.Protobuf.IMessage? ActorPacket => _kindData as Google.Protobuf.IMessage;
+    internal Google.Protobuf.IMessage? ActorPacket =>
+        _kindData as Google.Protobuf.IMessage ?? (_kindData as ActorRequestKindData)?.Packet;
+    internal ZLinkServiceWireCodec.ReceivedWireDeadline? RequestDeadline =>
+        (_kindData as ActorRequestKindData)?.RequestDeadline;
+    internal bool HasResolvedRequestDeadline => _kindData is ActorRequestKindData;
     internal readonly SpotTargetAdmission? SpotTargetAdmission => _kindData as SpotTargetAdmission;
 
     public ActorControlRecord? ActorControl => KindData as ActorControlRecord;

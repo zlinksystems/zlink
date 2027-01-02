@@ -209,6 +209,10 @@ internal readonly record struct ZLinkBackendActorRouteContext(
 
     internal bool IsDisconnectNotification { get; init; }
 
+    internal ZLinkServiceWireCodec.ReceivedWireDeadline? RequestDeadline { get; init; }
+
+    internal bool HasResolvedRequestDeadline { get; init; }
+
     internal bool IsDirectRoute => OperationId != default && !IsBoundSessionRoute;
 }
 

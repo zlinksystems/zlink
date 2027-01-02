@@ -15,7 +15,7 @@ namespace Zlink.Framework.UnitTests;
 /// Location runtime spec §5: work a local queue accepted before the gate paused runs exactly once
 /// after the gate reopens, without another message arriving to wake its queue.
 /// </summary>
-public sealed class HeldWorkResumeTests
+public sealed partial class HeldWorkResumeTests
 {
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
 
@@ -405,7 +405,9 @@ public sealed class HeldWorkResumeTests
     [Theory]
     [InlineData(ZLinkUserSpotExecutionMode.PerActor)]
     [InlineData(ZLinkUserSpotExecutionMode.SpotWide)]
-    public async Task MemberRequestAdmissionFollowsLocationSectionFive(ZLinkUserSpotExecutionMode mode)
+    public async Task MemberRequestAdmissionFollowsLocationSectionFive(
+        ZLinkUserSpotExecutionMode mode
+    )
     {
         await using var host = await RecoveryHost.StartAsync(mode);
         var release = NewSignal();
@@ -1595,6 +1597,7 @@ public sealed class HeldWorkResumeTests
             internal TaskCompletionSource Resumed { get; } = NewSignal();
         }
 
+        internal ControllableTimeProvider Clock => _time;
         internal HeldProbe Probe { get; } = new();
         internal ZLinkFrameworkRuntime Runtime { get; }
         internal ZLinkActorRuntimeState Actor { get; private set; } = null!;

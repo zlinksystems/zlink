@@ -1365,11 +1365,14 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
             } else if (!accepted) {
                 accepted = std::make_shared<runtime::serial_application_record_t> ();
             }
-            if (delivery->request
-                && record.source_node_rid.to_bytes () == status ().routing_id ().to_bytes ()) {
-                const auto registry = _transport->operation_registry ();
-                if (registry)
-                    accepted->request_deadline = registry->deadline (record.operation_id);
+            if (delivery->request) {
+                if (record.source_node_rid.to_bytes () == status ().routing_id ().to_bytes ()) {
+                    const auto registry = _transport->operation_registry ();
+                    if (registry)
+                        accepted->request_deadline = registry->deadline (record.operation_id);
+                } else if (delivery->frozen.received_request_deadline) {
+                    accepted->request_deadline = delivery->frozen.received_request_deadline;
+                }
             }
             accepted->admission.jobs = _options.mesh.application_jobs;
             assign_payload (*accepted, parts);
@@ -2221,6 +2224,9 @@ public_host_runtime_t::dispatch_application_claim (
                 record.actor_route = actor.target;
                 record.message_follow_hop_count = actor.message_follow_hop_count;
                 record.reply_route_id = actor.correlation.value_or (0);
+                record.deadline_unix_ms = actor.deadline_unix_ms;
+                record.received_request_deadline =
+                  mailbox_record.application_route->received_request_deadline;
                 if (mailbox_record.bound_session_source) {
                     record.source_session_rid = zlink::routing_id_t::from (
                       mailbox_record.bound_session_source->session_routing_id);
@@ -2536,8 +2542,10 @@ task_t<std::optional<stateful::object_ref_t>> public_host_runtime_t::accept_loca
         protocol::actor_message_header_t value;
         value.target = *dispatch.record.actor_route;
         value.operation = {dispatch.record.operation_id.high, dispatch.record.operation_id.low};
-        if (is_request (dispatch.record.kind))
+        if (is_request (dispatch.record.kind)) {
             value.correlation = dispatch.record.reply_route_id;
+            value.deadline_unix_ms = dispatch.record.deadline_unix_ms;
+        }
         if (dispatch.record.source_session_rid)
             value.bound_session_source = protocol::actor_message_header_t::bound_session_source_t{
               dispatch.record.source_session_rid->to_bytes (),
@@ -2585,9 +2593,9 @@ task_t<std::optional<stateful::object_ref_t>> public_host_runtime_t::accept_loca
                                        protocol::actor_message_header_t>) {
               // The admitted record belongs to the Actor that is Ready on the object lane (§2.6).
               value.target.object_generation = owner->object_generation;
-              return stateful::accepted_actor_record (value, authority->source,
-                                                      encode_application (application->parts),
-                                                      is_request (dispatch.record.kind));
+              return stateful::accepted_actor_record (
+                value, authority->source, encode_application (application->parts),
+                is_request (dispatch.record.kind), dispatch.record.received_request_deadline);
           } else
               return stateful::accepted_spot_record (value, authority->source,
                                                      encode_application (application->parts),
