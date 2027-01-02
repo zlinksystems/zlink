@@ -784,7 +784,12 @@ export class ZLinkUserSpotCreationCoordinator {
       if (local !== undefined) {
         await cleanupOnce(local);
       } else if (signal?.aborted !== true) {
-        await discard?.().catch(() => undefined);
+        try {
+          await discard?.();
+        } catch (discardError) {
+          leaseSignal.dispose();
+          throw discardError;
+        }
       }
       // Rule 3: failure before callback OR cancellation during callback ONLY aborts reservation;
       // NEVER write terminal Failed.
@@ -814,8 +819,13 @@ export class ZLinkUserSpotCreationCoordinator {
 
     const isRejected = local.state === ZLinkSpotCreateState.Rejected;
     if (local.reply !== undefined && encodeReply === undefined) {
-      await abortPublicationSafely(local.publication);
-      await discard?.().catch(() => undefined);
+      try {
+        await abortPublicationSafely(local.publication);
+        await discard?.();
+      } catch (discardError) {
+        leaseSignal.dispose();
+        throw discardError;
+      }
       const settled = await settleTargetCreationWithKey({
         store: this.options.store,
         authorityKey,
@@ -873,8 +883,13 @@ export class ZLinkUserSpotCreationCoordinator {
         );
       }
     } catch (error) {
-      await abortPublicationSafely(local.publication);
-      await discard?.().catch(() => undefined);
+      try {
+        await abortPublicationSafely(local.publication);
+        await discard?.();
+      } catch (discardError) {
+        leaseSignal.dispose();
+        throw discardError;
+      }
       const settled = await settleTargetCreationWithKey({
         store: this.options.store,
         authorityKey,
@@ -972,7 +987,7 @@ export class ZLinkUserSpotCreationCoordinator {
       });
     } catch (error) {
       await local.publication?.abort();
-      await discard?.().catch(() => undefined);
+      await discard?.();
       throw error;
     } finally {
       leaseSignal.dispose();
@@ -980,12 +995,12 @@ export class ZLinkUserSpotCreationCoordinator {
 
     if (settled.kind === 'leaseEnded') {
       await local.publication?.abort();
-      await discard?.().catch(() => undefined);
+      await discard?.();
       throw new TargetOutcomeUnconfirmedError();
     }
     if (settled.kind === 'reservationEnded') {
       await local.publication?.abort();
-      await discard?.().catch(() => undefined);
+      await discard?.();
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.SpotMoving,
         'User Spot creation reservation ended before settlement.'
@@ -1008,14 +1023,14 @@ export class ZLinkUserSpotCreationCoordinator {
         }
       }
       await local.publication?.abort();
-      await discard?.().catch(() => undefined);
+      await discard?.();
       return this.replayCreation(record, settled.terminalEnvelope);
     }
 
     // settled.kind === 'applied'
     if (isRejected) {
       await local.publication?.abort();
-      await discard?.().catch(() => undefined);
+      await discard?.();
       return { result: { spot, state: local.state, reply: local.reply }, spot, encodedReply };
     }
     const ready = settled.value.kind === 'created' ? settled.value.ready : creating;

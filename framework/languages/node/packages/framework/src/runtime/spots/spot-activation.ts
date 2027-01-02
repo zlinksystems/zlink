@@ -27,6 +27,8 @@ import type {
   ZLinkSpotTimerHandlerRegistration
 } from '../../contracts/Configuration/RegistrationTypes';
 import {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException,
   ZLinkSpotCloseReason,
   ZLinkSpotCreateState,
   ZLinkSpotRelocationCoordinationMode,
@@ -83,6 +85,7 @@ import { ZLinkSpotActorAdmissionCoordinator } from './spot-actor-admission-coord
 import type { ZLinkRouteToActorJoinPrewarm } from './spot-actor-packet-dispatch';
 import type { ZLinkActorIngressMembership } from './spot-actor-ingress-admission';
 import { createUnavailableRelocationReadyCall, ZLinkSpotActivation } from './spot-activation-state';
+import type { ZLinkSpotCreationAttempt } from './spot-activation-registry';
 import type { ZLinkSpotLocationClaim } from './spot-location-claim';
 import type {
   ZLinkSpotActorHandoffRuntime,
@@ -156,8 +159,14 @@ export interface ZLinkSpotActivationLifecycleOptions {
     objectGeneration: bigint,
     signal?: AbortSignal
   ) => Promise<boolean>;
-  readonly registerActivation: (activation: ZLinkSpotActivation) => void | Promise<void>;
-  readonly stageActivation?: (activation: ZLinkSpotActivation) => void;
+  readonly registerActivation: (
+    activation: ZLinkSpotActivation,
+    attempt?: ZLinkSpotCreationAttempt
+  ) => void | Promise<void>;
+  readonly stageActivation?: (
+    activation: ZLinkSpotActivation,
+    attempt?: ZLinkSpotCreationAttempt
+  ) => boolean | void;
   readonly discardActivation?: (activation: ZLinkSpotActivation) => void;
   readonly routeToActorJoinPrewarm?: ZLinkRouteToActorJoinPrewarm;
   readonly releaseExecution?: (activation: ZLinkSpotActivation) => void;
@@ -589,7 +598,8 @@ export class ZLinkSpotActivationLifecycle {
     signal?: AbortSignal,
     authority?: ZLinkNativeSpotAuthority,
     onFactoryStart?: () => void,
-    acceptedInTerm?: number
+    acceptedInTerm?: number,
+    attempt?: ZLinkSpotCreationAttempt
   ): Promise<ZLinkLocalSpotCreateResult> {
     throwIfAborted(signal);
     const executionMode =
@@ -655,7 +665,8 @@ export class ZLinkSpotActivationLifecycle {
           authority?.objectGeneration ?? 0n,
           signal,
           onFactoryStart,
-          acceptedInTerm
+          acceptedInTerm,
+          attempt
         );
       }
       throw new ZLinkConfigurationException('Core Spot lifecycle generation is not available.');
@@ -704,6 +715,16 @@ export class ZLinkSpotActivationLifecycle {
       await this.options.admission?.waitForExecutionTerm(createdInTerm, signal);
       onFactoryStart?.();
       spot = await createFreshProviderInstance(spotType, this.options.providerResolver, context);
+      if (
+        attempt?.isDiscarded === true ||
+        this.options.admission?.checkExecutionTerm(createdInTerm) === 'lost'
+      ) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          `Spot '${String(spotId)}' execution authority was discarded during creation.`
+        );
+      }
+      throwIfAborted(signal);
       Object.defineProperty(spot, 'context', {
         configurable: true,
         enumerable: false,
@@ -743,7 +764,8 @@ export class ZLinkSpotActivationLifecycle {
         request,
         locationClaim,
         signal,
-        onFactoryStart !== undefined
+        onFactoryStart !== undefined,
+        attempt
       );
     } catch (error) {
       const cleanupErrors: unknown[] = [];
@@ -806,7 +828,8 @@ export class ZLinkSpotActivationLifecycle {
     objectGeneration: bigint,
     signal?: AbortSignal,
     onFactoryStart?: () => void,
-    acceptedInTerm?: number
+    acceptedInTerm?: number,
+    attempt?: ZLinkSpotCreationAttempt
   ): Promise<ZLinkLocalSpotCreateResult> {
     let spot: ZLinkSpot | undefined;
     let activation: ZLinkSpotActivation | undefined;
@@ -835,6 +858,26 @@ export class ZLinkSpotActivationLifecycle {
     await this.options.admission?.waitForExecutionTerm(createdInTerm, signal);
     onFactoryStart?.();
     spot = await createFreshProviderInstance(spotType, this.options.providerResolver, context);
+    if (
+      attempt?.isDiscarded === true ||
+      this.options.admission?.checkExecutionTerm(createdInTerm) === 'lost'
+    ) {
+      await Promise.allSettled([
+        timers.dispose(),
+        disposeLifecycleHandlers(spot, this.options.detachedTaskRunner)
+      ]);
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.Unavailable,
+        `Spot '${String(spotId)}' execution authority was discarded during creation.`
+      );
+    }
+    if (signal?.aborted === true) {
+      await Promise.allSettled([
+        timers.dispose(),
+        disposeLifecycleHandlers(spot, this.options.detachedTaskRunner)
+      ]);
+      throwIfAborted(signal);
+    }
     Object.defineProperty(spot, 'context', {
       configurable: true,
       enumerable: false,
@@ -868,7 +911,8 @@ export class ZLinkSpotActivationLifecycle {
       request,
       locationClaim,
       signal,
-      onFactoryStart !== undefined
+      onFactoryStart !== undefined,
+      attempt
     );
   }
 
@@ -1003,12 +1047,18 @@ export class ZLinkSpotActivationLifecycle {
     request: ZLinkMessage,
     locationClaim: UserSpotLocationClaim,
     signal: AbortSignal | undefined,
-    reserved: boolean
+    reserved: boolean,
+    attempt?: ZLinkSpotCreationAttempt
   ): Promise<ZLinkLocalSpotCreateResult> {
     const application = { running: false };
     try {
       activation.serialExecutor.beginPreparation();
-      this.options.stageActivation?.(activation);
+      if (this.options.stageActivation?.(activation, attempt) === false) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          `Spot '${String(activation.spotId)}' execution authority was discarded during creation.`
+        );
+      }
       let createResponse: ZLinkSpotCreateResponse | undefined;
       await activation.serial.postBarrierTurn(async () => {
         throwIfAborted(signal);
@@ -1054,7 +1104,7 @@ export class ZLinkSpotActivationLifecycle {
         };
       }
       await this.options.admission?.waitForExecutionTerm(activation.createdInTerm, signal);
-      await this.options.registerActivation(activation);
+      await this.options.registerActivation(activation, attempt);
       return {
         spotId: activation.spotId,
         state: ZLinkSpotCreateState.Created,

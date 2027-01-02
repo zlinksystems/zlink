@@ -258,6 +258,9 @@ export class ZLinkPublicSpotManager implements ZLinkSpotManager {
       String(spotId),
       selectedMesh
     );
+    let activeCreation:
+      | ReturnType<DefaultZLinkSpotManager['beginUserSpotCreation']>
+      | undefined;
     const coordinated = await this.options.coordinator.getOrCreate(
       {
         meshName: selectedMesh,
@@ -270,6 +273,32 @@ export class ZLinkPublicSpotManager implements ZLinkSpotManager {
       },
       async (target, authority, deadlineSignal) => {
         const selected = selectFactory(this.options.factories, stableType, target.meshName);
+        if (typeof this.options.local.beginUserSpotCreation === 'function') {
+          const creation = this.options.local.beginUserSpotCreation(target.meshName, spotId);
+          activeCreation = creation;
+          try {
+            const result = await creation.materialize(
+              selected.registration.implementation as Type<ZLinkSpot>,
+              state.request,
+              {
+                stableType,
+                objectGeneration: authority.objectGeneration,
+                authorityOwnerGeneration: authority.authorityOwnerGeneration
+              },
+              deadlineSignal
+            );
+            return {
+              ...result,
+              publication: {
+                publish: () => creation.publish(),
+                abort: () => creation.discard()
+              }
+            };
+          } catch (error) {
+            await creation.discard(deadlineSignal);
+            throw error;
+          }
+        }
         this.options.local.beginUserSpotPublication(target.meshName, spotId);
         try {
           const result = await this.options.local.getOrCreateWithAuthority(
@@ -301,11 +330,15 @@ export class ZLinkPublicSpotManager implements ZLinkSpotManager {
         }
       },
       async (cleanupSignal) => {
+        if (activeCreation !== undefined) {
+          await activeCreation.discard(cleanupSignal);
+          return;
+        }
         const meshName =
           selectedMesh ??
           [...this.options.factories].find(([, byType]) => byType.has(stableType))?.[0];
         if (meshName !== undefined) {
-          await this.options.local.close(meshName, spotId, cleanupSignal);
+          await this.options.local.abortUserSpotPublication(meshName, spotId, cleanupSignal);
         }
       }
     );

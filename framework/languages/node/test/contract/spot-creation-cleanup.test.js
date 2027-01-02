@@ -1,0 +1,464 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const test = require('node:test');
+const {
+  ZLinkFrameworkRuntimeState,
+  ZLinkSpotCreateState
+} = require('../../packages/framework/dist');
+const framework = require('../../packages/framework/dist/internal');
+const {
+  ZLinkRuntimeTaskErrorSink,
+  ZLinkRuntimeTaskRunner
+} = require('../../packages/framework/dist/runtime/execution');
+const {
+  ZLinkUserSpotCreationCoordinator
+} = require('../../packages/framework/dist/runtime/host/user-spot-creation-coordinator');
+const {
+  encodeServiceUserSpotAuthorityPayload
+} = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeDetachedRunner() {
+  return new ZLinkRuntimeTaskRunner(new ZLinkRuntimeTaskErrorSink(), new AbortController().signal);
+}
+
+function authority(spotId, state, reservationId, objectGeneration = 1n) {
+  const ownerId = 'owner';
+  const ownerLeaseGeneration = 3n;
+  const requestPayload = Buffer.from('{}');
+  return {
+    kind: 'snapshot',
+    objectGeneration,
+    authorityOwnerGeneration: objectGeneration,
+    ownerId,
+    ownerLeaseGeneration,
+    storeVersion: { value: 'v-' + state + '-' + String(objectGeneration) },
+    pendingCreation:
+      state === 'reserved'
+        ? {
+            reservationId,
+            requestContentReference: 'record-v1',
+            requestSha256: createHash('sha256').update(requestPayload).digest(),
+            requestEncodedSize: BigInt(requestPayload.length)
+          }
+        : undefined,
+    payload: encodeServiceUserSpotAuthorityPayload({
+      state: 'ready',
+      stableType: 'room',
+      spotId,
+      ownerId,
+      ownerLeaseGeneration,
+      ownerMeshName: 'play',
+      ownerNodeRid: 'target',
+      ownerNodeGeneration: 4n
+    }),
+    allocation: {
+      state,
+      objectKind: 'user_spot',
+      stableType: 'room',
+      descriptor: { meshName: 'play', rid: 'target' },
+      descriptorLifecycleGeneration: 4n,
+      capacity: {
+        actors: 0,
+        spots: 1,
+        spotType: { objectKind: 'user_spot', stableType: 'room', count: 1 }
+      }
+    }
+  };
+}
+
+function remoteRecord(spotId, low) {
+  return {
+    kind: 'userSpotCreate',
+    meshName: 'play',
+    correlation: low,
+    operation: { high: 1n, low },
+    sourceNodeRid: 'source',
+    sourceNodeGeneration: 1n,
+    spotId,
+    stableType: 'room',
+    deadlineUnixMs: BigInt(Date.now() + 10_000),
+    targetNodeRid: 'target',
+    targetNodeGeneration: 4n
+  };
+}
+
+test('User Spot cancel during onCreate returns immediately and allows immediate recreate without Failed terminal', async () => {
+  const spotId = 'cancel-recreate-spot';
+  const firstEntered = createDeferred();
+  const firstRelease = createDeferred();
+  let createCalls = 0;
+  let closeCalls = 0;
+
+  class BlockingCreateSpot {
+    async onCreate() {
+      createCalls += 1;
+      const callIndex = createCalls;
+      if (callIndex === 1) {
+        firstEntered.resolve();
+        await firstRelease.promise;
+      }
+      return { accepted: true };
+    }
+    async onClose() {
+      closeCalls += 1;
+    }
+  }
+
+  const spotManager = new framework.DefaultZLinkSpotManager({
+    detachedTaskRunner: makeDetachedRunner(),
+    spotFactories: [BlockingCreateSpot]
+  });
+
+  let currentGeneration = 0n;
+  let currentAuthority = { kind: 'missing' };
+  let abortCount = 0;
+  let failedCompletions = 0;
+
+  const coordinator = new ZLinkUserSpotCreationCoordinator({
+    targetHost: () => ({
+      meshName: 'play',
+      nodeRid: 'target',
+      nodeGeneration: 4n,
+      owner: () => ({ ownerId: 'owner', leaseGeneration: 3n }),
+      state: () => ZLinkFrameworkRuntimeState.Serving,
+      canHostSpot: () => true
+    }),
+    store: {
+      async reserve() {
+        currentGeneration += 1n;
+        const reservationId = 'res-' + String(currentGeneration);
+        currentAuthority = authority(spotId, 'reserved', reservationId, currentGeneration);
+        return { kind: 'reserved', reservationId, creating: currentAuthority };
+      },
+      async readAuthority() {
+        return currentAuthority;
+      },
+      async completeCreation(args) {
+        if (args.completion.kind === 'failed') {
+          failedCompletions += 1;
+          currentAuthority = { kind: 'missing' };
+          return { kind: 'failed' };
+        }
+        currentAuthority = authority(spotId, 'active', '', currentGeneration);
+        return {
+          kind: 'created',
+          ready: currentAuthority,
+          terminal: { terminalEnvelope: args.completion.terminal.terminalEnvelope }
+        };
+      },
+      async readCreationTerminal() {
+        return { kind: 'missing' };
+      },
+      async abort() {
+        abortCount += 1;
+        currentAuthority = { kind: 'missing' };
+        return { kind: 'aborted' };
+      }
+    },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    target: async () => assert.fail('remote create does not select target')
+  });
+
+  const runCreate = (low, signal) => {
+    const creation = spotManager.beginUserSpotCreation('play', spotId);
+    return coordinator.handleRemoteCreate(
+      remoteRecord(spotId, low),
+      Buffer.from('{}'),
+      async (_payload, auth, createSignal) => {
+        try {
+          const result = await creation.materialize(
+            BlockingCreateSpot,
+            {},
+            {
+              stableType: 'room',
+              objectGeneration: auth.objectGeneration,
+              authorityOwnerGeneration: auth.authorityOwnerGeneration
+            },
+            createSignal
+          );
+          return {
+            ...result,
+            publication: {
+              publish: () => creation.publish(),
+              abort: () => creation.discard()
+            }
+          };
+        } catch (error) {
+          await creation.discard(createSignal);
+          throw error;
+        }
+      },
+      async (cleanupSignal) => {
+        await creation.discard(cleanupSignal);
+      },
+      signal
+    );
+  };
+
+  const controller1 = new AbortController();
+  const attempt1 = runCreate(1n, controller1.signal);
+  await firstEntered.promise;
+  controller1.abort(new Error('caller-1-cancelled'));
+
+  // Caller 1 must return immediately even though firstRelease has not resolved yet.
+  await assert.rejects(attempt1, /caller-1-cancelled/);
+  assert.equal(abortCount, 1);
+  assert.equal(failedCompletions, 0);
+
+  // Immediately recreate the same spotId while attempt 1's callback is still blocked.
+  const attempt2 = await runCreate(2n, new AbortController().signal);
+  assert.equal(attempt2.result.state, ZLinkSpotCreateState.Created);
+  assert.equal(failedCompletions, 0);
+  assert.notEqual(await spotManager.find('play', spotId), null);
+
+  // Let attempt 1's blocked callback finish; it must not tear down attempt 2's active Spot.
+  firstRelease.resolve();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.notEqual(await spotManager.find('play', spotId), null);
+  assert.equal(closeCalls, 0);
+});
+
+test('Owner lease loss during async provider instantiation hides Spot, skips callbacks, and allows later creation', async () => {
+  const spotId = 'lease-lost-spot';
+  const providerEntered = createDeferred();
+  const providerRelease = createDeferred();
+  const events = [];
+  let providerCalls = 0;
+
+  class AsyncInitSpot {
+    async onCreate() {
+      events.push('onCreate:' + String(providerCalls));
+      return { accepted: true };
+    }
+    async onInitialize() {
+      events.push('onInitialize:' + String(providerCalls));
+    }
+  }
+
+  let leaseLost = false;
+  let currentTerm = 1;
+  const leaseListeners = new Set();
+
+  const spotManager = new framework.DefaultZLinkSpotManager({
+    detachedTaskRunner: makeDetachedRunner(),
+    spotFactories: [AsyncInitSpot],
+    nodeRid: 'node-1',
+    nodeGenerationProvider: () => 1n,
+    createNativeSpot: () => ({
+      lifecycleGeneration: BigInt(providerCalls + 1),
+      dispose() {},
+      onMessage() {
+        return () => {};
+      }
+    }),
+    providerResolver: {
+      async create(type) {
+        providerCalls += 1;
+        if (providerCalls === 1) {
+          providerEntered.resolve();
+          await providerRelease.promise;
+        }
+        return new type();
+      }
+    },
+    admission: {
+      requireSpotCreate() {},
+      requireRequest() {},
+      captureExecutionTerm() {
+        return currentTerm;
+      },
+      checkExecutionTerm(term) {
+        return leaseLost || term !== currentTerm ? 'lost' : 'allowed';
+      },
+      async waitForExecutionTerm(term) {
+        if (leaseLost || term !== currentTerm) {
+          throw new Error('execution term lost');
+        }
+      },
+      executionDecision() {
+        return leaseLost ? 'lost' : 'allowed';
+      },
+      executionFailure() {
+        return new Error('execution term lost');
+      }
+    },
+    locationLifecycle: {
+      onOwnerLeaseEnded(listener) {
+        leaseListeners.add(listener);
+        return () => leaseListeners.delete(listener);
+      },
+      trackExecution() {},
+      bindSpotExecution() {},
+      forgetExecution() {},
+      async claimSpot() {
+        return framework.ZLinkLocationWriteStatus.Stored;
+      },
+      async registerSpot() {},
+      async releaseSpot() {}
+    }
+  });
+
+  const pending = spotManager.getOrCreate('play', AsyncInitSpot, spotId, {});
+  await providerEntered.promise;
+
+  // Owner lease ends while provider instantiation is awaiting.
+  leaseLost = true;
+  for (const listener of [...leaseListeners]) {
+    listener();
+  }
+
+  // Provider finishes instantiating after lease loss.
+  providerRelease.resolve();
+  await assert.rejects(pending);
+
+  assert.equal(await spotManager.find('play', spotId), null);
+  assert.deepEqual(await spotManager.list('play'), []);
+  assert.deepEqual(events, []);
+
+  // After lease recovery, a new creation for the same spotId succeeds cleanly as Created.
+  leaseLost = false;
+  currentTerm = 2;
+  const recovered = await spotManager.getOrCreate('play', AsyncInitSpot, spotId, {});
+  assert.equal(recovered.state, ZLinkSpotCreateState.Created);
+  assert.notEqual(await spotManager.find('play', spotId), null);
+  assert.deepEqual(events, ['onCreate:2', 'onInitialize:2']);
+});
+
+test('User Spot creation discard cleans up without authority error and coordinator propagates discard errors', async () => {
+  const spotId = 'discard-cleanup-spot';
+  let disposedNative = 0;
+
+  class DiscardableSpot {
+    async onCreate() {
+      return { accepted: true };
+    }
+  }
+
+  const spotManager = new framework.DefaultZLinkSpotManager({
+    detachedTaskRunner: makeDetachedRunner(),
+    spotFactories: [DiscardableSpot],
+    createNativeSpot: () => ({
+      lifecycleGeneration: 1n,
+      dispose() {
+        disposedNative += 1;
+      },
+      onMessage() {
+        return () => {};
+      }
+    })
+  });
+
+  // 1. Real creation handle discard cleans up a User Spot when Ready commit loses reservation.
+  const creation = spotManager.beginUserSpotCreation('play', spotId);
+  let authorityRow = authority(spotId, 'reserved', 'res-1', 1n);
+  const coordinator = new ZLinkUserSpotCreationCoordinator({
+    targetHost: () => ({
+      meshName: 'play',
+      nodeRid: 'target',
+      nodeGeneration: 4n,
+      owner: () => ({ ownerId: 'owner', leaseGeneration: 3n }),
+      state: () => ZLinkFrameworkRuntimeState.Serving,
+      canHostSpot: () => true
+    }),
+    store: {
+      async reserve() {
+        return { kind: 'reserved', reservationId: 'res-1', creating: authorityRow };
+      },
+      async readAuthority() {
+        return authorityRow;
+      },
+      async completeCreation() {
+        authorityRow = { kind: 'missing' };
+        return { kind: 'stale' };
+      },
+      async readCreationTerminal() {
+        return { kind: 'missing' };
+      },
+      async abort() {
+        authorityRow = { kind: 'missing' };
+        return { kind: 'aborted' };
+      }
+    },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    target: async () => assert.fail('remote create does not select target')
+  });
+
+  await assert.rejects(
+    coordinator.handleRemoteCreate(
+      remoteRecord(spotId, 1n),
+      Buffer.from('{}'),
+      async (_payload, auth, createSignal) => {
+        const result = await creation.materialize(
+          DiscardableSpot,
+          {},
+          {
+            stableType: 'room',
+            objectGeneration: auth.objectGeneration,
+            authorityOwnerGeneration: auth.authorityOwnerGeneration
+          },
+          createSignal
+        );
+        return {
+          ...result,
+          publication: {
+            publish: () => creation.publish(),
+            abort: () => creation.discard()
+          }
+        };
+      },
+      async (cleanupSignal) => {
+        await creation.discard(cleanupSignal);
+      },
+      new AbortController().signal
+    ),
+    /reservation ended before settlement/u
+  );
+  assert.equal(await spotManager.find('play', spotId), null);
+  assert.deepEqual(await spotManager.list('play'), []);
+  assert.equal(disposedNative, 1);
+
+  // 2. Non-cancel discard failure is not silently swallowed by the coordinator.
+  authorityRow = authority(spotId, 'reserved', 'res-2', 2n);
+  const discardBoom = new Error('discard cleanup boom');
+  await assert.rejects(
+    coordinator.handleRemoteCreate(
+      remoteRecord(spotId, 2n),
+      Buffer.from('{}'),
+      async () => ({
+        spotId,
+        state: ZLinkSpotCreateState.Created,
+        publication: {
+          async publish() {},
+          async abort() {}
+        }
+      }),
+      async () => {
+        throw discardBoom;
+      },
+      new AbortController().signal
+    ),
+    (error) => error === discardBoom
+  );
+});
+

@@ -18,14 +18,32 @@ const DEFAULT_ACTIVE_ACTIVATION_BATCH_SIZE = 64;
 
 export { ZLinkSpotActivation } from './spot-activation-state';
 
+export interface ZLinkSpotCreationAttempt {
+  readonly meshName: string;
+  readonly spotId: RoutingId;
+  readonly spotType: Type<ZLinkSpot>;
+  readonly staged: boolean;
+  readonly isDiscarded: boolean;
+  readonly activation: ZLinkSpotActivation | undefined;
+  attachActivation(activation: ZLinkSpotActivation): boolean;
+  publish(): ZLinkSpotActivation | undefined;
+  discard(): ZLinkSpotActivation | undefined;
+}
+
 interface PendingSpotActivation {
   readonly spotType: Type<ZLinkSpot>;
-  readonly ready: Promise<ZLinkLocalSpotCreateResult>;
+  readonly staged: boolean;
+  state: 'active' | 'published' | 'discarded';
+  activation: ZLinkSpotActivation | undefined;
+  ready: Promise<ZLinkLocalSpotCreateResult>;
+  tracked?: Promise<ZLinkLocalSpotCreateResult>;
+  readonly attempt: ZLinkSpotCreationAttempt;
 }
 
 export interface ZLinkSpotActivationOperation {
   readonly owner: boolean;
   readonly ready: Promise<ZLinkLocalSpotCreateResult>;
+  readonly attempt?: ZLinkSpotCreationAttempt;
 }
 
 export interface ZLinkSpotCloseOperation {
@@ -39,6 +57,7 @@ export class ZLinkSpotActivationRegistry {
   private nextId = 1;
   private readonly activations = new Map<string, ZLinkSpotActivation>();
   private readonly staged = new Set<string>();
+  private readonly stagedAttempts = new Map<string, PendingSpotActivation>();
   private readonly pending = new Map<string, PendingSpotActivation>();
   private readonly closing = new Map<string, ZLinkSpotCloseOperation>();
   private readonly failedClose = new Set<string>();
@@ -62,7 +81,9 @@ export class ZLinkSpotActivationRegistry {
 
   resolve(meshName: string, spotId: RoutingId): ZLinkSpotActivation | undefined {
     const key = spotActivationKey(meshName, spotId);
-    return this.staged.has(key) || this.pending.has(key) ? undefined : this.activations.get(key);
+    return this.staged.has(key) || this.stagedAttempts.has(key) || this.pending.has(key)
+      ? undefined
+      : this.activations.get(key);
   }
 
   /** Includes a Spot whose move is committed and that is not published here yet. */
@@ -124,6 +145,9 @@ export class ZLinkSpotActivationRegistry {
     if (activation !== undefined) {
       this.activations.delete(key);
       this.recordPopulation(activation, -1);
+      if (this.stagedAttempts.get(key)?.activation === activation) {
+        this.stagedAttempts.delete(key);
+      }
     }
     this.staged.delete(key);
     this.failedClose.delete(key);
@@ -199,7 +223,7 @@ export class ZLinkSpotActivationRegistry {
       this.activations.set(key, activation);
       this.recordPopulation(activation, 1);
     }
-    return this.staged.has(key) ? undefined : activation;
+    return this.staged.has(key) || this.stagedAttempts.has(key) ? undefined : activation;
   }
 
   stage(meshName: string, spotId: RoutingId): void {
@@ -283,11 +307,17 @@ export class ZLinkSpotActivationRegistry {
     meshName: string,
     spotType: Type<ZLinkSpot>,
     spotId: RoutingId,
-    create: () => Promise<ZLinkLocalSpotCreateResult>
+    create: (attempt: ZLinkSpotCreationAttempt) => Promise<ZLinkLocalSpotCreateResult>,
+    options?: { readonly staged?: boolean }
   ): ZLinkSpotActivationOperation {
     const key = spotActivationKey(meshName, spotId);
     const existing = this.activations.get(key);
-    if (existing !== undefined && !this.pending.has(key)) {
+    if (
+      existing !== undefined &&
+      !this.pending.has(key) &&
+      !this.staged.has(key) &&
+      !this.stagedAttempts.has(key)
+    ) {
       return {
         owner: false,
         ready: existing.serial.execute(() => {
@@ -304,20 +334,75 @@ export class ZLinkSpotActivationRegistry {
 
     const pending = this.pending.get(key);
     if (pending === undefined) {
-      const ready = Promise.resolve().then(create);
-      const pending: PendingSpotActivation & { tracked?: Promise<ZLinkLocalSpotCreateResult> } = {
+      const staged = options?.staged === true;
+      const entry = {
         spotType,
-        ready
+        staged,
+        state: 'active' as 'active' | 'published' | 'discarded',
+        activation: undefined as ZLinkSpotActivation | undefined
+      } as PendingSpotActivation;
+      const attempt: ZLinkSpotCreationAttempt = {
+        meshName,
+        spotId,
+        spotType,
+        staged,
+        get isDiscarded() {
+          return entry.state === 'discarded';
+        },
+        get activation() {
+          return entry.activation;
+        },
+        attachActivation: (activation) => {
+          if (entry.state !== 'active' || this.pending.get(key) !== entry) {
+            return false;
+          }
+          this.registerIncarnation(activation);
+          entry.activation = activation;
+          return true;
+        },
+        publish: () => {
+          if (entry.state !== 'active') return undefined;
+          entry.state = 'published';
+          if (this.stagedAttempts.get(key) === entry) {
+            this.stagedAttempts.delete(key);
+          }
+          return entry.activation !== undefined && this.activations.get(key) === entry.activation
+            ? entry.activation
+            : undefined;
+        },
+        discard: () => {
+          if (entry.state === 'discarded') return entry.activation;
+          entry.state = 'discarded';
+          if (this.pending.get(key) === entry) {
+            this.pending.delete(key);
+          }
+          if (this.stagedAttempts.get(key) === entry) {
+            this.stagedAttempts.delete(key);
+          }
+          if (entry.activation !== undefined && this.activations.get(key) === entry.activation) {
+            this.activations.delete(key);
+            this.failedClose.delete(key);
+            this.recordPopulation(entry.activation, -1);
+          }
+          this.resolveEmptyWaiters();
+          return entry.activation;
+        }
       };
-      this.pending.set(key, pending);
+      Object.assign(entry, { attempt });
+      this.pending.set(key, entry);
+      if (staged) {
+        this.stagedAttempts.set(key, entry);
+      }
+      const ready = Promise.resolve().then(() => create(attempt));
+      entry.ready = ready;
       const tracked = ready.finally(() => {
-        if (this.pending.get(key) === pending) {
+        if (this.pending.get(key) === entry) {
           this.pending.delete(key);
           this.resolveEmptyWaiters();
         }
       });
-      pending.tracked = tracked;
-      return { owner: true, ready: tracked };
+      entry.tracked = tracked;
+      return { owner: true, ready: tracked, attempt };
     }
     if (pending.spotType !== spotType) {
       throw createInternalFrameworkException(
@@ -335,31 +420,37 @@ export class ZLinkSpotActivationRegistry {
     };
   }
 
+  discardPending(meshName: string, spotId: RoutingId): ZLinkSpotActivation | undefined {
+    const key = spotActivationKey(meshName, spotId);
+    const pending = this.pending.get(key);
+    const staged = this.stagedAttempts.get(key);
+    const detachedPending = pending?.attempt.discard();
+    const detachedStaged =
+      staged !== undefined && staged !== pending ? staged.attempt.discard() : undefined;
+    return detachedPending ?? detachedStaged;
+  }
+
   detachDiscardedPending(
     meshName: string,
     spotId: RoutingId,
     ready: Promise<ZLinkLocalSpotCreateResult>
   ): boolean {
     const key = spotActivationKey(meshName, spotId);
-    const pending = this.pending.get(key) as
-      (PendingSpotActivation & { tracked?: Promise<ZLinkLocalSpotCreateResult> }) | undefined;
+    const pending = this.pending.get(key);
     if (pending === undefined || (pending.ready !== ready && pending.tracked !== ready)) {
       return false;
     }
-    this.pending.delete(key);
-    const preparing = this.activations.get(key);
-    if (preparing !== undefined) {
-      this.activations.delete(key);
-      this.staged.delete(key);
-      this.failedClose.delete(key);
-      this.recordPopulation(preparing, -1);
-    }
-    this.resolveEmptyWaiters();
+    pending.attempt.discard();
     return true;
   }
 
   private isEmpty(): boolean {
-    return this.activations.size === 0 && this.pending.size === 0 && this.closing.size === 0;
+    return (
+      this.activations.size === 0 &&
+      this.pending.size === 0 &&
+      this.stagedAttempts.size === 0 &&
+      this.closing.size === 0
+    );
   }
 
   private resolveEmptyWaiters(): void {
