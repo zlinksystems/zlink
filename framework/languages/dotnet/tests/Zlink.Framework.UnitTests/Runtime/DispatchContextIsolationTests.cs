@@ -464,7 +464,7 @@ public sealed class DispatchContextIsolationTests
                 .DispatchAsync(
                     "work",
                     item.View,
-                    item.Header,
+                    ZLinkDispatchHeader.From(item.Header),
                     (replyObservedTags, replyErrorObservedTags),
                     static (s, _, _, _) =>
                     {

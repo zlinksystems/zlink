@@ -219,6 +219,7 @@ struct service_application_route_t
     std::variant<protocol::spot_message_header_t, protocol::actor_message_header_t> route;
     std::string packet_name;
     std::string content_type;
+    std::optional<std::chrono::steady_clock::time_point> received_request_deadline;
 
     static service_application_route_t read (const service::v1::ServiceRecord &record);
 };
