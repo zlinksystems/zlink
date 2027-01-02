@@ -2704,6 +2704,16 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     }
                 }
             }
+
+            @Override
+            public void releaseUnconfirmedReservation(String reservationId) {
+                if (reservationId == null) return;
+                for (UnconfirmedReservation entry : unconfirmedReservations) {
+                    if (reservationId.equals(entry.reservationId)) {
+                        entry.releaseContinued();
+                    }
+                }
+            }
         };
     }
 
@@ -2729,6 +2739,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         private State state = State.PROCESSING;
         private int inFlightWrites;
         private int unansweredWrites;
+        private boolean continued;
         private boolean processingEnded;
 
         UnconfirmedReservation(
@@ -2782,6 +2793,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 state = State.RESOLVED;
                 tracked.remove(this);
             } else {
+                continued = true;
                 state = State.CONTINUED;
             }
             return true;
@@ -2790,6 +2802,16 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         synchronized void markCreationFinished(Set<UnconfirmedReservation> tracked) {
             state = State.RESOLVED;
             tracked.remove(this);
+        }
+
+        synchronized void releaseContinued() {
+            if (state != State.CONTINUED) return;
+            // Continuing proved Reserve applied. Recheck its outcome after creation ends.
+            state = State.AWAITING_CLEANUP;
+        }
+
+        synchronized boolean mayStillApply() {
+            return unansweredWrites > 0 && !continued;
         }
 
         synchronized void finishProcessing(Set<UnconfirmedReservation> tracked) {
@@ -2824,7 +2846,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             if (inFlightWrites > 0) {
                 return false;
             }
-            if (state == State.AWAITING_CLEANUP && unansweredWrites > 0) {
+            if (state == State.AWAITING_CLEANUP) {
                 state = State.CLEANING;
                 return true;
             }
@@ -2861,7 +2883,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                             if (read instanceof ZLinkAuthorityMissing) {
                                 // §7.1: while this lease is live, a single Missing read does not
                                 // prove an unanswered write cannot still apply later.
-                                return CompletableFuture.completedFuture(!ownLeaseLive);
+                                return CompletableFuture.completedFuture(
+                                        !ownLeaseLive || !entry.mayStillApply());
                             }
                             if (!(read instanceof ZLinkAuthoritySnapshot current)) {
                                 return CompletableFuture.completedFuture(false);
@@ -2873,7 +2896,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                             if (!entry.reservationId.equals(storedReservationId)) {
                                 // §7.1: another record may later be removed, leaving Missing for
                                 // our unanswered write while this lease is still live.
-                                return CompletableFuture.completedFuture(!ownLeaseLive);
+                                return CompletableFuture.completedFuture(
+                                        !ownLeaseLive || !entry.mayStillApply());
                             }
                             ZLinkObjectReservation reservation =
                                     ZLinkObjectReservation.fromSnapshot(
@@ -2953,50 +2977,88 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         if (old != null && left.isEmpty()) {
             // The requester may already have fenced this execution out of the Store. Local
             // disposal then belongs to target admission, not to the earlier Store fence.
-            return systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(
-                            () -> locationStore().read(authorityKey, () -> false))
-                    .handle(
-                            (current, failure) ->
-                                    failure == null
-                                            && (current instanceof ZLinkAuthorityMissing
-                                                    || (current
-                                                                    instanceof
-                                                                    ZLinkAuthoritySnapshot live
-                                                            && live.objectGeneration()
-                                                                    > old.objectGeneration())))
+            return authorityReplaced(authorityKey, old)
                     .thenCompose(
                             newer ->
                                     newer
                                             ? CompletableFuture.completedFuture(null)
                                             : settleEndedRecord(
-                                                    authorityKey, owner, left, discarded));
+                                                    authorityKey, owner, left, discarded, old));
         }
-        return settleEndedRecord(authorityKey, owner, left, discarded);
+        return settleEndedRecord(authorityKey, owner, left, discarded, null);
+    }
+
+    private CompletionStage<Boolean> authorityReplaced(
+            String authorityKey, ZLinkAuthoritySnapshot old) {
+        return systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(
+                        () -> locationStore().read(authorityKey, () -> false))
+                .handle(
+                        (current, failure) ->
+                                failure == null
+                                        && (current instanceof ZLinkAuthorityMissing
+                                                || (current instanceof ZLinkAuthoritySnapshot live
+                                                        && live.objectGeneration()
+                                                                > old.objectGeneration())));
     }
 
     private CompletionStage<Void> settleEndedRecord(
             String authorityKey,
             ZLinkLocationOwnerToken owner,
             List<ZLinkObjectReservation> left,
-            Execution discarded) {
+            Execution discarded,
+            ZLinkAuthoritySnapshot old) {
         var cleanups = new ArrayList<CompletableFuture<?>>();
         for (var reservation : left)
             cleanups.add(cleanupReservation(reservation, owner).toCompletableFuture());
-        if (discarded != null && discarded.localCompletion.isDone())
+        boolean started = discarded != null && discarded.localCompletion.isDone();
+        if (started)
             cleanups.add(
                     cleanupExecution(discarded, owner)
                             .handle((done, failure) -> null)
                             .toCompletableFuture());
         return CompletableFuture.allOf(cleanups.toArray(CompletableFuture[]::new))
-                .thenAccept(
+                .thenCompose(
                         ignored -> {
-                            if (left.stream().anyMatch(endedReservations::contains)
-                                    || discarded != null
-                                            && executions.get(authorityKey) == discarded)
-                                throw new ZLinkFrameworkException(
-                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                        "An ended object of this ID is still in the Store.");
+                            if (left.stream().anyMatch(endedReservations::contains))
+                                return endedUnavailable();
+                            if (discarded == null || executions.get(authorityKey) != discarded)
+                                return CompletableFuture.completedFuture(null);
+                            if (old == null) return endedUnavailable();
+                            return recheckEndedExecution(
+                                    authorityKey, old, discarded, owner, started);
                         });
+    }
+
+    // The first read may predate the Store fence. Never wait for our own running handler.
+    private CompletionStage<Void> recheckEndedExecution(
+            String key,
+            ZLinkAuthoritySnapshot old,
+            Execution discarded,
+            ZLinkLocationOwnerToken owner,
+            boolean cleanupStarted) {
+        return authorityReplaced(key, old)
+                .thenCompose(
+                        replaced -> {
+                            if (replaced || executions.get(key) != discarded)
+                                return CompletableFuture.completedFuture(null);
+                            if (cleanupStarted || !discarded.localCompletion.isDone())
+                                return endedUnavailable();
+                            return cleanupExecution(discarded, owner)
+                                    .handle((done, failure) -> (Void) null)
+                                    .thenCompose(
+                                            done ->
+                                                    executions.get(key) == discarded
+                                                            ? endedUnavailable()
+                                                            : CompletableFuture.completedFuture(
+                                                                    null));
+                        });
+    }
+
+    private static CompletionStage<Void> endedUnavailable() {
+        return CompletableFuture.failedFuture(
+                new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        "An ended object of this ID is still in the Store."));
     }
 
     private static boolean isReservedAs(

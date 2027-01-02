@@ -458,6 +458,7 @@
         <Compile Include="Runtime/StreamPermitLivenessTests.cs"/>
         <Compile Include="Runtime/StreamSessionForcedCleanupTests.cs"/>
         <Compile Include="Runtime/StreamByteStreamUnreliableTests.cs"/>
+        <Compile Include="Runtime/StreamDirectWriteFailureTests.cs"/>
         <Compile Include="Runtime/StreamSessionForcedCleanupTests.ReaderLiveness.cs"/>
         <Compile Include="Runtime/StreamSessionForcedCleanupTests.PacketOrder.cs"/>
         <Compile Include="Runtime/AdmissionQueueTicketTests.cs"/>
@@ -561,9 +562,11 @@
         <Compile Include="Runtime/WeightContractTests.cs"/>
         <Compile Include="Runtime/HostRelocationDisabledPreflightTests.cs"/>
         <Compile Include="Runtime/FrameworkHostDisposeTests.cs"/>
+        <Compile Include="Runtime/FrameworkHostDisposeRouteMeshTests.cs"/>
         <Compile Include="Runtime/SourceLeaveTurnSerializationTests.cs"/>
         <Compile Include="Runtime/SpotSubscriptionRelocationReadyTests.cs"/>
         <Compile Include="Runtime/SpotRequestDeadlineCaptureTests.cs"/>
+        <Compile Include="Runtime/SingleProcessContractTests.cs"/>
         <Compile Include="../Common/FrameworkGlobalUsings.cs" Link="GlobalUsings.cs"/>
         <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
         <Compile Include="../Common/TestRepeat.cs" Link="Common/TestRepeat.cs"/>

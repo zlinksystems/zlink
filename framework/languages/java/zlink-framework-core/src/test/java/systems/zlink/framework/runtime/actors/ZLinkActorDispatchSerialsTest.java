@@ -2059,6 +2059,35 @@ final class ZLinkActorDispatchSerialsTest {
         abstract ZLinkStateLane of(ZLinkActorRuntime runtime);
     }
 
+    @Test
+    void removalBetweenActorLookupAndEntrySpotReadKeepsTheOriginalIncarnation() throws Exception {
+        try (var ingress = new Ingress(actorTarget())) {
+            var registry = ingress.runtime.actorRegistry;
+            var original = registry.currentContext("actor-1");
+            // Before the fix the first context read raced retirement. With a registry
+            // snapshot the first external call is the Spot resolver instead.
+            Runnable retire =
+                    () -> {
+                        registry.remove("actor-1");
+                        ingress.register("actor-1", 2);
+                    };
+            registry.register(
+                    "actor-1",
+                    "player",
+                    () -> {
+                        retire.run();
+                        return original;
+                    },
+                    original);
+            var snapshot =
+                    systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess
+                            .dispatchIncarnation(ingress.runtime, "actor-1", retire);
+            assertSame(original, snapshot.toCompletableFuture().join());
+            org.junit.jupiter.api.Assertions.assertNotSame(
+                    original, registry.currentContext("actor-1"));
+        }
+    }
+
     /** Two managed Actors whose messages enter the way a Spot submits a push. */
     static final class Ingress implements AutoCloseable {
         private ZLinkActorDispatchTarget target;

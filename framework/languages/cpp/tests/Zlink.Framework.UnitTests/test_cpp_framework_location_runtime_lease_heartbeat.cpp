@@ -452,6 +452,7 @@ TEST (ZLinkFrameworkLocationRuntime, HeartbeatContinuesWhenRenewCompletesAsynchr
     const auto &options = asynchronous_heartbeat_options;
     location_runtime_t runtime (store, options, "owner-a");
     auto renew_started = store.renew_started ();
+    auto next = store.next_renew_started ();
     const auto observation_deadline =
       std::chrono::steady_clock::now () + options.owner_lease_renew_timeout;
     runtime.start (zlink::routing_id_t::from ("node-a"));
@@ -461,9 +462,8 @@ TEST (ZLinkFrameworkLocationRuntime, HeartbeatContinuesWhenRenewCompletesAsynchr
     const auto renewed_at = found.store_now + std::chrono::seconds (1);
     store.complete_renew (zlink::framework::owner_lease_renewed_t{
       found.lease_expires_at + std::chrono::seconds (1), renewed_at});
-    while (store.renew_calls () == 1 && std::chrono::steady_clock::now () < observation_deadline)
-        std::this_thread::yield ();
-    EXPECT_LT (std::chrono::steady_clock::now (), observation_deadline);
+    ASSERT_EQ (std::future_status::ready, next.wait_until (observation_deadline));
+    EXPECT_LT (next.get (), observation_deadline);
     EXPECT_GT (store.renew_calls (), 1);
     runtime.stop ();
 }

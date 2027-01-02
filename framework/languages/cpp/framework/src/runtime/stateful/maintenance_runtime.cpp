@@ -1058,10 +1058,11 @@ task_t<relocation_result_t>
 maintenance_runtime_t::relocate_source_cleanup (std::shared_ptr<relocation_terminal_state_t> state)
 {
     if (state->prepare_reply_unknown) {
-        // §9: no boundary or cutover may be submitted without a matching Ready.
+        // §9: no boundary or cutover may be submitted without a matching Ready;
+        // start Preserve immediately without waiting for restore_deadline.
         state->permit.reset ();
         const std::vector<object_ref_t> participants{state->source};
-        auto settled = co_await settle_relocation (state, participants);
+        auto settled = co_await settle_relocation (state, participants, /*before_cutover=*/true);
         if (settled.outcome == relocation_authority_t::source_preserved) {
             settled.preserve_failure_kind = state->resolve_preserve_failure_kind ();
         }
