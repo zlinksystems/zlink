@@ -7,6 +7,10 @@
 - The inter-server wire format has changed to protobuf, so 0.37.0 servers do not connect to 0.36.x or older servers. Do not mix 0.36.x and 0.37.0 servers; upgrade all servers together. (#66)
 - The Location Store creation terminal record (`creation-operation-terminal-v2`) also moved to protobuf. With no migration, deploy after the deadline plus five minutes of any in-flight creation. (#66)
 
+## Public API Changes
+
+- Added the official in-memory Location Store `zlink::framework::in_memory_location_store_t` (included from `<zlink/framework.hpp>`). A server that runs every role in one process can register it without an external store using `options.add_location_store(std::make_shared<zlink::framework::in_memory_location_store_t>());`. Stored records disappear when the process exits; do not use it when multiple processes need to discover each other.
+
 ## Behavior changes
 
 - A new server can take up to the Location runtime’s `PollingInterval` to appear in Mesh status queries. (#1803)

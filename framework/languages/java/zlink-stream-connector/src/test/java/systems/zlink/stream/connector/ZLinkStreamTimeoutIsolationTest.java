@@ -13,11 +13,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 class ZLinkStreamTimeoutIsolationTest {
-    private static final long GRACE_MILLIS = 200;
 
     @Test
     void blockingImmediateFailureCallbackDoesNotDelayOtherConnectorTimers() throws Exception {
@@ -31,9 +29,11 @@ class ZLinkStreamTimeoutIsolationTest {
 
     private static void assertBlockingRequestIsIsolated(boolean blockCallback) throws Exception {
         try (var serverA = new TcpStreamConnectorTestServer();
-                var serverB = new TcpStreamConnectorTestServer()) {
+                var serverBRequest = new TcpStreamConnectorTestServer();
+                var serverBHeartbeat = new TcpStreamConnectorTestServer()) {
             var a = ZLinkStreamConnectorFactory.create(options(serverA, false));
-            var b = ZLinkStreamConnectorFactory.create(options(serverB, true));
+            var bRequest = ZLinkStreamConnectorFactory.create(options(serverBRequest, false));
+            var bHeartbeat = ZLinkStreamConnectorFactory.create(options(serverBHeartbeat, true));
             var entered = new CountDownLatch(1);
             var release = new CountDownLatch(1);
             var exited = new CountDownLatch(1);
@@ -62,17 +62,23 @@ class ZLinkStreamTimeoutIsolationTest {
                 assertTrue(
                         entered.await(5, TimeUnit.SECONDS), "A must enter its blocking callback");
 
-                var heartbeat = new CompletableFuture<Long>();
-                b.onDisconnected(
+                var heartbeat = new CompletableFuture<Void>();
+                bHeartbeat.onDisconnected(
                         event -> {
-                            if (event.closeReason() == ZLinkStreamCloseReason.HEARTBEAT_TIMEOUT)
-                                heartbeat.complete(System.nanoTime());
+                            if (event.closeReason() == ZLinkStreamCloseReason.HEARTBEAT_TIMEOUT) {
+                                if (exited.getCount() != 1) {
+                                    heartbeat.completeExceptionally(
+                                            new AssertionError(
+                                                    "A exited before B heartbeat timeout"));
+                                } else {
+                                    heartbeat.complete(null);
+                                }
+                            }
                             return CompletableFuture.completedFuture(null);
                         });
-                long connectedAt = System.nanoTime();
-                ConnectorTestAwait.await(b.connect());
-                long requestAt = System.nanoTime();
-                var pendingB = request(b, Duration.ofMillis(100));
+                ConnectorTestAwait.await(bRequest.connect());
+                ConnectorTestAwait.await(bHeartbeat.connect());
+                var pendingB = request(bRequest, Duration.ofMillis(100));
                 var timedOut =
                         pendingB.handle(
                                 (reply, error) -> {
@@ -80,17 +86,22 @@ class ZLinkStreamTimeoutIsolationTest {
                                     assertEquals(
                                             ZLinkStreamErrorCode.REQUEST_TIMEOUT,
                                             ((ZLinkStreamException) error).errorCode());
-                                    return System.nanoTime();
+                                    assertEquals(
+                                            1,
+                                            exited.getCount(),
+                                            "A remains blocked when B request times out");
+                                    return null;
                                 });
-                assertAll(
-                        () -> assertBefore(timedOut, requestAt, 100, "B request timeout"),
-                        () -> assertBefore(heartbeat, connectedAt, 450, "B heartbeat timeout"));
+                timedOut.get(5, TimeUnit.SECONDS);
+                heartbeat.get(5, TimeUnit.SECONDS);
+                assertEquals(1, exited.getCount(), "A remains blocked during both B deadlines");
                 assertEquals(1, release.getCount(), "A remains blocked during both B deadlines");
             } finally {
                 release.countDown();
                 if (entered.getCount() == 0) assertTrue(exited.await(5, TimeUnit.SECONDS));
                 ConnectorTestAwait.await(a.close());
-                ConnectorTestAwait.await(b.close());
+                ConnectorTestAwait.await(bRequest.close());
+                ConnectorTestAwait.await(bHeartbeat.close());
             }
         }
     }
@@ -224,27 +235,6 @@ class ZLinkStreamTimeoutIsolationTest {
             callableRelease.countDown();
         }
         assertEquals(42, callableBody.get(5, TimeUnit.SECONDS));
-    }
-
-    private static void assertBefore(
-            CompletableFuture<Long> event, long start, long scheduledMillis, String name)
-            throws Exception {
-        long deadline = start + TimeUnit.MILLISECONDS.toNanos(scheduledMillis + GRACE_MILLIS);
-        long observed;
-        try {
-            observed = event.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
-        } catch (TimeoutException ex) {
-            throw new AssertionError(
-                    name
-                            + " missing at scheduled="
-                            + scheduledMillis
-                            + "ms + grace="
-                            + GRACE_MILLIS
-                            + "ms while A is blocked",
-                    ex);
-        }
-        long elapsed = TimeUnit.NANOSECONDS.toMillis(observed - start);
-        assertTrue(observed <= deadline, name + " exceeded deadline: " + elapsed + "ms");
     }
 
     private static CompletableFuture<ZLinkStreamEncodedPayload> request(

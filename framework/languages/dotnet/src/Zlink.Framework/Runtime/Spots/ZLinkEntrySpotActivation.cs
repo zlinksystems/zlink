@@ -174,7 +174,7 @@ internal sealed partial class ZLinkEntrySpotActivation
             applicationStartAllowed: item =>
                 !ZLinkObjectExecution.IsHeld(item.ExecutionStatus, stopToken)
         );
-        if (_runtime.Services.GetService<ZLinkLocationRuntime>() is { } locations)
+        if (_runtime.LocationRuntime is { } locations)
             locations.ExecutionOpened += ResumeTimerExecution;
     }
 
@@ -224,8 +224,11 @@ internal sealed partial class ZLinkEntrySpotActivation
     private async Task FinalizeAsync()
     {
         var failures = new List<Exception>();
-        if (_runtime.Services.GetService<ZLinkLocationRuntime>() is { } locations)
-            locations.ExecutionOpened -= ResumeTimerExecution;
+        Capture(() =>
+        {
+            if (_runtime.LocationRuntime is { } locations)
+                locations.ExecutionOpened -= ResumeTimerExecution;
+        });
         Capture(RequestStop);
         await CaptureAsync(_timers.DisposeAsync).ConfigureAwait(false);
         if (_serial is not null)
