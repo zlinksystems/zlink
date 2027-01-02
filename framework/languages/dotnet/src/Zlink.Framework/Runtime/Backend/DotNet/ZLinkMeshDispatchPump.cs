@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Zlink.Framework.Contracts.Streams;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
@@ -9,6 +10,7 @@ using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 using MeshPending = Zlink.Framework.Runtime.Execution.ZLinkProcessExecutionPool.MeshPending;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using RouteBatch = Zlink.Framework.Runtime.Execution.ZLinkProcessExecutionPool.RouteBatch;
 
 namespace Zlink.Framework.Runtime.Backend.DotNet;
@@ -31,6 +33,8 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         ZLinkServiceWireCodec.RequestSourceFence
     > _requestSources = new();
     private IZLinkBackendRequestSourceAcceptance? _requestSourceAcceptance;
+    private Func<string, ZLinkActorBoundSession?>? _boundSessionLookup;
+    private RoutingId _localNodeRid;
 
     private Func<
         IReadOnlyList<ZLinkBackendRouteReceived>,
@@ -87,6 +91,15 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
 
     internal void SetRequestSourceAcceptance(IZLinkBackendRequestSourceAcceptance acceptance) =>
         Volatile.Write(ref _requestSourceAcceptance, acceptance);
+
+    internal void SetBoundSessionLookup(
+        Func<string, ZLinkActorBoundSession?> lookup,
+        RoutingId localNodeRid = default
+    )
+    {
+        _localNodeRid = localNodeRid;
+        Volatile.Write(ref _boundSessionLookup, lookup);
+    }
 
     // Location runtime §4.1 and §9.3: the first accepting owner uses the remembered verified
     // source owner values without reading the Store, or validates the peer once when absent.
@@ -810,11 +823,56 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             || ZLinkMeshRecordAdapters.IsDisconnectNotification(batch, index)
         )
             return default;
+        if (TryAcceptBoundSessionSendSource(record, out var boundSource))
+            return ValueTask.FromResult<ZLinkServiceWireCodec.RequestSourceFence?>(boundSource);
         return AcceptRequestSourceAsync(
             record.SourceNodeRid,
             record.SourceBindingGeneration,
             cancellationToken
         );
+    }
+
+    private bool TryAcceptBoundSessionSendSource(
+        in MeshReceiveRecord record,
+        out ZLinkServiceWireCodec.RequestSourceFence source
+    )
+    {
+        source = default;
+        if (
+            record.Kind != MeshRecordKind.ActorSend
+            || record.MessageFollowHopCount != 0
+            || record.SourceNodeRid.IsEmpty
+            || record.SourceBindingGeneration == 0
+            || record.ActorPacket
+                is not Pb.ActorSend { BoundSessionTail: { } tail, TargetActor: { } target }
+            || string.IsNullOrEmpty(target.ActorId)
+            || tail.SourceSessionRid.IsEmpty
+            || Volatile.Read(ref _boundSessionLookup) is not { } lookup
+            || lookup(target.ActorId) is not { } binding
+        )
+            return false;
+
+        var expectedSessionNodeRid = binding.SessionNodeRid ?? _localNodeRid;
+        if (
+            expectedSessionNodeRid.IsEmpty
+            || expectedSessionNodeRid != record.SourceNodeRid
+            || binding.SessionOwnerNodeGeneration == 0
+            || binding.SessionOwnerNodeGeneration != record.SourceBindingGeneration
+            || binding.ObjectGeneration != target.ActorObjectGeneration
+            || binding.BindingGeneration != tail.SourceBindingGeneration
+            || binding.SessionRid != RoutingId.From(tail.SourceSessionRid.Span)
+            || string.IsNullOrWhiteSpace(binding.SessionOwnerId)
+            || binding.SessionOwnerLeaseGeneration == 0
+        )
+            return false;
+
+        source = new ZLinkServiceWireCodec.RequestSourceFence(
+            binding.SessionOwnerId,
+            binding.SessionOwnerLeaseGeneration,
+            expectedSessionNodeRid,
+            binding.SessionOwnerNodeGeneration
+        );
+        return true;
     }
 
     private static bool AcceptsRequestSource(MeshRecordKind kind) =>

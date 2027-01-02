@@ -1407,15 +1407,29 @@ export class ServiceStatefulRuntime {
         : decodeRoutingId(ingress.sourceRoutingId, sourceRouteHex);
     const wire = Object.getOwnPropertyDescriptor(ingress, 'wire')?.value as
       RawServiceIngressRecord['wire'] | undefined;
-    const request = wire?.command === 'actorRequest' ? decodeStatefulHeader(wire) : undefined;
-    const session =
-      request?.kind === 'actorRequest' && request.boundSession !== undefined
-        ? this.registry.binding(request.target.actor)
+    const actorBody =
+      wire?.command === 'actorRequest' || wire?.command === 'actorSend'
+        ? (wire[wire.command] as
+            { boundSessionTail?: unknown; messageFollowHopCount?: number } | undefined)
         : undefined;
+    const record =
+      actorBody?.boundSessionTail !== undefined && actorBody.messageFollowHopCount === 0
+        ? decodeStatefulHeader(wire!)
+        : undefined;
+    const actorRecord =
+      record?.kind === 'actorRequest' || record?.kind === 'actorSend' ? record : undefined;
+    const boundSession = actorRecord?.boundSession;
+    const session =
+      boundSession !== undefined ? this.registry.binding(actorRecord!.target.actor) : undefined;
     if (
+      boundSession !== undefined &&
       session?.sessionOwnerId !== undefined &&
       session.sessionOwnerLeaseGeneration !== undefined &&
-      session.sessionOwnerNodeGeneration !== undefined
+      session.sessionOwnerNodeGeneration !== undefined &&
+      routingIdsEqual(sourceRid, session.sessionOwnerNodeRid) &&
+      generation === session.sessionOwnerNodeGeneration &&
+      boundSession.bindingGeneration === session.bindingGeneration &&
+      routingIdsEqual(boundSession.sessionRid, session.sessionRid)
     ) {
       this.recordRequestSource(ingress, {
         ownerId: session.sessionOwnerId,
@@ -3224,7 +3238,11 @@ export class ServiceStatefulRuntime {
             !this.registry.acceptBoundSessionSequence(
               record.target.actor,
               record.boundSession,
-              record.messageFollowHopCount === 0 ? ingress.sourceRoutingId : undefined
+              record.messageFollowHopCount === 0 ? ingress.sourceRoutingId : undefined,
+              record.messageFollowHopCount === 0
+                ? (ingress.sourceNodeGeneration ??
+                    (ingress.sourceRoutingId === this.nodeRid ? this.nodeGeneration : undefined))
+                : undefined
             )
           ) {
             const error = new ZLinkFrameworkException(
